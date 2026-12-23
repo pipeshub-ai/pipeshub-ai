@@ -525,7 +525,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             response = await list_method(count=self.batch_size, offset=offset)
             body = response.data if response.success else None
             if not _is_listing(body):
-                self.logger.error(
+                self.logger.warning(
                     f"Failed to list {what} at offset {offset}: {response.error or str(body)[:300]}"
                 )
                 return rows, read_failure(response)
@@ -554,7 +554,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 self.logger.info(f"User ID {user_id} is no longer in BookStack")
             else:
                 outcome = _combined(outcome, read_failure(response))
-                self.logger.error(f"Failed to get details for user ID {user_id}: {getattr(response, 'error', response)}")
+                self.logger.warning(f"Failed to get details for user ID {user_id}: {getattr(response, 'error', response)}")
         return details, outcome
 
     def _parse_id_and_name_from_event(self, event: Dict) -> Tuple[Optional[int], Optional[str]]:
@@ -579,7 +579,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
 
         except (ValueError, IndexError):
             # Not the detail itself: it is "(id) Name", a person's name for a user event.
-            self.logger.error(f"Could not parse ID and name from the detail of audit event {event.get('id')}")
+            self.logger.warning(f"Could not parse ID and name from the detail of audit event {event.get('id')}")
             return None, None
 
     def _get_iso_time(self) -> str:

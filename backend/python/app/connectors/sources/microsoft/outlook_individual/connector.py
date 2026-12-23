@@ -831,7 +831,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 if thread_edges_created > 0:
                     self.logger.info(f"Created {thread_edges_created} thread edges for user {user.email}")
             except Exception as e:
-                self.logger.error(f"Error creating thread edges for user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.email}: {e}")
 
             return f"Processed {total_processed} items across {len(folders)} folders: {'; '.join(folder_results)}"
 
@@ -876,7 +876,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
             return None
 
     async def _create_all_thread_edges_for_user(self, org_id: str, user: AppUser, user_mail_records: list[MailThreadRef]) -> int:
@@ -927,13 +927,13 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                         lambda tx_store: tx_store.batch_create_edges(edges, collection=CollectionNames.NODE_RELATIONS.value)
                     )
                 except Exception as e:
-                    self.logger.error(f"Error creating thread edges batch for user {user.email}: {e}")
+                    log_skipped_part(self.logger, e, f"Error creating thread edges batch for user {user.email}: {e}")
                     processed_count = 0
 
             return processed_count
 
         except Exception as e:
-            self.logger.error(f"Error creating all thread edges for user {user.email}: {e}")
+            log_skipped_part(self.logger, e, f"Error creating all thread edges for user {user.email}: {e}")
             return 0
 
     async def _get_child_folders_recursive(
@@ -1336,7 +1336,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Error transforming folder to RecordGroup: {e}")
+            log_skipped_part(self.logger, e, f"Error transforming folder to RecordGroup: {e}")
             return None
 
     async def _sync_user_folders(self, user: AppUser) -> list[MailFolder]:
@@ -1646,7 +1646,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             return updates, True
 
         except Exception as e:
-            self.logger.error(f"Error processing message {message.id if message else 'unknown'}: {e}")
+            log_skipped_part(self.logger, e, f"Error processing message {message.id if message else 'unknown'}: {e}")
             if updates:
                 # The mail is saved without a revision, so the next read takes it as changed
                 # and lists its attachments again instead of skipping it as unchanged.
@@ -1832,7 +1832,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
 
         if not parent_weburl:
-            self.logger.error(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
+            self.logger.warning(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
 
         attachment_record = FileRecord(
             id=attachment_record_id,
@@ -2257,7 +2257,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             self.logger.info(f"Completed source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
@@ -2293,7 +2293,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
         finally:
             if token is not None:
@@ -2328,7 +2328,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             return (email_update.record, email_update.new_permissions or [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching email {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching email {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -2401,7 +2401,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             return (attachment_record, email_permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
 

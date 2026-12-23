@@ -1810,7 +1810,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if delta_url:
             parsed_url = urllib.parse.urlparse(delta_url)
             if not (parsed_url.scheme == 'https' and parsed_url.hostname == 'graph.microsoft.com'):
-                self.logger.error(f"❌ Invalid delta URL format for drive {drive_id}; starting a full listing")
+                self.logger.warning(f"❌ Invalid delta URL format for drive {drive_id}; starting a full listing")
                 delta_url = None
 
         if await self._drive_root_id(drive_id) is None:
@@ -1859,7 +1859,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     continue
                 # The run's summary names only the first few parts: the library gets its own line.
                 error_class.log_failure(self.logger, "sharepoint.library_changes_unread", e, level=logging.WARNING,
-                                        drive_id=drive_id)
+                                        include_error_text=False, drive_id=drive_id)
                 self._health.skipped(f"changes of library {drive_id}", e)
                 return
 
@@ -3172,7 +3172,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating file record: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error creating file record: {e}")
             return None
 
     def _pass_drive_date_filters(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
@@ -3345,7 +3345,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     continue
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing lists for site {site_id}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error processing lists for site {site_id}: {e}")
 
     def _should_skip_list(self, list_obj: dict, list_name: str) -> bool:
         """
@@ -3431,7 +3431,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating list record: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error creating list record: {e}")
             return None
 
     async def _process_list_items(self, site_id: str, list_id: str) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
@@ -3487,7 +3487,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                                     new_permissions=permissions
                                 ))
                         except Exception as item_error:
-                            self.logger.error(f"❌ Error processing list item: {item_error}")
+                            log_skipped_part(self.logger, item_error, f"❌ Error processing list item: {item_error}")
                             continue
 
                     # Handle pagination
@@ -3515,11 +3515,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     page_count += 1
 
                 except Exception as page_error:
-                    self.logger.error(f"❌ Error processing page {page_count + 1} of list items: {page_error}")
+                    log_skipped_part(self.logger, page_error, f"❌ Error processing page {page_count + 1} of list items: {page_error}")
                     break
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing list items for list {list_id}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error processing list items for list {list_id}: {e}")
 
     async def _create_list_item_record(self, item: ListItem, site_id: str, list_id: str) -> Optional[SharePointListItemRecord]:
         """
@@ -4930,7 +4930,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 except FilterSettingsUnavailableError:
                     raise
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -4978,7 +4978,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_file_record(
@@ -5066,7 +5066,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint file record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint file record {record.id} at source: {e}")
             return None
 
     async def _remove_reindexed_record(self, record: Record) -> tuple[str]:
@@ -5197,7 +5197,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint page record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint page record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_list_item_record(
@@ -5257,7 +5257,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return (list_item_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint list item record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint list item record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

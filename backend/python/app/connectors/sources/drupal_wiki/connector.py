@@ -1557,10 +1557,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 outcome = await self._refresh_record(record)
             except Exception as e:
                 # One record must not abort the rest of the batch.
-                self.logger.error(
-                    "Could not refresh %s from Drupal Wiki, so it keeps the content it "
+                log_skipped_part(
+                    self.logger, e, "Could not refresh %s from Drupal Wiki, so it keeps the content it "
                     "already has: %s", record.external_record_id, describe_exception(e),
-                    exc_info=True,
                 )
                 continue
             if outcome == "updated":

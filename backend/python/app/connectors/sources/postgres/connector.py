@@ -127,6 +127,7 @@ from app.sources.external.postgres.postgres_ import (
     looks_personal,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import HostCheckError
@@ -785,8 +786,8 @@ class PostgreSQLConnector(BaseConnector):
                 except Exception as e:
                     if attempt == SYNC_STATE_SAVE_ATTEMPTS:
                         self.sync_stats.errors += 1
-                        self.logger.error(
-                            f"Could not look up the record of restructured table {fqn}; "
+                        log_skipped_part(
+                            self.logger, e, f"Could not look up the record of restructured table {fqn}; "
                             f"it is not reported as restructured until it changes: {e}"
                         )
                         record = None
@@ -1529,7 +1530,7 @@ class PostgreSQLConnector(BaseConnector):
                 await asyncio.sleep(0)
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error processing table {table.name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing table {table.name}: {e}")
                 continue
 
     async def _sync_schemas(self, schemas: list[PostgresSchema]) -> None:
@@ -1611,7 +1612,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.logger.debug(f"Published content update for table: {fqn}")
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error syncing updated table {fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error syncing updated table {fqn}: {e}")
 
         self.logger.info(f"Completed syncing {len(synced)} of {len(tables)} updated tables in {schema_name}")
         return synced
@@ -2265,7 +2266,7 @@ class PostgreSQLConnector(BaseConnector):
                 synced |= await self._sync_tables(state.schema_name, [table])
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error syncing new table {fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error syncing new table {fqn}: {e}")
 
         self.sync_stats.tables_new += len(synced)
         return synced
@@ -2293,7 +2294,7 @@ class PostgreSQLConnector(BaseConnector):
                 table = await self._load_table(state.schema_name, state.table_name, state)
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error reading changed table {fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Error reading changed table {fqn}: {e}")
                 continue
             synced |= await self._sync_updated_tables(state.schema_name, [table], changes)
 
@@ -2322,7 +2323,7 @@ class PostgreSQLConnector(BaseConnector):
                     synced |= await self._sync_updated_tables(state.schema_name, [table])
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error re-profiling table {fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error re-profiling table {fqn}: {e}")
         return synced
 
     async def _handle_deleted_tables(self, table_fqns: list[str]) -> set[str]:

@@ -45,6 +45,7 @@ from app.models.entities import (
 )
 from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
@@ -295,7 +296,7 @@ class PullRequestsSync:
             if len(listed) < ISSUE_PAGE_SIZE or (cursor is not None and res.next_cursor is None):
                 break
             if res.next_cursor is not None and res.next_cursor == cursor:
-                self.logger.error("GitHub returned the same issues cursor twice for %s; not advancing the "
+                self.logger.warning("GitHub returned the same issues cursor twice for %s; not advancing the "
                                   "checkpoint.", repo.full_name)
                 return None
             cursor, page = res.next_cursor, page + 1
@@ -452,8 +453,8 @@ class PullRequestsSync:
                 old_permissions=[], new_permissions=[], external_record_id=external_id,
             )
         except Exception as e:
-            self.logger.error(
-                "Error processing PR #%s for %s: %s", getattr(pr, "number", "?"), repo.full_name, e, exc_info=True
+            log_skipped_part(
+                self.logger, e, "Error processing PR #%s for %s: %s", getattr(pr, "number", "?"), repo.full_name, e
             )
             return None
 
@@ -562,12 +563,12 @@ class PullRequestsSync:
 
         repo_res = await c.runtime.get_repo_by_id(repo_id)
         if not repo_res.success or not repo_res.data:
-            self.logger.error("Failed to resolve repo id=%s for reindex %s: %s", repo_id, record.id, repo_res.error)
+            self.logger.warning("Failed to resolve repo id=%s for reindex %s: %s", repo_id, record.id, repo_res.error)
             return None
         repo = repo_res.data
         pr_res = await c.runtime.ds_call(c.data_source.get_pull, repo.owner.login, repo.name, number)
         if not pr_res.success or not pr_res.data:
-            self.logger.error("Failed to fetch GitHub PR for reindex %s: %s", record.id, pr_res.error)
+            self.logger.warning("Failed to fetch GitHub PR for reindex %s: %s", record.id, pr_res.error)
             return None
         pr = pr_res.data
         new_rev = str(epoch_ms_or_now(pr.updated_at))

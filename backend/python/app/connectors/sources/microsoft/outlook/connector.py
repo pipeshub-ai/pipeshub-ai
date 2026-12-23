@@ -604,7 +604,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             return self._user_cache.get(email.lower())
         except Exception as e:
-            self.logger.error(f"Error getting user ID from cache for {email}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting user ID from cache for {email}: {e}")
             return None
 
 
@@ -1288,7 +1288,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
 
         except Exception as e:
-            self.logger.error(f"Error transforming group to RecordGroup: {e}")
+            log_skipped_part(self.logger, e, f"Error transforming group to RecordGroup: {e}")
             return None
 
     async def _sync_group_conversations(self, user_groups: list[AppUserGroup]) -> None:
@@ -1311,7 +1311,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     count = await self._sync_single_group_conversations(group)
                     total_conversations += count
                 except Exception as e:
-                    self.logger.error(f"Error syncing conversations for group {group.name}: {e}")
+                    log_skipped_part(self.logger, e, f"Error syncing conversations for group {group.name}: {e}")
                     continue
 
             self.logger.info(f"✅ Synced {total_conversations} group conversation posts across {len(user_groups)} groups")
@@ -1955,7 +1955,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 if thread_edges_created > 0:
                     self.logger.info(f"Created {thread_edges_created} thread edges for user {user.email}")
             except Exception as e:
-                self.logger.error(f"Error creating thread edges for user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.email}: {e}")
 
             return f"Processed {total_processed} items across {len(folders)} folders: {'; '.join(folder_results)}"
 
@@ -2001,7 +2001,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
             return None
 
     async def _find_parent_in_mailbox(self, mailbox_id: str, thread_id: str, parent_index: str) -> str | None:
@@ -2076,13 +2076,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         lambda tx_store: tx_store.batch_create_edges(edges, collection=CollectionNames.NODE_RELATIONS.value)
                     )
                 except Exception as e:
-                    self.logger.error(f"Error creating thread edges batch for user {user.email}: {e}")
+                    log_skipped_part(self.logger, e, f"Error creating thread edges batch for user {user.email}: {e}")
                     processed_count = 0
 
             return processed_count
 
         except Exception as e:
-            self.logger.error(f"Error creating all thread edges for user {user.email}: {e}")
+            log_skipped_part(self.logger, e, f"Error creating all thread edges for user {user.email}: {e}")
             return 0
 
     def _determine_folder_filter_strategy(self) -> tuple[list[str] | None, str | None]:
@@ -2444,7 +2444,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             )
 
         except Exception as e:
-            self.logger.error(f"Error transforming folder to RecordGroup: {e}")
+            log_skipped_part(self.logger, e, f"Error transforming folder to RecordGroup: {e}")
             return None
 
     async def _sync_user_folders(
@@ -2841,7 +2841,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self.logger.debug(f"Skipping attachment processing for unchanged email {message_id}")
 
         except Exception as e:
-            self.logger.error(f"Error processing message {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
+            log_skipped_part(self.logger, e, f"Error processing message {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
             if updates:
                 # The mail is saved without a revision, so the next read takes it as changed
                 # and lists its attachments again instead of skipping it as unchanged.
@@ -3034,7 +3034,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
 
         if not parent_weburl:
-            self.logger.error(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
+            self.logger.warning(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
 
         attachment_record = FileRecord(
             id=attachment_record_id,
@@ -3947,7 +3947,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                 records_by_user.setdefault((user_email or "", mailbox_id), []).append(record)
             except Exception as e:
-                self.logger.error(f"Error getting owner for record {record.id}: {e}")
+                log_skipped_part(self.logger, e, f"Error getting owner for record {record.id}: {e}")
                 continue
 
         # Collect updated and non-updated records across all users
@@ -3963,7 +3963,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 all_updated_records_with_permissions.extend(updated)
                 all_non_updated_records.extend(non_updated)
             except Exception as e:
-                self.logger.error(f"Error reindexing records for user {user_email}: {e}")
+                log_skipped_part(self.logger, e, f"Error reindexing records for user {user_email}: {e}")
 
         return (all_updated_records_with_permissions, all_non_updated_records)
 
@@ -3982,7 +3982,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             user_id = user_id or await self._get_user_id_from_email(user_email)
             if not user_id:
-                self.logger.error(f"Could not find user ID for email {user_email}")
+                self.logger.warning(f"Could not find user ID for email {user_email}")
                 return ([], records)  # Return all as non-updated if user not found
 
             self.logger.info(f"Checking {len(records)} records at source for user {user_email}")
@@ -4000,7 +4000,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             self.logger.info(f"Completed source check for user {user_email}: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
@@ -4039,7 +4039,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking GROUP_MAIL record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking GROUP_MAIL record {record.id} at source: {e}")
                     continue
 
             self.logger.info(f"Completed GROUP_MAIL source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
@@ -4076,7 +4076,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking GROUP_MAIL record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking GROUP_MAIL record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_group_post(
@@ -4156,7 +4156,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (record_update.record, record_update.new_permissions or [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching GROUP_MAIL post {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching GROUP_MAIL post {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_group_post_attachment(
@@ -4259,7 +4259,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (attachment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching GROUP_MAIL attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching GROUP_MAIL attachment {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_record(
@@ -4286,7 +4286,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_email(
@@ -4319,7 +4319,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (email_update.record, email_update.new_permissions or [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching email {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching email {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -4394,7 +4394,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (attachment_record, email_permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     def _extract_email_from_recipient(self, recipient: object) -> str:

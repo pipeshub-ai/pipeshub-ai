@@ -806,7 +806,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     yield (record_update.record, record_update.new_permissions or [], record_update)
                 await asyncio.sleep(0)
             except Exception as e:
-                self.logger.error(f"Error processing item in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing item in generator: {e}")
                 continue
 
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
@@ -1209,7 +1209,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         user_email = user_about.get('user', {}).get('emailAddress')
 
         if not user_id or not user_email:
-            self.logger.error("Failed to get user information")
+            self.logger.warning("Failed to get user information")
             self._sync_ledger.note_incomplete()
             return
 
@@ -1253,7 +1253,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         start_page_token = start_token_response.get("startPageToken")
 
         if not start_page_token:
-            self.logger.error("Failed to get start page token")
+            self.logger.warning("Failed to get start page token")
             self._sync_ledger.note_incomplete()
             return
 
@@ -2184,7 +2184,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         )
         start_token = (start or {}).get("startPageToken")
         if not start_token:
-            self.logger.error("Failed to get a start page token for shared drive %s", drive_id)
+            self.logger.warning("Failed to get a start page token for shared drive %s", drive_id)
             self._sync_ledger.note_incomplete()
             return
         self._sync_ledger.note_full_listing()
@@ -2595,7 +2595,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -2669,7 +2669,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             return None
 
         except Exception as e:
-            self.logger.error(f"Error checking Google Drive record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Drive record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

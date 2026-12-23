@@ -116,6 +116,7 @@ from app.sources.client.dropbox.dropbox_ import (
 from app.sources.client.dropbox.endpoint import dropbox_api_base_url
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 
 
@@ -857,7 +858,7 @@ class DropboxIndividualConnector(BaseConnector):
                 if is_auth_error(result.error):
                     self._health.auth_failed(result.error)
                     return
-                self.logger.error(f"Dropbox List Folder failed: {error_kind(result.error)}")
+                self.logger.warning(f"Dropbox List Folder failed: {error_kind(result.error)}")
                 self._health.skipped(f"listing of Dropbox account {user_id}", error_kind(result.error))
                 return
 
@@ -1143,7 +1144,7 @@ class DropboxIndividualConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {type(e).__name__}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
                     continue
 
             # Update DB only for records that changed at source

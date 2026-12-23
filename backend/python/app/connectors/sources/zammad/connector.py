@@ -901,7 +901,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
 
         self._users_read = outcome
         if outcome is ReadOutcome.REFUSED:
-            self.logger.error(
+            self.logger.warning(
                 f"❌ Zammad refused the user list after {len(users)} users; group and role members are "
                 "written from those alone, so access through them is withdrawn from the rest until it can be read"
             )
@@ -4334,7 +4334,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -4405,7 +4405,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_ticket(
@@ -4449,7 +4449,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             return (updated_ticket, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking ticket {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking ticket {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_kb_answer(
@@ -4577,7 +4577,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             return (updated_answer, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking KB answer {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking KB answer {record.id} at source: {e}")
             return None
 
     @classmethod

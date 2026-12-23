@@ -402,16 +402,15 @@ def parse_webdav_propfind_response(xml_response: bytes) -> List[Dict]:
             redact_urls_in_text(xml_response[:500].decode('utf-8', errors='replace')) if xml_response else 'empty'
         )
         logger = logging.getLogger(__name__)
-        logger.error(
-            f"Failed to parse WebDAV XML response: {e}. "
-            f"Response preview: {error_context}...",
-            exc_info=True
+        log_skipped_part(
+            logger, e, f"Failed to parse WebDAV XML response: {e}. "
+            f"Response preview: {error_context}..."
         )
         # Return empty list to allow sync to continue for other files
         return []
     except Exception as e:
         logger = logging.getLogger(__name__)
-        logger.error(f"Unexpected error parsing WebDAV response: {e}", exc_info=True)
+        log_skipped_part(logger, e, f"Unexpected error parsing WebDAV response: {e}")
         return []
 
     return entries
@@ -1132,7 +1131,7 @@ class NextcloudConnector(BaseConnector):
                 await self.data_entities_processor.on_new_records(records_batch)
 
         except Exception as e:
-            self.logger.error(f"Error handling record update: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error handling record update: {e}")
             return False
         return True
 
@@ -1175,7 +1174,7 @@ class NextcloudConnector(BaseConnector):
             except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError, NextcloudSyncError):
                 raise
             except Exception as e:
-                self.logger.error(f"❌ Could not list the drive of {user_email}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Could not list the drive of {user_email}: {e}")
                 return False
 
             # 1. Capture the Root Path, e.g. /remote.php/dav/files/NC_Admin
@@ -1295,7 +1294,7 @@ class NextcloudConnector(BaseConnector):
                 f"Sync complete for {user_email}: {new_count} new, {updated_count} updated"
             )
             if failed_entries:
-                self.logger.error(
+                self.logger.warning(
                     f"❌ {len(failed_entries)} item(s) could not be processed: {', '.join(failed_entries[:20])}"
                 )
                 return False
@@ -1304,7 +1303,7 @@ class NextcloudConnector(BaseConnector):
         except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError):
             raise
         except Exception as e:
-            self.logger.error(f"Error syncing files for {user_email}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error syncing files for {user_email}: {e}")
             return False
 
     async def _list_folder(self, user_id: str, path: str) -> list[dict] | None:
@@ -2259,9 +2258,9 @@ class NextcloudConnector(BaseConnector):
                         activities.append(activity)
 
         except json.JSONDecodeError as e:
-            self.logger.error(f"Failed to parse activity response: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Failed to parse activity response: {e}")
         except Exception as e:
-            self.logger.error(f"Unexpected error parsing activity response: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Unexpected error parsing activity response: {e}")
 
         return activities
 
@@ -2306,7 +2305,7 @@ class NextcloudConnector(BaseConnector):
                     # The graph reports a failed cascade in the result rather than raising.
                     if not result or not result.get("success") or result.get("failed_count"):
                         reason = (result or {}).get('reason') or str(result)
-                        self.logger.error(
+                        self.logger.warning(
                             f"❌ Could not remove deleted folder {file_id} and everything in it: {reason}"
                         )
                         failed[str(file_id)] = f"folder delete failed: {reason}"
@@ -2318,7 +2317,7 @@ class NextcloudConnector(BaseConnector):
                     failed[str(file_id)] = str(e) or type(e).__name__
 
         except Exception as e:
-            self.logger.error(f"Error processing deletions: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing deletions: {e}")
             return dict.fromkeys(map(str, file_ids), str(e) or type(e).__name__)
         return failed
 
@@ -2454,7 +2453,7 @@ class NextcloudConnector(BaseConnector):
             return failed
 
         except Exception as e:
-            self.logger.error(f"Error processing modified files: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing modified files: {e}")
             return dict.fromkeys(file_paths, str(e) or type(e).__name__)
 
     def _filtered_out(self, entry: dict) -> bool:
@@ -2943,9 +2942,8 @@ class NextcloudConnector(BaseConnector):
                 await asyncio.sleep(0.1)
 
             except Exception as e:
-                self.logger.error(
-                    f"Error reindexing record {record.id} ({record.record_name}): {e}",
-                    exc_info=True
+                log_skipped_part(
+                    self.logger, e, f"Error reindexing record {record.id} ({record.record_name}): {e}"
                 )
                 failed_count += 1
 

@@ -1610,9 +1610,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                     except Exception as e:
                         resource_type = "drive" if is_drive else "file"
-                        self.logger.error(
-                            f"Error processing permission {perm_data.get('id', 'unknown')} for {resource_type} {resource_id}: {e}",
-                            exc_info=True
+                        log_skipped_part(
+                            self.logger, e, f"Error processing permission {perm_data.get('id', 'unknown')} for {resource_type} {resource_id}: {e}"
                         )
                         continue
 
@@ -4471,7 +4470,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     yield (record_update.record, record_update.new_permissions or [], record_update)
                 await asyncio.sleep(0)
             except Exception as e:
-                self.logger.error(f"Error processing item in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing item in generator: {e}")
                 continue
 
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
@@ -4860,7 +4859,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_about.get('user', {}).get('emailAddress')
 
             if not user_permission_id:
-                self.logger.error(f"Failed to get user permissionId for {user.email}")
+                self.logger.warning(f"Failed to get user permissionId for {user.email}")
                 self._sync_ledger.note_incomplete()
                 return
 
@@ -4989,7 +4988,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             start_page_token = start_token_response.get("startPageToken")
 
             if not start_page_token:
-                self.logger.error(f"Failed to get start page token for user {user.email}")
+                self.logger.warning(f"Failed to get start page token for user {user.email}")
                 self._sync_ledger.note_incomplete()
                 return
 
@@ -5771,7 +5770,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             start_page_token = start_token_response.get("startPageToken")
 
                             if not start_page_token:
-                                self.logger.error(f"Failed to get start page token for shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
+                                self.logger.warning(f"Failed to get start page token for shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
                                 self._sync_ledger.note_skipped_drive()
                                 continue
 
@@ -6179,8 +6178,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     if self._run_report is not None and self._run_report.note_user_failure(result, user.email):
                         continue
                     other_failures += 1
-                    self.logger.error(
-                        f"❌ Error in Google Drive sync for user {user.email}: {result}", exc_info=result
+                    log_skipped_part(
+                        self.logger, result, f"❌ Error in Google Drive sync for user {user.email}: {result}"
                     )
                 if failed:
                     # A user whose sync raised was not fully listed; stale-record
@@ -6707,7 +6706,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 except _ItemReadFailed:
                     unreadable.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             if unreadable:
@@ -6856,7 +6855,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         except _ItemReadFailed:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking Google Drive enterprise record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Drive enterprise record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

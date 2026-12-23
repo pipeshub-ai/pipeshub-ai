@@ -1440,7 +1440,8 @@ async def run_sync_task(
             log_event(logger, "sync_run.end", outcome="skipped", reason=skipped_code, **end_fields)
         else:
             log_event(
-                logger, "sync_run.end", level=logging.WARNING if full_sync_cut_short else logging.INFO,
+                logger, "sync_run.end",
+                level=logging.WARNING if full_sync_cut_short or run_stats.parts_failed else logging.INFO,
                 outcome="partial" if full_sync_cut_short else "success", **end_fields,
             )
         # Run the finalizer as its own task: a second cancel (another stop

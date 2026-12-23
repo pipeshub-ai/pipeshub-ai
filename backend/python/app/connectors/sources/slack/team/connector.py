@@ -1009,7 +1009,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     self._full_sync_read_failed = True
                     self._users_read_failed = True
                     listing.cut(f"users.list failed: {getattr(resp, 'error', 'no response')}")
-                    self.logger.error(f"❌ users.list failed: {getattr(resp, 'error', 'no response')}")
+                    self.logger.warning(f"❌ users.list failed: {getattr(resp, 'error', 'no response')}")
                     break
 
                 members = resp.data.get("members") if isinstance(resp.data, dict) else None
@@ -1018,7 +1018,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     self._full_sync_read_failed = True
                     self._users_read_failed = True
                     listing.cut("a user page had no members list")
-                    self.logger.error("users.list returned a page with no members list")
+                    self.logger.warning("users.list returned a page with no members list")
                     break
                 if not members:
                     next_cursor = (resp.data.get("response_metadata") or {}).get("next_cursor")
@@ -1033,7 +1033,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         self._full_sync_read_failed = True
                         self._users_read_failed = True
                         listing.cut("empty user pages that keep pointing further")
-                        self.logger.error("users.list kept answering empty pages that point further")
+                        self.logger.warning("users.list kept answering empty pages that point further")
                     else:
                         listing.finish()
                     break
@@ -1119,8 +1119,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     if gone:
                         await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
                 except Exception as e:
-                    self.logger.error(f"Withdrawing deactivated or invited members failed; tried again next sync: {e}",
-                                      exc_info=True)
+                    log_skipped_part(self.logger, e, f"Withdrawing deactivated or invited members failed; tried again next sync: {e}")
 
         # After all pages, build the internal-ID cache for fast mention resolution
         await self._build_user_id_caches(unusable)
@@ -1160,7 +1159,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 updated_at=updated_at,
             )
         except Exception as exc:
-            self.logger.error(f"_to_app_user failed for {uid}: {exc}")
+            log_skipped_part(self.logger, exc, f"_to_app_user failed for {uid}: {exc}")
             return None
 
     async def _build_user_id_caches(self, unusable: set[str] = frozenset()) -> None:
@@ -1193,7 +1192,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 f"user_id_to_internal_id_cache warmed: {len(self.user_id_to_internal_id_cache)} entries"
             )
         except Exception as exc:
-            self.logger.error(f"_build_user_id_caches failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"_build_user_id_caches failed: {exc}")
 
     # =========================================================================
     # 2b. Workspace roles (AppRole)
@@ -1272,7 +1271,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 await self._fail_if_token_refused(resp)
                 self._full_sync_read_failed = True
                 self._channel_list_failed = True
-                self.logger.error(
+                self.logger.warning(
                     f"❌ conversations.list failed: {getattr(resp, 'error', 'no response')}"
                 )
                 break
@@ -1345,7 +1344,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     # grants. Leave it as it is until a sync can read its members,
                     # and skip its messages this time; their checkpoint stays put.
                     self._full_sync_read_failed = True
-                    self.logger.error(
+                    self.logger.warning(
                         f"❌ Permission resolution failed for "
                         f"{cd.get('name')}: {perms}; channel left unchanged"
                     )
@@ -1529,7 +1528,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 hide_children=True,
             )
         except Exception as exc:
-            self.logger.error(f"_to_channel_record_group({cid}): {exc}")
+            log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")
             return None
 
     # =========================================================================
@@ -1666,7 +1665,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 elif error in SLACK_AUTH_ERRORS:
                     await self._fail_if_token_refused(resp)
                 else:
-                    self.logger.error(
+                    self.logger.warning(
                         f"❌ conversations.history({channel_id}) failed: {error}"
                     )
                     history_error = error
@@ -2020,10 +2019,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             )
             return rg
         except Exception as exc:
-            self.logger.error(
-                f"[ThreadRG] Failed to build RecordGroup for thread_ts={thread_ts}, "
+            log_skipped_part(
+                self.logger, exc, f"[ThreadRG] Failed to build RecordGroup for thread_ts={thread_ts}, "
                 f"channel={ctx.channel_id}: {exc}",
-                exc_info=True,
             )
             return None
 
@@ -2116,7 +2114,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
-            self.logger.error(f"_build_thread_burst_record({burst_id}): {exc}")
+            log_skipped_part(self.logger, exc, f"_build_thread_burst_record({burst_id}): {exc}")
             return None
 
     # =========================================================================
@@ -2562,7 +2560,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
-            self.logger.error(f"_process_burst create burst_rec ({burst_id}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_burst create burst_rec ({burst_id}): {exc}")
             return recs, deferred_threads
 
         recs.append((burst_rec, []))
@@ -2723,7 +2721,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
-            self.logger.error(f"_process_single({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_single({ts}): {exc}")
             return recs, deferred_threads
 
         recs.append((rec, []))
@@ -2902,7 +2900,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             record.shared_groups_complete = isinstance(fd.get("shares"), dict)
             return record
         except Exception as exc:
-            self.logger.error(f"_process_file_raw({fid}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_file_raw({fid}): {exc}")
             return None
 
     async def _hash_download(
@@ -2988,7 +2986,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 inherit_permissions=True,
             )
         except Exception as exc:
-            self.logger.error(f"_process_link({url[:60]}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_link({url[:60]}): {exc}")
             return None
 
     async def _enrich_link_records_linked_id(
@@ -3090,7 +3088,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 preview_renderable=False,
             )
         except Exception as exc:
-            self.logger.error(f"_to_message_record({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_to_message_record({ts}): {exc}")
             return None
 
     @staticmethod
@@ -3296,15 +3294,14 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         chan_key, {"last_check_time": now_ms}
                     )
                 except Exception as exc:
-                    self.logger.error(
-                        f"Thread-growth detection failed for {cid}: {exc}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, exc, f"Thread-growth detection failed for {cid}: {exc}",
                     )
 
             self.logger.info("✅ Thread-growth detection complete")
 
         except Exception as exc:
-            self.logger.error(f"❌ Thread-growth detection failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Thread-growth detection failed: {exc}")
 
     async def _scan_channel_thread_growth(
         self, channel_id: str, oldest_ts: Optional[str]
@@ -3369,9 +3366,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     kwargs["oldest"] = oldest_ts
                 resp = await ds.conversations_history(**kwargs)
             except Exception as exc:
-                self.logger.error(
-                    f"conversations.history for thread-growth in {channel_id}: {exc}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, f"conversations.history for thread-growth in {channel_id}: {exc}",
                 )
                 return False
 
@@ -3441,9 +3437,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                             threads_complete = False
                     except Exception as exc:
                         threads_complete = False
-                        self.logger.error(
-                            f"Thread-growth for ts={ts} in {channel_id}: {exc}",
-                            exc_info=True,
+                        log_skipped_part(
+                            self.logger, exc, f"Thread-growth for ts={ts} in {channel_id}: {exc}",
                         )
 
             cursor = (
@@ -3734,15 +3729,15 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         chan_key, {"last_check_time": now_ms}
                     )
                 except Exception as exc:
-                    self.logger.error(
-                        f"Change detection failed for {cid}: {exc}", exc_info=True
+                    log_skipped_part(
+                        self.logger, exc, f"Change detection failed for {cid}: {exc}"
                     )
                     # Do NOT update checkpoint — next run will retry from old window.
 
             self.logger.info(f"✅ Change detection — {total_updated} records updated")
 
         except Exception as exc:
-            self.logger.error(f"❌ Change detection failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Change detection failed: {exc}")
 
     async def _refresh_user_caches(self) -> None:
         """
@@ -3787,7 +3782,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     ts=ts,
                 )
         except Exception as exc:
-            self.logger.error(f"_find_burst_record_by_message_ts({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_find_burst_record_by_message_ts({ts}): {exc}")
             return None
 
     async def _check_channel_changes(
@@ -3872,9 +3867,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     hist_kwargs["oldest"] = oldest_ts
                 resp = await ds.conversations_history(**hist_kwargs)
             except Exception as exc:
-                self.logger.error(
-                    f"conversations.history page {page} for {channel_id}: {exc}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, f"conversations.history page {page} for {channel_id}: {exc}",
                 )
                 break
 
@@ -3955,9 +3949,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         await self._handle_new_thread(md, channel_id, ts)
 
                 except Exception as exc:
-                    self.logger.error(
-                        f"Change check ts={ts} in {channel_id}: {exc}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, exc, f"Change check ts={ts} in {channel_id}: {exc}",
                     )
 
             # ── Advance pagination cursor ──────────────────────────────────
@@ -3992,7 +3985,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 connector_id=self.connector_id, external_record_id=ts
             )
         except Exception as exc:
-            self.logger.error(f"DB lookup for ts={ts}: {exc}")
+            log_skipped_part(self.logger, exc, f"DB lookup for ts={ts}: {exc}")
             return 0
 
         if existing_base:
@@ -4095,7 +4088,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 key=lambda m: m["ts"],
             )
         except Exception as exc:
-            self.logger.error(f"Fetching burst messages for ts={ts}: {exc}")
+            log_skipped_part(self.logger, exc, f"Fetching burst messages for ts={ts}: {exc}")
             return 0
 
         if not burst_msgs:
@@ -4231,7 +4224,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 if existing_rg:
                     thread_rg_id = existing_rg.id or ""
             except Exception as exc:
-                self.logger.error(f"[ThreadGrowth] RG lookup for thread {ts}: {exc}")
+                log_skipped_part(self.logger, exc, f"[ThreadGrowth] RG lookup for thread {ts}: {exc}")
 
         # No checkpoint, or checkpoint exists but RG node missing/lookup
         # failed (orphan sync_point) ⇒ full path that rebuilds the RG.
@@ -5018,9 +5011,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             except Exception as exc:
                 # The platform has already reset the record for indexing; dropped
                 # here, it would never be queued again.
-                self.logger.error(
-                    f"reindex check failed for {rec.id}: {exc}; reindexing it as stored",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, f"reindex check failed for {rec.id}: {exc}; reindexing it as stored",
                 )
                 not_updated.append(rec)
 

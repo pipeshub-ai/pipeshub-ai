@@ -10,6 +10,7 @@ from app.models.graph import Edge, Node
 from app.services.graph_db.arango.config import ArangoConfig
 from app.services.graph_db.interface.graph_db import IGraphService
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ class ArangoService(IGraphService):
     async def connect(self) -> bool:
         """Connect to ArangoDB and initialize collections"""
         try:
-            self.logger.info("🚀 Connecting to ArangoDB...")
+            self.logger.info("Connecting to ArangoDB...")
             if isinstance(self.config_service, ArangoConfig):
                 arangodb_config = self.config_service.to_dict()
             else:
@@ -88,7 +89,7 @@ class ArangoService(IGraphService):
                     name=arango_db,
                     users=[{"username": arango_user, "password": arango_password, "active": True}]
                 )
-                self.logger.info(f"✅ Database '{arango_db}' created successfully")
+                self.logger.info(f"Database '{arango_db}' created successfully")
             else:
                 self.logger.info(f"Database '{arango_db}' already exists")
 
@@ -97,14 +98,14 @@ class ArangoService(IGraphService):
             self.db = self.client.db(
                 arango_db, username=arango_user, password=arango_password, verify=False
             )
-            self.logger.info("✅ Database connected successfully")
+            self.logger.info("Database connected successfully")
             self.logger.debug(f"Database object: {self.db}")
 
             return True
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.error("Failed to connect to ArangoDB: %s", str(e))
+            self.logger.error("Failed to connect to ArangoDB: %s", error_text(e))
             self.client = None
             self.db = None
             return False
@@ -112,15 +113,15 @@ class ArangoService(IGraphService):
     async def disconnect(self) -> bool:
         """Disconnect from ArangoDB"""
         try:
-            self.logger.info("🚀 Disconnecting from ArangoDB")
+            self.logger.info("Disconnecting from ArangoDB")
             if self.client:
                 self.client.close()
             self.client = None
             self.db = None
-            self.logger.info("✅ Disconnected from ArangoDB")
+            self.logger.info("Disconnected from ArangoDB")
             return True
         except Exception as e:
-            self.logger.error("Failed to disconnect from ArangoDB: %s", str(e))
+            self.logger.error("Failed to disconnect from ArangoDB: %s", error_text(e))
             return False
 
     async def __fetch_arango_host(self) -> str:
@@ -157,7 +158,7 @@ class ArangoService(IGraphService):
             return False
 
         self.db.create_graph(graph_name)
-        self.logger.info(f"✅ Created graph: {graph_name}")
+        self.logger.info(f"Created graph: {graph_name}")
         return True
 
     async def create_node(self, node_type: str, node_id: str) -> bool:
@@ -211,11 +212,11 @@ class ArangoService(IGraphService):
 
             # Create the collection
             self.db.create_collection(collection_name)
-            self.logger.info(f"✅ Created collection: {collection_name}")
+            self.logger.info(f"Created collection: {collection_name}")
             return True
 
         except Exception as e:
-            self.logger.error(f"Failed to create collection {collection_name}: {e}")
+            self.logger.error(f"Failed to create collection {collection_name}: {error_text(e)}")
             return False
 
     async def upsert_document(self, collection_name: str, document: Dict[str, Any]) -> bool:
@@ -254,7 +255,7 @@ class ArangoService(IGraphService):
                 return False
 
         except Exception as e:
-            self.logger.error(f"Failed to upsert document in {collection_name}: {e}")
+            self.logger.error(f"Failed to upsert document in {collection_name}: {error_text(e)}")
             return False
 
     async def upsert_document_with_merge(self, collection_name: str, document: Dict[str, Any], merge_strategy: str = "merge") -> Optional[Dict[str, Any]]:
@@ -324,7 +325,7 @@ class ArangoService(IGraphService):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Failed to upsert document in {collection_name}: {e}")
+            self.logger.error(f"Failed to upsert document in {collection_name}: {error_text(e)}")
             return None
 
     async def batch_upsert_documents(self, collection_name: str, documents: List[Dict[str, Any]], merge_strategy: str = "merge") -> bool:
@@ -386,7 +387,7 @@ class ArangoService(IGraphService):
                 return False
 
         except Exception as e:
-            self.logger.error(f"Failed to batch upsert documents in {collection_name}: {e}")
+            self.logger.error(f"Failed to batch upsert documents in {collection_name}: {error_text(e)}")
             return False
 
     async def get_document(self, collection_name: str, document_key: str) -> Optional[Dict[str, Any]]:
@@ -406,7 +407,7 @@ class ArangoService(IGraphService):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Failed to get document {document_key} from {collection_name}: {e}")
+            self.logger.error(f"Failed to get document {document_key} from {collection_name}: {error_text(e)}")
             return None
 
     async def delete_document(self, collection_name: str, document_key: str) -> bool:
@@ -423,11 +424,11 @@ class ArangoService(IGraphService):
                 self.logger.debug(f"Deleted document {document_key} from {collection_name}")
                 return True
             except Exception as e:
-                self.logger.error(f"Document {document_key} not found in {collection_name}: {e}")
+                self.logger.error(f"Document {document_key} not found in {collection_name}: {error_text(e)}")
                 return False
 
         except Exception as e:
-            self.logger.error(f"Failed to delete document {document_key} from {collection_name}: {e}")
+            self.logger.error(f"Failed to delete document {document_key} from {collection_name}: {error_text(e)}")
             return False
 
     async def execute_query(self, query: str, bind_vars: Optional[Dict[str, Any]] = None) -> Optional[List[Dict[str, Any]]]:
@@ -447,7 +448,7 @@ class ArangoService(IGraphService):
             return result
 
         except Exception as e:
-            self.logger.error(f"Failed to execute query: {e}")
+            self.logger.error(f"Failed to execute query: {error_text(e)}")
             return None
 
     async def create_index(self, collection_name: str, fields: List[str], index_type: str = "persistent") -> bool:
@@ -479,9 +480,9 @@ class ArangoService(IGraphService):
                 self.logger.warning(f"Unsupported index type: {index_type}")
                 return False
 
-            self.logger.info(f"✅ Created {index_type} index on {fields} in {collection_name}")
+            self.logger.info(f"Created {index_type} index on {fields} in {collection_name}")
             return True
 
         except Exception as e:
-            self.logger.error(f"Failed to create index on {fields} in {collection_name}: {e}")
+            self.logger.error(f"Failed to create index on {fields} in {collection_name}: {error_text(e)}")
             return False

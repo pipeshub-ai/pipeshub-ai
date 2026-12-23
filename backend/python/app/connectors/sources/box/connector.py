@@ -1665,7 +1665,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 (can_sign_in if entry['status'] in SIGN_IN_STATUSES else cannot_sign_in)[box_id] = entry
             if without_status:
                 # Every Box user has a status; an answer without one says nothing about who may sign in.
-                self.logger.error(
+                self.logger.warning(
                     "Box listed users without a status; the user list is taken as not read in full",
                     extra={"users_without_status": without_status},
                 )
@@ -1791,7 +1791,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 limit=USERS_PAGE, usemarker=True, marker=marker, user_type='managed', fields=USER_FIELDS,
             )
             if not response.success:
-                self.logger.error(f"Failed to fetch users: {response.error}")
+                self.logger.warning(f"Failed to fetch users: {response.error}")
                 if response.status == 403:
                     self.logger.error(
                         "Box refused to list users (403), so no one's files can be synced. In the Box "
@@ -1807,7 +1807,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             if marker is None:
                 return entries, True
             if marker in seen_markers:
-                self.logger.error("Box gave the same user-list marker twice; the list is taken as not read to the end")
+                self.logger.warning("Box gave the same user-list marker twice; the list is taken as not read to the end")
                 return entries, False
             seen_markers.add(marker)
 
@@ -4592,7 +4592,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         await self._settle_owner_edges(full_sync=False)
         if not users_complete:
             # Without the user list no share or removal in a batch can be applied, so nothing is passed over.
-            self.logger.error(
+            self.logger.warning(
                 "❌ [Incremental] The Box user list could not be read, so no changes are applied this run and "
                 "the event-stream position is kept until it can be read."
             )
@@ -5182,7 +5182,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
 
                 if not response.success:
-                    self.logger.error(f"Failed to fetch items for folder {folder_id}: {response.error}")
+                    self.logger.warning(f"Failed to fetch items for folder {folder_id}: {response.error}")
                     self._mark_read_incomplete(response)
                     break
 
@@ -5226,7 +5226,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 if marker is None:
                     break
                 if marker in seen_markers:
-                    self.logger.error("box.folder_listing.marker_repeated", extra={"folder_id": folder_id})
+                    self.logger.warning("box.folder_listing.marker_repeated", extra={"folder_id": folder_id})
                     self._read_complete = False
                     break
                 seen_markers.add(marker)
@@ -5498,7 +5498,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                                 non_updated_records_batch.append(record)
 
                 except Exception as ex:
-                    self.logger.error(f"Error reindexing batch for owner {owner_id}: {ex}")
+                    log_skipped_part(self.logger, ex, f"Error reindexing batch for owner {owner_id}: {ex}")
 
             if held_by_cap:
                 # Left as they are: a reindex asked for again next month, or after the cap is raised, reads them.

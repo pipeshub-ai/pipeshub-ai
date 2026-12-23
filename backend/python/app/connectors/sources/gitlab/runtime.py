@@ -43,6 +43,7 @@ from app.sources.client.gitlab.gitlab import (
 )
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 
 from .constants import (
     GITLAB_CLOUD_URL,
@@ -779,13 +780,7 @@ class RuntimeHelper:
             if limited and await waits.after_refusal(signal.wait if signal is not None else None) is None:
                 continue
             if err is not None:
-                self.logger.error(
-                    "%s: error after %s items: %s",
-                    progress_label,
-                    len(items),
-                    err,
-                    exc_info=err,
-                )
+                log_skipped_part(self.logger, err, "%s: error after %s items: %s", progress_label, len(items), err)
                 if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
                     self.c.run_state.rate_limited = True
                 return GitLabResponse(success=False, data=items, error=str(err))

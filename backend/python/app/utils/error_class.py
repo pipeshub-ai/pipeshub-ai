@@ -410,8 +410,26 @@ def _hides_text(exc: BaseException) -> bool:
     return any(getattr(link, "log_hide_text", False) is True for link in _links_and_members(exc))
 
 
+def _link_text(link: BaseException) -> str:
+    text = str(link)
+    return f"{type(link).__name__}: {text}" if text else type(link).__name__
+
+
 def _chain_text(exc: BaseException) -> str:
-    return "; caused by ".join(f"{type(link).__name__}: {link}" for link in _chain(exc))
+    return "; caused by ".join(_link_text(link) for link in _chain(exc))
+
+
+def error_text(exc: BaseException) -> str:
+    """``exc`` for a hand-built log message, never blank: ``Type: message``, or ``Type`` alone where the message is empty
+    (a timeout's ``str()`` is ``""``), masked and capped like ``error_message``. Its causes are left out, so it logs no
+    text that ``{exc}`` did not; one :func:`mark_error` stamped with ``hide_text`` gives its type only. A failure line uses
+    :func:`log_failure` instead. Never raises."""
+    try:
+        if getattr(exc, "log_hide_text", False) is True:
+            return type(exc).__name__
+        return redact_error_for_log(_link_text(exc), max_len=_MAX_ERROR_MESSAGE)
+    except Exception:  # an exception's own __str__ can raise
+        return type(exc).__name__
 
 
 def _prior_level(exc: BaseException) -> int | None:
@@ -593,8 +611,14 @@ def skipped_part_level(exc: BaseException) -> int:
 
 def log_skipped_part(logger: logging.Logger, exc: BaseException, message: str, /, *args: object) -> None:
     """The line for such a part, at :func:`skipped_part_level`: the stack for our own bug, and the error behind ``exc``
-    when it was raised from one."""
+    when it was raised from one. A message that does not quote ``exc`` gets its :func:`failure_reason`, which holds no
+    text. Counted on the run, so its ``sync_run.end`` says how many parts it skipped."""
+    from app.connectors.core.sync.run_context import note_skipped_part  # only connectors call this; utils cannot at import
+
+    note_skipped_part()
     level = skipped_part_level(exc)
+    if not str(exc) or str(exc) not in (message % args if args else message):
+        message, args = "%s | reason=%s", (message % args if args else message, failure_reason(exc))
     if exc.__cause__ is not None:
         cause = redact_error_for_log(_chain_text(exc.__cause__), max_len=_MAX_ERROR_MESSAGE)
         message, args = "%s | cause=%s", (message % args if args else message, cause)

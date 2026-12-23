@@ -41,6 +41,7 @@ from app.utils.time_conversion import datetime_to_epoch_ms, parse_timestamp, str
 from app.ee.permission_sync.gitlab import GitLabIssuesPermissionsMixin
 
 from app.models.blocks import wire_block_group_parent_children
+from app.utils.error_class import log_skipped_part
 
 from .common.utils import parse_item_id_from_url
 from .deleted_work_items import listed_iids
@@ -347,7 +348,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                 external_record_id=str(issue.id),
             )
         except Exception as e:
-            self.logger.error("Error processing issue/task/incident to ticket: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error processing issue/task/incident to ticket: %s", e)
             return None
 
     # ------------------------------------------------------------------
@@ -375,7 +376,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             try:
                 await c.data_entities_processor.on_new_records(batch_sent)
             except Exception as e:
-                self.logger.error("Error processing batch of records: %s", e, exc_info=True)
+                log_skipped_part(self.logger, e, "Error processing batch of records: %s", e)
                 return False
             for record_update in batch:
                 if record_update.record.record_type not in (

@@ -2705,7 +2705,9 @@ class TestHealthProbesReturnFixedText:
         if error_type is RuntimeError:
             assert _traceback_text(records) == SENTINEL
         else:
-            assert _line_without_traceback(records, logging.ERROR) == f"{expected}: {SENTINEL}"
+            assert _line_without_traceback(records, logging.ERROR) == (
+                f"{expected}: {error_type.__name__}: SENTINEL bolt://neo4j:REDACTED@10.0.0.5:7687"
+            )
         assert client.driver is driver
         client.connect.assert_not_called()
 

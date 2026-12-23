@@ -47,6 +47,8 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.utils.error_class import error_text
+
 __all__ = [
     "ExtractBudget",
     "SandboxRetention",
@@ -546,7 +548,7 @@ def extract_tar_stream(
                         except Exception as exc:
                             logger.warning(
                                 "Skipping tar member %r from %s: comparing it failed: %s",
-                                member.name, container_path, exc,  # log-pii: ok tar member path, not a person
+                                member.name, container_path, error_text(exc),  # log-pii: ok tar member path, not a person
                             )
                             continue
                         if spooled is None:
@@ -615,7 +617,7 @@ def extract_tar_stream(
                 except Exception as exc:
                     logger.warning(
                         "Skipping unsafe tar member %r from %s: %s",
-                        member.name, container_path, exc,  # log-pii: ok tar member path, not a person
+                        member.name, container_path, error_text(exc),  # log-pii: ok tar member path, not a person
                     )
                     continue
                 budget.extracted_bytes += size
@@ -638,7 +640,7 @@ def extract_tar_stream(
             f"collection stopped because reading {container_path} from the sandbox failed, "
             "so it and any later files were not collected"
         )
-        logger.warning("sandbox output: reading the archive of %s failed: %s", container_path, exc)
+        logger.warning("sandbox output: reading the archive of %s failed: %s", container_path, error_text(exc))
     finally:
         for path in _discard_spool:
             try:

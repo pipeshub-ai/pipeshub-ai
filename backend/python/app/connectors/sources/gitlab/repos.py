@@ -441,7 +441,7 @@ class ReposSync:
         broken = stored_entry_problem(c.sync_filters, project_id, project_path, nested=True)
         if broken is not None:
             # Skipped: an entry that does not parse would sync its project unpinned or whole.
-            self.logger.error("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", project_path, broken)
+            self.logger.warning("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", project_path, broken)
             c.note_sync_problem(f"code of project {project_path}: a stored pin or include entry cannot be read ({broken}); existing records kept")
             await self._keep_stored_code(project_id, project_path)
             return
@@ -480,7 +480,7 @@ class ReposSync:
         if last_sha is not None and stored_point.get("included") and not include:
             # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some other way.
             # Widening to the whole project would be a surprise.
-            self.logger.error(
+            self.logger.warning(
                 "Code of %s not synced, existing records kept: it was synced under Include paths %s and none is set now. "
                 "Re-save the filters to index the whole project.", project_path, stored_point["included"],
             )
@@ -747,7 +747,7 @@ class ReposSync:
 
         current_sha = _branch_head_commit_sha(branch_res.data)
         if not current_sha:
-            self.logger.error(
+            self.logger.warning(
                 "No commit SHA on branch %s for project %s (%s)",
                 branch, project_id, project_path,
             )
@@ -2258,7 +2258,7 @@ class ReposSync:
             # A truncated body is a transport problem, not a semantic one.
             return "retry", empty, empty, {}, f"malformed JSON: {e}"
         if "errors" in data:
-            self.logger.error(
+            self.logger.warning(
                 "GraphQL errors for project %s: %s", project_id, json.dumps(data["errors"])
             )
             return "abort", empty, empty, {}, None
@@ -2269,7 +2269,7 @@ class ReposSync:
         if paginated_tree is None:
             # An empty repository never reaches the walk, so a missing tree cannot vouch
             # that the stored code is gone.
-            self.logger.error(
+            self.logger.warning(
                 "GitLab returned no repository tree for project %s although its branch has a commit",
                 project_id,
             )
@@ -3118,9 +3118,9 @@ class ReposSync:
             for project in projects:
                 await self._run_code_file_timestamp_backfill(project.id)
         except Exception as e:
-            self.logger.error(
-                "Code file timestamp backfill failed for connector %s: %s",
-                c.connector_id, e, exc_info=True,
+            log_skipped_part(
+                self.logger, e, "Code file timestamp backfill failed for connector %s: %s",
+                c.connector_id, e,
             )
         finally:
             c._code_file_timestamp_backfill_task = None
@@ -3225,8 +3225,8 @@ class ReposSync:
                 return
             await self._backfill_by_api(project_id, sorted(pending), path_to_record_ids)
         except Exception as e:
-            self.logger.error(
-                "Code file timestamp backfill failed for project %s: %s", project_id, e, exc_info=True,
+            log_skipped_part(
+                self.logger, e, "Code file timestamp backfill failed for project %s: %s", project_id, e,
             )
 
     async def _history_target(self, project_id: int) -> tuple[str, str] | None:
@@ -3425,7 +3425,7 @@ class ReposSync:
         try:
             await self.c.data_entities_processor.on_new_records(batch_sent)
         except Exception as e:
-            self.logger.error("Error persisting repo records: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error persisting repo records: %s", e)
             return False
         return True
 

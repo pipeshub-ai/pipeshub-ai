@@ -1351,8 +1351,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                 try:
                     await self.record_sync_point.update_sync_point(sync_point_key, {"continuation_token": None})
                 except Exception as clear_error:
-                    self.logger.error(
-                        f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}"
+                    log_skipped_part(
+                        self.logger, clear_error, f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}"
                     )
                 raise
 
@@ -1625,7 +1625,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             return file_record, permissions
 
         except Exception as e:
-            self.logger.error(f"Error processing S3 object: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing S3 object: {e}")
             return None, []
 
     async def _still_in_bucket(self, record: Record) -> bool:
@@ -2048,7 +2048,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                         self.logger.info(f"Not reindexing record {record.id}: {gone} is no longer in the bucket")
                     continue
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             if updated_records:
@@ -2190,7 +2190,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         except _ObjectGone:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def run_incremental_sync(self) -> None:

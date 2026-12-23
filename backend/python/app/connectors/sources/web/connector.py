@@ -131,6 +131,7 @@ from app.models.permission import Permission
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.api_call import make_api_call
+from app.utils.error_class import log_skipped_part
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.streaming import create_stream_record_response
@@ -1535,15 +1536,13 @@ class WebConnector(BaseConnector):
 
         except ValueError as e:
             # Raised by urlparse/urlunparse when start_url is structurally invalid
-            self.logger.error(
-                f"❌ Invalid URL while building ancestor placeholders for {start_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Invalid URL while building ancestor placeholders for {start_url}: {e}",
             )
         except Exception as e:
             # Covers data-store transaction failures and Kafka messaging errors
-            self.logger.error(
-                f"❌ Persistence error while upserting ancestor placeholder records for {start_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Persistence error while upserting ancestor placeholder records for {start_url}: {e}",
             )
 
     async def _crawl_recursive(self, start_url: str, depth: int) -> None:
@@ -3235,7 +3234,7 @@ class WebConnector(BaseConnector):
                     if cleaned_html:
                         processed_content_bytes = cleaned_html.encode("utf-8")
                 except Exception as e:
-                    self.logger.warning(f"⚠️ Failed to process HTML for {url}: {e}")
+                    log_skipped_part(self.logger, e, f"⚠️ Failed to process HTML for {url}: {e}")
 
             # Ensure title is never empty (schema requirement)
             if not title or not title.strip():
@@ -3372,7 +3371,7 @@ class WebConnector(BaseConnector):
             self.logger.warning(f"⚠️ Timeout fetching {url}")
             return None
         except Exception as e:
-            self.logger.error(f"❌ Error fetching {url}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching {url}: {e}")
             return None
 
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
@@ -4215,9 +4214,8 @@ class WebConnector(BaseConnector):
             self._ancestors_done.update(done)
 
         except Exception as e:
-            self.logger.error(
-                f"❌ Error ensuring parent records exist for {parent_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Error ensuring parent records exist for {parent_url}: {e}",
             )
 
 
@@ -4965,7 +4963,7 @@ class WebConnector(BaseConnector):
         """PUT raw bytes to a storage-service redirect Location (presigned URL)."""
         location = resp.headers.get("Location") or resp.headers.get("location")
         if not location:
-            self.logger.error("Storage direct-upload redirect missing Location header")
+            self.logger.warning("Storage direct-upload redirect missing Location header")
             return None
         try:
             data = await resp.json()
@@ -4983,7 +4981,7 @@ class WebConnector(BaseConnector):
         ) as put_resp:
             if put_resp.status < 200 or put_resp.status >= 300:
                 error = await put_resp.text()
-                self.logger.error(
+                self.logger.warning(
                     "Failed to upload to storage (status %d): %s",
                     put_resp.status, error,
                 )
@@ -5044,13 +5042,13 @@ class WebConnector(BaseConnector):
                             resp.headers, data
                         )
                     error = await resp.text()
-                    self.logger.error(
+                    self.logger.warning(
                         "Failed to upload to storage (status %d): %s",
                         resp.status, error,
                     )
                     return None
         except Exception as e:
-            self.logger.error("Error uploading new doc to storage: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error uploading new doc to storage: %s", e)
             return None
 
     async def _update_storage_buffer(
@@ -5087,13 +5085,13 @@ class WebConnector(BaseConnector):
                         return True
                     else:
                         error = await resp.text()
-                        self.logger.error(
+                        self.logger.warning(
                             "Failed to update buffer for storage doc %s (status %d): %s",
                             storage_document_id, resp.status, error,
                         )
                         return False
         except Exception as e:
-            self.logger.error("Error updating storage buffer: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error updating storage buffer: %s", e)
             return False
 
     async def _store_crawled_content(

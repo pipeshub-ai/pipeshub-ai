@@ -278,7 +278,7 @@ class BoxWalk:
                 outcome.append(Listed.OK)
                 return
             if marker in seen:
-                self.c.logger.error("box.walk.marker_repeated", extra={"folder_id": folder_id})
+                self.c.logger.warning("box.walk.marker_repeated", extra={"folder_id": folder_id})
                 self.c._read_complete = False
                 outcome.append(Listed.FAILED)
                 return

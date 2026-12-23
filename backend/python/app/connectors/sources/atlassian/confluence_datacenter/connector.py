@@ -697,7 +697,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     self._server_version_unreadable = False
                 server_version = await self._get_server_version()
                 if self._server_version_unreadable:
-                    self.logger.error(
+                    self.logger.warning(
                         "The Confluence Data Center version could not be read, so it is unknown whether the server "
                         "can tell active users from disabled ones; no user is linked this run"
                     )
@@ -760,7 +760,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
                     self._sync_read_incomplete = True
                     read_complete = False
                     listing.cut("a user page could not be read")
@@ -771,14 +771,14 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 # nobody this run.
                 page = read_page(response_data, user_key if USE_DATA_CENTER_APIS else None)
                 if page is None:
-                    self.logger.error("Failed to fetch users: the user listing is not a page of results read in full")
+                    self.logger.warning("Failed to fetch users: the user listing is not a page of results read in full")
                     self._sync_read_incomplete = True
                     read_complete = False
                     listing.cut("a user page was not read in full")
                     break
                 users_data = page.results
                 if repeats(users_data, lambda u: user_key(u) or u.get("accountId"), listed_users):
-                    self.logger.error("Failed to fetch users: the user listing repeated a page")
+                    self.logger.warning("Failed to fetch users: the user listing repeated a page")
                     self._sync_read_incomplete = True
                     read_complete = False
                     listing.cut("the user listing repeated a page")
@@ -864,7 +864,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             if withdraws and not self._authenticated_source_user_id:
                 # Without this run's account its exemption below can't hold, and the list may leave it out (a reindex,
                 # an entry whose type is not ``known``), so nobody is withdrawn rather than possibly the connector.
-                self.logger.error("The connector's own Confluence account could not be read; no user is withdrawn "
+                self.logger.warning("The connector's own Confluence account could not be read; no user is withdrawn "
                                   "this run")
                 self._sync_read_incomplete = True
                 withdraws = False
@@ -939,20 +939,20 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
                     break
 
                 response_data = response.json()
                 page = read_page(response_data)
                 if page is None:
-                    self.logger.error("A page of the space listing was not read in full; no space is removed this sync")
+                    self.logger.warning("A page of the space listing was not read in full; no space is removed this sync")
                     break
                 spaces_data = page.results
                 listed_count = len(spaces_data)
                 page_space_ids = {str(s.get("id")) for s in spaces_data}
                 if spaces_data and page_space_ids <= listed_space_ids:
                     # The same page again: the offset is being ignored, so the rest can't be read.
-                    self.logger.error("The space listing repeated a page; no space is removed this sync")
+                    self.logger.warning("The space listing repeated a page; no space is removed this sync")
                     break
                 listed_space_ids |= page_space_ids
                 self._spaces_listed += listed_count
@@ -1364,21 +1364,21 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
                     listing_complete = False
                     break
 
                 response_data = response.json()
                 page = read_page(response_data, listed_item_id)
                 if page is None:
-                    self.logger.error(f"A page of the {content_type} listing of space {space_key} was not read in full")
+                    self.logger.warning(f"A page of the {content_type} listing of space {space_key} was not read in full")
                     listing_complete = False
                     break
                 items_data = page.results
                 page_item_ids = {listed_item_id(i) for i in items_data}
                 if items_data and page_item_ids <= listed_item_ids:
                     # The same page again: the offset is being ignored, so the rest can't be read.
-                    self.logger.error(f"The {content_type} listing of space {space_key} repeated a page")
+                    self.logger.warning(f"The {content_type} listing of space {space_key} repeated a page")
                     listing_complete = False
                     break
                 listed_item_ids |= page_item_ids
@@ -2287,7 +2287,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform comment: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform comment: {e}")
             return None
 
     def _construct_web_url(self, links: dict[str, Any], base_url: Optional[str] = None) -> Optional[str]:
@@ -2574,9 +2574,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             return None
             
         except Exception as e:
-            self.logger.error(
-                f"Error resolving attachment parent context for {record.external_record_id}: {e}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, e, f"Error resolving attachment parent context for {record.external_record_id}: {e}"
             )
             return None
 
@@ -2652,7 +2651,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             return None
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to extract cursor from URL '{next_url}': {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to extract cursor from URL '{next_url}': {e}")
             return None
 
     async def _can_use_holders(self) -> set[str] | None:
@@ -2662,7 +2661,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         response = await datasource.get_global_permissions_v1()
         entries = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
         if not isinstance(entries, list):
-            self.logger.error("Could not read who holds the Confluence \"Can use\" permission; no user is linked this run")
+            self.logger.warning("Could not read who holds the Confluence \"Can use\" permission; no user is linked this run")
             return None
         # The id the user sync matches against; a user named only by username or accountId can't be matched to it.
         def dc_key(item: dict[str, Any]) -> str | None:
@@ -2684,17 +2683,17 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
                     member_page = read_page(data, dc_key)
                     if member_page is None:
-                        self.logger.error(f"Could not read the members of {subject['name']}, which holds \"Can use\"")
+                        self.logger.warning(f"Could not read the members of {subject['name']}, which holds \"Can use\"")
                         return None
                     members = member_page.results
                     if repeats(members, user_key, listed_members):
-                        self.logger.error(f"The members of {subject['name']}, which holds \"Can use\", repeat a page")
+                        self.logger.warning(f"The members of {subject['name']}, which holds \"Can use\", repeat a page")
                         return None
                     holders.update(str(dc_key(m)) for m in members)
                     try:
                         next_start = v1_next_start(data, start, len(members), 200, use_link_offset=False)
                     except ValueError as e:
-                        self.logger.error(f"The members of {subject['name']}, which holds \"Can use\", were cut short: {e}")
+                        log_skipped_part(self.logger, e, f"The members of {subject['name']}, which holds \"Can use\", were cut short: {e}")
                         return None
                     if next_start is None:
                         break
@@ -2702,12 +2701,12 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             elif subject.get("type") in ("user", "group"):
                 # The 9.2.5+ Subject documents only displayName and type: a holder it can't name may be anyone
                 # /user/list returns, so the list is unread rather than leaving them out.
-                self.logger.error("A \"Can use\" holder came back without its key or name; no user is linked this run")
+                self.logger.warning("A \"Can use\" holder came back without its key or name; no user is linked this run")
                 return None
         if self._authenticated_source_user_id not in holders:
             # The account the connector signs in with holds "Can use", or it could not have logged in: a list that
             # leaves it out is not the one the docs describe, and without this run's account it can't be checked.
-            self.logger.error("The \"Can use\" list leaves out the connector's own account, or that account could "
+            self.logger.warning("The \"Can use\" list leaves out the connector's own account, or that account could "
                               "not be read; no user is linked this run")
             return None
         return holders
@@ -2778,7 +2777,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform space: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform space: {e}")
             return None
 
     def _transform_to_webpage_record(
@@ -2938,7 +2937,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform {content_type}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform {content_type}: {e}")
             return None
 
     def _transform_to_attachment_file_record(
@@ -3094,7 +3093,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform attachment: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform attachment: {e}")
             return None
 
     async def _process_webpage_with_update(
@@ -3219,7 +3218,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform user: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform user: {e}")
             return None
 
     def _parse_confluence_datetime(self, datetime_str: str) -> Optional[int]:
@@ -3575,7 +3574,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB and publish updateRecord events for records that changed at source
@@ -3631,7 +3630,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             return result
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_page(
@@ -3701,7 +3700,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             return (webpage_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching page {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching page {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_blogpost(
@@ -3763,7 +3762,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             return (webpage_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching blogpost {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching blogpost {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_comment(
@@ -3861,7 +3860,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             return (comment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching comment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching comment {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -3936,7 +3935,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             return (attachment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     async def cleanup(self) -> None:

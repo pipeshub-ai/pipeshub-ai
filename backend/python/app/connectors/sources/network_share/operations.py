@@ -455,7 +455,7 @@ async def reindex_records(
             built.rewrite_permissions = True
             updated.append((built, []))
         except Exception:
-            logger.exception("Error checking record %s at source", record.id)
+            logger.warning("Error checking record %s at source", record.id)
     if updated:
         await processor.on_new_records(updated)
     if unchanged:

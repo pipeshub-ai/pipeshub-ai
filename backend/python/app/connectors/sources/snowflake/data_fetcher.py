@@ -385,14 +385,14 @@ class SnowflakeDataFetcher:
                     table.columns_read = True
         except SnowflakeFetchError as e:
             failures += 1
-            logger.error("Could not read the columns of %s: %s", key, e)
+            log_skipped_part(logger, e, "Could not read the columns of %s: %s", key, e)
         try:
             keys = await self.key_definitions(database, schema)
             for table in tables:
                 apply_keys(table, keys.get(table.name, []))
         except SnowflakeFetchError as e:
             failures += 1
-            logger.error("Could not read the keys of %s: %s", key, e)
+            log_skipped_part(logger, e, "Could not read the keys of %s: %s", key, e)
         try:
             foreign_keys = await self.foreign_keys(database, schema)
             for table in tables:
@@ -400,7 +400,7 @@ class SnowflakeDataFetcher:
                 table.foreign_keys_read = True
         except SnowflakeFetchError as e:
             failures += 1
-            logger.error("Could not read the foreign keys of %s: %s", key, e)
+            log_skipped_part(logger, e, "Could not read the foreign keys of %s: %s", key, e)
         return failures
 
     async def list_databases(self) -> list[SnowflakeDatabase]:

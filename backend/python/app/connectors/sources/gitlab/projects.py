@@ -328,7 +328,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             if not group_res.success or not group_res.data:
                 creator_permission = c.creator_token_view_permission()
                 if creator_permission is None:
-                    self.logger.error(
+                    self.logger.warning(
                         "GitLab group %s not found/inaccessible (%s) and no creator to grant it to "
                         "(no creator identity, or a creator with their own GitLab account); "
                         "child projects will be orphaned in the browse view.",

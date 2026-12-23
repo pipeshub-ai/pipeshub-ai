@@ -1399,16 +1399,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 try:
                     await self._refresh_touched_data_sources()
                 except Exception as e:
-                    self.logger.error("Re-saving data sources whose rows changed failed: %s", e, exc_info=True)
+                    log_skipped_part(self.logger, e, "Re-saving data sources whose rows changed failed: %s", e)
                 try:
                     await self._sweep_placeholder_records()
                 except Exception as e:
-                    self.logger.error("Placeholder sweep failed: %s", e, exc_info=True)
+                    log_skipped_part(self.logger, e, "Placeholder sweep failed: %s", e)
             except Exception as e:
                 if self._is_unauthorized(e):
                     complete = None
                 else:
-                    self.logger.error("Notion per-user pass for user %s failed: %s", connection.user_id, e, exc_info=True)
+                    log_skipped_part(self.logger, e, "Notion per-user pass for user %s failed: %s", connection.user_id, e)
                     complete = False
             finally:
                 self._sync_incomplete = outer_incomplete or self._sync_incomplete or not complete
@@ -2567,7 +2567,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # Deliberately still reindexed. Only a definitive 404 suppresses a
                     # record; an unrecognised failure here must not silently turn reindex
                     # into a no-op for the whole connector.
-                    self.logger.error("Error checking Notion record %s at source: %s", record.id, e,)
+                    log_skipped_part(self.logger, e, "Error checking Notion record %s at source: %s", record.id, e,)
                     non_updated_records.append(record)
 
             if gone_count:
@@ -2653,8 +2653,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             database_parent_record_type,
                         ) = await self._get_database_parent_ref(database_id)
                     except Exception as e:
-                        self.logger.error(
-                            "Error fetching database parent for data source %s: %s. "
+                        log_skipped_part(
+                            self.logger, e, "Error fetching database parent for data source %s: %s. "
                             "Skipping update to avoid clearing parent.",
                             record.external_record_id,
                             e,
@@ -2908,7 +2908,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 )
                 for user_id, result in zip(to_retrieve, user_detail_responses):
                     if isinstance(result, Exception):
-                        self.logger.error(f"❌ Failed to process user {user_id}: {result}", exc_info=False)
+                        log_skipped_part(self.logger, result, f"❌ Failed to process user {user_id}: {result}")
                     elif not result or not result.success:
                         self.logger.warning(
                             f"Failed to retrieve user details for {user_id}: "
@@ -3599,7 +3599,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         metadata_response = await datasource.retrieve_data_source_by_id(data_source_id)
 
         if not metadata_response.success:
-            self.logger.error(f"Failed to fetch data source metadata: {metadata_response.error}")
+            self.logger.warning(f"Failed to fetch data source metadata: {metadata_response.error}")
             # An empty container here streams a 200 with no content at all.
             raise_for_stream_fetch(
                 success=False,
@@ -3895,7 +3895,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     try:
                         data = response.data.json()
                     except Exception as parse_error:
-                        self.logger.error(f"Failed to parse response.data as JSON: {parse_error}")
+                        log_skipped_part(self.logger, parse_error, f"Failed to parse response.data as JSON: {parse_error}")
                         break
                 else:
                     break
@@ -4068,7 +4068,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 raise to_stream_error(e, connector=self.display_name) from e
 
             if not response.success:
-                self.logger.error(
+                self.logger.warning(
                     "recursive_flatten: retrieve_block_children failed block_id=%s error=%r",
                     block_id,
                     response.error,
@@ -4723,7 +4723,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return child_records
 
         except Exception as e:
-            self.logger.error(f"Error resolving database {database_id} to data_sources: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error resolving database {database_id} to data_sources: {e}")
             return []
 
     async def _resolve_child_reference_blocks(
@@ -4922,7 +4922,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             continue
 
                 except Exception as e:
-                    self.logger.error(f"Failed to process comment attachments for block {block_id}: {e}")
+                    log_skipped_part(self.logger, e, f"Failed to process comment attachments for block {block_id}: {e}")
                     continue
 
         return all_file_records
@@ -5005,7 +5005,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         all_file_records.extend(file_records)
 
                 except Exception as e:
-                    self.logger.error(f"Failed to create BlockComment for block {block_id}: {e}")
+                    log_skipped_part(self.logger, e, f"Failed to create BlockComment for block {block_id}: {e}")
                     continue
 
             # Attach threaded comments to block
@@ -5471,7 +5471,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform user: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Failed to transform user: {e}")
             return None
 
     async def _resolve_block_parent_recursive(
@@ -5781,7 +5781,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # Saving without the parent would clear its PARENT_CHILD edge; let the caller retry.
             raise
         except Exception as e:
-            self.logger.error(f"Failed to transform {object_type}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Failed to transform {object_type}: {e}")
             return None
 
     def _transform_to_file_record(
@@ -5904,7 +5904,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to create file record from block {notion_block.get('id')}: {e}")
+            log_skipped_part(self.logger, e, f"Failed to create file record from block {notion_block.get('id')}: {e}")
             return None
 
     async def _transform_to_comment_file_record(
@@ -5993,7 +5993,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return file_record
 
         except Exception as e:
-            self.logger.error(f"Error creating FileRecord from comment attachment: {e}")
+            log_skipped_part(self.logger, e, f"Error creating FileRecord from comment attachment: {e}")
             return None
 
     @staticmethod
@@ -6246,7 +6246,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Error getting record child for {external_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting record child for {external_id}: {e}")
             return None
 
     async def get_user_child_by_external_id(self, user_id: str) -> Optional[ChildRecord]:
@@ -6291,7 +6291,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Error getting user child for {user_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting user child for {user_id}: {e}")
             return None
 
     def _revision_for(self, last_edited_time: str | None) -> str | None:

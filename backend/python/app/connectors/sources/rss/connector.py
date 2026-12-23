@@ -540,8 +540,8 @@ class RSSConnector(BaseConnector):
                         retitled.append(result[0])
             except Exception as e:
                 entry_title = entry.get("title", "Unknown")
-                self.logger.error(
-                    f"❌ Error processing entry '{entry_title}': {e}", exc_info=True
+                log_skipped_part(
+                    self.logger, e, f"❌ Error processing entry '{entry_title}': {e}"
                 )
                 continue
 
@@ -565,8 +565,8 @@ class RSSConnector(BaseConnector):
             try:
                 await self.data_entities_processor.on_record_metadata_update(record)
             except Exception as e:
-                self.logger.error(
-                    f"❌ Error updating the title of '{record.record_name}': {e}", exc_info=True
+                log_skipped_part(
+                    self.logger, e, f"❌ Error updating the title of '{record.record_name}': {e}"
                 )
 
         self.logger.info(f"✅ Processed {processed_count} articles from '{feed_title}'")

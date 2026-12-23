@@ -857,7 +857,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
 
         slack_uid = self.authenticated_user_id
         if not slack_uid or not email:
-            self.logger.error(
+            self.logger.warning(
                 "Cannot sync user: missing Slack user ID or email"
             )
             return
@@ -917,7 +917,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 updated_at=updated_at,
             )
         except Exception as exc:
-            self.logger.error(f"_to_app_user failed for {uid}: {exc}")
+            log_skipped_part(self.logger, exc, f"_to_app_user failed for {uid}: {exc}")
             return None
 
     async def _build_user_id_caches(self) -> None:
@@ -946,7 +946,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 f"user_id_to_internal_id_cache warmed: {len(self.user_id_to_internal_id_cache)} entries"
             )
         except Exception as exc:
-            self.logger.error(f"_build_user_id_caches failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"_build_user_id_caches failed: {exc}")
 
     async def _warm_all_user_caches(self) -> None:
         """
@@ -1294,8 +1294,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     break
 
             except Exception as exc:
-                self.logger.error(
-                    f"_fetch_channel_members({channel_id}): {exc}", exc_info=True
+                log_skipped_part(
+                    self.logger, exc, f"_fetch_channel_members({channel_id}): {exc}"
                 )
                 break
 
@@ -1418,7 +1418,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 hide_children=True,
             )
         except Exception as exc:
-            self.logger.error(f"_to_channel_record_group({cid}): {exc}")
+            log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")
             return None
 
     # =========================================================================
@@ -1526,7 +1526,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     )
                     self._kept_channel_ids.add(channel_id)
                 else:
-                    self.logger.error(
+                    self.logger.warning(
                         f"❌ conversations.history({channel_id}) failed: {error}"
                     )
                     history_error = error
@@ -1867,10 +1867,9 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             )
             return rg
         except Exception as exc:
-            self.logger.error(
-                f"[ThreadRG] Failed to build RecordGroup for thread_ts={thread_ts}, "
+            log_skipped_part(
+                self.logger, exc, f"[ThreadRG] Failed to build RecordGroup for thread_ts={thread_ts}, "
                 f"channel={ctx.channel_id}: {exc}",
-                exc_info=True,
             )
             return None
 
@@ -1963,7 +1962,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
-            self.logger.error(f"_build_thread_burst_record({burst_id}): {exc}")
+            log_skipped_part(self.logger, exc, f"_build_thread_burst_record({burst_id}): {exc}")
             return None
 
     # =========================================================================
@@ -2356,7 +2355,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
-            self.logger.error(f"_process_burst create burst_rec ({burst_id}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_burst create burst_rec ({burst_id}): {exc}")
             return recs, deferred_threads
 
         recs.append((burst_rec, []))
@@ -2490,7 +2489,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
-            self.logger.error(f"_process_single({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_single({ts}): {exc}")
             return recs, deferred_threads
 
         recs.append((rec, []))
@@ -2649,7 +2648,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 authored_by=file_uploader(fd, ctx.user_id_to_email, ctx.user_id_to_name),
             )
         except Exception as exc:
-            self.logger.error(f"_process_file_raw({fid}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_file_raw({fid}): {exc}")
             return None
 
     async def _process_file(
@@ -2709,7 +2708,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 source_created_at=parent.source_created_at,
             )
         except Exception as exc:
-            self.logger.error(f"_process_link({url[:60]}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_link({url[:60]}): {exc}")
             return None
 
     async def _enrich_link_records_linked_id(
@@ -2810,7 +2809,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 preview_renderable=False,
             )
         except Exception as exc:
-            self.logger.error(f"_to_message_record({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_to_message_record({ts}): {exc}")
             return None
 
     @staticmethod
@@ -2959,15 +2958,14 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                         chan_key, {"last_check_time": now_ms}
                     )
                 except Exception as exc:
-                    self.logger.error(
-                        f"Thread-growth detection failed for {cid}: {exc}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, exc, f"Thread-growth detection failed for {cid}: {exc}",
                     )
 
             self.logger.info("✅ Thread-growth detection complete")
 
         except Exception as exc:
-            self.logger.error(f"❌ Thread-growth detection failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Thread-growth detection failed: {exc}")
 
     async def _scan_channel_thread_growth(
         self, channel_id: str, oldest_ts: Optional[str]
@@ -3012,9 +3010,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     kwargs["oldest"] = oldest_ts
                 resp = await ds.conversations_history(**kwargs)
             except Exception as exc:
-                self.logger.error(
-                    f"conversations.history for thread-growth in {channel_id}: {exc}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, f"conversations.history for thread-growth in {channel_id}: {exc}",
                 )
                 return False
 
@@ -3059,9 +3056,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                             threads_complete = False
                     except Exception as exc:
                         threads_complete = False
-                        self.logger.error(
-                            f"Thread-growth for ts={ts} in {channel_id}: {exc}",
-                            exc_info=True,
+                        log_skipped_part(
+                            self.logger, exc, f"Thread-growth for ts={ts} in {channel_id}: {exc}",
                         )
 
             cursor = (
@@ -3143,15 +3139,15 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                         chan_key, {"last_check_time": now_ms}
                     )
                 except Exception as exc:
-                    self.logger.error(
-                        f"Change detection failed for {cid}: {exc}", exc_info=True
+                    log_skipped_part(
+                        self.logger, exc, f"Change detection failed for {cid}: {exc}"
                     )
                     # Do NOT update checkpoint — next run will retry from old window.
 
             self.logger.info(f"✅ Change detection — {total_updated} records updated")
 
         except Exception as exc:
-            self.logger.error(f"❌ Change detection failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Change detection failed: {exc}")
 
     async def _refresh_user_caches(self) -> None:
         """
@@ -3201,7 +3197,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     ts=ts,
                 )
         except Exception as exc:
-            self.logger.error(f"_find_burst_record_by_message_ts({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_find_burst_record_by_message_ts({ts}): {exc}")
             return None
 
     async def _check_channel_changes(
@@ -3273,9 +3269,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     hist_kwargs["oldest"] = oldest_ts
                 resp = await ds.conversations_history(**hist_kwargs)
             except Exception as exc:
-                self.logger.error(
-                    f"conversations.history page {page} for {channel_id}: {exc}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, f"conversations.history page {page} for {channel_id}: {exc}",
                 )
                 break
 
@@ -3342,9 +3337,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                         await self._handle_new_thread(md, channel_id, ts)
 
                 except Exception as exc:
-                    self.logger.error(
-                        f"Change check ts={ts} in {channel_id}: {exc}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, exc, f"Change check ts={ts} in {channel_id}: {exc}",
                     )
 
             # ── Advance pagination cursor ──────────────────────────────────
@@ -3379,7 +3373,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 connector_id=self.connector_id, external_record_id=ts
             )
         except Exception as exc:
-            self.logger.error(f"DB lookup for ts={ts}: {exc}")
+            log_skipped_part(self.logger, exc, f"DB lookup for ts={ts}: {exc}")
             return 0
 
         if existing_base:
@@ -3482,7 +3476,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 key=lambda m: m["ts"],
             )
         except Exception as exc:
-            self.logger.error(f"Fetching burst messages for ts={ts}: {exc}")
+            log_skipped_part(self.logger, exc, f"Fetching burst messages for ts={ts}: {exc}")
             return 0
 
         if not burst_msgs:
@@ -3607,7 +3601,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 if existing_rg:
                     thread_rg_id = existing_rg.id or ""
             except Exception as exc:
-                self.logger.error(f"[ThreadGrowth] RG lookup for thread {ts}: {exc}")
+                log_skipped_part(self.logger, exc, f"[ThreadGrowth] RG lookup for thread {ts}: {exc}")
 
         # No checkpoint, or checkpoint exists but RG node missing/lookup
         # failed (orphan sync_point) ⇒ full path that rebuilds the RG.
@@ -4249,7 +4243,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 else:
                     not_updated.append(rec)
             except Exception as exc:
-                self.logger.error(f"reindex check failed for {rec.id}: {exc}")
+                log_skipped_part(self.logger, exc, f"reindex check failed for {rec.id}: {exc}")
 
         for rec, perms in updated:
             await self.data_entities_processor.on_record_content_update(rec)

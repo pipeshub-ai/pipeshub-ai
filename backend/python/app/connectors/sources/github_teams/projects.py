@@ -28,6 +28,7 @@ from app.models.entities import RecordGroup, RecordGroupType
 from app.models.permission import Permission, PermissionType
 from app.sources.external.github.github_async import GhObject
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 
 from .constants import HTTP_NOT_FOUND
 from .repo_scope import REPO_MISSING
@@ -90,7 +91,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                 # A removal that failed must not keep every in-scope repository from syncing.
                 orgs_removable = False
                 self.failures.append(f"removing repositories that left the scope: {e}")
-                self.logger.error("Could not remove repositories that left the scope: %s", e, exc_info=True)
+                log_skipped_part(self.logger, e, "Could not remove repositories that left the scope: %s", e)
         else:
             # Without a complete answer, a missing repository may only be unreachable
             # for now: nothing is removed.

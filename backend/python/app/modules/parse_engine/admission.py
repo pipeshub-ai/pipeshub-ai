@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from app.modules.parse_engine.cost import CostClass
 from app.utils.env_config import env_float
+from app.utils.error_class import error_text
 
 __all__ = [
     "ADMISSION_CONFIG_KEY",
@@ -111,7 +112,7 @@ def numbers_from_env() -> AdmissionNumbers:
     try:
         return AdmissionNumbers(**values).validate()
     except AdmissionNumbersError as exc:
-        _logger.warning("Ignoring PARSE_ADMISSION_* overrides: %s", exc)
+        _logger.warning("Ignoring PARSE_ADMISSION_* overrides: %s", error_text(exc))
         return d
 
 
@@ -254,5 +255,5 @@ class LiveAdmissionConfig:
             self.last_error = None
         except AdmissionNumbersError as exc:
             self.last_error = f"rejected: {exc}"
-            _logger.warning("parseAdmission config rejected (%s); keeping the previous value", exc)
+            _logger.warning("parseAdmission config rejected (%s); keeping the previous value", error_text(exc))
         return self._current

@@ -1241,7 +1241,7 @@ class AzureFilesConnector(BaseConnector):
                             complete = False
                             if directory_path in list_roots:
                                 self._unread_shares.add(share_name)
-                            self.logger.error(
+                            self.logger.warning(
                                 f"Failed to list items in {share_name}/{directory_path} ({response.error_code}): {error_msg}"
                             )
                             return
@@ -1349,9 +1349,8 @@ class AzureFilesConnector(BaseConnector):
 
                             except Exception as e:
                                 complete = False
-                                self.logger.error(
-                                    f"Error processing item {item.get('name', 'unknown')}: {e}",
-                                    exc_info=True,
+                                log_skipped_part(
+                                    self.logger, e, f"Error processing item {item.get('name', 'unknown')}: {e}",
                                 )
                                 continue
 
@@ -1364,9 +1363,8 @@ class AzureFilesConnector(BaseConnector):
 
                 except Exception as e:
                     complete = False
-                    self.logger.error(
-                        f"Error during directory traversal for {share_name}/{directory_path}: {e}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, f"Error during directory traversal for {share_name}/{directory_path}: {e}",
                     )
                     return
 
@@ -1391,7 +1389,7 @@ class AzureFilesConnector(BaseConnector):
             await flush(force=True)
         except Exception as e:
             complete = False
-            self.logger.error(f"Error writing records of share {share_name}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error writing records of share {share_name}: {e}")
 
         if max_timestamp > 0:
             await self.record_sync_point.update_sync_point(
@@ -1747,7 +1745,7 @@ class AzureFilesConnector(BaseConnector):
             return file_record, permissions
 
         except Exception as e:
-            self.logger.error(f"Error processing Azure Files item: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing Azure Files item: {e}")
             return None, []
 
     @classmethod
@@ -2066,8 +2064,8 @@ class AzureFilesConnector(BaseConnector):
                     self.logger.warning(f"Not reindexing record {record.id}: {e}")
                     continue
                 except Exception as e:
-                    self.logger.error(
-                        f"Error checking record {record.id} at source: {e}", exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Error checking record {record.id} at source: {e}"
                     )
                     continue
 
@@ -2261,7 +2259,7 @@ class AzureFilesConnector(BaseConnector):
         except FileNotFoundError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def run_incremental_sync(self) -> None:

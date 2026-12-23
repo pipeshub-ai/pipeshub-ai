@@ -592,20 +592,20 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
                     break
 
                 response_data = response.json()
                 page = read_page(response_data)
                 if page is None:
-                    self.logger.error("A page of the space listing was not read in full; no space is removed this sync")
+                    self.logger.warning("A page of the space listing was not read in full; no space is removed this sync")
                     break
                 spaces_data = page.results
                 listed_count = len(spaces_data)
                 page_space_ids = {str(s.get("id")) for s in spaces_data}
                 if spaces_data and page_space_ids <= listed_space_ids:
                     # The same page again: the offset is being ignored, so the rest can't be read.
-                    self.logger.error("The space listing repeated a page; no space is removed this sync")
+                    self.logger.warning("The space listing repeated a page; no space is removed this sync")
                     break
                 listed_space_ids |= page_space_ids
                 self._spaces_listed += listed_count
@@ -986,21 +986,21 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
                     listing_complete = False
                     break
 
                 response_data = response.json()
                 page = read_page(response_data, listed_item_id)
                 if page is None:
-                    self.logger.error(f"A page of the {content_type} listing of space {space_key} was not read in full")
+                    self.logger.warning(f"A page of the {content_type} listing of space {space_key} was not read in full")
                     listing_complete = False
                     break
                 items_data = page.results
                 page_item_ids = {listed_item_id(i) for i in items_data}
                 if items_data and page_item_ids <= listed_item_ids:
                     # The same page again: the offset is being ignored, so the rest can't be read.
-                    self.logger.error(f"The {content_type} listing of space {space_key} repeated a page")
+                    self.logger.warning(f"The {content_type} listing of space {space_key} repeated a page")
                     listing_complete = False
                     break
                 listed_item_ids |= page_item_ids
@@ -1831,7 +1831,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform comment: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform comment: {e}")
             return None
 
     def _construct_web_url(self, links: dict[str, Any], base_url: Optional[str] = None) -> Optional[str]:
@@ -2118,9 +2118,8 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return None
             
         except Exception as e:
-            self.logger.error(
-                f"Error resolving attachment parent context for {record.external_record_id}: {e}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, e, f"Error resolving attachment parent context for {record.external_record_id}: {e}"
             )
             return None
 
@@ -2194,7 +2193,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return None
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to extract cursor from URL '{next_url}': {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to extract cursor from URL '{next_url}': {e}")
             return None
 
     def _transform_to_space_record_group(
@@ -2259,7 +2258,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform space: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform space: {e}")
             return None
 
     def _transform_to_webpage_record(
@@ -2419,7 +2418,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform {content_type}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform {content_type}: {e}")
             return None
 
     def _transform_to_attachment_file_record(
@@ -2575,7 +2574,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform attachment: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform attachment: {e}")
             return None
 
     async def _process_webpage_with_update(
@@ -3011,7 +3010,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB and publish updateRecord events for records that changed at source
@@ -3062,7 +3061,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_page(
@@ -3115,7 +3114,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (webpage_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching page {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching page {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_blogpost(
@@ -3167,7 +3166,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (webpage_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching blogpost {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching blogpost {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_comment(
@@ -3259,7 +3258,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (comment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching comment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching comment {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -3328,7 +3327,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (attachment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     async def cleanup(self) -> None:

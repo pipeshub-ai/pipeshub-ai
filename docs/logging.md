@@ -392,7 +392,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | Event | Level | Fields |
 | --- | --- | --- |
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
-| `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level, except an incomplete sync (below) | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
+| `sync_run.end` | INFO; WARNING for `partial`, for `parts_failed` or a lost lease; a failure at its class's level, except an incomplete sync (below) | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
 | `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
@@ -408,7 +408,8 @@ when the call site passes it, and is `unavailable` when the call site says the s
 or `internal` once a part failed in our own code or was given a reason with neither. Only
 `internal` is an ERROR. SharePoint's `SyncHealth` does this.
 The line for one skipped part (a folder, a user, an item) is written with `log_skipped_part`: a WARNING, or an ERROR with
-its stack when the cause is a bug in our own code. The run's `sync_run.end` decides whether the run alerts.
+its stack when the cause is a bug in our own code. The run's `sync_run.end` counts them in `parts_failed`, and is a WARNING
+when there are any, so a connector that skips the same part on every run shows it there.
 A connector's own "incomplete" error (a type whose name contains `Incomplete`, such as `IncompleteSyncError`), when it
 did not stamp a class and its class would otherwise be an ERROR, is a WARNING until the third failed run in a row
 (`MAIL_AFTER_FAILED_SYNCS`, when the owner is mailed), then an ERROR. If the count cannot be read, it is an ERROR. One
@@ -1809,4 +1810,11 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `scripts/log_emoji.py`) fails a pull request that adds an emoji log call to a file under `backend/python/app`; ones already on
   main do not fail, and moving one to another file counts as new. It reads the direct arguments of any method named after a
   level, so `warnings.warn("✅")` counts too.
+- **No blank error text**: `str()` of a timeout and of many other errors is empty, so `f"Fetch failed: {e}"` ends in a colon.
+  A message built by hand writes `error_text(e)` (`app.utils.error_class`): `Type: message`, or the type alone where the
+  message is empty, masked and capped like `error_message`. It leaves the causes out, so it logs no text `{e}` did not. A
+  failure line still uses `log_failure`.
+- `scripts/log_readable.py <file or directory>...`, run from the repository root, removes emoji from log text and rewrites
+  `{e}`, `{str(e)}` and `%s`-argument `e` in log calls to `error_text(e)`; then run `ruff check --select I --fix` on the
+  files it changed.
 - Don't change behaviour to add logging.

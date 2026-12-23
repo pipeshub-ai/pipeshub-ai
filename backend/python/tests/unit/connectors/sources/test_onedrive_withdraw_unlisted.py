@@ -14,6 +14,7 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
 )
 from app.connectors.sources.microsoft.onedrive.connector import OneDriveConnector
 from app.models.entities import AppUser
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -170,10 +171,11 @@ async def test_account_with_unknown_enabled_state_stays_saved() -> None:
 async def test_read_failure_of_stored_users_withdraws_nobody(caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _connector(["a", "gone"], [_user("a")])
     c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=RuntimeError("db down"))
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
-    assert any("db down" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "db down")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert set(stored) == {"a", "gone"}
 
 

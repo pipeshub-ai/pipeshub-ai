@@ -1012,7 +1012,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                             unresolved.extend(r.external_record_id for r in await self._stored_descendants(unlisted_folder))
                         if unresolved_access is not None:
                             unresolved_access.extend(unresolved)
-                        self.logger.error(
+                        self.logger.warning(
                             f"❌ The access of folder {item.id} could not be read; {unresolved} keep their stored access "
                             "and are read again on later runs until it can be read."
                         )
@@ -1040,7 +1040,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 raise DrivePageIncompleteError(f"access limit unreadable for item {item.id}") from e
             raise
         except Exception as ex:
-            self.logger.error(f"❌ Error processing delta item {item.id}: {ex}", exc_info=True)
+            log_skipped_part(self.logger, ex, f"❌ Error processing delta item {item.id}: {ex}")
             # Whatever access it has stored is read again, so a rewrite of the drive can't skip it.
             self._queue_unknown_inheritance(item.parent_reference.drive_id if item.parent_reference else None, item.id)
             await self._keep_stored_item(getattr(item, "id", None))
@@ -1203,7 +1203,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             except (DrivePageIncompleteError, LicenceGateUnreadable):
                 raise
             except Exception as e:
-                self.logger.error(f"❌ Error processing item in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing item in generator: {e}")
                 await self._keep_stored_item(getattr(item, "id", None))
                 continue
 
@@ -1260,7 +1260,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
-            self.logger.error(f"❌ Error handling record updates: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error handling record updates: {e}")
             if record_update.record is not None:
                 self._queue_unknown_inheritance(
                     record_update.record.external_record_group_id, record_update.record.external_record_id
@@ -1330,7 +1330,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         self.logger.warning(f"Could not fetch user info for {user_id}, skipping RecordGroup creation")
                         await self._keep_stored_record_group(getattr(drive, "id", None))
                 except Exception as e:
-                    self.logger.error(f"Error creating RecordGroup for user {user_id}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error creating RecordGroup for user {user_id}: {e}")
                     # Continue with sync even if RecordGroup creation fails
                     await self._keep_stored_record_group(getattr(drive, "id", None) or self._user_drive_ids.get(user_id))
 
@@ -1393,7 +1393,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     try:
                         await self._save_items_without_known_inheritance(drive_id)
                     except Exception as e:
-                        self.logger.error(f"❌ Could not queue items of OneDrive {drive_id} to be read again: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Could not queue items of OneDrive {drive_id} to be read again: {e}")
 
             self.logger.info(f"Completed delta sync for user {user_id}")
 
@@ -1775,6 +1775,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     cause = result if isinstance(result, LicenceGateUnreadable) else result.__cause__
                     if isinstance(cause, LicenceGateUnreadable):
                         gate_failure = cause
+                    else:
+                        log_skipped_part(self.logger, result, f"❌ OneDrive of user {user.source_user_id} not synced: {result}")
                     drive_id = self._user_drive_ids.get(user.source_user_id)
                     if drive_id:
                         await self._keep_stored_drive(drive_id)
@@ -2168,7 +2170,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.logger.info(f"Completed reindex for record {record_id}")
 
         except Exception as e:
-            self.logger.error(f"❌ Error handling reindex event: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error handling reindex event: {e}")
 
     async def handle_webhook_notification(self, notification: Dict) -> None:
         """
@@ -2434,7 +2436,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -2490,7 +2492,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return None
 
         except Exception as e:
-            self.logger.error(f"Error checking OneDrive record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking OneDrive record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

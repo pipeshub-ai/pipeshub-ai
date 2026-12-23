@@ -25,6 +25,7 @@ from app.connectors.core.registry.types import DocumentationLink
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.zoom.zoom import ZoomClient, ZoomResponse
 from app.sources.external.zoom.zoom import ZoomDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -330,7 +331,7 @@ class Zoom:
             response = await self.client.http.execute(request)  # type: ignore[reportUnknownMemberType]
             return response.text() if hasattr(response, "text") else str(response)
         except Exception as e:
-            logger.error("Error downloading transcript VTT: %s", e)
+            logger.error("Error downloading transcript VTT: %s", error_text(e))
             return None
 
     @staticmethod
@@ -405,7 +406,7 @@ class Zoom:
             response = await self.client.user(userId=user_id)
             return self._handle_response(response, "User profile fetched successfully")
         except Exception as e:
-            logger.error("Error fetching user profile: %s", e)
+            logger.error("Error fetching user profile: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -583,7 +584,7 @@ class Zoom:
             })
 
         except Exception as e:
-            logger.error("Error listing meetings in range: %s", e)
+            logger.error("Error listing meetings in range: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -610,7 +611,7 @@ class Zoom:
             )
             return self._handle_response(response, "Meeting fetched successfully")
         except Exception as e:
-            logger.error("Error getting meeting: %s", e)
+            logger.error("Error getting meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -677,7 +678,7 @@ class Zoom:
             response = await self.client.meeting_create(userId=user_id, body=body)
             return self._handle_response(response, "Meeting created successfully")
         except Exception as e:
-            logger.error("Error creating meeting: %s", e)
+            logger.error("Error creating meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -750,7 +751,7 @@ class Zoom:
             )
             return self._handle_response(response, "Meeting updated successfully")
         except Exception as e:
-            logger.error("Error updating meeting: %s", e)
+            logger.error("Error updating meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -783,7 +784,7 @@ class Zoom:
             )
             return self._handle_response(response, "Meeting deleted successfully")
         except Exception as e:
-            logger.error("Error deleting meeting: %s", e)
+            logger.error("Error deleting meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -802,7 +803,7 @@ class Zoom:
             response = await self.client.list_upcoming_meeting(userId=user_id)
             return self._handle_response(response, "Upcoming meetings listed successfully")
         except Exception as e:
-            logger.error("Error listing upcoming meetings: %s", e)
+            logger.error("Error listing upcoming meetings: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -821,7 +822,7 @@ class Zoom:
             response = await self.client.meeting_invitation(meetingId=meeting_id)
             return self._handle_response(response, "Meeting invitation fetched successfully")
         except Exception as e:
-            logger.error("Error getting meeting invitation: %s", e)
+            logger.error("Error getting meeting invitation: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -988,7 +989,7 @@ class Zoom:
             })
 
         except Exception as e:
-            logger.error("Error listing recurring meetings ending in range: %s", e)
+            logger.error("Error listing recurring meetings ending in range: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1073,7 +1074,7 @@ class Zoom:
             })
 
         except Exception as e:
-            logger.error("Error getting meeting transcript: %s", e)
+            logger.error("Error getting meeting transcript: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1147,7 +1148,7 @@ class Zoom:
                 },
             })
         except Exception as e:
-            logger.error("Error listing contacts: %s", e)
+            logger.error("Error listing contacts: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
 
@@ -1175,7 +1176,7 @@ class Zoom:
             )
             return self._handle_response(response, "Contact fetched successfully")
         except Exception as e:
-            logger.error("Error getting contact: %s", e)
+            logger.error("Error getting contact: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1211,5 +1212,5 @@ class Zoom:
             )
             return self._handle_response(response, f"Folder contents listed successfully for '{folder_id}'")
         except Exception as e:
-            logger.error("Error listing folder children: %s", e)
+            logger.error("Error listing folder children: %s", error_text(e))
             return False, json.dumps({"error": str(e)})

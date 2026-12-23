@@ -111,6 +111,7 @@ from app.modules.parsers.code_parser.path_policy import (
     exclude_meaning_stale,
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.error_class import log_skipped_part
 
 from .constants import (
     CODE_FILE_MAX_SIZE_BYTES,
@@ -394,7 +395,7 @@ class ReposSync:
             if branch_res.status_code == HttpStatusCode.NOT_FOUND.value and branch != repo.default_branch:
                 # Never fall back to the default branch: its files would replace the
                 # chosen branch's in the index without the admin asking for it.
-                self.logger.error(
+                self.logger.warning(
                     "Branch %s chosen in the connector's filters does not exist in %s; "
                     "code not synced, existing records kept", branch, repo.full_name,
                 )
@@ -404,14 +405,14 @@ class ReposSync:
                 self.logger.info("Repo %s has no commits; skipping code sync", repo.full_name)
                 raise _EmptyRepository
             else:
-                self.logger.error(
+                self.logger.warning(
                     "Failed to fetch branch %s for %s: %s", branch, repo.full_name, branch_res.error
                 )
             return None
         commit = getattr(branch_res.data, "commit", None)
         current_sha = getattr(commit, "sha", None) if commit else None
         if not current_sha:
-            self.logger.error("No HEAD commit SHA on branch %s for %s", branch, repo.full_name)
+            self.logger.warning("No HEAD commit SHA on branch %s for %s", branch, repo.full_name)
             return None
         return Target(label=branch, sha=current_sha)
 
@@ -428,7 +429,7 @@ class ReposSync:
         broken = stored_entry_problem(c.sync_filters, repo.id, repo.full_name)
         if broken is not None:
             # Skipped, an entry that does not parse would sync its repository unpinned or whole.
-            self.logger.error("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", repo.full_name, broken)
+            self.logger.warning("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", repo.full_name, broken)
             return False
         pin = code_pin_for(c.sync_filters, repo.id, repo.full_name)
         if pin is not None:
@@ -457,21 +458,21 @@ class ReposSync:
         if not self._linguist_complete:
             # With rules that could not be read, a listing judges the tree on a policy the repository does not have, and its prune could remove files
             # the real policy keeps. Nothing is read further or written; an absent file (404) is not this.
-            self.logger.error("Code of %s not synced, existing records kept: its .gitattributes could not be read", repo.full_name)
+            self.logger.warning("Code of %s not synced, existing records kept: its .gitattributes could not be read", repo.full_name)
             return False
 
         try:
             checkpoint = await self._read_checkpoint(repo.id)
         except Exception:
             # Not "no checkpoint": a full listing would write records with nothing to say it began, so nothing is written and the next run retries.
-            self.logger.error("Code of %s not synced, existing records kept: its checkpoint could not be read", repo.full_name, exc_info=True)
+            self.logger.warning("Code of %s not synced, existing records kept: its checkpoint could not be read", repo.full_name, exc_info=True)
             return False
         last_sha = checkpoint.get(GitHubLiterals.LAST_COMMIT_SHA.value) if checkpoint else None
         last_branch = checkpoint.get(GitHubLiterals.SYNCED_BRANCH.value) if checkpoint else None
         if checkpoint and checkpoint.get("included") and not include:
             # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some
             # other way (the full-sync prep failed to delete it). Widening to the whole repository would be a surprise.
-            self.logger.error(
+            self.logger.warning(
                 "Code of %s not synced, existing records kept: it was synced under Include paths %s and none is set now. "
                 "Re-save the filters to index the whole repository.", repo.full_name, checkpoint["included"],
             )
@@ -741,7 +742,7 @@ class ReposSync:
         owner, name = repo.owner.login, repo.name
         tree_res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, head_sha, True)
         if not tree_res.success or tree_res.data is None:
-            self.logger.error("get_git_tree failed for %s: %s", repo.full_name, tree_res.error)
+            self.logger.warning("get_git_tree failed for %s: %s", repo.full_name, tree_res.error)
             return False
 
         tree = tree_res.data
@@ -1488,7 +1489,7 @@ class ReposSync:
             await self.c.data_entities_processor.on_new_records([(r, []) for r in records])
             return True
         except Exception as e:
-            self.logger.error("Error persisting GitHub code repo records: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error persisting GitHub code repo records: %s", e)
             return False
 
     def _code_files_indexing_enabled(self) -> bool:

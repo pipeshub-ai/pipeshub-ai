@@ -73,6 +73,7 @@ from app.utils.env_flags import (
     env_flag,
     validate_env_flags,
 )
+from app.utils.error_class import error_text
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.llm_api_mode_store import get_llm_api_mode_store
 from app.utils.log_redaction import log_safe_validation_errors
@@ -104,7 +105,7 @@ container = QueryAppContainer.init("query_service")
 async def initialize_container(container: QueryAppContainer) -> bool:
     """Initialize container resources"""
     logger = container.logger()
-    logger.info("🚀 Initializing application resources")
+    logger.info("Initializing application resources")
 
     try:
         from app.modules.agents.chat_extension import get_chat_extension
@@ -123,7 +124,7 @@ async def initialize_container(container: QueryAppContainer) -> bool:
 
         # Store the resolved graph_provider in the container to avoid coroutine reuse
         container._graph_provider = graph_provider
-        logger.info("✅ Graph Database Provider initialized and connected")
+        logger.info("Graph Database Provider initialized and connected")
 
         # Load previously-learned LLM API-mode facts (Responses vs. Chat
         # Completions) before any request can build a model — see
@@ -135,7 +136,7 @@ async def initialize_container(container: QueryAppContainer) -> bool:
         return True
 
     except Exception as e:
-        logger.error(f"❌ Failed to initialize resources: {str(e)}")
+        logger.error(f"Failed to initialize resources: {error_text(e)}")
         raise
 
 
@@ -164,9 +165,9 @@ async def start_kafka_consumers(app_container: QueryAppContainer) -> list:
         redis_config = await MessagingUtils._get_redis_config(app_container)
         retry_manager = MessagingFactory.create_retry_manager(logger, redis_config)
         await retry_manager.initialize()
-        logger.info("✅ RetryManager initialized for %s consumer", broker_type.value)
+        logger.info("RetryManager initialized for %s consumer", broker_type.value)
 
-        logger.info(f"🚀 Starting AI Config Consumer (broker: {broker_type})...")
+        logger.info(f"Starting AI Config Consumer (broker: {broker_type})...")
         aiconfig_config = await MessagingUtils.create_aiconfig_consumer_config(app_container)
         aiconfig_consumer = MessagingFactory.create_consumer(
             broker_type=broker_type,
@@ -177,20 +178,20 @@ async def start_kafka_consumers(app_container: QueryAppContainer) -> list:
         aiconfig_message_handler = await KafkaUtils.create_aiconfig_message_handler(app_container)
         await aiconfig_consumer.start(aiconfig_message_handler)
         consumers.append(("aiconfig", aiconfig_consumer))
-        logger.info("✅ AI Config consumer started")
+        logger.info("AI Config consumer started")
 
-        logger.info(f"✅ All {len(consumers)} message consumers started successfully")
+        logger.info(f"All {len(consumers)} message consumers started successfully")
         return consumers
 
     except Exception as e:
-        logger.error(f"❌ Error starting message consumers: {str(e)}")
+        logger.error(f"Error starting message consumers: {error_text(e)}")
         # Cleanup any started consumers
         for name, consumer in consumers:
             try:
                 await consumer.stop()
                 logger.info(f"Stopped {name} consumer during cleanup")
             except Exception as cleanup_error:
-                logger.error(f"Error stopping {name} consumer during cleanup: {cleanup_error}")
+                logger.error(f"Error stopping {name} consumer during cleanup: {error_text(cleanup_error)}")
         raise
 
 async def stop_kafka_consumers(container: QueryAppContainer) -> bool|None:
@@ -200,10 +201,10 @@ async def stop_kafka_consumers(container: QueryAppContainer) -> bool|None:
     for name, consumer in consumers:
         try:
             await consumer.stop()
-            logger.info(f"✅ {name.title()} message consumer stopped")
+            logger.info(f"{name.title()} message consumer stopped")
             return True
         except Exception as e:
-            logger.error(f"❌ Error stopping {name} consumer: {str(e)}")
+            logger.error(f"Error stopping {name} consumer: {error_text(e)}")
             return False
         finally:
             # Clear the consumers list
@@ -231,7 +232,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.container = app_container
 
     logger = app.container.logger()
-    logger.debug("🚀 Starting retrieval application")
+    logger.debug("Starting retrieval application")
     # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
     from app.agents.agent_loop.skills.resource_blobs import (
         StorageSkillResourceBlobs,
@@ -296,7 +297,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger, await app_container.accessible_records_cache(), graph_provider
         )
     except Exception as e:
-        logger.warning(f"❌ Failed to register accessible-records invalidator: {e}")
+        logger.warning(f"Failed to register accessible-records invalidator: {error_text(e)}")
 
     from app.services.permissions.wiring import register_viewer_scope_version
 
@@ -325,9 +326,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         consumers = await start_kafka_consumers(app_container)
         app_container.kafka_consumers = consumers
-        logger.info("✅ All message consumers started successfully")
+        logger.info("All message consumers started successfully")
     except Exception as e:
-        logger.error(f"❌ Failed to start message consumers: {str(e)}")
+        logger.error(f"Failed to start message consumers: {error_text(e)}")
         raise
 
     # Only the list is cross-org: tasks started below must not inherit this scope.
@@ -349,7 +350,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # if the warmup hasn't completed yet.
         async def _warmup_embedding_model() -> None:
             try:
-                logger.info("🔥 Warming up embedding model in background")
+                logger.info("Warming up embedding model in background")
                 async with call_scope(
                     service_principal("warmup"),
                     Workload.SYSTEM,
@@ -357,10 +358,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     container=container,
                 ):
                     await retrieval_service.get_embedding_model_instance()
-                logger.info("✅ Embedding model warmup complete")
+                logger.info("Embedding model warmup complete")
             except Exception as warmup_error:
                 logger.error(
-                    f"❌ Embedding model warmup failed (will retry on first use): {warmup_error}"
+                    f"Embedding model warmup failed (will retry on first use): {error_text(warmup_error)}"
                 )
 
         app.state.embedding_warmup_task = spawn_detached(_warmup_embedding_model())
@@ -379,7 +380,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     reconcile_builtin_skills_for_orgs(graph_provider, container.config_service())
                 )
         except Exception as e:
-            logger.warning(f"Builtin skill seeding not scheduled at startup (requests will retry): {e}")
+            logger.warning(f"Builtin skill seeding not scheduled at startup (requests will retry): {error_text(e)}")
 
         # For OpenSearch: pre-load the k-NN HNSW graphs into the OS page cache
         # so that the first search after a restart or force-merge is not blocked
@@ -398,13 +399,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     if not await vector_db_svc.collection_exists(entry.name):
                         continue
                     logger.info(
-                        f"🔥 Warming up k-NN index for collection '{entry.name}'"
+                        f"Warming up k-NN index for collection '{entry.name}'"
                     )
                     await vector_db_svc.warmup(entry.name)
-                logger.info("✅ k-NN index warmup complete")
+                logger.info("k-NN index warmup complete")
             except Exception as warmup_error:
                 logger.warning(
-                    f"k-NN index warmup failed (non-fatal, search will still work): {warmup_error}"
+                    f"k-NN index warmup failed (non-fatal, search will still work): {error_text(warmup_error)}"
                 )
 
         app.state.knn_warmup_task = spawn_detached(_warmup_knn_index())
@@ -425,7 +426,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 if changed:
                     logger.info(f"Updated keyword scoring on collection(s) {changed}")
             except Exception as reconcile_error:
-                logger.warning(f"Keyword-scoring reconcile failed (non-fatal): {reconcile_error}")
+                logger.warning(f"Keyword-scoring reconcile failed (non-fatal): {error_text(reconcile_error)}")
 
         app.state.lexical_reconcile_task = spawn_detached(_reconcile_lexical_scoring())
 
@@ -478,9 +479,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     settings.backend, health.reason,
                 )
                 return
-            logger.info("🔥 Warming up coding sandbox backend %r", settings.backend)
+            logger.info("Warming up coding sandbox backend %r", settings.backend)
             await factory.warmup()
-            logger.info("✅ Coding sandbox warmup complete (%s)", settings.backend)
+            logger.info("Coding sandbox warmup complete (%s)", settings.backend)
         except Exception as warmup_error:
             app.state.sandbox_health = {
                 "backend": (os.getenv("SANDBOX_MODE") or "").strip().lower() or "unset",
@@ -489,7 +490,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             }
             logger.warning(
                 "Coding sandbox warmup failed (will retry on first use): %s",
-                warmup_error,
+                error_text(warmup_error),
             )
 
     app.state.sandbox_warmup_task = spawn_detached(_warmup_coding_sandbox())
@@ -506,7 +507,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         await startup_temp_sweep(app_container, logger)
     except Exception as e:
-        logger.error(f"Temp sweep at startup failed: {e}", exc_info=True)
+        logger.error(f"Temp sweep at startup failed: {error_text(e)}", exc_info=True)
 
     # Admin alerts when code runs keep waiting for a sandbox; one worker of
     # the container evaluates, the others wait to take over.
@@ -520,26 +521,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # auto_discover_toolsets() imports ~20 heavy SDK modules (Google, Microsoft,
     # Slack, …) synchronously. Offload to a worker thread so the event loop
     # stays responsive and the lifespan completes faster.
-    logger.info("🔄 Initializing in-memory toolset registry for agents...")
+    logger.info("Initializing in-memory toolset registry for agents...")
     from app.agents.registry.toolset_registry import get_toolset_registry
 
     toolset_registry = get_toolset_registry()
     await asyncio.to_thread(toolset_registry.auto_discover_toolsets)
     register_extra_toolsets(toolset_registry)
     app.state.toolset_registry = toolset_registry
-    logger.info(f"✅ Loaded {len(toolset_registry.list_toolsets())} toolsets in memory")
+    logger.info(f"Loaded {len(toolset_registry.list_toolsets())} toolsets in memory")
 
     # Initialize MCP catalog registry (mirrors the toolset registry above) — needed
     # by `get_assistant_agent`'s `mcpServers` resolution and by the agent-loop
     # runtime's `MCPToolProvider`/`MCPAccessResolver`. Lightweight (no heavy SDK
     # imports, unlike the toolset registry), so no `to_thread` offload needed.
-    logger.info("🔄 Initializing in-memory MCP server registry for agents...")
+    logger.info("Initializing in-memory MCP server registry for agents...")
     from app.agents.mcp.registry import get_mcp_registry
 
     mcp_registry = get_mcp_registry()
     mcp_registry.auto_discover_templates()
     app.state.mcp_registry = mcp_registry
-    logger.info(f"✅ Loaded {len(mcp_registry.list_templates())} MCP server templates in memory")
+    logger.info(f"Loaded {len(mcp_registry.list_templates())} MCP server templates in memory")
 
     # The MCP admission policy's background work, once per process (none where no admin approves MCP tools).
     from app.harness.mcp_hub.tool_admission import mcp_tool_admission
@@ -561,7 +562,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     yield
     # Shutdown
-    logger.info("🔄 Shutting down application")
+    logger.info("Shutting down application")
 
     from app.harness.inline import InlineClaimer
 
@@ -618,7 +619,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if live_limit is not None:
             await live_limit.stop()
     except Exception as e:
-        logger.error(f"Error stopping the sandbox live limit: {e}")
+        logger.error(f"Error stopping the sandbox live limit: {error_text(e)}")
 
     try:
         from app.agent_loop_lib.sandbox.load_ledger import peek_default_load_ledger
@@ -627,7 +628,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if load_ledger is not None:
             await asyncio.to_thread(load_ledger.close)
     except Exception as e:
-        logger.error(f"Error flushing the sandbox load ledger: {e}")
+        logger.error(f"Error flushing the sandbox load ledger: {error_text(e)}")
 
     try:
         await app.state.query_rate.close()
@@ -637,37 +638,37 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Stop all message consumers
     try:
         await stop_kafka_consumers(app_container)
-        logger.info("✅ All message consumers stopped")
+        logger.info("All message consumers stopped")
     except Exception as e:
-        logger.error(f"❌ Error stopping message consumers: {str(e)}")
+        logger.error(f"Error stopping message consumers: {error_text(e)}")
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:
         config_service = app_container.config_service()
         await config_service.close()
     except Exception as e:
-        logger.error(f"❌ Error closing configuration service: {e}")
+        logger.error(f"Error closing configuration service: {error_text(e)}")
 
     try:
         from app.modules.parsers import parse_pool
         parse_pool.set_resource_governor(None)
         if parse_pool.shutdown_parse_pool():
-            logger.info("✅ Parse worker pool shut down")
+            logger.info("Parse worker pool shut down")
     except Exception as e:
-        logger.error(f"❌ Error shutting down the parse worker pool: {e}")
+        logger.error(f"Error shutting down the parse worker pool: {error_text(e)}")
 
     try:
         from app.modules.parsers.pdf.pdf_rasterizer import shutdown_pdf_raster_pool
         if shutdown_pdf_raster_pool():
-            logger.info("✅ PDF rasterization process pool shut down")
+            logger.info("PDF rasterization process pool shut down")
     except Exception as e:
-        logger.error(f"❌ Error shutting down PDF rasterization pool: {e}")
+        logger.error(f"Error shutting down PDF rasterization pool: {error_text(e)}")
 
     try:
         from app.connectors.sources.web.crawl4ai_fetcher import close_shared_fetcher
         await close_shared_fetcher()
     except Exception as e:
-        logger.error(f"❌ Error closing the shared headless browser: {e}")
+        logger.error(f"Error closing the shared headless browser: {error_text(e)}")
 
     try:
         from app.modules.transformers.blob_storage import (
@@ -676,16 +677,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         await close_shared_session()
         await close_shared_redis()
-        logger.info("✅ Blob storage session closed")
+        logger.info("Blob storage session closed")
     except Exception as e:
-        logger.error(f"❌ Error closing blob storage session: {e}")
+        logger.error(f"Error closing blob storage session: {error_text(e)}")
 
     try:
         accessible_records_cache = await app_container.accessible_records_cache()
         await accessible_records_cache.close()
-        logger.info("✅ Accessible-records cache closed")
+        logger.info("Accessible-records cache closed")
     except Exception as e:
-        logger.error(f"❌ Error closing accessible-records cache: {e}")
+        logger.error(f"Error closing accessible-records cache: {error_text(e)}")
 
 
 # Create FastAPI app with lifespan

@@ -15,6 +15,7 @@ from app.utils.chat_helpers import (
     is_base64_image,
     valid_group_labels,
 )
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_event
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
@@ -1087,7 +1088,7 @@ def _safe_stringify_content(value: Any) -> str:
     try:
         return str(value)
     except Exception as exc:
-        logger.warning("Failed to cast citation content to string: %s", exc)
+        logger.warning("Failed to cast citation content to string: %s", error_text(exc))
         return ""
 
 
@@ -1351,7 +1352,7 @@ def _normalize_markdown_link_citations(
         
         if data is None:
             logger.warning(
-                "🔎 [KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
+                "[KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
                 empty_data_log_prefix, record_id, block_index, block_type,
             )
             return False
@@ -1365,7 +1366,7 @@ def _normalize_markdown_link_citations(
             display, fragment_text = _resolve_fragment_content(blocks, block_index)
             if not display:
                 logger.warning(
-                    "🔎 [KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
+                    "[KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
                     empty_data_log_prefix, record_id, block_index, block_type,
                 )
                 return False
@@ -1438,7 +1439,7 @@ def _normalize_markdown_link_citations(
                 elif not rec:
                     uncited.add(url)
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(chat): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(chat): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
                         url, record_id,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1470,7 +1471,7 @@ def _normalize_markdown_link_citations(
 
                 if not _matched:
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1650,7 +1651,7 @@ def _normalize_markdown_link_citations_for_agent(
                 elif not rec:
                     uncited.add(url)
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(agent): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(agent): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
                         url, record_id,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1748,7 +1749,7 @@ def _normalize_markdown_link_citations_for_agent(
                             break
                 if url not in url_to_citation_num:
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,

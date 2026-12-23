@@ -139,6 +139,7 @@ from app.sources.external.mariadb.profiling import (
     TableProfile,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import HostCheckError
@@ -905,7 +906,9 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             database, name = split_table_fqn(table.fqn)
             content = await self._read_table_content(database, name, max_rows=max_rows, row_estimate=table.row_count)
         except Exception as e:
-            self.logger.warning(f"Could not read {table.fqn} to check it for changes, so it will be indexed again: {e}")
+            log_skipped_part(
+                self.logger, e, f"Could not read {table.fqn} to check it for changes, so it will be indexed again: {e}"
+            )
             return None
         # information_schema returns foreign keys in no fixed order.
         content["foreign_keys"] = sorted(
@@ -1032,7 +1035,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             await self.data_entities_processor.on_new_records(batch)
         except Exception as e:
             self.sync_stats.errors += 1
-            self.logger.error(f"Could not write {len(batch)} new records: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Could not write {len(batch)} new records: {e}")
             return set()
         return {record.external_record_id for record, _ in batch if record.record_type == RecordType.SQL_TABLE}
 
@@ -1076,7 +1079,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self._profiled.discard(table.fqn)
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error writing table {table.fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error writing table {table.fqn}: {e}")
                 continue
             if len(batch) >= self.batch_size:
                 written |= await self._write_batch(batch)

@@ -1093,7 +1093,8 @@
       "notConnected": "Nicht verbunden",
       "connect": "Verbinden",
       "actionConnected": "{{name}} ist verbunden",
-      "limitedToCount": "· {{count}} ausgewählt"
+      "limitedToCount": "· {{count}} ausgewählt",
+      "allTabsOff": "Interne Suche und Aktionen sind aus. Schalte eines davon im +-Menü ein, um auszuwählen, was dieser Chat nutzt."
     },
     "projectResources": {
       "noConnectors": "Für dieses Projekt sind keine Konnektoren aktiviert.",
@@ -1795,7 +1796,9 @@
       "newHarnessAgentNeeds": "Dieser Agent benötigt den neuen Agent-Harness",
       "newHarnessNewChats": "Gilt für neue Chats",
       "newHarnessPaused": "Neue Läufe des Agent-Harness sind für Ihre Organisation pausiert. Bis sie fortgesetzt werden, nutzen Chats den klassischen Chat.",
-      "newHarnessPausedHint": "Vorerst pausiert: Chats nutzen den klassischen Chat"
+      "newHarnessPausedHint": "Vorerst pausiert: Chats nutzen den klassischen Chat",
+      "actions": "Aktionen",
+      "actionsTooltip": "Aktionen: Der Agent darf seine verbundenen Apps und MCP-Server nutzen"
     },
     "resizePanels": "Größe der Chat- und Vorschau-Panels ändern",
     "demoBanner": "Sie sehen Acme Corp, ein kleines fiktives Unternehmen mit geladenen Demodaten. Probieren Sie eine dieser Fragen aus oder",
