@@ -709,11 +709,43 @@ NODE_ID_HINT = (
 SELECTION_OUTSIDE_MESSAGE = f"No item with that id is inside what this conversation is limited to. {NODE_ID_HINT}"
 NODE_NOT_FOUND_MESSAGE = f"No item this user can open has that id. {NODE_ID_HINT}"
 # A record the user can open that the filters they set on this conversation (people, dates) leave out: a normal
-# answer, not a failure, so the model neither retries it nor reads it as missing.
-OUTSIDE_FILTERS_MESSAGE = (
-    "That record is outside the filters set on this conversation (its people or dates), so it is not used here. "
-    "Do not cite it; answer from records inside the filters, or tell the user it falls outside them."
+# answer, not a failure, so the model neither retries it nor reads it as missing. It names the filter that left the
+# record out (``outside_filters_message``), so the model does not call it an access restriction.
+def _outside_filters_text(which: str) -> str:
+    return (
+        f"That record is outside the {which} set on this conversation, so it is not used here. "
+        f"Do not cite it; answer from records inside the {which}, or tell the user it falls outside it."
+    )
+
+
+_FILTERS_BOTH = "date or people filters"
+OUTSIDE_FILTERS_MESSAGE = _outside_filters_text(_FILTERS_BOTH)
+OUTSIDE_DATE_FILTER_MESSAGE = _outside_filters_text("date filter")
+OUTSIDE_PEOPLE_FILTER_MESSAGE = _outside_filters_text("people filter")
+OUTSIDE_FILTERS_MESSAGES = frozenset(
+    {OUTSIDE_FILTERS_MESSAGE, OUTSIDE_DATE_FILTER_MESSAGE, OUTSIDE_PEOPLE_FILTER_MESSAGE},
 )
+
+
+def turn_filter_name(state: "Mapping[str, object] | None") -> str:
+    """Which of the turn's filters a record can be left out by: "date filter", "people filter", or both. Read from
+    the turn's own filters only, so it says nothing about the record."""
+    from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_clauses
+
+    dated = turn_dates_of(state) is not None
+    people = turn_people_clauses(state) is not None  # type: ignore[arg-type]
+    if dated and not people:
+        return "date filter"
+    if people and not dated:
+        return "people filter"
+    return _FILTERS_BOTH
+
+
+def outside_filters_message(state: "Mapping[str, object] | None") -> str:
+    """What to tell the model about a record only the turn's filters leave out, naming the filter."""
+    return _outside_filters_text(turn_filter_name(state))
+
+
 SELECTION_ALONE_MESSAGE = (
     "That item is part of this conversation on its own; what is under it is not."
 )
@@ -736,7 +768,7 @@ async def turn_filters_refusal(
     if all(kept is None or node_id in kept for kept in (held, dated)):
         return None
     refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, [node_id])
-    return OUTSIDE_FILTERS_MESSAGE if node_id in refused else NODE_NOT_FOUND_MESSAGE
+    return outside_filters_message(state) if node_id in refused else NODE_NOT_FOUND_MESSAGE
 
 
 async def selection_browse_refusal(
