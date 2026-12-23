@@ -351,6 +351,18 @@ class KnowledgePublications:
             grants[rid] = grant_read(own=False, covering=covering, principal=principal, now_ms=now)
         return grants
 
+    async def disclosed(self, user_id: str, org_id: str, record_ids: Sequence[str]) -> set[str]:
+        """The records among ``record_ids`` a live publication discloses to the user now, for answers or in full; none
+        with publications off. For what was made from a record: its raw content is ``read_decision``'s to decide. It
+        only reads: a container it does not find closes the record and erases nothing (``admitting`` does)."""
+        if not record_ids or not await self.enabled():
+            return set()
+        principal = await self.principal(user_id, org_id)
+        if principal is None:
+            return set()
+        live = admitting(principal, await self.directory.list_for_org(org_id), self._now())
+        return {rid for rid, _ in await self.readable_through(principal, [(rid, p.id) for p in live for rid in record_ids])}
+
     async def readable_through(self, principal: Principal, sources: list[tuple[str, str]]) -> set[tuple[str, str]]:
         """The ``(record_id, publication_id)`` pairs a label or citation names that the publication still discloses
         to ``principal``: live, its audience holds them, the record still in its container. Each publication's

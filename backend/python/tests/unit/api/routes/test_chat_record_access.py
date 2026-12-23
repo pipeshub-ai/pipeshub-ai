@@ -14,6 +14,9 @@ VIEWER = {"orgId": "org-1", "userId": "viewer"}
 
 def _without_time(out: dict) -> dict:
     assert isinstance(out.pop("validUntil"), int)
+    # Nothing is published to anyone here (test_chat_record_access_publications.py).
+    assert out.pop("published") == []
+    assert out.pop("publishedUnread") == []
     return out
 
 

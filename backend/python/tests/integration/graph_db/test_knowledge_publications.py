@@ -228,10 +228,14 @@ async def test_rs10_published_records_resolve_alike_on_both_backends(provider: I
     assert await service.read_decision(alice, org, some_kb, own=False) == "published_answer_only"
     assert await service.read_decision(alice, org, some_rg, own=False) == "published_full"
     assert await service.read_decision(bob, org, some_rg, own=False) == "denied"
+    # What was made from either stays its asker's while the publications hold.
+    assert await service.disclosed(alice, org, [some_kb, some_rg]) == {some_kb, some_rg}
+    assert await service.disclosed(bob, org, [some_kb, some_rg]) == set()
 
     # Revocation and expiry act at the next read.
     for publication in await service.directory.list_for_container(org, f"apps/{kb}"):
         await service.revoke(caller, publication.id)
+    assert await service.disclosed(alice, org, [some_kb, some_rg]) == {some_rg}
     assert set(await service.published_map(alice_p)) == set(rg_records)
     assert await _service(provider, now=NOW + 1_000).published_map(alice_p) == {}
 

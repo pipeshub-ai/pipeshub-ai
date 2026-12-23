@@ -283,6 +283,10 @@ export interface Readable {
   names: Map<string, string>;
   /** Asked ids whose record is deleted or gone: not readable, and said apart from the forbidden ones. */
   deleted?: Set<string>;
+  /** Asked ids the reader can't open that are published to them now: they count for the reader's own answers alone. */
+  published?: Set<string>;
+  /** Asked ids the reader can't open of which it could not be read whether they are published to them. */
+  publishedUnread?: Set<string>;
   /** Epoch milliseconds: the soonest any answer settled here may change. */
   validUntil?: number;
   /** Epoch milliseconds: the read's one deadline. Past it nothing more is asked, and what is left stays unknown. */
@@ -333,6 +337,8 @@ export const newReadable = (): Readable => ({
   asked: new Set(),
   names: new Map(),
   deleted: new Set(),
+  published: new Set(),
+  publishedUnread: new Set(),
   provenance: new Map(),
   provenanceAsked: new Set(),
 });
@@ -352,6 +358,8 @@ interface AccessAnswer {
   unmatchedUrls: string[];
   names: Record<string, string>;
   deleted: string[];
+  published: string[];
+  publishedUnread: string[];
   validUntil?: number;
   /** Display provenance the query service answered for the records it found readable, when asked for. */
   provenance: Record<string, Provenance>;
@@ -384,6 +392,8 @@ const askAccess = async (
     unmatchedUrls?: string[];
     names?: Record<string, string>;
     deleted?: string[];
+    published?: string[];
+    publishedUnread?: string[];
     validUntil?: number;
     provenance?: unknown;
   }>({
@@ -420,6 +430,8 @@ const askAccess = async (
   const names: unknown = response.data?.names ?? {};
   // An older service says nothing about deleted records: none is said apart, so none is excused.
   const deleted: unknown = response.data?.deleted ?? [];
+  const published: unknown = response.data?.published ?? [];
+  const publishedUnread: unknown = response.data?.publishedUnread ?? [];
   const validUntil: unknown = response.data?.validUntil;
   // Only lists of strings: a string is read per character, String(['id']) is 'id'.
   if (
@@ -428,6 +440,8 @@ const askAccess = async (
     !isStringList(unmatchedUrls) ||
     !isNameMap(names) ||
     !isStringList(deleted) ||
+    !isStringList(published) ||
+    !isStringList(publishedUnread) ||
     (validUntil !== undefined &&
       (typeof validUntil !== 'number' || !Number.isFinite(validUntil)))
   ) {
@@ -446,6 +460,8 @@ const askAccess = async (
     unmatchedUrls,
     names,
     deleted,
+    published,
+    publishedUnread,
     ...(validUntil !== undefined && { validUntil }),
     provenance,
   };
@@ -659,6 +675,8 @@ const askReadable = async (
     // Settled only when every chunk answered.
     const deletedIds = known.deleted ?? new Set<string>();
     known.deleted = deletedIds;
+    const publishedIds = (known.published ??= new Set<string>());
+    const unreadIds = (known.publishedUnread ??= new Set<string>());
     let validUntil = known.validUntil ?? Date.now() + ACCESS_ANSWER_TTL_MS;
     const askedIds = new Set(ids);
     const foundProvenance = new Map<string, Provenance>();
@@ -668,10 +686,14 @@ const askReadable = async (
       unmatchedUrls,
       names,
       deleted,
+      published,
+      publishedUnread,
       validUntil: until,
       provenance,
     } of answers) {
       for (const id of deleted) deletedIds.add(id);
+      for (const id of published) publishedIds.add(id);
+      for (const id of publishedUnread) unreadIds.add(id);
       if (until !== undefined) validUntil = Math.min(validUntil, until);
       // Provenance of a record this very answer found readable, and nothing else.
       if (opts.provenance === true) {
@@ -1477,17 +1499,28 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     for (const id of unshownOf(m))
       if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
+    const mine = !isOthers(m) && isAskedBy(m, viewer.userId);
+    const isPublished = (id: string): boolean =>
+      mine && readable.published?.has(id) === true;
+    const mayBePublished = (id: string): boolean =>
+      mine && readable.publishedUnread?.has(id) === true;
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
       deps?.denied === true ||
-      ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)) ||
+      ids.some(
+        (id) =>
+          readable.asked.has(`i:${id}`) &&
+          !ok(id) &&
+          !isPublished(id) &&
+          !mayBePublished(id),
+      ) ||
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
       return ANSWER_LOST;
     const unverified =
       own.unknown ||
-      ids.some((id) => !readable.asked.has(`i:${id}`)) ||
+      ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
       urls.some((u) => !readable.asked.has(`u:${u}`));
     return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
   };
@@ -1708,6 +1741,18 @@ export type RowsBefore = (
 /** The person a row says sent it or asked for it; undefined when it names nobody (the chat owner's). */
 const actorNamedBy = (m: ViewerMessage): string | undefined =>
   idOfValue(m.senderId) ?? rowAuthorOf(m, undefined);
+
+/**
+ * Whether an answer is one `userId` asked for, as a list of their own rows holds it. Its run read with their rights, so
+ * a record published to them counts for it. Another person's may have been read with more, and a copy that names nobody
+ * does not say whose it was: for those only a record they can open themselves counts.
+ */
+const isAskedBy = (m: ViewerMessage, userId: string): boolean => {
+  const named = actorNamedBy(m);
+  return named === undefined
+    ? (m as { copied?: unknown }).copied !== true
+    : named === userId;
+};
 
 /** Rows read per step, and steps allowed, when an answer's chat is read back to its start (`builtOnHidden`). */
 const CHAT_READ_ROWS = 500;
@@ -2487,18 +2532,31 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
         )
       ).ids,
   );
+  const unpublished = new Set(
+    [...closed].filter((id) => opts.known.published?.has(id) !== true),
+  );
+  /** What is closed to the person for the answer at `i`, as where the chat shows it (`isAskedBy`). */
+  const shutFor = (i: number): ReadonlySet<string> =>
+    own[i] === true && isAskedBy(rows[i] as M, viewer.userId)
+      ? unpublished
+      : closed;
   const lost = new Set(
-    [...read.filter((_ids, i) => own[i]).flat(), ...readBefore].filter((id) =>
-      closed.has(id),
+    rows.flatMap((row, i) =>
+      own[i] === true
+        ? [...(read[i] ?? []), ...ofPerson(readGiven(row))].filter((id) =>
+            shutFor(i).has(id),
+          )
+        : [],
     ),
   );
   const answers = new Set<number>();
   let before = false;
   rows.forEach((row, i) => {
     if (!isAnswer(row)) return;
+    const shut = shutFor(i);
     const isLost =
-      opts.isHidden(row, i) || (read[i] ?? []).some((id) => closed.has(id));
-    if (isLost || (own[i] === true && before && mayRepeatLost(row, closed))) {
+      opts.isHidden(row, i) || (read[i] ?? []).some((id) => shut.has(id));
+    if (isLost || (own[i] === true && before && mayRepeatLost(row, shut))) {
       if (!opts.isHidden(row, i)) answers.add(i);
       if (own[i]) before = true;
     }
