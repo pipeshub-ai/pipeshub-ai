@@ -174,7 +174,9 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
       run.ai.finish()
       await run.res.ended
-      expect(citationsOf(run.res)).to.deep.equal([[KEPT], [KEPT, placeOf(2)]])
+      // The closing state asks about every source again and counts none as confirmed until that is answered, so the
+      // frame still waiting before it shows places too.
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT], [placeOf(1), placeOf(2)]])
       expect(closingState(run.res).citations).to.deep.equal([placeOf(1), placeOf(2)])
       expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Bo', 'th.'])
     }).timeout(30000)
