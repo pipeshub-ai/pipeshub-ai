@@ -250,7 +250,7 @@ for major in ${DRILL_MAJORS:-17 18}; do
   check "$major: dropped WAL turns pg-backup unhealthy" "$(dc exec -T pg-backup test -f /tmp/pg-backup.ok && echo healthy || echo unhealthy)" unhealthy
   check "$major: the server stays up and writable" "$(sql -c 'insert into platform.filler values (0, $$x$$) returning g')" 0
   check "$major: pg-backup logs the dropped segments" "$(dc logs pg-backup 2>&1 | grep -c 'dropped WAL segments [0-9A-F]\{24\} to [0-9A-F]\{24\}' | awk '{print ($1 > 0)}')" 1
-  lost="$(dc logs pg-backup 2>&1 | sed -n 's/.*its first transaction, committed at \([0-9-]* [0-9:.]*+00\), is the first one lost.*/\1/p' | head -1)"
+  lost="$(dc logs pg-backup 2>&1 | sed -n 's/.*its first transaction, committed at \([0-9-]* [0-9:.]*+00\), is the first one lost.*/\1/p' | sed -n 1p)"
   check "$major: and the first lost commit, read from the earliest dropped segment" "$([ -n "$lost" ] && echo yes)" yes
   for _ in $(seq 1 75); do [ "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" = unhealthy ] && break; sleep 2; done
   check "$major: docker reports pg-backup unhealthy" "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" unhealthy

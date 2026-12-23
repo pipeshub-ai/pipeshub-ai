@@ -14,6 +14,9 @@ import zipfile
 from xml.dom import minidom
 from xml.parsers import expat
 
+# The most a package may unpack to, all parts together: a small zip can claim gigabytes (a zip bomb).
+MAX_TOTAL_UNPACKED_BYTES = 256 * 1024 * 1024
+
 
 def unpack(input_path: str, output_dir: str) -> None:
     if not zipfile.is_zipfile(input_path):
@@ -25,6 +28,13 @@ def unpack(input_path: str, output_dir: str) -> None:
     with zipfile.ZipFile(input_path, "r") as zf:
         # Every part name is checked before anything is written.
         dest_paths = {info.filename: _dest_path(output_dir, info) for info in zf.infolist() if not info.is_dir()}
+        # Each part's declared size bounds what reading it yields (zipfile stops there), so the sum is a true limit.
+        total = sum(info.file_size for info in zf.infolist())
+        if total > MAX_TOTAL_UNPACKED_BYTES:
+            raise SystemExit(
+                f"error: {input_path!r} unpacks to over {MAX_TOTAL_UNPACKED_BYTES // (1024 * 1024)} MB "
+                f"({total // (1024 * 1024)} MB); nothing unpacked"
+            )
         for info in zf.infolist():
             # Some writers (pptxgenjs) store folder entries such as "_rels/"; they hold no part, and pack.py
             # recreates folders from the files in them.
@@ -34,7 +44,8 @@ def unpack(input_path: str, output_dir: str) -> None:
                 "name": info.filename,
                 "compress_type": info.compress_type,
             })
-            data = zf.read(info.filename)
+            # By its own entry: a name read resolves to the last entry of that name, so duplicates would read it again each.
+            data = zf.read(info)
             dest_path = dest_paths[info.filename]
             os.makedirs(os.path.dirname(dest_path), exist_ok=True)
 
@@ -86,6 +97,8 @@ def parse_xml(data: bytes) -> minidom.Document:
 
 
 def _pretty_print(data: bytes, filename: str) -> bytes:
+    # shortcut: minidom holds a whole part as a DOM (several times its size); stream the pretty-print if parts
+    # near the 256 MB unpack limit must fit in the sandbox's memory.
     try:
         dom = parse_xml(data)
     except Exception as e:

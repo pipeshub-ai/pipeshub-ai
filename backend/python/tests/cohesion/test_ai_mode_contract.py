@@ -120,7 +120,8 @@ def test_the_contract_refuses_a_shape_it_cannot_read() -> None:
 def _compose_environment() -> dict[str, str]:
     compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
     environment = compose["services"]["pipeshub-ai"]["environment"]
-    return dict(item.split("=", 1) for item in environment)
+    # A bare NAME passes the variable only when it is set: it carries no value to read here.
+    return dict(item.split("=", 1) for item in environment if "=" in item)
 
 
 def test_deploy_parity_the_release_switch_ships_off_everywhere() -> None:

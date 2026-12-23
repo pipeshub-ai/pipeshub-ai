@@ -423,6 +423,43 @@ class TestCheckMcpInstanceInUse:
             await neo4j_provider.check_mcp_instance_in_use("inst-1")
 
 
+class TestGetAgentsUsingMcpInstance:
+    @pytest.mark.asyncio
+    async def test_lists_each_agent_once_with_its_id_and_name(self, neo4j_provider: Neo4jProvider) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(
+            return_value=[
+                {"agentId": "a1", "agentName": "Sales bot"},
+                {"agentId": "a2", "agentName": "Sales bot"},
+                {"agentId": "a1", "agentName": "Sales bot"},
+            ]
+        )
+
+        assert await neo4j_provider.get_agents_using_mcp_instance("inst-1", "org-1") == [
+            {"id": "a1", "name": "Sales bot"},
+            {"id": "a2", "name": "Sales bot"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_query_keeps_only_live_agents_whose_creator_is_in_the_org(self, neo4j_provider: Neo4jProvider) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[])
+
+        await neo4j_provider.get_agents_using_mcp_instance("inst-9", "org-1", transaction="txn-1")
+
+        query = neo4j_provider.client.execute_query.await_args.args[0]
+        kwargs = neo4j_provider.client.execute_query.await_args.kwargs
+        assert "AGENT_HAS_MCP_SERVER" in query and "isDeleted" in query
+        assert "{id: agent.createdBy}" in query and "creator.orgId = $org_id" in query
+        assert kwargs["parameters"] == {"instance_id": "inst-9", "org_id": "org-1"}
+        assert kwargs["txn_id"] == "txn-1"
+
+    @pytest.mark.asyncio
+    async def test_an_org_is_required(self, neo4j_provider: Neo4jProvider) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[])
+        with pytest.raises(ValueError):
+            await neo4j_provider.get_agents_using_mcp_instance("inst-1", "")
+        neo4j_provider.client.execute_query.assert_not_awaited()
+
+
 class TestCheckApiToolsetInUse:
     @pytest.mark.asyncio
     async def test_returns_agent_names_deduped_by_id(self, neo4j_provider: Neo4jProvider) -> None:
@@ -3564,7 +3601,6 @@ class TestVirtualAccessAndRecordLookup:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method, args", [
-        ("_get_all_virtual_ids_for_connector", ("conn-1",)),
         ("_get_kb_virtual_ids_for_kb", ("kb-1",)),
     ])
     async def test_whole_scope_virtual_id_maps_read_one_row(
@@ -3585,7 +3621,6 @@ class TestVirtualAccessAndRecordLookup:
         neo4j_provider.client.execute_query = AsyncMock(return_value=rows)
         assert await neo4j_provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-1") == {}
         assert await neo4j_provider._get_kb_virtual_ids("user-1", "org-1") == {}
-        assert await neo4j_provider._get_all_virtual_ids_for_connector("conn-1") == {}
 
     @pytest.mark.asyncio
     async def test_get_kb_virtual_ids_returns_empty_on_exception(self, neo4j_provider: Neo4jProvider):

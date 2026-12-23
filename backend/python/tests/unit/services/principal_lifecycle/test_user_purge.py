@@ -262,6 +262,71 @@ async def test_result_written_even_on_failure(dirs: list) -> None:
 
 async def test_unstored_answer_raises(dirs: list) -> None:
     kv = FakeKv({})
-    kv.set_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    kv.compare_and_set_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
     with pytest.raises(RuntimeError):
         await _purge(_deps(_world(), kv))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_answer_names_the_request_it_answers(dirs: list, fail: bool) -> None:
+    g, kv = _world(), FakeKv({})
+    if fail:
+        g.delete_nodes_and_edges = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+    result = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1766)
+    assert result["requestedAt"] == 1766
+    assert kv.keys[user_result_key(ORG, "u1")]["requestedAt"] == 1766
+
+
+async def test_answer_without_a_named_request_names_none(dirs: list) -> None:
+    kv = FakeKv({})
+    await _purge(_deps(_world(), kv))
+    assert "requestedAt" not in kv.keys[user_result_key(ORG, "u1")]
+
+
+async def test_a_late_answer_to_an_earlier_request_leaves_the_later_answer(dirs: list) -> None:
+    later = {"state": "busy", "requestedAt": 2000, "at": 5}
+    kv = FakeKv({user_result_key(ORG, "u1"): later})
+    await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1000)
+    assert kv.keys[user_result_key(ORG, "u1")] == later
+
+
+async def test_an_answer_that_names_no_request_leaves_one_that_does(dirs: list) -> None:
+    named = {"state": "busy", "requestedAt": 2000, "at": 5}
+    kv = FakeKv({user_result_key(ORG, "u1"): named})
+    await _purge(_deps(_world(), kv))
+    assert kv.keys[user_result_key(ORG, "u1")] == named
+
+
+@pytest.mark.parametrize(("other", "stands"), [(2000, True), (500, False)])
+async def test_an_answer_written_between_the_read_and_the_write_is_seen(dirs: list, other: int, stands: bool) -> None:
+    key = user_result_key(ORG, "u1")
+    raced = {"state": "busy", "requestedAt": other, "at": 5}
+
+    class RacedKv(FakeKv):
+        raced = False
+
+        async def get_config(self, k: str, **kw: object) -> object:
+            value = await super().get_config(k, **kw)
+            if k == key and not self.raced:
+                self.raced = True
+                self.keys[key] = raced
+            return value
+
+    kv = RacedKv({})
+    await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1000)
+    assert kv.keys[key]["requestedAt"] == (2000 if stands else 1000)
+
+
+async def test_an_answer_replaces_the_answer_to_an_earlier_request(dirs: list) -> None:
+    kv = FakeKv({user_result_key(ORG, "u1"): {"state": "failed", "requestedAt": 1000, "at": 5}})
+    await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=2000)
+    assert kv.keys[user_result_key(ORG, "u1")]["requestedAt"] == 2000
+
+
+async def test_an_answer_is_not_written_over_a_stored_one_it_could_not_read(dirs: list) -> None:
+    kv = FakeKv({})
+    kv.get_config = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+    kv.compare_and_set_config = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=2000)
+    kv.compare_and_set_config.assert_not_awaited()

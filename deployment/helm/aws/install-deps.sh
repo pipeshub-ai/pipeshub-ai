@@ -127,7 +127,7 @@ needs() {
       version_ge "${v:-0}" 2.0.0 || echo "version ${v:-unknown} is too old, need AWS CLI v2" ;;
     eksctl)
       command -v eksctl >/dev/null 2>&1 || { echo "missing"; return; }
-      v="$(eksctl version 2>/dev/null | head -1)"
+      v="$(eksctl version 2>/dev/null | sed -n 1p)"
       version_ge "${v:-0}" "$MIN_EKSCTL" || echo "version ${v:-unknown} is older than ${MIN_EKSCTL}" ;;
     helm)
       command -v helm >/dev/null 2>&1 || { echo "missing"; return; }

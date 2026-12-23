@@ -42,6 +42,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.models.entities import RecordType
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .common.utils import parse_item_id_from_url
@@ -339,6 +340,27 @@ class DeletedWorkItems:
                                 int(created) if created else UNKNOWN_TIME,
                                 int(node.get("sourceLastModifiedTimestamp") or 0), flag))
         return out
+
+    async def remove_all(self, project_id: int, before_removing: Callable[[int], Awaitable[None]]) -> int:
+        """The feature is turned off in GitLab: remove every stored item of this kind with its attachments and
+        return how many there were. ``before_removing(n)`` runs once the ``n`` live items are known and before the
+        first one goes. A failed read or removal raises: an unreadable store is not an empty
+        one, so the caller keeps its checkpoint and tries again."""
+        nodes: list[dict[str, Any]] = []
+        async with self.c.data_store_provider.transaction() as tx_store:
+            for suffix in self.kind.group_suffixes:
+                nodes += await tx_store.get_nodes_by_filters(
+                    collection=CollectionNames.RECORDS.value,
+                    filters={"connectorId": self.c.connector_id, "externalGroupId": f"{project_id}{suffix}",
+                             "recordType": self.kind.record_type},
+                    return_fields=["_key", "externalRecordId", "isDeleted"],
+                    raise_on_error=True,
+                )
+        live = [n for n in nodes if not n.get("isDeleted")]
+        await before_removing(len(live))
+        for node in live:
+            await self._remove(node)
+        return len(live)
 
     async def _index(self, project_id: int, s: dict[str, Any], now: int, *, fresh_state: bool) -> StoredIndex:
         """The stored index, read in full only when it must be: first use, the start of a D pass, a fresh state,
@@ -1152,7 +1174,6 @@ class DeletionChecks:
 
                 if isinstance(e, ReconnectRequiredError):
                     raise
-                logging.getLogger(__name__).error(
-                    "Deletion check of %ss of project %s failed: %s", checker.kind.label, project_id, type(e).__name__,
-                    exc_info=True)
+                log_skipped_part(
+                    logging.getLogger(__name__), e, "Deletion check of %ss of project %s failed: %s", checker.kind.label, project_id, type(e).__name__)
                 self.c.note_sync_problem(f"{checker.kind.label}s of project {project_id}: the deletion check failed")
