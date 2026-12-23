@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { CitationSourceIcon } from './citation-source-icon';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { CITATION_CHIP_TEXT, CITATION_NUMBER_CHIP, CitationNumberCircle, GROUP_CHIP_MIN_WIDTH } from './citation-number-circle';
 import { CITATION_PILL_FRAME, citationLabel } from './inline-citation-badge';
@@ -64,7 +64,7 @@ function InlineCitationGroupImpl({ items, callbacks }: InlineCitationGroupProps)
       }}
     >
       <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
-        <ConnectorIcon type={first.connector || ''} size={14} />
+        <CitationSourceIcon citation={first} size={14} />
       </span>
       <span aria-hidden style={CITATION_CHIP_TEXT}>{shown}</span>
       <DemoSourceBadge connectorId={first.connectorId} />

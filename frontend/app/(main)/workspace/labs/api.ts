@@ -6,6 +6,9 @@ const AVAILABLE_FLAGS_URL = `${BASE}/feature-flags/available`;
 
 const BYTES_PER_MB = 1024 * 1024;
 
+/** The largest upload limit the settings API takes (1 GB). */
+export const MAX_FILE_SIZE_LIMIT_MB = 1024;
+
 // ========================================
 // Types
 // ========================================
@@ -66,6 +69,8 @@ export interface AvailableFlag {
   requiresAgentHarness?: boolean;
   /** A feature in beta, whatever it needs (Scheduled runs, ADR-SCH-02): Labs marks it Beta. */
   beta?: boolean;
+  /** Why this install cannot serve the feature; its switch is off and locked. */
+  unavailableReason?: string;
 }
 
 export interface AvailableFlagsResponse {

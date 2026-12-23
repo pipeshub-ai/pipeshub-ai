@@ -254,7 +254,7 @@ describe('People view (Author)', () => {
         vi.advanceTimersByTime(400);
       });
       expect(searchPeople).toHaveBeenCalledTimes(1);
-      expect(screen.getByText('Type at least 2 letters to find people.')).toBeTruthy();
+      expect(screen.getByText('Type at least 3 letters to find people.')).toBeTruthy();
       fireEvent.change(search(), { target: { value: 'ar' } });
       await act(async () => {
         vi.advanceTimersByTime(400);
@@ -664,7 +664,7 @@ describe('Typing on home: hits grouped by kind', () => {
   it('one letter says to type more, and asks nothing', async () => {
     wrap(<ComposerFiltersPanel />);
     type('p');
-    expect(await screen.findByText('Type at least 2 letters to find people.')).toBeTruthy();
+    expect(await screen.findByText('Type at least 3 letters to find people.')).toBeTruthy();
     expect(searchPeople).not.toHaveBeenCalled();
   });
 
