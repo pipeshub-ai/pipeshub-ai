@@ -1,3 +1,4 @@
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
 import { Readable } from 'stream';
 import { Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
@@ -925,6 +926,11 @@ export class TurnStreamPump {
    */
   markEarlierResults(): void {
     this.o.run = { ...this.o.run, earlierResults: true };
+  }
+
+  /** What the earlier answers the turn's model was given used: the answer the pump writes keeps it. Called with the above. */
+  markSourcesGiven(sourcesGiven: SourcesGiven): void {
+    this.o.run = { ...this.o.run, sourcesGiven };
   }
 
   private claim(): boolean {

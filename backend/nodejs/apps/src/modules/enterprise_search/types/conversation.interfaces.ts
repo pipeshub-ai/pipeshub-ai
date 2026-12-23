@@ -3,6 +3,7 @@ import { ConfidenceLevel, ReasoningEffort } from '../constants/constants';
 import { ICitation } from '../schema/citation.schema';
 import type { PipeshubTurnLabel } from '../../agent-harness/contracts/generated/ext/pipeshub';
 import type { RunCommand } from '../../agent-harness/domain/commands';
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
 import type { SourcesRead } from '../../agent-harness/domain/sources-read';
 import type { CutShortReason } from '../../agent-harness/contracts/generated/core/enums';
 import type { OutcomeView } from '../../agent-harness/projection/outcome-view';
@@ -333,10 +334,16 @@ export interface IMessage {
   earlierResults?: boolean;
   /**
    * The records the run that wrote the row read through its tools, cited or not (`SourcesRead`): another person reads
-   * the answer only when every one is readable to them. Never leaves the server. Absent on rows written before it was
-   * recorded, and on answers whose run read no record.
+   * the answer only when every one is readable to them. Never leaves the server. An empty, complete list is a run that
+   * read no record; absent, what it read is not known.
    */
   sourcesRead?: SourcesRead;
+  /**
+   * What the earlier answers the row's run was given used (`SourcesGiven`): the row may repeat any of it, so it is read
+   * only by those who can still open it, its asker included. Never leaves the server, and no list of sources shows it.
+   * Absent on rows written before it was recorded.
+   */
+  sourcesGiven?: SourcesGiven;
   /**
    * The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived label
    * keeps it, and a file the run wrote names it.

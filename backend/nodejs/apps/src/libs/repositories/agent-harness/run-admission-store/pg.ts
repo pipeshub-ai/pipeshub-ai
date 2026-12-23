@@ -24,6 +24,8 @@ import {
   rootRunRequirements,
   withAnswersOnlyHistory,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
@@ -416,7 +418,7 @@ export class PgRunAdmissionStore
         if (
           command.nextRunId !== undefined ||
           command.regenerate !== undefined ||
-          command.pinnedHistory !== undefined ||
+          pinnedTurnConflicts(activeRun, command) ||
           command.input.sandboxCommand !== undefined
         ) {
           throw new HarnessConflictError(
@@ -426,7 +428,7 @@ export class PgRunAdmissionStore
         }
         const result = waitsAsNextRun(activeRun, command)
           ? await this.enqueueNextRun(
-              { ...command, absoluteDeadlineAt },
+              { ...withoutWithheldHistory(command), absoluteDeadlineAt },
               active,
               now,
               k,

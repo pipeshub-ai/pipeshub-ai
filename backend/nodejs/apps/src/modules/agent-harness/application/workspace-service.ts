@@ -1281,7 +1281,7 @@ export class WorkspaceService {
   ): Promise<WorkspacePrincipal> {
     // A store may hold `parent: null` on a root run (`childOf`).
     if (childOf(run) === null) return run;
-    let current: Pick<WorkspacePrincipal, 'requires'> &
+    let current: Pick<WorkspacePrincipal, 'requires' | 'historyWithheld'> &
       Pick<HarnessRun, 'parent'> = run;
     for (
       let parent = childOf(current), hops = 0;
@@ -1296,7 +1296,11 @@ export class WorkspaceService {
       current = up;
     }
     return (current.requires?.features ?? []).includes(PINNED_HISTORY)
-      ? { ...run, pinnedRoot: true }
+      ? {
+          ...run,
+          pinnedRoot: true,
+          ...(current.historyWithheld === true && { historyWithheld: true }),
+        }
       : run;
   }
 

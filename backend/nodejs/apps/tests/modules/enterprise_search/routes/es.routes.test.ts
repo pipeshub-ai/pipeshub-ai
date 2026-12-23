@@ -10,8 +10,10 @@ import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/se
 import { guardMarkOf } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-guards'
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import {
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_RUN_STREAMS,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
   AGENT_HARNESS_SESSION_RUN_SERVICE,
 } from '../../../../src/modules/agent-harness/composition'
 import { Logger } from '../../../../src/libs/services/logger.service'
@@ -56,6 +58,17 @@ describe('Enterprise Search Routes', () => {
     bare.bind<AppConfig>('AppConfig').toConstantValue(mockAppConfig as any)
     expect(() => createConversationalRouter(bare)).to.throw()
     expect(() => createAgentConversationalRouter(bare)).to.throw()
+  })
+
+  it("gives the harness its checks of a person's own answers, and keeps one bound before it", () => {
+    createConversationalRouter(container)
+    expect(container.get(AGENT_HARNESS_SENDER_HISTORY_CHECK)).to.be.a('function')
+    expect(container.get(AGENT_HARNESS_OWN_ANSWER_CHECK)).to.be.a('function')
+
+    const bound = async () => null
+    container.rebind(AGENT_HARNESS_SENDER_HISTORY_CHECK).toConstantValue(bound)
+    createConversationalRouter(container)
+    expect(container.get(AGENT_HARNESS_SENDER_HISTORY_CHECK)).to.equal(bound)
   })
 
   it('should return a valid Express router', () => {

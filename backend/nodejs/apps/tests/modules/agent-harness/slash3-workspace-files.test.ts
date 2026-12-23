@@ -127,6 +127,41 @@ describe('SLASH3 SB0: the session workspace as its owner reads it (service)', ()
     expect((await w.owner.files(scope, { prefix: 'out' })).files.map((f) => f.path)).to.not.include('outside.txt');
   });
 
+  it('files a run wrote whose answer the chat hides are kept back on every read, moved or written over included', async () => {
+    const w = workspaceWorld();
+    await w.write(w.run('run-kept'), { 'mine.txt': 'mine' });
+    const lost = w.run('run-lost');
+    await w.write(lost, { 'facts.txt': 'the facts', 'copy-of-mine.txt': 'mine' });
+    await w.write(w.run('run-later'), { 'moved.txt': 'the facts', 'later.txt': 'later' });
+    const hidden = new Set(['run-lost']);
+    const asked: string[][] = [];
+    const reader = new SessionWorkspaceService(
+      { findStreamAccess: async () => ({ audience: 'owner' }) } as never,
+      w.workspaces,
+      async () => async (entry) => Buffer.from(entry.path),
+      undefined,
+      undefined,
+      {
+        filesHidden: async (_org, runIds) => {
+          asked.push([...runIds].sort());
+          return hidden;
+        },
+      },
+    );
+    const shown = ['copy-of-mine.txt', 'later.txt', 'mine.txt'];
+    expect((await reader.files(scope, {})).files.map((f) => f.path)).to.deep.equal(shown);
+    expect(asked[0]).to.deep.equal(['run-kept', 'run-later', 'run-lost']);
+    expect((await reader.files(scope, { revision: 2 })).files.map((f) => f.path)).to.deep.equal(['copy-of-mine.txt', 'mine.txt']);
+    expect((await reader.archive(scope, {})).entries.map((e) => e.path)).to.deep.equal(shown);
+    expect((await reader.diff(scope, 'chat')).files.map((f) => f.path)).to.deep.equal(shown);
+    for (const path of ['facts.txt', 'moved.txt'])
+      expect(await workspaceCode(reader.file(scope, { path }))).to.equal('WORKSPACE_PATH_NOT_FOUND');
+    expect((await reader.file(scope, { path: 'mine.txt' })).path).to.equal('mine.txt');
+
+    hidden.clear();
+    expect((await reader.files(scope, {})).files).to.have.length(5);
+  });
+
   it('an earlier revision, a revision past the head, a missing folder and a traversing path', async () => {
     const w = workspaceWorld();
     await w.write(w.run('run-a'), { 'a.txt': '1' });

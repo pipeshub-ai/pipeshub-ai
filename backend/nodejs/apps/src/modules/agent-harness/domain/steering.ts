@@ -286,6 +286,11 @@ export function workerRun(run: HarnessRun): HarnessRun {
     turnRows: _turnRows,
     // Node's decision routes read who may see the run; the worker never reads it.
     askerOnly: _askerOnly,
+    // Node's own: the worker reads the pinned turns from the input and the spec.
+    historyWithheld: _historyWithheld,
+    withheldKey: _withheldKey,
+    // Node's conversation writers store it on the turn's rows.
+    sourcesGiven: _sourcesGiven,
     ...rest
   } = run;
   // The fields an edition records are the model gateway's; the worker folds its own.

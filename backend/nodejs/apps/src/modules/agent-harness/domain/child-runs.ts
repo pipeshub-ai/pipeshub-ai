@@ -1242,7 +1242,8 @@ export function childRunDocument(
     ...(parent.agentKey !== undefined ? { agentKey: parent.agentKey } : {}),
     // A group chat turn's child is its asker's alone, as the turn is (`HarnessRun.askerOnly`).
     ...(parent.askerOnly === true ||
-    (parent.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE)
+    (parent.historyWithheld !== true &&
+      (parent.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE))
       ? { askerOnly: true as const }
       : {}),
     userMessageKey: `child:${subject.childRunId}`,

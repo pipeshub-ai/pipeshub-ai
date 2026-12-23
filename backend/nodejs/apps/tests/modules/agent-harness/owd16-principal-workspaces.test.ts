@@ -22,6 +22,7 @@ import {
   childForkOf,
   principalWorkspaceId,
   WorkspaceFileEntry,
+  withheldWorkspaceId,
   workspaceOfPrincipal,
 } from '../../../src/modules/agent-harness/domain/workspace';
 import { dataKeyRing } from './support/data-protection';
@@ -159,6 +160,18 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
     expect((await commit(running, forkId, 1)).revision).to.equal(2);
     for (const other of [OWNER_WS, childForkId('s1', 'c1'), MINE]) {
       expect(await workspaceCode(commit(running, other, 1))).to.equal('WORKSPACE_FORBIDDEN');
+    }
+  });
+
+  it('a run whose history leaves answers out reaches no file of an earlier turn, only a workspace of its own', () => {
+    const KEY = 'a'.repeat(32);
+    for (const [of, ownId] of [[run('r1', 'u1', 'owner'), 'ws:s1:p:u1'], [run('r2', 'u2', 'collaborator'), MINE]] as const) {
+      const principal = { ...of, historyWithheld: true as const };
+      const workspace = withheldWorkspaceId(principal, KEY);
+      expect(workspace).to.equal(`${ownId}:fork:withheld-${KEY}`);
+      expect(workspaceOfPrincipal(principal, workspace)).to.equal(true);
+      for (const other of [OWNER_WS, ownId, 'ws:s1:p:u9', 'ws:s1:fork:c1', `ws:s1:p:u9:fork:withheld-${KEY}`, 'ws:s2'])
+        expect(workspaceOfPrincipal(principal, other), other).to.equal(false);
     }
   });
 

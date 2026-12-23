@@ -6935,8 +6935,12 @@ const withoutRunIds = (row: Plain): Plain => {
  * they name what a reader may not open.
  */
 const withoutSourcesRead = <M extends object>(row: M): M => {
-  if (!('sourcesRead' in row)) return row;
-  const { sourcesRead: _read, ...rest } = row as M & { sourcesRead?: unknown };
+  if (!('sourcesRead' in row || 'sourcesGiven' in row)) return row;
+  const {
+    sourcesRead: _read,
+    sourcesGiven: _given,
+    ...rest
+  } = row as M & { sourcesRead?: unknown; sourcesGiven?: unknown };
   return rest as M;
 };
 
@@ -7692,7 +7696,8 @@ async function unemptiedServiceAnswers<R extends object>(
       !emptied(withoutQuestionFilters[i] as Plain | undefined);
     const turn = turns[i] ?? 0;
     turnGoes.set(turn, (turnGoes.get(turn) ?? true) && goes);
-    if (goes) out.set(rows[i] as R, storedAt(i) as R);
+    // As that run left it: without its tools' results where the rest of the history goes so.
+    if (goes) out.set(rows[i] as R, withoutQuestionFilters[i] as unknown as R);
   }
   asRows.forEach((row, i) => {
     const before = storedAt(i);

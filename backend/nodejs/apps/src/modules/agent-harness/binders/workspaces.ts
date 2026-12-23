@@ -26,7 +26,12 @@ import { CodingEngineService } from '../application/coding-engine-service';
 import { SessionRepositoryService } from '../application/session-repository-service';
 import { sessionPullRequests } from '../application/session-pull-requests';
 import type { ExecutionStore } from '../ports/execution-store';
-import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
+import {
+  boundOrNull,
+  HarnessBinder,
+  HarnessBindingContext,
+  ownRunViewsOf,
+} from './context';
 import {
   AGENT_HARNESS_EXECUTION_SERVICE,
   AGENT_HARNESS_EXECUTION_STORE,
@@ -141,6 +146,7 @@ export const bindSessionWorkspaces: HarnessBinder = (binding) => {
           files !== undefined
             ? (orgId, sessionId) => files.writer(orgId, sessionId)
             : undefined,
+          ownRunViewsOf(context.container),
         ),
     )
     .inSingletonScope();

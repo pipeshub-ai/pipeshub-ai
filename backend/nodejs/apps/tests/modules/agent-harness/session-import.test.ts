@@ -69,6 +69,15 @@ describe('session import plan (P1b T3)', () => {
     expect(planSessionImport(history([errorRow(1)]), false).plan).to.equal(null);
   });
 
+  it('an answer whose results are not to be given again: the whole history is imported over the journal, once', () => {
+    const said = [user(1, 'q1'), { ...bot(2, 'a1'), unlisted: true as const }, user(3, 'q2'), { ...errorRow(4), unlisted: true as const }];
+    // As the runs that wrote them left it: each answer with its results, a failure as a row with no turns.
+    const ledger = accounted([user(1, 'q1'), bot(2, 'a1'), user(3, 'q2'), errorRow(4)]);
+    const first = planSessionImport(history(said, ledger), true);
+    expect(first.plan).to.deep.include({ replacesHistory: true, mismatch: 'changed', turns: said.flatMap((m) => m.turns) });
+    expect(planSessionImport(history(said, first.ledger), true).plan).to.equal(null);
+  });
+
   it('MG-4: turns written after the ledger are imported alone (a delta), placed where the run starts', () => {
     const before = [...legacy, user(5, 'durable q'), bot(6, 'durable a')];
     const ledger = accounted(before);

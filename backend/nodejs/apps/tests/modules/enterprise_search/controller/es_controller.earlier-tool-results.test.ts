@@ -42,6 +42,8 @@ const adaSearched = (base: Flow, reach: Record<string, unknown>): Flow => ({
     store.addMessage(session, {
       messageType: 'bot_response',
       content: PUBLIC_ANSWER,
+      // It says what it read: the results of one that can't are never given again.
+      sourcesRead: { recordIds: [], complete: true },
       parts: [
         {
           type: 'tool_call',

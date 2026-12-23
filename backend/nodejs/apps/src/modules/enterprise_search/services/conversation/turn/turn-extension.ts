@@ -1,4 +1,5 @@
 import type { TurnLabel } from '../../../../agent-harness/domain/turn-labels';
+import type { SourcesGiven } from '../../../../agent-harness/domain/sources-given';
 import type { RunCommand } from '../../../../agent-harness/domain/commands';
 import { Response } from 'express';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
@@ -86,6 +87,8 @@ export interface FollowUpContext {
   previousConversations: Array<Record<string, unknown>>;
   /** What the stored history read (FG2): the loop decides a follow-up turn's flow guard from it; absent is unknown. */
   historyLabel?: TurnLabel;
+  /** What the answers in `previousConversations` used (`sourcesGivenBy`); absent, the answer keeps none. */
+  sourcesGiven?: SourcesGiven;
   project?: ProjectDto;
   /** Fields added to the AI-backend payload of this turn. */
   aiPayload?: Record<string, unknown>;

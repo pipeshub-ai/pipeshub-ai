@@ -3210,6 +3210,21 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await partsOf(s._id, org, late!._id)).to.deep.include.members(cleared);
       });
 
+      it('an answer that recorded no source is told apart from one that recorded nothing, on every read', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const session = await open(org, user);
+        const none = { recordIds: [], complete: true };
+        const given = { recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], readCut: true, complete: true };
+        await repo.appendMessages(session._id, org, [
+          botMsg('read nothing', { sourcesRead: none, sourcesGiven: none } as Partial<NewMessage>),
+          botMsg('not known'),
+          botMsg('given some', { sourcesRead: none, sourcesGiven: given } as Partial<NewMessage>),
+        ]);
+        const rows = await repo.listMessages(session._id, { orgId: org });
+        const kept = rows.map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
+        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [none, given]]);
+      });
+
       it('a fork of a redacted citation copies it redacted', async () => {
         const w = await world();
         await repo.redactRecordText(w.org, ['gone']);

@@ -96,6 +96,13 @@ export class HarnessUnavailableError extends Error {
   }
 }
 
+/** The chat's earlier answers could not be checked: an outage, so a message that waits keeps its place. */
+export class HistoryUncheckedError extends HarnessUnavailableError {
+  constructor() {
+    super('The conversation’s earlier answers could not be checked');
+  }
+}
+
 /** A participant whose role does not allow sending turns (SS0); the code says which role. */
 export class HarnessSessionRoleRefusedError extends Error {
   constructor(

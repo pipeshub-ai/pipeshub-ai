@@ -4,6 +4,7 @@ import type { RunExecutor } from '../domain/run-spec';
 import type { ExecutionStore } from '../ports/execution-store';
 import type { JournalEvent } from '../domain/journal';
 import { snapshotExpired } from '../domain/snapshot-ttl';
+import { pinsHistory } from '../domain/admission';
 import { REDACTED_OBJECT_ID } from '../domain/journal-record-redaction';
 
 const redactedObject = (data: unknown, field: string): boolean => {
@@ -60,7 +61,8 @@ export function engineCarry(deps: EngineCarryDeps): EngineCarrySource {
   };
   const now = deps.now ?? Date.now;
   return async (parent, engineKind, snapshotTtlDays) => {
-    if (parent.parent !== undefined) return null;
+    // A run with pinned earlier turns gives its engine none of the chat's: an engine that ran before holds them.
+    if (parent.parent !== undefined || pinsHistory(parent)) return null;
     const ended = await deps.runs.completedRootChildren(
       parent.orgId,
       parent.sessionId,

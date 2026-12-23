@@ -16,6 +16,8 @@ from harness_core.testing.engines.durable import (
     ScriptedEngineAdapter,
 )
 
+from .test_carry import pinned_spec
+
 POLICY = SnapshotPolicy(("/tmp/.cache",), max_bytes=1024 * 1024)
 CACHE = "/tmp/.cache/tool/index.json"
 
@@ -85,6 +87,15 @@ async def test_ks3_the_next_run_of_the_same_person_starts_from_the_carried_runs_
     assert adapter.files_at_open[-1].get(CACHE) == b"warm"
     w.admit("run-c", "say theirs", principal="p_other")
     assert await finish(w, "run-c") == "completed"
+    assert CACHE not in adapter.files_at_open[-1]
+
+
+async def test_ks3_a_run_whose_host_pinned_its_earlier_turns_opens_without_the_earlier_sandbox() -> None:
+    w, adapter = world()
+    w.admit("run-a", f"write {CACHE} warm\nsay ok")
+    assert await finish(w, "run-a") == "completed"
+    w.admit("run-b", "say again", spec=pinned_spec(w))
+    assert await finish(w, "run-b") == "completed"
     assert CACHE not in adapter.files_at_open[-1]
 
 

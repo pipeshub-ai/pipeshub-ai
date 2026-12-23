@@ -290,6 +290,48 @@ export function describeAdmissionCases(
     });
   });
 
+  describe("a turn whose sender can't open a source of an earlier answer now", () => {
+    const TURNS = [
+      { role: 'user_query', content: 'what is the budget?' },
+      { role: 'bot_response', content: '' },
+    ];
+    const GIVEN = { recordIds: ['rec-2'], urls: ['https://a.test/x'], read: ['rec-3'], complete: true };
+    const LEFT_OUT = { withheld: { turns: TURNS, key: 'a'.repeat(32) }, given: GIVEN };
+    beforeEach(() => h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const }));
+    afterEach(() => h.setSenderHistory(undefined));
+
+    it('is stored with exactly the turns it may be given, requires the worker that reads no others, and says so', async () => {
+      const first = await h.admit();
+      const claimed = await h.claim(first.run);
+      await h.service.commit({
+        commandId: `complete-${first.run.runId}`,
+        orgId: first.run.orgId,
+        runId: first.run.runId,
+        workerId: 'worker-a',
+        attemptId: claimed.attemptId as string,
+        fence: claimed.fence,
+        events: [],
+        legacyEvents: [],
+        transition: { status: 'completed', outcome: 'answer' },
+        outbox: [],
+      });
+      h.setSenderHistory(async () => LEFT_OUT);
+      const next = await h.admit({ sessionId: first.sessionId });
+      const stored = await h.service.get(h.tenant.orgId, next.run.runId);
+      expect(stored?.input?.previousConversations).to.deep.equal(TURNS);
+      expect(stored?.requires?.features).to.include('pinned_history');
+      expect(stored?.historyWithheld).to.equal(true);
+      expect(stored?.sourcesGiven).to.deep.equal(GIVEN);
+      expect(stored?.withheldKey).to.equal(LEFT_OUT.withheld.key);
+    });
+
+    it("never joins the sender's own active run, whose model was given the whole chat", async () => {
+      const first = await h.admit();
+      h.setSenderHistory(async () => LEFT_OUT);
+      expect(await conflictCode(h.admit({ sessionId: first.sessionId }))).to.equal('RUN_ACTIVE');
+    });
+  });
+
   describe('SLASH2 C2: the /compact waiting on a session', () => {
     const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
     beforeEach(() => h.setRollout(V2));

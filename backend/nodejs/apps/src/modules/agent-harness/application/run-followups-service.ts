@@ -14,6 +14,7 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { SessionRunService } from './session-run-service';
+import type { OwnRunViews } from './own-answers';
 
 const STORE_POLL_MS = 1_000;
 
@@ -35,6 +36,8 @@ export interface RunFollowupsDependencies {
   /** The activity bus, whose `followups` frame wakes a waiting read; absent: the store is polled. */
   bus: LiveBus<ActivityFrame> | null;
   timers?: FollowupTimers;
+  /** Whether a finished run still shows its actor its answer; absent: always. */
+  ownRuns?: Pick<OwnRunViews, 'hidden'>;
   logger?: HarnessLogger;
 }
 
@@ -61,6 +64,8 @@ export class RunFollowupsService {
   ): Promise<Followup[]> {
     const { run, access } = await this.deps.runs.streamAccess(scope, runId);
     if (access.audience !== 'owner') throw new HarnessNotFoundError();
+    // The suggestions are made from the answer: none once the chat hides it.
+    if ((await this.deps.ownRuns?.hidden(run)) === true) return [];
     const stored = run.followups ?? [];
     const settled = run.status === 'failed' || run.status === 'cancelled';
     if (stored.length > 0 || settled || waitMs <= 0) return stored;

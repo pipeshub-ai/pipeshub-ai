@@ -4,7 +4,7 @@ import {
   jobGoalChanges,
 } from '../projection/job-brief-history';
 import { HarnessNotFoundError } from '../domain/errors';
-import { HarnessRun } from '../domain/execution';
+import { HarnessRun, TERMINAL_RUN_STATUSES } from '../domain/execution';
 import { Followup } from '../domain/followups';
 import { RecalledMemoryView, recalledMemoryView } from '../domain/memory';
 import { JournalEvent } from '../domain/journal';
@@ -42,6 +42,13 @@ import { MAX_JOURNAL_PAGE } from './execution-service';
 import type { RunVerification } from '../domain/run-gates';
 import { JournalService } from './journal-service';
 import { SessionRunService } from './session-run-service';
+import { hiddenRunEvents, OwnRunViews } from './own-answers';
+import type { SharedCitationService } from './shared-citations';
+import {
+  OwnerRecords,
+  ownerSources,
+  RunReads,
+} from '../projection/owner-records';
 import { ChildMergeReport, WorkspaceService } from './workspace-service';
 
 /** A run's journal after `after`, every page, resolved (claim-checked payloads read back). */
@@ -168,6 +175,10 @@ export interface RunTimelineServiceOptions {
     access: Pick<SessionRunService, 'assertAccess'>;
     runs: SessionUsageRuns;
   };
+  /** Whether a finished run still shows its actor its answer; absent: always. */
+  ownRuns?: Pick<OwnRunViews, 'hidden'>;
+  /** Decides the actor's access to what a finished run's calls read; absent: their results are shown unchecked. */
+  citations?: Pick<SharedCitationService, 'decide'>;
 }
 
 /** A session's root harness-v2 runs one actor started (SLASH2 `/usage`). */
@@ -205,6 +216,8 @@ export class RunTimelineService {
   private readonly usageSource: NonNullable<
     RunTimelineServiceOptions['usage']
   > | null;
+  private readonly ownRuns: RunTimelineServiceOptions['ownRuns'];
+  private readonly citations: RunTimelineServiceOptions['citations'];
 
   constructor(options: RunTimelineServiceOptions) {
     this.runs = options.runs;
@@ -214,6 +227,8 @@ export class RunTimelineService {
     this.ledger = options.ledger;
     this.spend = new RunSpendReader(options.ledger);
     this.usageSource = options.usage ?? null;
+    this.ownRuns = options.ownRuns;
+    this.citations = options.citations;
   }
 
   /** The caller's own spend over the session (SLASH2 `/usage`); a session they may not watch is not found. */
@@ -241,13 +256,21 @@ export class RunTimelineService {
     return { runs, committed };
   }
 
+  /**
+   * `authorization`: the caller's own credential. A finished run shows no more than its chat does: only how it ended
+   * once the chat hides its answer, and no result of a call that read what the caller can't open now.
+   */
   async timeline(
     scope: SessionExecutionScope,
     runId: string,
+    authorization?: string,
   ): Promise<RunTimelineView> {
     const { run, access } = await this.runs.streamAccess(scope, runId);
     if (access.audience !== 'owner') throw new HarnessNotFoundError();
-    const events = await this.events(run);
+    const hidden = (await this.ownRuns?.hidden(run)) ?? false;
+    const journal = await this.events(run);
+    const events = hidden ? hiddenRunEvents(journal) : journal;
+    const records = await this.ownerRecords(run, events, authorization);
     const timeline = foldTimeline(events, run.runId);
     const memory = recalledMemoryView(events, run.runId);
     const merge = (childRunId: string): Promise<ChildMergeReport | null> =>
@@ -281,7 +304,15 @@ export class RunTimelineService {
       runId: run.runId,
       parentRunId: run.parent?.runId ?? null,
       status: run.status,
-      parts: withSteps(buildParts(timeline), timeline),
+      parts: (
+        records.parts(
+          withSteps(buildParts(timeline), timeline),
+        ) as MessagePart[]
+      ).map((part) =>
+        typeof part['toolCallId'] === 'string'
+          ? records.tool(part as MessagePart & { toolCallId: string })
+          : part,
+      ),
       engine: timeline.engine,
       approvals: timeline.approvals.map(
         ({ afterTurns: _a, seq: _s, ...approval }) => approval,
@@ -290,10 +321,10 @@ export class RunTimelineService {
         ({ afterTurns: _a, seq: _s, ...connect }) => connect,
       ),
       children,
-      merge: run.parent ? await merge(run.runId) : null,
+      merge: run.parent && !hidden ? await merge(run.runId) : null,
       budget,
       ...(memory !== null ? { memory } : {}),
-      followups: run.followups ?? [],
+      followups: hidden ? [] : (run.followups ?? []),
       tasks: timeline.tasks,
       ...(timeline.model !== undefined ? { model: timeline.model } : {}),
       ...(timeline.compacted !== undefined
@@ -323,9 +354,52 @@ export class RunTimelineService {
         ? { secretsHidden: timeline.secretsHidden }
         : {}),
       ...(answer !== null
-        ? { answer: { citations: answerCitations(answer.citations) } }
+        ? {
+            answer: {
+              citations: answerCitations(
+                records.citations(answer.citations) as typeof answer.citations,
+              ),
+            },
+          }
         : {}),
     };
+  }
+
+  /** What the caller may still open of what a finished run read; a run still going just read it with their access. */
+  private async ownerRecords(
+    run: HarnessRun,
+    events: readonly JournalEvent[],
+    authorization: string | undefined,
+  ): Promise<Pick<OwnerRecords, 'parts' | 'citations' | 'tool'>> {
+    if (
+      this.citations === undefined ||
+      !TERMINAL_RUN_STATUSES.has(run.status)
+    ) {
+      return {
+        parts: (parts) => parts,
+        citations: (citations) => citations,
+        tool: (tool) => tool,
+      };
+    }
+    const reads = new RunReads();
+    const read = reads.add(events, run.runId);
+    for (const event of events) {
+      const cited = event.data?.['citations'];
+      if (event.runId === run.runId && Array.isArray(cited)) {
+        read.push(...(cited as unknown[]));
+      }
+    }
+    const access = await this.citations.decide(
+      {
+        authorization,
+        orgId: run.orgId,
+        sessionId: run.sessionId,
+        runId: run.runId,
+        surface: 'conversation',
+      },
+      ownerSources(read),
+    );
+    return new OwnerRecords(access, reads);
   }
 
   /**

@@ -3,6 +3,7 @@ import {
   HarnessConflictError,
   HarnessNotFoundError,
   HarnessQuotaExceededError,
+  HistoryUncheckedError,
 } from '../domain/errors';
 import {
   AdmitRunCommand,
@@ -97,27 +98,40 @@ export class NextRunService {
   runEnded(run: Pick<HarnessRun, 'orgId' | 'sessionId' | 'parent'>): void {
     if (run.parent !== undefined) return;
     void this.drain(run.orgId, run.sessionId).catch((error: unknown) => {
-      this.logger.warn(
-        'next_run.drain_failed',
-        harnessLogMeta('next_run.drain_failed', {
-          orgId: run.orgId,
-          sessionId: run.sessionId,
-          errorType: error instanceof Error ? error.name : typeof error,
-        }),
-      );
+      this.drainFailed(run, error);
     });
+  }
+
+  private drainFailed(
+    { orgId, sessionId }: Pick<HarnessRun, 'orgId' | 'sessionId'>,
+    error: unknown,
+  ): void {
+    this.logger.warn(
+      'next_run.drain_failed',
+      harnessLogMeta('next_run.drain_failed', {
+        orgId,
+        sessionId,
+        errorType: error instanceof Error ? error.name : typeof error,
+      }),
+    );
   }
 
   /** The sweeper's backstop: sessions whose ending a drain missed. */
   async drainDue(limit: number): Promise<number> {
     let admitted = 0;
     for (const { orgId, sessionId } of await this.store.drainable(limit)) {
-      const outcome = await forEnumeratedOrg(
-        orgId,
-        'agent-harness.next-runs',
-        () => this.drain(orgId, sessionId),
-      );
-      if (outcome === 'admitted') admitted += 1;
+      try {
+        const outcome = await forEnumeratedOrg(
+          orgId,
+          'agent-harness.next-runs',
+          () => this.drain(orgId, sessionId),
+        );
+        if (outcome === 'admitted') admitted += 1;
+      } catch (error) {
+        // One chat's outage holds back no other chat's messages; its own keeps its place for the next sweep.
+        if (!(error instanceof HistoryUncheckedError)) throw error;
+        this.drainFailed({ orgId, sessionId }, error);
+      }
     }
     return admitted;
   }

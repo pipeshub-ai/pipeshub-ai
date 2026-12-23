@@ -158,6 +158,8 @@ describe("UI-B5: job titles, how a job changed, a request's jobs (ADR-UI-01 D5, 
         >;
         sealed?: Set<string>;
         partial?: boolean;
+        /** The runs whose request's answer the chat hides now. */
+        hidden?: Set<string>;
       } = {},
     ) => {
       const runs = new Map<string, HarnessRun>([
@@ -177,6 +179,13 @@ describe("UI-B5: job titles, how a job changed, a request's jobs (ADR-UI-01 D5, 
         },
         executions: { get: async (_orgId, runId) => runs.get(runId) ?? null },
         subjects: { readClaimSubject: async () => null },
+        ownRuns: {
+          hidden: async (r) => options.hidden?.has(r.runId) === true,
+          hiddenAmong: async (rs) =>
+            new Set(
+              rs.map((r) => r.runId).filter((id) => options.hidden?.has(id)),
+            ),
+        },
         ...(options.partial === true
           ? {}
           : {
@@ -201,6 +210,39 @@ describe("UI-B5: job titles, how a job changed, a request's jobs (ADR-UI-01 D5, 
             }),
       });
     };
+
+    it("a request whose answer the chat hides: its jobs' goals are not shown, and their briefs are not found", async () => {
+      const listed = [job('run-2', 'Fix the failing payment test')];
+      const hidden = new Set(['run-1', 'run-2']);
+      const brief = service({ listed, hidden });
+      const view = await brief.requestJobs(scope, 'run-1');
+      expect(view.jobs.map((j) => [j.runId, j.title])).to.deep.equal([
+        ['run-2', null],
+      ]);
+      expect(view.request.ask, "the person's own words stay").to.equal(
+        'Compare four competitors’ pricing',
+      );
+      for (const read of [
+        brief.history(scope, 'run-2'),
+        brief.brief(scope, 'run-2'),
+      ]) {
+        expect(await read.catch((error: unknown) => error)).to.be.instanceOf(
+          HarnessNotFoundError,
+        );
+      }
+    });
+
+    it('a job re-planned by a request whose answer the chat hides is left out of the history', async () => {
+      const listed = [
+        job('run-4', 'Also cover the refund path', {}, 'run-2'),
+        job('run-2', 'Fix the failing payment test'),
+      ];
+      const history = await service({
+        listed,
+        hidden: new Set(['run-4']),
+      }).history(scope, 'run-2');
+      expect(JSON.stringify(history)).to.not.include('refund');
+    });
 
     it('B5-J4: history: how it started, its own changes and the job the coordinator re-planned it into, its contract', async () => {
       const listed = [

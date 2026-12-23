@@ -74,6 +74,10 @@
       "runId": "node-uuid-1",
       "parts": [],
       "labelVer": "oid-6",
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-7",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

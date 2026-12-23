@@ -13,6 +13,7 @@ import {
   MAX_SOURCES_READ,
   parseSourcesRead,
   sourcesReadOfRun,
+  readNothingOf,
 } from '../../../src/modules/agent-harness/domain/sources-read';
 import { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
 import { RunTranscript } from '../../../src/modules/agent-harness/ports/conversation-writer';
@@ -51,6 +52,21 @@ describe('sourcesRead: what a durable run read', () => {
       const read = sourcesReadOfRun([recorded('r', { knownRecordIds: many })], 'r');
       expect(read?.recordIds).to.have.length(MAX_SOURCES_READ);
       expect(read?.complete).to.equal(false);
+    });
+
+    it('a run that named no record read none only where its journal can say so', () => {
+      const event = (type: string, data: Record<string, unknown> = {}, runId = 'r') => ({ type, runId, data }) as never;
+      const none = { recordIds: [], complete: true };
+      const call = event('tool.intent');
+      const ended = (complete?: boolean) =>
+        event('x.pipeshub.answer.finalized', complete === undefined ? {} : { label: { complete, sources: [] } });
+      expect(readNothingOf([ended()], 'r')).to.deep.equal(none);
+      expect(readNothingOf([call, recorded('r', { webRecords: [] }), ended(false)], 'r')).to.deep.equal(none);
+      expect(readNothingOf([call, ended(true)], 'r')).to.deep.equal(none);
+      expect(readNothingOf([call, ended(false)], 'r')).to.equal(undefined);
+      expect(readNothingOf([call, ended()], 'r')).to.equal(undefined);
+      // Another run's record says nothing of this one.
+      expect(readNothingOf([call, recorded('other', {}), ended(false)], 'r')).to.equal(undefined);
     });
 
     it('reads a stored one back; a malformed one is never read as complete', () => {

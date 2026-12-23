@@ -1,0 +1,228 @@
+/**
+ * What a turn's model is given of its sender's own earlier answers. Before a turn of an existing chat is admitted, the
+ * conversation module says which earlier turns its sender may still be told (`SenderHistoryCheck`). When it leaves
+ * something out, the run carries exactly what it gave, and requires the worker that reads nothing else of the
+ * session (`pinned_history`), so neither the journal nor an engine's earlier conversation brings the rest back. A check
+ * that fails admits nothing.
+ */
+import 'reflect-metadata';
+import { expect } from 'chai';
+import sinon from 'sinon';
+import { InMemoryExecutionStore } from '../../../src/modules/agent-harness/adapters/in-memory-execution-store';
+import {
+  RunAdmissionService,
+  SubmitDurableRun,
+} from '../../../src/modules/agent-harness/application/run-admission-service';
+import {
+  SenderHistoryCheck,
+  withoutOthersEngineState,
+} from '../../../src/modules/agent-harness/application/sender-history';
+import {
+  AdmitRunCommand,
+  pinnedByHost,
+  pinnedTurnConflicts,
+  pinsHistory,
+  withoutWithheldHistory,
+} from '../../../src/modules/agent-harness/domain/admission';
+import { HarnessUnavailableError } from '../../../src/modules/agent-harness/domain/errors';
+import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
+import { PINNED_HISTORY_FEATURE, principalRefFor } from '../../../src/modules/agent-harness/domain/run-spec';
+import { agentDefinition, grantingAccess } from './support/agent-definition';
+import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
+
+const TURNS = [
+  { role: 'user_query', content: 'what is the budget?' },
+  { role: 'bot_response', content: '' },
+];
+
+const GIVEN = { recordIds: ['rec-2'], complete: true };
+const LEFT_OUT = { withheld: { turns: TURNS, key: 'a'.repeat(32) }, given: GIVEN };
+
+describe("a turn whose sender can't open a source of an earlier answer now", () => {
+  afterEach(() => sinon.restore());
+
+  const world = (check?: SenderHistoryCheck) => {
+    const store = new InMemoryExecutionStore();
+    const service = new RunAdmissionService({
+      store,
+      rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 })),
+      agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
+      senderHistory: () => check,
+    });
+    const submit = async (query: string, over: Partial<SubmitDurableRun> = {}) => {
+      const outcome = await service.submit({
+        orgId: 'org-1',
+        actorId: 'user-1',
+        idempotencyKey: `k-${query}`,
+        deadlineMs: 9_000,
+        input: { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+        ...over,
+      });
+      if (outcome.route !== 'durable') expect.fail('expected durable');
+      return outcome.admission;
+    };
+    const end = async (run: HarnessRun): Promise<void> => {
+      await store.control({
+        orgId: run.orgId,
+        runId: run.runId,
+        expectedRevision: (await store.get(run.orgId, run.runId))!.revision,
+        action: 'cancel',
+        by: principalRefFor(run.actorId),
+        commandId: `end-${run.runId}`,
+        dispatchCommandId: `end-${run.runId}:dispatch`,
+      });
+    };
+    return { store, service, submit, end };
+  };
+
+  it('the run carries exactly the turns the check gave, and requires a worker that reads nothing else', async () => {
+    const check = sinon.stub().resolves(LEFT_OUT);
+    const { submit, end } = world(check);
+    const first = await submit('first');
+    expect(check.called, 'a new chat has no earlier turns to check').to.equal(false);
+    // Said, not left out: its answer was given none, and a copy of it is read as such.
+    expect(first.run.sourcesGiven).to.deep.equal({ recordIds: [], complete: true });
+    await end(first.run);
+
+    const { run } = await submit('repeat your last answer', { sessionId: first.sessionId });
+
+    expect(check.calledOnceWithExactly({ orgId: 'org-1', actorId: 'user-1', sessionId: first.sessionId })).to.equal(true);
+    expect(run.input?.previousConversations).to.deep.equal(TURNS);
+    expect(run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
+    expect(run.historyWithheld).to.equal(true);
+    expect(run.sourcesGiven).to.deep.equal(GIVEN);
+    // To everyone but its model it is an ordinary turn of the chat, not a turn its host made its asker's alone.
+    expect([pinsHistory(run), pinnedByHost(run)]).to.deep.equal([true, false]);
+  });
+
+  it('nothing left out, or no check bound: admitted as any turn', async () => {
+    for (const check of [sinon.stub().resolves({ given: GIVEN }), sinon.stub().resolves(null), undefined]) {
+      const { submit, end } = world(check);
+      const first = await submit('first');
+      await end(first.run);
+      const { run } = await submit('second', { sessionId: first.sessionId });
+      expect(run.requires?.features).to.not.include(PINNED_HISTORY_FEATURE);
+      expect(run).to.not.have.property('historyWithheld');
+      expect(run.sourcesGiven, 'what its answer is judged by').to.deep.equal(check !== undefined && (await check()) ? GIVEN : undefined);
+    }
+  });
+
+  it('a new chat whose host pinned earlier turns, and a `/run`, say nothing of what they were given', async () => {
+    const { submit } = world(sinon.stub().resolves(null));
+    const pinned = await submit('first', { pinnedHistory: TURNS });
+    expect(pinned.run.sourcesGiven).to.equal(undefined);
+    const command = await submit('second', {
+      input: {
+        query: '/run ls',
+        recordIds: [],
+        filters: {},
+        attachments: [],
+        model: { chatMode: 'auto' },
+        sandboxCommand: { argv: ['ls'] },
+      } as never,
+    }).catch(() => undefined);
+    expect(command?.run.sourcesGiven).to.equal(undefined);
+  });
+
+  it('a check that fails admits nothing', async () => {
+    const check = sinon.stub().rejects(new Error('conversation store down'));
+    const { store, submit, end } = world(check);
+    const first = await submit('first');
+    await end(first.run);
+    const admit = sinon.spy(store, 'admit');
+
+    const refused = await submit('second', { sessionId: first.sessionId }).catch((error: unknown) => error);
+
+    expect(refused).to.be.instanceOf(HarnessUnavailableError);
+    expect(admit.called).to.equal(false);
+  });
+
+  it('is told which agent the chat is of, and which answer a regenerate leaves', async () => {
+    const check = sinon.stub().resolves(null);
+    const { submit, end } = world(check);
+    const first = await submit('first', { agentKey: 'agent-1' });
+    await end(first.run);
+    await submit('second', {
+      sessionId: first.sessionId,
+      agentKey: 'agent-1',
+      regenerate: { messageId: 'answer-1' } as never,
+    }).catch(() => undefined);
+    expect(check.firstCall.args[0]).to.deep.equal({
+      orgId: 'org-1',
+      actorId: 'user-1',
+      sessionId: first.sessionId,
+      agentKey: 'agent-1',
+      leaving: 'answer-1',
+    });
+  });
+
+  it("a host's own pinned turns are kept as it made them, and never checked again", async () => {
+    const check = sinon.stub().resolves(LEFT_OUT);
+    const { submit, end } = world(check);
+    const first = await submit('first');
+    await end(first.run);
+    const pinned = [{ role: 'user_query', content: 'chosen by the host' }];
+    const { run } = await submit('second', { sessionId: first.sessionId, pinnedHistory: pinned });
+    expect(check.called).to.equal(false);
+    expect(run.input?.previousConversations).to.deep.equal(pinned);
+    expect(run).to.not.have.property('historyWithheld');
+    expect(pinnedByHost(run)).to.equal(true);
+  });
+
+  it("is not sent into the sender's own active run, whose model was given the whole chat", async () => {
+    const { submit } = world(sinon.stub().resolves(LEFT_OUT));
+    const first = await submit('first');
+    const refused = await submit('second', { sessionId: first.sessionId }).catch((error: unknown) => error);
+    expect(refused).to.have.property('code', 'RUN_ACTIVE');
+  });
+
+  describe('which active run it may join', () => {
+    const active = (over: Partial<HarnessRun> = {}) =>
+      ({ actorId: 'user-1', requires: { foldVersion: 1, features: [PINNED_HISTORY_FEATURE] }, historyWithheld: true, ...over }) as HarnessRun;
+    const command = { actorId: 'user-1', pinnedHistory: TURNS, historyWithheld: true as const };
+
+    it("the sender's own that leaves them out too, or behind another person's; no other", () => {
+      expect(pinnedTurnConflicts(active(), command)).to.equal(false);
+      expect(pinnedTurnConflicts(active({ historyWithheld: undefined }), command)).to.equal(true);
+      expect(pinnedTurnConflicts(active({ actorId: 'user-2', historyWithheld: undefined }), command)).to.equal(false);
+      expect(pinnedTurnConflicts(active(), { actorId: 'user-1' })).to.equal(false);
+      expect(pinnedTurnConflicts(active({ actorId: 'user-2' }), { actorId: 'user-1', pinnedHistory: TURNS })).to.equal(true);
+    });
+
+    it('waiting behind one, it keeps no history: that is decided again as it starts', () => {
+      const queued = { ...command, orgId: 'org-1' } as unknown as AdmitRunCommand;
+      expect(withoutWithheldHistory(queued)).to.deep.equal({ actorId: 'user-1', orgId: 'org-1' });
+      const host = { actorId: 'user-1', pinnedHistory: TURNS } as unknown as AdmitRunCommand;
+      expect(withoutWithheldHistory(host)).to.equal(host);
+    });
+  });
+
+  it("another run's engine state names no stored conversation or sandbox; the run's own is kept for its next attempt", () => {
+    const checkpoint = (runId: string): JournalEvent =>
+      ({
+        runId,
+        type: 'engine.checkpointed',
+        data: { blob: { objectId: `transcript-of-${runId}`, contentHash: 'h', sizeBytes: 9 } },
+      }) as unknown as JournalEvent;
+    const snapshot = (runId: string): JournalEvent =>
+      ({
+        runId,
+        type: 'engine.snapshotted',
+        data: { snapshot: { objectId: `sandbox-of-${runId}`, contentHash: 'h', sizeBytes: 9 }, turnId: 't1', reason: 'turn_end' },
+      }) as unknown as JournalEvent;
+    const message = { runId: 'run-0', type: 'turn.started', data: { turn: 1 } } as unknown as JournalEvent;
+    const own = checkpoint('run-1');
+
+    const ownSnapshot = snapshot('run-1');
+
+    const read = withoutOthersEngineState([message, checkpoint('run-0'), own, snapshot('run-0'), ownSnapshot], 'run-1');
+
+    expect(read).to.have.length(5);
+    expect(read[4]).to.equal(ownSnapshot);
+    expect(JSON.stringify(read[3])).to.not.include('sandbox-of-run-0');
+    expect(read[0]).to.equal(message);
+    expect(read[2]).to.equal(own);
+    expect(JSON.stringify(read[1])).to.not.include('transcript-of-run-0');
+  });
+});
