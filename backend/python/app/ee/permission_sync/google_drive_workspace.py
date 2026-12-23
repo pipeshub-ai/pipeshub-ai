@@ -51,6 +51,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
 if TYPE_CHECKING:
@@ -211,14 +212,14 @@ class GoogleDriveWorkspacePermissionsMixin:
         try:
             domains = await self._workspace_domains()
         except Exception as e:
-            self.logger.warning(f"Workspace domains could not be read; the domain groups only narrow this run: {e}")
+            self.logger.warning(f"Workspace domains could not be read; the domain groups only narrow this run: {error_text(e)}")
             domains, domains_read = set(), False
         # Outside the try: a licence that cannot be read is never a reach answer, so the groups are not written.
         unlicensed = await self._copies_no_source_access()
         try:
             reach = await self._domain_reach(domains, enabled, unlicensed=unlicensed)
         except Exception as e:
-            self.logger.warning(f"Could not settle how far domain shares reach; each reaches its own domain only: {e}")
+            self.logger.warning(f"Could not settle how far domain shares reach; each reaches its own domain only: {error_text(e)}")
             reach = {}
         audiences = {ALL_MEMBERS_GROUP_ID: ("Workspace members", enabled)}
         audiences.update({
@@ -256,7 +257,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             try:
                 saved = await self.drive_delta_sync_point.read_sync_point(AUDIENCE_DIGESTS_SYNC_POINT_KEY) or {}
             except Exception as e:
-                self.logger.warning(f"Could not read which discoverable-share groups are up to date; writing them all: {e}")
+                self.logger.warning(f"Could not read which discoverable-share groups are up to date; writing them all: {error_text(e)}")
                 saved = {}
             now = get_epoch_timestamp_in_ms()
             full = now - int(saved.get("written_at") or 0) >= AUDIENCE_REWRITE_MAX_AGE_MS
@@ -298,7 +299,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             # Like a group that failed in the listing: the stored groups stay as they were, grants are still
             # written to them, and the run is reported incomplete so the write is tried again.
             self._sync_ledger.note_incomplete()
-            self.logger.error(f"Error writing the discoverable-share groups; the stored ones are kept: {e}", exc_info=True)
+            self.logger.error(f"Error writing the discoverable-share groups; the stored ones are kept: {error_text(e)}", exc_info=True)
             return
         self._audience_groups = set(audiences)
         self._audience_members = {g: {(u.email or "").lower() for u in members} for g, (_, members) in audiences.items()}
@@ -452,7 +453,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             except Exception as e:
                 if isinstance(e, HttpError) and e.resp.status == HttpStatusCode.NOT_FOUND.value:
                     continue  # deleted, or no longer the owner's: it makes room for another file
-                self.logger.warning(f"Could not read file {candidate['file_id']} to check how far a share with {domain} reaches: {e}")
+                self.logger.warning(f"Could not read file {candidate['file_id']} to check how far a share with {domain} reaches: {error_text(e)}")
                 keep.append(candidate)
                 continue
             if candidate.get("view") != view[0]:
@@ -521,7 +522,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 self.logger.info(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
                 return None, email
         except Exception as e:
-            self.logger.warning(f"Could not check how far a share with {domain} reaches with file {file_id}: {e}")
+            self.logger.warning(f"Could not check how far a share with {domain} reaches with file {file_id}: {error_text(e)}")
             return None, email
         return answer, email
 
@@ -562,7 +563,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                             # The group keeps its stored members, and the run is not a complete read.
                             self._sync_ledger.note_incomplete()
                             self.logger.error(
-                                f"Error processing group {group.get('id', 'unknown')}: {e}",
+                                f"Error processing group {group.get('id', 'unknown')}: {error_text(e)}",
                                 exc_info=True
                             )
                             continue
@@ -575,14 +576,14 @@ class GoogleDriveWorkspacePermissionsMixin:
                     self.logger.info(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
 
                 except Exception as e:
-                    self.logger.error(f"Error fetching groups page: {e}", exc_info=True)
+                    self.logger.error(f"Error fetching groups page: {error_text(e)}", exc_info=True)
                     raise
 
             self.logger.info(f"Successfully synced {total_groups_processed} user groups")
             await self._remove_deleted_groups(listed_group_ids)
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {error_text(e)}", exc_info=True)
             raise
 
     async def _remove_deleted_groups(self, listed_group_ids: set[str]) -> None:
@@ -622,13 +623,13 @@ class GoogleDriveWorkspacePermissionsMixin:
             answer = await self.admin_data_source.members_list(groupKey=group_id, maxResults=1)
         except HttpError as e:
             if e.resp.status != HttpStatusCode.NOT_FOUND.value:
-                self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {e}")
+                self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {error_text(e)}")
                 return "kept"
             try:
                 await self.admin_data_source.groups_get(groupKey=group_id)
             except HttpError as again:
                 if again.resp.status != HttpStatusCode.NOT_FOUND.value:
-                    self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {again}")
+                    self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {error_text(again)}")
                     return "kept"
                 return "gone"
             self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
@@ -651,13 +652,13 @@ class GoogleDriveWorkspacePermissionsMixin:
             try:
                 app_users = await self._group_app_users(group_id, conclusive=True)
             except Exception as e:
-                self.logger.warning(f"Could not read all members of group {group_id}; keeping it as stored: {e}")
+                self.logger.warning(f"Could not read all members of group {group_id}; keeping it as stored: {error_text(e)}")
                 return False
         try:
             await self.data_entities_processor.on_new_user_groups([(group, app_users)])
         except Exception as e:
             self._sync_ledger.note_incomplete()
-            self.logger.error(f"Could not write the members of group {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Could not write the members of group {group_id}: {error_text(e)}", exc_info=True)
             return False
         self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
         return True
@@ -687,7 +688,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 try:
                     source_created_at = parse_timestamp(creation_time)
                 except Exception as e:
-                    self.logger.warning(f"Failed to parse creation time for group {group_id}: {e}")
+                    self.logger.warning(f"Failed to parse creation time for group {group_id}: {error_text(e)}")
 
             user_group = AppUserGroup(
                 source_user_group_id=group_id,
@@ -708,7 +709,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             self.logger.debug(f"Processed group '{group_name}' with {len(app_users)} direct user members")
 
         except Exception as e:
-            self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {error_text(e)}", exc_info=True)
             raise
 
     async def _group_app_users(self, group_id: str, *, conclusive: bool = False) -> list[AppUser]:
@@ -774,7 +775,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 self._track_external_collaborator(EntityType.USER, member_email)
 
             except Exception as e:
-                self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {e}", exc_info=True)
+                self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {error_text(e)}", exc_info=True)
                 continue
         return app_users
 
@@ -1665,7 +1666,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         except Exception as e:
             # Not written without its grants: the caller counts the item as failed and holds the checkpoint.
             self.logger.warning(
-                f"Failed to fetch permissions for file {file_id} ({metadata.get('name', 'unknown')}): {e}"
+                f"Failed to fetch permissions for file {file_id} ({metadata.get('name', 'unknown')}): {error_text(e)}"
             )
             raise
         return new_permissions, individually_shared_emails, permissions_changed, is_updated, metadata_changed

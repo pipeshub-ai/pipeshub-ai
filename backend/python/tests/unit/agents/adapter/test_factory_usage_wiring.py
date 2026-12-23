@@ -59,8 +59,10 @@ class TestCacheMetricIds:
         _agent, runtime, _goal, _clarifying = await PipesHubAgentFactory().create(
             context, context.llm, "react", query="hello",
         )
+        requests = set()
         for provider in runtime.transport_registry.providers():
-            transport = runtime.transport_registry.resolve(provider)
-            assert transport._conversation_id == "conv-7"
-            assert transport._principal == "org-1:user-1"
-            assert transport._opening[0] is (not history)
+            request = runtime.transport_registry.resolve(provider)._cache
+            assert (request.conversation_id, request.principal, request.opening) == ("conv-7", "org-1:user-1", not history)
+            requests.add(id(request))
+        # Both registrations (LangChain and the provider's SDK): a request whose main calls use both has one first call.
+        assert len(requests) == 1

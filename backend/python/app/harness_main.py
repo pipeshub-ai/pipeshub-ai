@@ -71,10 +71,10 @@ from app.modules.transformers.blob_storage import (
     close_shared_redis,
     close_shared_session,
 )
+from app.plugins import load_plugins
 from app.services.messaging.config import ConsumerType, Topic, get_message_broker_type
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
-from app.telemetry.pusher import MetricsPusher
 from app.utils import error_class
 from app.utils.env_flags import validate_env_flags
 from app.utils.gc_startup import freeze_startup_heap
@@ -102,6 +102,9 @@ WORKER_LEASE_MS = 60_000
 WORKER_RENEW_MS = 20_000
 WORKER_GROUP_ID = "agent-harness-workers"
 WORKER_LOGGER = "app.harness.worker"
+
+# Before anything is built: the harness's metric ports and its /metrics route come from the plug-ins (app.harness.plugin_metrics).
+plugin_host = load_plugins("agent_harness_worker")
 
 
 async def run_worker(
@@ -145,13 +148,6 @@ async def run_worker(
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(services.config_service(), logger, "agent_harness_worker")
-    # The prompt-cache counters match people's tool lists across workers through the same Redis.
-    from app.telemetry.modules.prompt_cache_metrics import (
-        bind_shared_prefix_store,
-        close_shared_prefix_store,
-    )
-
-    await bind_shared_prefix_store(services.config_service(), logger)
     # The engine kernel joins when the sandbox broker answers (`join_engines`, below): the chat's runs never wait for
     # it. A broker that never answered held every run for BROKER_WAIT_S at each start, and chat fell back to legacy.
     pending = PendingEngineKernel() if assembler is None and engine_runs_enabled() else None
@@ -310,9 +306,8 @@ async def run_worker(
                 workerId=worker_id,
                 role="dispatched",
             )
-    # The Tool Gateway's request metrics leave the process as every service's do (a no-op with telemetry off).
-    pusher = MetricsPusher(services.config_service(), "agent_harness_worker", logger)
-    await pusher.start()
+    # The Tool Gateway's request metrics leave the process as every service's do (a plug-in's; none without one).
+    await plugin_host.start(config_service=services.config_service(), logger=logger)
     # Everything imported and built so far lives as long as the process: no gen-2 collection walks it again (WP-77).
     _ = freeze_startup_heap(log)
     # Right before the first claim: what a run's model spend is recorded and checked as beyond its ledger account. From
@@ -354,7 +349,6 @@ async def run_worker(
         await claimer.stop()
         # After the claimer: the runs it drained have recorded their spend.
         await usage.stop()
-        await close_shared_prefix_store()
         try:
             _ = await process_mcp_hub.aclose()
         except Exception as exc:
@@ -373,7 +367,7 @@ async def run_worker(
             log.warning("worker.hints_stop_failed", errorType=type(exc).__name__)
         await serving.aclose()
         await revocations.stop()
-        await pusher.stop()
+        await plugin_host.stop()
         try:
             await live_layer.aclose()
         except Exception as exc:

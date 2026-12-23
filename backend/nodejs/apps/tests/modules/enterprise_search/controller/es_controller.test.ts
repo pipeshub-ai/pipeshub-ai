@@ -2356,7 +2356,7 @@ describe('Enterprise Search Controller', () => {
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // ... and to a live chat (the write is conditional on what was read).
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
+      expect(update.firstCall.args[0]).to.deep.include({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -4550,6 +4550,9 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      // the agent's chats, read for their change rows before they are marked deleted
+      restoreIfStubbed(ChatSession, 'find')
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as any)
       const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({

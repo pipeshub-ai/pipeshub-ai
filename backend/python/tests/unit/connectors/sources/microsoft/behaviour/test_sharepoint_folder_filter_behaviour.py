@@ -1492,6 +1492,11 @@ def with_inner(library: Library) -> None:
     add_item(library, file("n1", "n1.pdf", "n"), "/Excluded/Sub/Inner")
 
 
+HOME_PAGE = page([{"id": "pg1", "name": "home.aspx", "title": "Home", "eTag": "pe1",
+                   "webUrl": f"{SITE_URL}/SitePages/home.aspx", "createdDateTime": CREATED,
+                   "lastModifiedDateTime": MODIFIED, "createdBy": {"user": {"displayName": "Ana"}}}])
+
+
 async def included(connector: SharePointConnector, *values: str) -> None:
     """Everything synced with no filter, then In on ``values`` applied by a full sync."""
     await sync(connector)
@@ -1529,16 +1534,42 @@ class TestInclude:
         assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
         assert sent(connector, "was removed")
 
-    async def test_a_page_is_never_left_out(self, connector: SharePointConnector, api: Any, db: Any) -> None:  # noqa: ANN401
-        """Pages are in no folder: In names none that holds them, so they stay, as under Not in."""
-        api.on("GET", PAGES, page([{"id": "pg1", "name": "home.aspx", "title": "Home", "eTag": "pe1",
-                                    "webUrl": f"{SITE_URL}/SitePages/home.aspx", "createdDateTime": CREATED,
-                                    "lastModifiedDateTime": MODIFIED, "createdBy": {"user": {"displayName": "Ana"}}}]))
+    async def test_a_page_is_left_out_and_one_synced_before_is_removed(
+        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Pages are in no folder, so In, which names the folders to sync, holds none of them."""
+        api.on("GET", PAGES, HOME_PAGE)
 
         await included(connector, SUB)
 
-        assert stored(db) == {ROOT_RECORD, "x", "y", "y1", "pg1"}
-        assert isinstance(db.records["pg1"], SharePointPageRecord)
+        assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
+
+    async def test_a_page_the_listing_misses_is_judged_by_its_own_read_on_an_incremental_run(
+        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Out of the listing, Graph still serves the page: In leaves it out, so it is removed as a listed page is,
+        not left for a full sync to sweep."""
+        api.on("GET", PAGES, HOME_PAGE)
+        await sync(connector)
+        api.on("GET", PAGES, page([]))
+        api.on("GET", f"{PAGES}/pg1", HOME_PAGE["value"][0])
+        set_filter(connector, SUB, operator="in")
+
+        await sync(connector)
+
+        assert "pg1" not in stored(db)
+
+    async def test_a_held_run_keeps_and_writes_pages(
+        self, connector: SharePointConnector, api: Any, db: Any, library: Library,  # noqa: ANN401
+    ) -> None:
+        """A chosen folder that cannot be read holds the filter: the run writes what it finds and removes nothing."""
+        api.on("GET", PAGES, HOME_PAGE)
+        library.serve("y", graph_error(403, "accessDenied"))
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await included(connector, SUB)
+
+        assert "pg1" in stored(db)
 
     async def test_a_file_moved_into_the_chosen_folder_is_written_and_one_moved_out_is_removed(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
@@ -2554,16 +2585,6 @@ class TestRootAndZero:
         set_filter(connector, operator="in")
         await sync(connector, full=True)
         assert stored(db) == EVERYTHING and db.deleted == []
-
-
-class TestPagesUnderIn:
-    async def test_pages_stay_under_in(self, connector: Any, api: Any, db: Any) -> None:  # noqa: ANN401
-        """Pages are kept under In, as the field's description says."""
-        api.on("GET", PAGES, page([{"id": "pg1", "name": "home.aspx", "title": "Home", "eTag": "pe1",
-                                    "webUrl": f"{SITE_URL}/SitePages/home.aspx", "createdDateTime": CREATED,
-                                    "lastModifiedDateTime": MODIFIED, "createdBy": {"user": {"displayName": "Ana"}}}]))
-        await included(connector, SUB)
-        assert "pg1" in stored(db)
 
 
 class TestUnknownBecomesKnown:

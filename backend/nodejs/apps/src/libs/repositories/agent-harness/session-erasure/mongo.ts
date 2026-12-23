@@ -6,6 +6,7 @@ import { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import {
   addCounts,
   assertErasureAdvance,
+  finishedErasureStatus,
   ERASURE_STEPS,
   ErasureCounts,
   ErasureJob,
@@ -172,7 +173,10 @@ export class MongoErasureJobStore implements ErasureJobStore<Tx> {
     const result = await AgentSessionErasureModel.updateOne(fenced(job), {
       $set: {
         step: next,
-        status: next === null ? 'completed' : 'pending',
+        status:
+          next === null
+            ? finishedErasureStatus(addCounts(job.counts, counts))
+            : 'pending',
         counts: addCounts(job.counts, counts),
         failures: 0,
         lastErrorType: null,

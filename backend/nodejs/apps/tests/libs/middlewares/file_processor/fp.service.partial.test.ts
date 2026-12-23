@@ -677,6 +677,16 @@ describe('FileProcessorService - partial upload content signature check', () => 
     expect(req.body.fileBuffers).to.have.length(10)
   })
 
+  it('keeps a password-protected Office file and refuses an old one named as a new one', () => {
+    const ole = Buffer.from('d0cf11e0a1b11ae1', 'hex')
+    const req = run([
+      file('locked.docx', Buffer.concat([ole, Buffer.from('EncryptedPackage', 'utf16le')]), MIMES.docx!),
+      file('old.docx', Buffer.concat([ole, Buffer.from('WordDocument', 'utf16le')]), MIMES.docx!),
+    ])
+    expect(req.body.fileBuffers.map((f: any) => f.originalname)).to.deep.equal(['locked.docx'])
+    expect(req.body.rejectedFiles.map((r: any) => r.originalname)).to.deep.equal(['old.docx'])
+  })
+
   it('checks nothing on a route that does not ask for it', () => {
     const req = run([file('shell.png', PHP, 'image/png')], false)
     expect(req.body.rejectedFiles).to.deep.equal([])

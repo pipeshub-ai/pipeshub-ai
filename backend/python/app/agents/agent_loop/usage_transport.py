@@ -20,8 +20,12 @@ from app.agent_loop_lib.core.exceptions import TransportError
 from app.agent_loop_lib.core.streaming import StreamCompleteEvent
 from app.agent_loop_lib.core.usage_source import current_llm_usage_source
 from app.agent_loop_lib.transport.base import LLMTransport, llm_error_class
-from app.telemetry.modules import prompt_cache_metrics
+from app.agents.agent_loop.prompt_cache_metrics import (
+    CacheMetricsRequest,
+    prompt_cache_metrics,
+)
 from app.utils.logging_fields import log_event
+from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.models.output_bound import output_limit
 
 if TYPE_CHECKING:
@@ -53,20 +57,13 @@ class UsageReportingTransport(LLMTransport):
 
     def __init__(
         self, inner: LLMTransport, sink: Callable[[str, TokenUsage], None], *,
-        conversation_id: str | None = None, principal: str | None = None, new_conversation: bool = False,
-        tool_lists: prompt_cache_metrics.ToolLists | None = None, opening: list[bool] | None = None,
+        cache_metrics: CacheMetricsRequest | None = None,
     ) -> None:
-        """``conversation_id``, ``principal`` and ``new_conversation`` feed the prompt-cache metrics only (gaps
-        between calls, tool lists another person sent); none of them is logged or exported. ``tool_lists``: the
-        request's tool lists, shared by every transport of the request, so each list's digest is computed once.
-        ``opening``: ``[new_conversation]``, shared the same way and cleared by the request's first main call, so no
-        later call of the request is its first, whatever the per-process gap cache still holds."""
+        """``cache_metrics``: the request's facts for the prompt-cache metrics (gaps between calls, tool lists another
+        person sent), the same object for every transport of the request."""
         self._inner = inner
         self._sink = sink
-        self._conversation_id = conversation_id
-        self._principal = principal
-        self._opening = [new_conversation] if opening is None else opening
-        self._tool_lists = prompt_cache_metrics.ToolLists() if tool_lists is None else tool_lists
+        self._cache = CacheMetricsRequest() if cache_metrics is None else cache_metrics
 
     @property
     def provider(self) -> str:
@@ -85,11 +82,12 @@ class UsageReportingTransport(LLMTransport):
         """The call starts now: the gap since this route's last start, and whether it opens a new conversation."""
         try:
             source = current_llm_usage_source()
-            first = prompt_cache_metrics.call_started(
-                self._conversation_id, source, at=time.monotonic(), new_conversation=self._opening[0],
+            first = prompt_cache_metrics().call_started(
+                self._cache.conversation_id, source, at=time.monotonic(), new_conversation=self._cache.opening,
             )
-            if prompt_cache_metrics.route_label(source) == prompt_cache_metrics.MAIN_SOURCE:
-                self._opening[0] = False
+            # The route is the source before ``:`` (``sub_agent:<name>`` is a sub-agent's).
+            if source.split(":", 1)[0] == MAIN_SOURCE:
+                self._cache.opening = False
             return first
         except Exception:
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
@@ -102,9 +100,9 @@ class UsageReportingTransport(LLMTransport):
     def _sending(self, tools: list[ToolSchema] | None, model: str | None, *, first_call: bool) -> None:
         """The call is sent now: its sender is registered as it starts, so a colleague's call still running counts."""
         try:
-            prompt_cache_metrics.sender_started(
+            prompt_cache_metrics().sender_started(
                 source=current_llm_usage_source(), provider=self.provider, model=self._sent_model(model),
-                principal=self._principal, first_call=first_call, tools=self._tool_lists.of(tools),
+                principal=self._cache.principal, first_call=first_call, tools=self._cache.tool_lists.of(tools),
             )
         except Exception:
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
@@ -119,7 +117,7 @@ class UsageReportingTransport(LLMTransport):
             # Accounting must never cost the call it accounts for.
             logger.warning("usage report failed", exc_info=True)
         try:
-            prompt_cache_metrics.record_call(
+            prompt_cache_metrics().record_call(
                 source=current_llm_usage_source(), provider=self.provider, model=self._sent_model(model), usage=usage,
             )
         except Exception:
@@ -259,16 +257,12 @@ def with_usage_reporting(
     factory: Callable[[], LLMTransport],
     sink: Callable[[str, TokenUsage], None],
     *,
-    conversation_id: str | None = None,
-    principal: str | None = None,
-    new_conversation: bool = False,
+    cache_metrics: CacheMetricsRequest | None = None,
 ) -> Callable[[], LLMTransport]:
-    """The registry factory `factory`, its transport wrapped to report usage to `sink`."""
-    tool_lists = prompt_cache_metrics.ToolLists()
-    opening = [new_conversation]
-    return lambda: UsageReportingTransport(
-        factory(), sink, conversation_id=conversation_id, principal=principal, tool_lists=tool_lists, opening=opening,
-    )
+    """The registry factory `factory`, its transport wrapped to report usage to `sink`. ``cache_metrics``: the
+    request's, passed to each registration of the request, so all its transports share it."""
+    shared = CacheMetricsRequest() if cache_metrics is None else cache_metrics
+    return lambda: UsageReportingTransport(factory(), sink, cache_metrics=shared)
 
 
 __all__ = ["UsageReportingTransport", "with_usage_reporting"]

@@ -90,10 +90,7 @@ from app.agents.agent_loop.compact_prompt import (
     CompactPromptBuilder,
     grant_profile_tools,
 )
-from app.agents.agent_loop.direct_transport import (
-    build_direct_transport,
-    meters_spend_through_callbacks,
-)
+from app.agents.agent_loop.direct_transport import build_direct_transport
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
@@ -145,6 +142,7 @@ from app.agents.agent_loop.hooks.progressive_tools import (
     RECORD_QUERY_TOOL_NAME,
     progressive_tool_name,
 )
+from app.agents.agent_loop.hooks.provider_failures import provider_failures
 from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.agents.agent_loop.image_guard import with_image_cap
 from app.agents.agent_loop.knowledge_graph_policy import (
@@ -198,6 +196,7 @@ from app.agents.agent_loop.private_turn import (
 )
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
+from app.agents.agent_loop.prompt_cache_metrics import CacheMetricsRequest
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
 from app.agents.agent_loop.resume import (  # noqa: F401  (re-exported)
@@ -282,6 +281,7 @@ def _register_final_answer_if_enabled(tool_registry: "ToolRegistry") -> None:
 from app.modules.agents.qna.tool_system import code_execution_enabled  # noqa: E402
 from app.modules.agents.qna.turn_outcome import (  # noqa: E402
     FAILED,
+    SOURCE_REMOVED,
     STOPPED,
     UNANSWERED_ANSWER,
     replayed_answer,
@@ -415,18 +415,6 @@ def _transport_provider() -> str:
     if raw and raw != LANGCHAIN_TRANSPORT and log_once("agent_wiring.unknown_transport"):
         log_event(logger, "agent_transport.unknown", level=logging.WARNING, using=LANGCHAIN_TRANSPORT)
     return LANGCHAIN_TRANSPORT
-
-def _direct_skipped_for_metering(llm: Any) -> bool:  # noqa: ANN401
-    """True when `llm` has a callback that must see every call (`meters_spend_through_callbacks`),
-    which the direct transport would skip: the call then goes through LangChain, and the log says why once."""
-    if not meters_spend_through_callbacks(llm):
-        return False
-    if log_once("agent_wiring.direct_transport_metered"):
-        log_event(
-            logger, "agent_transport.direct_skipped", level=logging.WARNING,
-            reason="model_usage_metered_by_langchain_callbacks", using=LANGCHAIN_TRANSPORT,
-        )
-    return True
 
 
 # Phase-1 auto-compact (gentle): protects up to 70% of budget in the tail,
@@ -634,10 +622,11 @@ class PipesHubAgentFactory:
         # its transports are where each call's usage is counted and logged.
         usage_sink = context.usage_ledger.add
         # For the prompt-cache metrics only: gaps per conversation, and tool lists another person sent.
-        cache_metric_ids = {
-            "conversation_id": context.conversation_id, "principal": f"{context.org_id}:{context.user_id}",
-            "new_conversation": not context.previous_conversations,
-        }
+        # One object for both registrations below: a request whose main calls use both still has one first call.
+        cache_metrics = CacheMetricsRequest(
+            conversation_id=context.conversation_id, principal=f"{context.org_id}:{context.user_id}",
+            opening=not context.previous_conversations,
+        )
         # And each call's prompt is observed for the answer's label.
         label_ledger = current_ledger()
         transport_registry = TransportRegistry()
@@ -650,7 +639,7 @@ class PipesHubAgentFactory:
                 lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, **cache_metric_ids), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, cache_metrics=cache_metrics), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -670,7 +659,7 @@ class PipesHubAgentFactory:
         # any LLMTransport, only build_langchain_opik_callbacks is LangChain-
         # specific, so leaving this bare simply lost the spans.
         def _direct_or_langchain() -> "LLMTransport":
-            direct = None if _direct_skipped_for_metering(llm) else build_direct_transport(
+            direct = build_direct_transport(
                 llm, model_name=model_name, model_key=model_key,
                 cache_settings=cache_settings, cache_scope=cache_scope,
             )
@@ -696,7 +685,7 @@ class PipesHubAgentFactory:
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, **cache_metric_ids), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, cache_metrics=cache_metrics), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
@@ -1347,6 +1336,11 @@ class PipesHubAgentFactory:
         for layer in build_context_pipeline(profile):
             hooks.on(HookEvent.PRE_MODEL).use(layer)
 
+        # Registered first, so outside the retry: it counts a call only once every retry failed.
+        hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(provider_failures(
+            getattr(context, "org_id", ""), getattr(context, "llm_provider", ""), getattr(context, "config_service", None),
+        ))
+
         # LLM transport retry (429/5xx/network) with SSE "retrying..." status
         # feedback — see retry_with_status.py's docstring for why this lives
         # here instead of agent_loop_lib's own RetryHook (which ControlPlane
@@ -1396,7 +1390,7 @@ class PipesHubAgentFactory:
         # After visibility mutations — prompt builder reads bound_tool_names.
         hooks.on(HookEvent.PRE_TURN).use(sync_visible_tools_for_prompt(context))
 
-        # Recovers from empty model responses (no text, no tool calls).
+        # Recovers from replies that end the run with no answer: empty, or only "I am searching ...".
         hooks.on(HookEvent.POST_MODEL).use(completion_gate(context))
         from app import edition_services
 
@@ -1698,11 +1692,11 @@ async def history_messages(
     statuses = [turn.get("status") for turn in previous_conversations if turn.get("role") == "bot_response"]
     logger.info(
         "history_seeded run_id=%s conversation_id=%s turns=%d exchanges=%d whole=%d reduced=%d omitted=%d "
-        "messages=%d tokens=%d share=%d failed=%d stopped=%d unanswered=%d "
+        "messages=%d tokens=%d share=%d failed=%d stopped=%d source_removed=%d unanswered=%d "
         "attachment_chars=%d attachments_truncated=%d attachments_named=%d",
         context.run_id, context.conversation_id, len(previous_conversations), len(exchanges),
         len(plan.whole), plan.reduced, plan.omitted, len(history), count_tokens(history), history_tokens,
-        statuses.count(FAILED), statuses.count(STOPPED), unanswered,
+        statuses.count(FAILED), statuses.count(STOPPED), statuses.count(SOURCE_REMOVED), unanswered,
         attachments.chars_rendered(plan.whole), attachments.truncated(plan.whole),
         attachments.named,
     )

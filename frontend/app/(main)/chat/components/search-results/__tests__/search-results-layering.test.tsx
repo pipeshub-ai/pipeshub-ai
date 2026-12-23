@@ -15,7 +15,7 @@ import type { SearchResultItem } from '@/chat/types';
 import { SearchResultsView } from '../search-results-view';
 
 vi.mock('@/chat/api', () => ({ ChatApi: { search: vi.fn() } }));
-vi.mock('@/config', () => ({ SearchResultsExtras: () => null }));
+vi.mock('@/config', () => ({ SearchResultsExtras: () => null, useSearchFilterRowExtras: () => ({ controls: null, active: false }) }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 vi.mock('../../message-area/response-tabs/citations/use-citation-actions', () => ({
   useCitationActions: () => ({ onPreview: vi.fn() }),
@@ -83,9 +83,7 @@ describe('SearchResultsView layering under the composer', () => {
       useChatStore.setState({ searchQuery: 'pricing', isSearching: true, searchResults: [] });
     });
     const { container } = renderView();
-    const skeletonBars = Array.from(container.querySelectorAll<HTMLElement>('*')).filter((el) =>
-      el.style.animation.includes('pulse'),
-    );
+    const skeletonBars = container.querySelectorAll('.skeleton-shimmer');
     expect(skeletonBars.length).toBeGreaterThan(0);
     expect(zIndexed(container)).toEqual([]);
   });

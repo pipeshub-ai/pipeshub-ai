@@ -44,6 +44,7 @@ import { openTurnSse, TurnStreamPump } from '../utils/turn-stream';
 import {
   conversationForViewer,
   extractModelInfo,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   RunReservation,
@@ -236,14 +237,19 @@ export const followUpStream = (
         body: { ...aiRequest.payload, protocol: AGUI_PROTOCOL },
       };
 
-      const stream = await streamRun.open(() =>
-        startAIStream(
-          aiCommandOptions,
-          responder.target.kind === 'agent'
-            ? 'Add Message Agent Stream'
-            : 'Add Message Stream',
-          upstreamAbort.signal,
+      const stream = await aliveDuring(
+        streamRun.open(() =>
+          startAIStream(
+            aiCommandOptions,
+            responder.target.kind === 'agent'
+              ? 'Add Message Agent Stream'
+              : 'Add Message Stream',
+            upstreamAbort.signal,
+          ),
         ),
+        turn.conversation._id,
+        reservation?.runId,
+        gate.lease,
       );
       if (!stream) {
         // The lost-lease or abandon path already ended the turn.

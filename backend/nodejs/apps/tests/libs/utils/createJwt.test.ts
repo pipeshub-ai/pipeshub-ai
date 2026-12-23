@@ -83,6 +83,7 @@ describe('createJwt', () => {
       expect(decoded.userId).to.equal('user-123')
       expect(decoded.orgId).to.equal('org-456')
       expect(decoded.scopes).to.deep.equal([TokenScopes.PASSWORD_RESET])
+      expect(decoded.linkPurpose).to.equal('reset')
     })
 
     it('should set passwordResetToken expiry to 20 minutes', () => {
@@ -217,6 +218,7 @@ describe('createJwt', () => {
       )
       const decoded = jwt.verify(passwordResetToken, userActionSecret) as any
       expect(decoded.scopes).to.deep.equal([TokenScopes.PASSWORD_RESET])
+      expect(decoded.linkPurpose).to.equal(undefined)
     })
 
     it('should set mailAuthToken expiry to 1 hour', () => {

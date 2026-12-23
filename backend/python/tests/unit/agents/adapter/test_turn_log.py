@@ -73,6 +73,19 @@ class TestLevels:
         [record] = _end_lines(caplog)
         assert record.levelno == level
 
+    @pytest.mark.parametrize(("stop_reason", "outcome"), [
+        ("error", "failure"), ("done", None), ("cancelled", None), ("max_turns", None),
+    ])
+    def test_an_error_end_is_a_failure_whatever_its_level(
+        self, caplog: pytest.LogCaptureFixture, stop_reason: str, outcome: str | None,
+    ) -> None:
+        # A WARN line's outcome would otherwise default to success.
+        with caplog.at_level(logging.DEBUG, logger=_LOG.name):
+            log_turn_end(_LOG, stop_reason, error_class="bad_request")
+
+        [record] = _end_lines(caplog)
+        assert getattr(record, "outcome", None) == outcome
+
     def test_a_crash_is_one_failure_line_then_an_info_end(self, caplog: pytest.LogCaptureFixture) -> None:
         try:
             raise KeyError("missing")

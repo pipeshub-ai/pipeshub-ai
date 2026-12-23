@@ -22,15 +22,18 @@ from typing import Any
 import fakeredis.aioredis
 import pytest
 
+from app import plugins
 from app.agent_loop_lib.core.messages import UserMessage
 from app.agent_loop_lib.core.responses import TokenUsage
 from app.agent_loop_lib.core.tool_schema import ToolSchema
+from app.agents.agent_loop.prompt_cache_metrics import CacheMetricsRequest
 from app.agents.agent_loop.usage_transport import (
     UsageReportingTransport,
     with_usage_reporting,
 )
-from app.telemetry import backend, flag, pusher
-from app.telemetry.modules import prompt_cache_metrics as pcm
+from app.plugins.telemetry import backend, flag
+from app.plugins.telemetry.modules import prompt_cache_metrics as pcm
+from app.plugins.telemetry_push import pusher
 from tests.support.cpu_budget import thread_cpu
 from tests.support.eventually import until
 from tests.support.fresh_module import fresh_copy
@@ -294,6 +297,12 @@ async def test_two_workers_match_each_other_through_redis() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _the_plugin_provides_the_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As the telemetry plug-in provides it: the transports reach this module only through the capability."""
+    monkeypatch.setitem(plugins._capabilities, plugins.PROMPT_CACHE_METRICS, lambda: pcm)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.fixture(autouse=True)
 def _collecting(monkeypatch: pytest.MonkeyPatch) -> None:
     """Recording is on (telemetry allowed, and the admin's consent given where recording waits for it); the tests that
     turn either off do so themselves."""
@@ -321,7 +330,7 @@ async def _call(
     inner = inner or ScriptedTransport().add_text("ok", usage=usage or _usage(900, 100, 50))
     inner._model = MODEL
     transport = UsageReportingTransport(
-        inner, lambda *_: None, conversation_id=conversation, principal=principal, new_conversation=new,
+        inner, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id=conversation, principal=principal, opening=new),
     )
     await transport.complete([UserMessage(content="hi")], _TOOLS if tools is None else tools)
 
@@ -372,7 +381,7 @@ async def test_a_model_without_explicit_breakpoints_is_not_counted(instruments: 
         inner = ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50))
         inner._model = "gpt-5.4"
         await UsageReportingTransport(
-            inner, lambda *_: None, conversation_id=conversation, principal=principal, new_conversation=True,
+            inner, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id=conversation, principal=principal, opening=True),
         ).complete([UserMessage(content="hi")], _TOOLS)
     await pcm.SENDERS.idle()
     assert instruments["SHAREABLE_FIRST_CALLS"].calls == []
@@ -583,11 +592,11 @@ def _large_mcp_tools(n: int) -> list[ToolSchema]:
 async def test_a_large_tool_list_adds_under_a_millisecond_to_the_call(
     instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Hashing 300 large tools takes milliseconds: it must happen off the call's path."""
+    """Hashing 300 large tools takes milliseconds: it must happen off the call's path. Compared with that hashing,
+    timed in the same run, so a faster or slower machine moves both."""
     tools = _large_mcp_tools(300)
     with thread_cpu() as hashing:
         pcm.tools_digest(tools)
-    assert hashing.seconds > 0.002, "the list is too small to show the cost"
     pcm.sender_started(source="main", provider="p", model=MODEL, principal="org:a", first_call=False, tools=tools)
     costs = []
     for _ in range(5):
@@ -595,7 +604,9 @@ async def test_a_large_tool_list_adds_under_a_millisecond_to_the_call(
             pcm.sender_started(source="main", provider="p", model=MODEL, principal="org:a", first_call=False, tools=tools)
         costs.append(call.seconds)
     # This thread's CPU time: the digest runs in a worker thread, off this one.
-    assert min(costs) < 0.001, f"sender_started took {min(costs) * 1000:.2f} ms of the loop's thread"
+    assert min(costs) < hashing.seconds / 10, (
+        f"sender_started took {min(costs) * 1000:.2f} ms of the loop's thread; hashing takes {hashing.seconds * 1000:.2f} ms"
+    )
     await pcm.SENDERS.idle()
 
 
@@ -747,7 +758,7 @@ async def test_the_digest_runs_once_per_tool_list_off_the_loop(
         inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
         return inner
 
-    factory = with_usage_reporting(scripted, lambda *_: None, conversation_id="conv-1", principal="org:alice")
+    factory = with_usage_reporting(scripted, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id="conv-1", principal="org:alice"))
     for _ in range(20):
         await factory().complete([UserMessage(content="hi")], list(tools))
         await pcm.SENDERS.idle()
@@ -794,7 +805,7 @@ async def test_a_call_is_counted_under_the_model_it_was_sent_to(instruments: dic
     """A domain agent can send a call to another model than the transport's own: that model is the one counted."""
     inner = ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50))
     inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
-    transport = UsageReportingTransport(inner, lambda *_: None, conversation_id="conv-m", principal="org:alice")
+    transport = UsageReportingTransport(inner, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id="conv-m", principal="org:alice"))
     await transport.complete([UserMessage(content="hi")], _TOOLS, model="claude-override-model")
     await pcm.SENDERS.idle()
     assert instruments["PROMPT_TOKENS"].total("main", "claude-override-model", "read") == 900
@@ -837,11 +848,10 @@ async def test_senders_are_matched_in_the_order_calls_start(instruments: dict[st
     Alice had already sent it, so Bob's first call counts."""
     alice_inner = _HeldTransport()
     alice = UsageReportingTransport(
-        alice_inner, lambda *_: None, conversation_id="conv-alice", principal="org:alice", new_conversation=False,
+        alice_inner, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id="conv-alice", principal="org:alice", opening=False),
     )
     bob = UsageReportingTransport(
-        ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50)), lambda *_: None,
-        conversation_id="conv-bob", principal="org:bob", new_conversation=True,
+        ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50)), lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id="conv-bob", principal="org:bob", opening=True),
     )
     bob._inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
     pending = asyncio.create_task(alice.complete([UserMessage(content="hi")], _TOOLS))
@@ -902,11 +912,11 @@ async def test_nothing_is_kept_without_the_admins_consent(
     monkeypatch.setattr(flag._Consent, "given", False)  # pyright: ignore[reportPrivateUsage]
     inner = ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50))
     inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
-    transport = UsageReportingTransport(inner, lambda *_: None, conversation_id="conv-c", principal="org:alice")
+    transport = UsageReportingTransport(inner, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id="conv-c", principal="org:alice"))
     await transport.complete([UserMessage(content="hi")], _TOOLS)
     assert pcm.SENDERS.drains() == 0
     assert instruments["CALLS"].calls == []
-    assert transport._tool_lists._lists == {}  # pyright: ignore[reportPrivateUsage]
+    assert transport._cache.tool_lists._lists == {}  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
 
 
 class _LangChainLike(ScriptedTransport):
@@ -922,7 +932,7 @@ async def test_a_transport_that_ignores_the_named_model_is_counted_under_its_own
 ) -> None:
     inner = _LangChainLike().add_text("ok", usage=_usage(900, 100, 50))
     inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
-    transport = UsageReportingTransport(inner, lambda *_: None, conversation_id="conv-l", principal="org:alice")
+    transport = UsageReportingTransport(inner, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id="conv-l", principal="org:alice"))
     await transport.complete([UserMessage(content="hi")], _TOOLS, model="claude-override-model")
     await pcm.SENDERS.idle()
     assert instruments["PROMPT_TOKENS"].total("main", MODEL, "read") == 900
@@ -1056,7 +1066,7 @@ async def test_a_request_makes_one_first_call_whatever_the_gap_cache_forgets(
     request its first call again."""
     monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps(max_conversations=1))
     factory = with_usage_reporting(
-        ScriptedTransport, lambda *_: None, conversation_id="conv-new", principal="org:alice", new_conversation=True,
+        ScriptedTransport, lambda *_: None, cache_metrics=CacheMetricsRequest(conversation_id="conv-new", principal="org:alice", opening=True),
     )
     assert factory()._started() is True  # pyright: ignore[reportPrivateUsage]
     pcm.GAPS.gap("conv-other", "main")  # evicts conv-new
@@ -1088,3 +1098,67 @@ async def test_the_matcher_agrees_with_every_start_kept(which: int) -> None:
         expected = any(w != who and start - window <= s <= start for w, s in starts)
         assert await matcher.sender(MODEL, "tools", who, ago=ago) is expected, f"seed {seed}"
         starts.append((who, start))
+
+
+async def test_a_request_makes_one_first_call_across_both_registrations(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request registers its model twice (LangChain and the provider's SDK), each with its own factory: a main call
+    through the second after the gap cache forgot the conversation is still not the request's first."""
+    monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps(max_conversations=1))
+    request = CacheMetricsRequest(conversation_id="conv-new", principal="org:alice", opening=True)
+    langchain = with_usage_reporting(ScriptedTransport, lambda *_: None, cache_metrics=request)
+    direct = with_usage_reporting(ScriptedTransport, lambda *_: None, cache_metrics=request)
+    assert langchain()._started() is True  # pyright: ignore[reportPrivateUsage]
+    pcm.GAPS.gap("conv-other", "main")  # evicts conv-new
+    assert direct()._started() is False  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_an_mcp_tool_list_rebuilt_each_turn_costs_only_lookups_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``McpToolAdapter.to_schema()`` hands each turn its own deep copy, so the request memo cannot tell the lists
+    apart by identity: each turn's list is digested again, in a worker thread, and each tool's canonical digest is a
+    memo hit after the first turn."""
+    from app.agents.agent_loop.mcp_access import ResolvedMCPServer
+    from app.agents.agent_loop.mcp_tool_adapter import MCPToolAdapter
+    from app.agents.mcp.models import MCPToolInfo
+
+    server = ResolvedMCPServer(
+        instance_id="inst-1", name="srv", display_name="srv", instance={"authMode": "none"}, auth={}, owner_id="u",
+        attached_tools=None,
+    )
+    info = MCPToolInfo(
+        name="lookup", namespaced_name="mcp_srv_lookup", description="d", input_schema={"type": "object", "properties": {"q": {"type": "string"}}},
+    )
+    adapter = MCPToolAdapter(server, info, None)  # type: ignore[arg-type]
+    first, second = adapter.to_schema(), adapter.to_schema()
+    assert first.input_schema is not second.input_schema
+    canonical: list[object] = []
+    real = pcm.canonical_sha256
+
+    def counted(value: object) -> str:
+        canonical.append(value)
+        return real(value)
+
+    monkeypatch.setattr(pcm, "canonical_sha256", counted)
+    assert pcm.tools_digest([first]) == pcm.tools_digest([second])
+    assert len(canonical) == 1 + 1 + 1, "the tool once, then only each list's digest over the remembered one"
+
+
+@pytest.mark.parametrize("implementation", ["plugin", "noop"])
+def test_every_method_of_the_port_is_implemented_with_its_parameters(implementation: str) -> None:
+    """The transports call the port inside ``except Exception``: a missing method or a renamed parameter would only
+    stop the counting, silently."""
+    import inspect
+
+    from app.agents.agent_loop.prompt_cache_metrics import (
+        NOOP_PROMPT_CACHE_METRICS,
+        PromptCacheMetrics,
+    )
+
+    target = pcm if implementation == "plugin" else NOOP_PROMPT_CACHE_METRICS
+    methods = [name for name, _ in inspect.getmembers(PromptCacheMetrics, inspect.isfunction) if not name.startswith("_")]
+    assert set(methods) == {"tool_lists", "call_started", "sender_started", "record_call"}
+    for name in methods:
+        wanted = list(inspect.signature(getattr(PromptCacheMetrics, name)).parameters.values())[1:]
+        got = list(inspect.signature(getattr(target, name)).parameters.values())
+        assert [(p.name, p.kind) for p in got] == [(p.name, p.kind) for p in wanted], name

@@ -29,6 +29,7 @@ from app.utils.llm import (
     LLMNotConfiguredError,
     LLMUnavailableError,
 )
+from app.utils.logger import log_record_fields
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import MARK, SENTINELS, openai_error, with_cause
 
@@ -894,3 +895,18 @@ async def test_a_classify_the_gateway_refused_for_budget_reaches_the_stage_as_a_
 
         result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
     assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget"
+
+
+def test_a_refused_key_alerts_once_and_its_repeats_warn(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    async def refused(*_args: object, **_kwargs: object) -> None:
+        raise with_cause(ExtractionLLMError(f"call failed: {MARK}"), openai_error(401))
+
+    client = TestClient(_build_app(MagicMock(classify=refused)))
+    for _ in range(2):
+        client.post("/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"})
+
+    lines = [r for r in caplog.records if r.getMessage() == "document_classify.failed"]
+    assert [(log_record_fields(r)["org_id"], r.levelno) for r in lines] == [
+        ("org-123", logging.ERROR), ("org-123", logging.WARNING),
+    ]

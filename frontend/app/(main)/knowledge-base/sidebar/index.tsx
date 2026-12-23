@@ -1,9 +1,11 @@
 'use client';
 
+import { GettingStartedCard } from '@/app/(main)/components/getting-started/getting-started-card';
 import React, { useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Flex, Box, Text, TextField } from '@radix-ui/themes';
 import { SidebarBase, SidebarBackHeader, SecondaryPanel } from '@/app/components/sidebar';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { SidebarHeaderActions } from '@/app/(main)/chat/sidebar/header';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
@@ -117,9 +119,7 @@ function KBSidebarFromStore() {
       mobileOpen={isMobileOpen}
       onMobileClose={closeMobileSidebar}
     >
-      <Text size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-2)' }}>
-        {t('action.loading')}
-      </Text>
+      <ListSkeleton variant="sidebar-row" count={6} statusLabel={t('action.loading')} glyphSize={16} />
     </SidebarBase>
   );
 }
@@ -495,7 +495,9 @@ function KBSidebarContent({
     <SidebarBase
       header={<SidebarBackHeader title={headerTitle} onBack={onBack} actions={<SidebarHeaderActions />} />}
       footer={
-        !isCollectionsMode && !isMobile && moreConnectors.length > 0 ? (
+        <>
+        <GettingStartedCard />
+        {!isCollectionsMode && !isMobile && moreConnectors.length > 0 ? (
           <ConnectMoreApps
             connectors={moreConnectors}
             connectorsHref={buildConnectorsUrl(isAdmin)}
@@ -505,7 +507,8 @@ function KBSidebarContent({
               router.push(buildConnectorsUrl(isAdmin, connectorTypeParam))
             }
           />
-        ) : undefined
+        ) : null}
+        </>
       }
       footerHeight="auto"
       secondaryPanel={buildSecondaryPanel()}

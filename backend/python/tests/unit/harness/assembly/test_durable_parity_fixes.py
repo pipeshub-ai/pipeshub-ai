@@ -114,9 +114,9 @@ async def test_dur1_p3_the_runs_transport_is_capped_and_traced_as_the_factory_bu
     assert reported._inner is resolved.transport  # pyright: ignore[reportPrivateUsage]
     # The prompt-cache metrics' ids: the session is the conversation, the actor the person; a run with no earlier
     # turn opens a new conversation.
-    assert (reported._conversation_id, reported._principal, reported._opening[0]) == (  # pyright: ignore[reportPrivateUsage]
-        "conv-1", "org-1:user-1", True,
-    )
+    request = reported._cache  # pyright: ignore[reportPrivateUsage]
+    assert (request.conversation_id, request.principal, request.opening) == ("conv-1", "org-1:user-1", True)
+    assert registry.resolve("direct")._cache is request, "one request object for both registrations"  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize("report", [True, False])

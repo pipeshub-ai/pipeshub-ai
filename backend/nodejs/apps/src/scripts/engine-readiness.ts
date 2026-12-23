@@ -9,6 +9,7 @@
 // It reads the deployment's worker credential itself, from the configuration store with the app's own key, and sends
 // it only to this container's internal listener; nothing it prints carries it.
 import '../redisProviders';
+import { Logger } from '../libs/services/logger.service';
 import { KeyValueStoreService } from '../libs/services/keyValueStore.service';
 import { closeAllRedisProviders } from '../libs/services/redis/connectionProviderFactory';
 import { loadConfigurationManagerConfig } from '../modules/configuration_manager/config/config';
@@ -198,6 +199,8 @@ async function storedCredential(
 }
 
 if (require.main === module) {
+  // stdout is the answer, read as JSON by `install.sh --doctor`.
+  Logger.consoleToStderr();
   const kv = KeyValueStoreService.getInstance(loadConfigurationManagerConfig());
   run(process.argv.slice(2), {
     credential: () => storedCredential(kv),

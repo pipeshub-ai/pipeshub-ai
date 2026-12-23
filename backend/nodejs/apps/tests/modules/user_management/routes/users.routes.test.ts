@@ -657,6 +657,23 @@ describe('User Routes', () => {
       expect(mockNext.firstCall.args[0]).to.exist;
     });
 
+    it('POST /bulk/invite refuses a bad group id and more than 1000 people', async () => {
+      // The validation sits right before the handler here.
+      const validate = findRouteLayer(createUserRouter(container), '/bulk/invite', 'post').route.stack.at(-2).handle;
+      const refused = async (body: unknown) => {
+        const { mockReq, mockRes, mockNext } = createMockReqRes();
+        mockReq.body = body;
+        await validate(mockReq, mockRes, mockNext);
+        return mockNext.firstCall.args[0] !== undefined;
+      };
+      const emails = ['a@test.com'];
+
+      expect(await refused({ emails, groupIds: ['507f1f77bcf86cd799439011'] })).to.equal(false);
+      expect(await refused({ emails, groupIds: ['x'] })).to.equal(true);
+      expect(await refused({ emails: Array(1000).fill('a@test.com') })).to.equal(false);
+      expect(await refused({ emails: Array(1001).fill('a@test.com') })).to.equal(true);
+    });
+
     it('GET / should accept valid query filters and reach controller', async () => {
       const router = createUserRouter(container);
       const { mockReq, mockRes, mockNext } = createMockReqRes();
@@ -665,6 +682,7 @@ describe('User Routes', () => {
         limit: '25',
         hasLoggedIn: 'true',
         isBlocked: 'false',
+        isDisabled: 'false',
         groupIds: '507f1f77bcf86cd799439011,507f1f77bcf86cd799439012',
       };
       const validationMiddleware = findValidationMiddleware(router, '/', 'get');

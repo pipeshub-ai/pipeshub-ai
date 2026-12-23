@@ -6,6 +6,7 @@ import { Badge, Button, Flex, RadioGroup, Text } from '@radix-ui/themes';
 import { isHarnessError, refusalText, toHarnessError } from '../../harness-ui/refusal';
 import { SCHEDULE_REFUSALS } from '../copy';
 import type { AgentVersionPin, Schedule } from '../types';
+import { Fold } from '@/app/components/ui/fold';
 
 type Choice = 'keep' | 'move' | 'latest';
 
@@ -102,7 +103,7 @@ export function ScheduleVersion({
           </Button>
         )}
       </Flex>
-      {open && !orgView ? (
+      <Fold open={open && !orgView}>
         <Flex
           direction="column"
           gap="2"
@@ -140,12 +141,12 @@ export function ScheduleVersion({
             <Button type="button" size="2" disabled={busy || choice === current} onClick={() => void save()}>
               {t('schedules.version.save')}
             </Button>
-            <Button type="button" size="2" variant="soft" color="gray" disabled={busy} onClick={() => setOpen(false)}>
+            <Button type="button" size="2" variant="outline" color="gray" disabled={busy} onClick={() => setOpen(false)}>
               {t('common.cancel')}
             </Button>
           </Flex>
         </Flex>
-      ) : null}
+      </Fold>
     </Flex>
   );
 }

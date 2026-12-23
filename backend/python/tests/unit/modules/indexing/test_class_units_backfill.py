@@ -18,6 +18,7 @@ from app.modules.pipeline.fingerprint import content_facts
 from app.modules.transformers.vectorstore import VectorStore
 from app.services.vector_db.membership import set_membership_context
 from app.services.vector_db.models import ScrollResult, VectorPoint
+from tests.support.config_double import bridge_cas_class
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
 
 pytestmark = pytest.mark.asyncio
@@ -99,6 +100,7 @@ class Blobs:
         self.writes += 1
 
 
+@bridge_cas_class
 class Config:
     def __init__(self, flag=None) -> None:
         self.values = {} if flag is None else {FLAG: flag}
