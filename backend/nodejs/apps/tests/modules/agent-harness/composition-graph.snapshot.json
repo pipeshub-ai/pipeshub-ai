@@ -17505,6 +17505,7 @@
      "get": "function"
     }
    },
+   "ownSources": "function",
    "runJournal": {
     "class": "RunJournalReader",
     "bytes": "number",
