@@ -973,6 +973,13 @@ function ChatContent() {
           );
 
         if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, restoreProjectId);
+        // The effort the last question was sent with, unless one was chosen since the page opened. From the question,
+        // not the chat: the chat keeps an old effort when a later question is sent without one.
+        const effortCtx = ctxKeyFromAgent(historyAndShareAgentId);
+        const sentEffort = isOwner ? latest?.modelInfo?.reasoningEffort : undefined;
+        if (sentEffort && useChatStore.getState().settings.reasoningEffort[effortCtx] === undefined) {
+          useChatStore.getState().setReasoningEffortForCtx(effortCtx, sentEffort);
+        }
         replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
