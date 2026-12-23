@@ -12,10 +12,11 @@ export interface HistorySource<Tx = unknown> {
   /**
    * Each message's history entries, and what the harness has accounted for:
    * `accounted` when the transaction already holds it (the session's bind),
-   * else read from the session.
+   * else read from the session. `ownerId`: the session's owner, when the caller holds it; a turn whose row names
+   * anyone else says whose it is (`sender`).
    */
   read(
-    ref: ConversationRef,
+    ref: ConversationRef & { ownerId?: string },
     tx: Tx,
     accounted?: AccountedConversation,
   ): Promise<ConversationHistory>;

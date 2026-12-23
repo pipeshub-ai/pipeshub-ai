@@ -9,6 +9,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
+import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { HarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
 import { AgentNextRunModel, AgentRunModel } from '../../../src/libs/repositories/agent-harness/execution/schema/execution.schema';
@@ -183,6 +184,23 @@ describe('collaborator turns on a MongoDB replica set (SS2)', function () {
       ]);
       expect(JSON.stringify(turns)).to.not.contain('bob asks');
       expect(JSON.stringify(turns)).to.not.contain('bob gets his answer');
+    });
+
+    it("the chat loop's turns of someone else are a stub for the owner's run, though the chat is shared with nobody and nobody else ever ran there", async () => {
+      const first = await send(alice, undefined, 'alice asks');
+      await answer(first.run, 'alice gets');
+      const stored = { orgId: new Types.ObjectId(orgId), sessionId: new Types.ObjectId(first.sessionId), contentFormat: 'MARKDOWN' };
+      const bobId = new Types.ObjectId(bob);
+      const session = await ChatSession.findOneAndUpdate({ _id: first.sessionId }, { $inc: { nextSeq: 2 } }, { new: true }).lean();
+      const last = (session as { nextSeq: number }).nextSeq;
+      await ChatSessionMessage.insertMany([
+        { ...stored, seq: last - 1, messageType: 'user_query', content: 'CANARY-Q', authorUserId: bobId },
+        { ...stored, seq: last, messageType: 'bot_response', content: 'CANARY-A', requestedBy: bobId },
+      ]);
+      const again = await send(alice, first.sessionId, 'alice again');
+      const turns = await admittedHistory(backend, again.run);
+      expect(turns.map((t) => t['content'])).to.deep.equal(['alice asks', 'alice gets', FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
+      expect(JSON.stringify(turns)).to.not.contain('CANARY');
     });
 
     const labelled = async (run: HarnessRun, label: TurnLabel): Promise<void> => {

@@ -76,6 +76,7 @@ import type { TurnRole } from '../../../../modules/agent-harness/domain/session-
 import {
   MAX_OWN_RUNS,
   projectHistoryTurns,
+  writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
@@ -458,7 +459,8 @@ export class MongoRunAdmissionStore
           // user message is appended. The worker therefore receives the same
           // authoritative transcript shape as the legacy stream and never
           // trusts a browser-supplied history array.
-          const ref = { orgId: command.orgId, sessionId };
+          const { ownerId } = binding as SessionBinding;
+          const ref = { orgId: command.orgId, sessionId, ownerId };
           const history = await this.history.read(
             ref,
             mongoTx(mongoSession),
@@ -472,6 +474,11 @@ export class MongoRunAdmissionStore
             role,
             binding as SessionBinding,
             sessionCounter?.actors ?? [],
+            writtenByOthers(
+              history.messages.flatMap((m) => m.turns),
+              command.actorId,
+              ownerId,
+            ),
             mongoSession,
           );
           if (audience !== null && command.pinnedHistory === undefined) {
@@ -849,6 +856,7 @@ export class MongoRunAdmissionStore
     role: TurnRole,
     binding: SessionBinding,
     actors: readonly string[],
+    othersWrote: boolean,
     sessionHandle: Tx | ClientSession,
   ): Promise<RunAudience | null> {
     const session = asMongoSession(sessionHandle);
@@ -857,6 +865,7 @@ export class MongoRunAdmissionStore
       shared: binding.shared,
       ...(binding.takenOver === true ? { takenOver: true } : {}),
       actors,
+      othersWrote,
     };
     if (runAudience(command.actorId, role, context, []) === null) return null;
     const own = await AgentRunModel.find({

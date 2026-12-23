@@ -7,6 +7,7 @@ import {
   projectHistoryTurns,
   runAudience,
   runViewAudience,
+  writtenByOthers,
 } from '../../../src/modules/agent-harness/domain/session-audience';
 import { turnRefusal } from '../../../src/modules/agent-harness/domain/session-roles';
 import { workerRun } from '../../../src/modules/agent-harness/domain/steering';
@@ -66,6 +67,19 @@ describe('SS2 AU-1: a run audience', () => {
     const bobs = { role: 'user_query', content: 'bob asked', sender: 'p_bob' };
     const own = { role: 'user_query', content: 'alice asked' };
     expect(projectHistoryTurns([bobs, own], 'p_alice', 'p_alice')).to.deep.equal([STUBS[0], own]);
+  });
+
+  it('is present for a session someone else wrote in, though nobody else ever ran there', () => {
+    expect(runAudience('alice', 'owner', { ...context, othersWrote: true }, ['r1'])).to.deep.equal({
+      sessionRole: 'owner',
+      ownerRef: 'p_alice',
+      ownRuns: ['r1'],
+    });
+    const own = { role: 'user_query', content: 'mine' };
+    expect(writtenByOthers([own, { ...own, sender: 'p_alice' }], 'alice', 'alice')).to.equal(false);
+    expect(writtenByOthers([own, { ...own, sender: 'p_bob' }], 'alice', 'alice')).to.equal(true);
+    // A turn that names nobody is the owner's.
+    expect(writtenByOthers([own], 'bob', 'alice')).to.equal(true);
   });
 
   it(`lists at most the newest ${String(MAX_OWN_RUNS)} own runs; an older one reads as someone else's`, () => {

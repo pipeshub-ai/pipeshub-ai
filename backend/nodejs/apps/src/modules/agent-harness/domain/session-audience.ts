@@ -42,12 +42,25 @@ export interface SessionContext {
   takenOver?: boolean;
   /** Everyone a run was admitted for in this session so far. */
   actors: readonly string[];
+  /** Someone but this run's actor wrote a turn of its history: in the ordinary chat loop, which admits no run. */
+  othersWrote?: boolean;
 }
+
+/** Whether any of `turns` is someone's other than `actorId`'s, of a session `ownerId` owns. */
+export const writtenByOthers = (
+  turns: readonly HistoryTurnEntry[],
+  actorId: string,
+  ownerId: string,
+): boolean => {
+  const actor = principalRefFor(actorId);
+  const owner = principalRefFor(ownerId);
+  return turns.some((turn) => (turn['sender'] ?? owner) !== actor);
+};
 
 /**
  * The audience of a run `actorId` sends as `role`, or null when the run is in
  * a personal context (its owner from the start, never shared, nobody else ever
- * ran there): such a run sees its whole session, as before SS2. `ownRunIds` oldest first;
+ * ran or wrote there): such a run sees its whole session, as before SS2. `ownRunIds` oldest first;
  * `visibleRunIds` the foreign runs whose label passed (own ones are dropped).
  */
 export function runAudience(
@@ -61,6 +74,7 @@ export function runAudience(
     role === 'collaborator' ||
     context.shared ||
     context.takenOver === true ||
+    context.othersWrote === true ||
     context.actors.some((actor) => actor !== actorId);
   if (!shared) return null;
   const ownRuns = [...new Set(ownRunIds.slice(-MAX_OWN_RUNS))].sort();
