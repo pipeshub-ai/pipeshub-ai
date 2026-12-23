@@ -545,7 +545,11 @@
     "loadingList": "Načítání oznámení…",
     "emptyBody": "Zde se zobrazí sdílení, zmínky a změny ve vašich chatech.",
     "showMore": "Zobrazit více",
-    "showLess": "Zobrazit méně"
+    "showLess": "Zobrazit méně",
+    "projectAdded": {
+      "title": "{{name}} vás přidal(a) do projektu {{project}}",
+      "body": "Nyní můžete otevřít jeho chaty a soubory."
+    }
   },
   "action": {
     "find": "Najít",
@@ -1579,10 +1583,11 @@
       "deleteProject": "Smazat projekt",
       "shareProject": "Sdílet projekt",
       "backToProjects": "Všechny projekty",
+      "unavailable": "Tento projekt pro vás není dostupný",
+      "unavailableBody": "Mohl být smazán, nebo k němu nemáte přístup.",
       "backToProject": "Zpět na projekt",
       "newChatInProject": "Nový chat",
       "recentChats": "Nedávné chaty",
-      "noChats": "V tomto projektu zatím nejsou žádné chaty",
       "startChatInProject": "Zahájit chat v tomto projektu",
       "createDialog": {
         "title": "Nový projekt",
@@ -1777,7 +1782,8 @@
       "archiveSuccess": "Projekt archivován",
       "archivedNoNewChats": "Tento projekt je archivovaný, nelze v něm zahájit nové chaty.",
       "archivedBanner": "Tento projekt je archivovaný. Chcete-li zahájit nové chaty, zrušte archivaci.",
-      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace."
+      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace.",
+      "newOnlyYouChat": "Nový chat, který uvidíte jen vy"
     },
     "scrollAttachmentsLeft": "Posunout přílohy doleva",
     "scrollAttachmentsRight": "Posunout přílohy doprava",
@@ -2114,7 +2120,11 @@
       "noMatches": "Žádné shody",
       "keysHint": "↑ ↓ pohyb · Enter výběr · → otevřít zdroj · Esc zavřít",
       "keysHintTick": "↑ ↓ pohyb · Enter výběr · Alt+Enter zaškrtnutí · → otevřít zdroj · Esc zavřít",
-      "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu."
+      "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu.",
+      "projectFiles": "Soubory projektu",
+      "notInProject": "Není v tomto projektu, proto se neodešle: {{names}}",
+      "projectSourcesFailed": "Některé zdroje projektu se nepodařilo načíst.",
+      "someSourcesNotSearched": "Některé zdroje nebyly prohledány. Otevřete zdroj a hledejte v něm."
     },
     "answerFailedTitle": "Tato odpověď selhala",
     "answerFailedRetry": "Zkusit znovu",

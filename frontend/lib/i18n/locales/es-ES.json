@@ -518,7 +518,11 @@
     "loadingList": "Cargando notificaciones…",
     "emptyBody": "Aquí aparecen las comparticiones, menciones y cambios en tus chats.",
     "showMore": "Mostrar más",
-    "showLess": "Mostrar menos"
+    "showLess": "Mostrar menos",
+    "projectAdded": {
+      "title": "{{name}} te ha añadido al proyecto {{project}}",
+      "body": "Ahora puedes abrir sus chats y archivos."
+    }
   },
   "action": {
     "find": "Buscar",
@@ -1503,10 +1507,11 @@
       "deleteProject": "Eliminar proyecto",
       "shareProject": "Compartir proyecto",
       "backToProjects": "Todos los proyectos",
+      "unavailable": "Este proyecto no está disponible para ti",
+      "unavailableBody": "Puede que se haya eliminado o que no tengas acceso.",
       "backToProject": "Volver al proyecto",
       "newChatInProject": "Nuevo chat",
       "recentChats": "Chats recientes",
-      "noChats": "Aún no hay chats en este proyecto",
       "startChatInProject": "Iniciar un chat en este proyecto",
       "createDialog": {
         "title": "Nuevo proyecto",
@@ -1695,7 +1700,8 @@
       "archiveSuccess": "Proyecto archivado",
       "archivedNoNewChats": "Este proyecto está archivado, así que no se pueden iniciar chats nuevos en él.",
       "archivedBanner": "Este proyecto está archivado. Desarchívalo para iniciar chats nuevos.",
-      "archivedBannerMember": "Este proyecto está archivado, así que no se pueden iniciar chats nuevos. Pide a su propietario que lo desarchive."
+      "archivedBannerMember": "Este proyecto está archivado, así que no se pueden iniciar chats nuevos. Pide a su propietario que lo desarchive.",
+      "newOnlyYouChat": "Nuevo chat que solo ves tú"
     },
     "demoHide": "Ocultar los datos de demostración",
     "scrollAttachmentsLeft": "Desplazar los adjuntos hacia la izquierda",
@@ -2064,7 +2070,11 @@
       "noMatches": "Sin resultados",
       "keysHint": "↑ ↓ para moverte · Intro para elegir · → para abrir una fuente · Esc para cerrar",
       "keysHintTick": "↑ ↓ para moverte · Intro para elegir · Alt+Intro para marcar · → para abrir una fuente · Esc para cerrar",
-      "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo."
+      "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo.",
+      "projectFiles": "Archivos del proyecto",
+      "notInProject": "No está en este proyecto, así que no se envía: {{names}}",
+      "projectSourcesFailed": "No se pudieron cargar algunas fuentes del proyecto.",
+      "someSourcesNotSearched": "Algunas fuentes no se buscaron. Abre una fuente para buscar dentro de ella."
     },
     "answerFailedTitle": "Esta respuesta ha fallado",
     "answerFailedRetry": "Reintentar",
