@@ -92,6 +92,7 @@ class TestGalleryList:
         kwargs = graph.list_accessible_artifacts.await_args.kwargs
         assert kwargs["user_id"] == "user-key-1"
         assert kwargs["skip"] == 0
+        assert kwargs["with_counts"] is False
 
     @pytest.mark.asyncio
     async def test_reads_every_batch_once_and_counts_a_file_met_twice_once(self, graph) -> None:

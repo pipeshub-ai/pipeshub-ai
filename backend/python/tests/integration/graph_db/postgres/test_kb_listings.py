@@ -162,6 +162,8 @@ async def test_the_gallery_lists_the_visible_artifacts_the_user_holds_a_grant_on
     ids = lambda r: [x["id"] for x in r[0]]  # noqa: E731
     r = await w.p.list_accessible_artifacts("me", w.org, 0, 10, None, None, None, None, None, "createdAtTimestamp", "desc")
     assert ids(r) == ["mine", "shared"] and r[1] == {"mine": 1, "shared": 1}
+    uncounted = await w.p.list_accessible_artifacts("me", w.org, 0, 10, None, None, None, None, None, "createdAtTimestamp", "desc", with_counts=False)
+    assert uncounted == (r[0], {})
     assert r[0][0]["artifactDoc"]["name"] == "Zed" and r[0][0]["permission"] == {"role": "OWNER", "type": "USER"} and r[0][1]["artifactDoc"]["artifactType"] == "CHART"
     assert ids(await w.p.list_accessible_artifacts("me", w.org, 0, 10, None, None, None, None, None, "name", "asc")) == ["shared", "mine"]
     assert ids(await w.p.list_accessible_artifacts("me", w.org, 0, 10, None, None, None, None, None, "artifactType", "asc")) == ["shared", "mine"]

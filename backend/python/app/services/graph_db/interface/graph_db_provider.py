@@ -5003,6 +5003,8 @@ class IGraphDBProvider(ABC):
         sort_by: str,
         sort_order: str,
         ownership: str = "all",
+        *,
+        with_counts: bool = True,
     ) -> tuple[list[dict], dict[str, int]]:
         """Permission-first listing of user-visible artifacts.
 
@@ -5013,6 +5015,8 @@ class IGraphDBProvider(ABC):
         ``shared`` every other role, anything else keeps both. The second
         element is ``{"mine": n, "shared": n}`` counted with every filter but
         ``ownership``, so one call yields the count of each gallery tab.
+        ``with_counts=False`` skips that query and returns an empty dict, for a
+        caller that counts the rows itself.
 
         Display-policy filters must run in the query (not post-fetch) so
         pagination totals stay correct:

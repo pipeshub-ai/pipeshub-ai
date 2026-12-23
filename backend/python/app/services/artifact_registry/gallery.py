@@ -185,6 +185,7 @@ class ArtifactGalleryService:
                 sort_by=sort_by,
                 sort_order=sort_order,
                 ownership="all",
+                with_counts=False,
             )
             for item in await self._opened(actor, rows or []):
                 # A file made while the batches are read moves the rest along: one is met twice at most.
