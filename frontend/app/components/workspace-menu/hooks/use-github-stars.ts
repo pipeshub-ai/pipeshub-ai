@@ -122,7 +122,7 @@ async function fetchStars(apiUrl: string): Promise<string | null> {
  * Returns the formatted GitHub star count (e.g. "2.5k") for the branded repo.
  */
 export function useGitHubStars(): string | null {
-  const { githubUrl } = useBrand();
+  const { githubUrl, loaded } = useBrand();
   const apiUrl = githubApiUrl(githubUrl);
   const [stars, setStars] = useState<string | null>(() => {
     if (!apiUrl) return null;
@@ -137,6 +137,8 @@ export function useGitHubStars(): string | null {
   });
 
   useEffect(() => {
+    // Until the deployment's brand loads, githubUrl is the built-in default, which a deployment may have turned off.
+    if (!loaded) return;
     if (!apiUrl) {
       setStars(null);
       return;
@@ -155,7 +157,7 @@ export function useGitHubStars(): string | null {
     return () => {
       cancelled = true;
     };
-  }, [apiUrl]);
+  }, [apiUrl, loaded]);
 
   return apiUrl ? stars : null;
 }

@@ -4,8 +4,11 @@ anything is deleted, change detection by sha, and the object reader's checks."""
 # ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
+import contextlib
 import os
 import random
+import shutil
+import threading
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,7 +16,10 @@ import pytest
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import snapshot_walk, store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
+from app.utils.error_class import classify_error
+from tests.support.descriptors import open_under
 from tests.support.eventually import until
+from tests.support.log_capture import assert_event_absent, failure_line, logged_line
 from tests.support.read_while_held import returns_while_held
 from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
 from tests.unit.connectors.sources.local_repo.test_connector import (
@@ -507,7 +513,7 @@ async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkey
 
 def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_device_check(world, monkeypatch):
     push(world, **{"a.py": "abc\n"})
-    before = len(os.listdir("/proc/self/fd"))
+    before = open_under(world.dir)
     real, objects = os.stat, str(world.objects)
 
     def gone(path, *args, **kwargs):
@@ -520,7 +526,7 @@ def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_d
         with pytest.raises(store.StoreError):
             world.open_object(sha("abc\n"), 4)
     monkeypatch.undo()
-    assert len(os.listdir("/proc/self/fd")) == before
+    assert open_under(world.dir) == before
 
 
 def test_a_repository_removed_mid_sync_is_not_made_again_by_its_lease_or_its_bookkeeping(world):
@@ -689,16 +695,15 @@ async def test_a_resend_request_for_a_file_that_left_the_repository_is_forgotten
     assert world.resend_paths() == set()
 
 
-async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak_the_descriptor(world, monkeypatch):
+async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak_the_descriptor(world, monkeypatch, tmp_path):
     import asyncio
-    import os
     import threading
 
     push(world, **{"a.py": "x = 1\n"})
     monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
     c, graph = connector()
     await c.run_sync()
-    before = len(os.listdir("/proc/self/fd"))
+    before = open_under(tmp_path)  # the store's base folder: the repository and its read snapshots
     real = c._open_for_reading
     attempt: dict[str, threading.Event] = {}
 
@@ -721,8 +726,8 @@ async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak
         with pytest.raises(asyncio.CancelledError):
             await task
         assert await asyncio.to_thread(attempt["finished"].wait, 20)  # this attempt's worker is done before the next starts
-        assert await until(lambda: len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {}))  # and so is its cleanup
-    assert len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {})
+        assert await until(lambda: open_under(tmp_path) <= before and not getattr(c, "_opened", {}))  # and so is its cleanup
+    assert open_under(tmp_path) <= before and not getattr(c, "_opened", {})
 
 
 def test_a_write_on_a_removed_repository_refuses_and_leaves_no_folder_behind(world):
@@ -766,7 +771,339 @@ def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_
     status = world.request_commit()
     with pytest.raises(FileNotFoundError):
         world.wait_commit(status["epoch"], 60)
+    assert store._builds[str(world.dir)].done.wait(60)  # the wait above can end as the database goes, with the folder still being removed
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+def _remove_after_the_build(monkeypatch):
+    real = store.Repo._changes_code
+
+    def remove_then_report_a_change(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        self.destroy()
+        return True
+
+    monkeypatch.setattr(store.Repo, "_changes_code", remove_then_report_a_change)
+
+
+def test_a_commit_whose_build_ended_with_the_repository_removed_before_the_request_returned_still_reports_its_epoch(world, monkeypatch):
+    """The interleaving that was a race: the build the request started has removed the repository, and ended, before the request reads its status."""
+    push(world, **{"a.py": "abc\n"})
+    _remove_after_the_build(monkeypatch)
+    real_attach = store.Repo._attach
+
+    def attach_then_let_the_build_end(self, epoch, on_published):
+        real_attach(self, epoch, on_published)
+        with store._builds_guard:
+            run = store._builds.get(str(self.dir))
+        if run is not None:
+            assert run.done.wait(60)
+
+    monkeypatch.setattr(store.Repo, "_attach", attach_then_let_the_build_end)
+    status = world.request_commit()  # raised FileNotFoundError, or reported epoch 0 (nothing to wait for)
+    assert status["requestedEpoch"] >= 1 and status["epoch"] >= status["requestedEpoch"]
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["epoch"], 60)
+    assert not world.dir.exists()
+
+
+def test_a_wait_for_a_commit_of_a_repository_being_removed_ends_with_the_build_and_not_in_the_middle_of_the_removal(world, monkeypatch):
+    """The interleaving that was a race: the waiter reads the status while the removal is half made (the database is gone, the folder is not yet)."""
+    push(world, **{"a.py": "abc\n"})
+    real = store.Repo._changes_code
+    half_made = threading.Event()
+    waiter_looked = threading.Event()
+
+    def remove_in_two_steps(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        (self.dir / "repo.json").unlink()
+        (self.dir / "manifest.db").unlink()
+        half_made.set()
+        assert waiter_looked.wait(60)
+        self.destroy()
+        return True
+
+    monkeypatch.setattr(store.Repo, "_changes_code", remove_in_two_steps)
+    real_status = store.Repo.commit_status
+
+    def status_that_tells_when_it_looked_at_the_half_removed_repository(self):
+        try:
+            return real_status(self)
+        finally:
+            if half_made.is_set():
+                waiter_looked.set()
+
+    status = world.request_commit()
+    monkeypatch.setattr(store.Repo, "commit_status", status_that_tells_when_it_looked_at_the_half_removed_repository)
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+def test_a_delete_from_another_thread_that_lands_as_the_build_starts_leaves_no_folder(world, monkeypatch):
+    """The DELETE runs in its own thread (as the route's does), after the commit was queued and before the build makes its generation folder."""
+    push(world, **{"a.py": "abc\n"})
+    real = store.Repo._build_generation
+
+    def delete_from_another_thread_then_build(self, *args, **kwargs):
+        deleter = threading.Thread(target=store.Repo("org-1", "u1", KEY).destroy)
+        deleter.start()
+        deleter.join(60)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", delete_from_another_thread_then_build)
+    status = world.request_commit()
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    with store._builds_guard:
+        run = store._builds.get(str(world.dir))
+    assert run is None or run.done.wait(10)
+    assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+def test_a_delete_from_another_thread_that_lands_as_the_first_folder_of_the_tree_is_placed_leaves_no_folder(world, monkeypatch):
+    """The DELETE lands between the build's start and its first file: the folders of the tree are made below the build folder, never above it."""
+    push(world, **{"a.py": "abc\n"})
+    world.store([{"path": "src/deep/b.py", "sha256": sha("b\n"), "content": "b\n"}])
+    real = store.Repo._progress
+    fired = []
+
+    def progress_that_deletes_first(*args, **kwargs):  # ``_progress`` is a static method
+        inner = real(*args, **kwargs)
+
+        def report(done, copied):
+            if not fired and done >= 1:  # a.py (in the build folder itself) is placed; src/deep/ is the next folder to make
+                fired.append(1)
+                deleter = threading.Thread(target=store.Repo("org-1", "u1", KEY).destroy)
+                deleter.start()
+                deleter.join(60)
+            return inner(done, copied)
+
+        return report
+
+    monkeypatch.setattr(store.Repo, "_progress", staticmethod(progress_that_deletes_first))
+    status = world.request_commit()
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    with store._builds_guard:
+        run = store._builds.get(str(world.dir))
+    assert run is None or run.done.wait(10)
+    assert fired and not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_delete_from_another_thread_at_a_random_moment_of_the_commit_leaves_no_folder(world, monkeypatch, seed):
+    """The DELETE is released, from another thread, at a build boundary the seed picks: before the request, as the build starts, after its k-th
+    placed file, or as the build returns. The build does not wait for it, so the two still race from there."""
+    rng = random.Random(seed)
+    push(world, **{"a.py": "abc\n"})
+    files = rng.randint(1, 40)
+    for k in range(files):
+        world.store([{"path": f"src/f{k}.py", "sha256": sha(f"x = {k}\n"), "content": f"x = {k}\n"}])
+    boundary = rng.choice(["request", "build_start", "file", "build_end"])
+    after_file = rng.randint(1, files + 1)
+    go = threading.Event()
+    real_build, real_progress = store.Repo._build_generation, store.Repo._progress
+
+    def build(self, *args, **kwargs):
+        if boundary == "build_start":
+            go.set()
+        try:
+            return real_build(self, *args, **kwargs)
+        finally:
+            if boundary == "build_end":
+                go.set()
+
+    def progress(*args, **kwargs):  # ``_progress`` is a static method
+        inner = real_progress(*args, **kwargs)
+
+        def report(done, copied=0):
+            if boundary == "file" and done >= after_file:
+                go.set()
+            return inner(done, copied)
+
+        return report
+
+    monkeypatch.setattr(store.Repo, "_build_generation", build)
+    monkeypatch.setattr(store.Repo, "_progress", staticmethod(progress))
+    deleter = threading.Thread(target=lambda: go.wait(30) and store.Repo("org-1", "u1", KEY).destroy())
+    deleter.start()
+    if boundary == "request":
+        go.set()
+        deleter.join(60)
+    with contextlib.suppress(FileNotFoundError):  # the delete may land before the request, or while it builds
+        status = world.request_commit()
+        with contextlib.suppress(FileNotFoundError):
+            assert world.wait_commit(status["requestedEpoch"], 30) in (True,)
+    go.set()  # a boundary the build did not reach (a delete before it ran, or fewer reports than ``after_file``): release the DELETE now
+    deleter.join(60)
+    with store._builds_guard:
+        run = store._builds.get(str(world.dir))
+    assert run is None or run.done.wait(30)
+    assert not world.dir.exists(), (seed, boundary, sorted(p.name for p in world.dir.rglob("*")))
+
+
+def test_a_wait_on_a_repository_that_does_not_exist_and_has_no_build_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repo = store.Repo("org-1", "u1", "never-registered-0001")
+    with pytest.raises(FileNotFoundError):
+        repo.wait_commit(1, 1)
+    assert not repo.dir.exists()
+
+
+def test_a_status_read_that_meets_a_half_removed_repository_as_an_io_error_is_reported_as_its_removal(world, monkeypatch):
+    """repo.json is gone (the removal is under way) and the database under the read raises an I/O error: ``request_commit`` still answers with the epoch
+    it queued, ``wait_commit`` answers not yet (False) while the build still runs, and ``FileNotFoundError`` once it has ended, never the driver's
+    error."""
+    import sqlite3
+
+    push(world, **{"a.py": "abc\n"})
+    release = threading.Event()
+    real_status, real_build = store.Repo.commit_status, store.Repo._build_generation
+
+    def status(self):
+        if not (self.dir / "repo.json").exists():
+            raise sqlite3.OperationalError("disk I/O error")
+        return real_status(self)
+
+    def held_build(self, *args, **kwargs):
+        assert release.wait(60)
+        return real_build(self, *args, **kwargs)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", held_build)
+    monkeypatch.setattr(store.Repo, "commit_status", status)
+    try:
+        (world.dir / "repo.json").rename(world.dir / "repo.json.away")
+        queued = world.request_commit()  # an I/O error here was raised to the caller
+        assert queued["requestedEpoch"] >= 1
+        assert world.wait_commit(queued["requestedEpoch"], 1) is False  # its build is still running
+        release.set()
+        with store._builds_guard:
+            run = store._builds.get(str(world.dir))
+        assert run is None or run.done.wait(60)
+        with pytest.raises(FileNotFoundError):
+            world.wait_commit(queued["requestedEpoch"], 1)
+    finally:
+        (world.dir / "repo.json.away").rename(world.dir / "repo.json")
+        release.set()
+        with store._builds_guard:
+            run = store._builds.get(str(world.dir))
+        assert run is None or run.done.wait(60)
+
+
+def test_a_build_that_meets_the_folders_of_a_removed_repository_is_reported_as_its_removal(world, monkeypatch):
+    """repo.json went first and the generations after it while the build ran: the pointer names a folder that is not there, which reads as damage."""
+    push(world, **{"a.py": "abc\n"})
+    real_build = store.Repo._build_generation
+
+    def removed_build(self, *args, **kwargs):
+        (self.dir / "repo.json").unlink()
+        shutil.rmtree(self.current_tree())
+        return real_build(self, *args, **kwargs)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", removed_build)
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(world.request_commit()["requestedEpoch"], 30)
+
+
+@pytest.mark.parametrize("removal", ["whole", "half_made"])
+def test_a_wait_that_saw_its_epoch_published_reports_a_removal_that_lands_before_the_run_ends(world, monkeypatch, removal):
+    """The worker publishes and wakes the waiter, then tells the callers of that epoch before it ends the run. A removal in that gap makes the waiter's
+    last read miss the repository (it reads as never written, or the read fails while the removal is half made): that is the removal
+    (``FileNotFoundError``), not a wait that timed out (False)."""
+    import sqlite3
+
+    push(world, **{"a.py": "abc\n"})
+    waiter = threading.current_thread()
+    saw_published, removed, waited = threading.Event(), threading.Event(), threading.Event()
+    real_status, real_call_published = store.Repo.commit_status, store.Repo._call_published
+    epoch = {}
+
+    def status(self):
+        if threading.current_thread() is waiter and saw_published.is_set():
+            assert removed.wait(60)  # the waiter's last read, made outside the run's condition, which the worker takes to wake its waiters
+        if not (self.dir / "repo.json").exists() and self.dir.exists():
+            raise sqlite3.OperationalError("disk I/O error")  # the database going under the read
+        out = real_status(self)
+        if threading.current_thread() is waiter and "n" in epoch and out["committedEpoch"] >= epoch["n"]:
+            saw_published.set()
+        return out
+
+    def remove_then_call_published(self, run, published):
+        if saw_published.wait(60):
+            if removal == "whole":
+                store.Repo("org-1", "u1", KEY).destroy()
+            else:
+                (self.dir / "repo.json").unlink()
+        removed.set()
+        assert waited.wait(60)  # the run stays open until the waiter has answered: the gap this test is about
+        return real_call_published(self, run, published)
+
+    monkeypatch.setattr(store.Repo, "_call_published", remove_then_call_published)
+    queued = world.request_commit()
+    epoch["n"] = queued["requestedEpoch"]
+    monkeypatch.setattr(store.Repo, "commit_status", status)
+    try:
+        with pytest.raises(FileNotFoundError):
+            world.wait_commit(queued["requestedEpoch"], 30)
+        assert saw_published.is_set()
+    finally:
+        saw_published.set()
+        waited.set()
+        with store._builds_guard:
+            run = store._builds.get(str(world.dir))
+        assert run is None or run.done.wait(60)
+        world.destroy()
+    assert not world.dir.exists()
+
+
+def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(world, monkeypatch, caplog):
+    import logging
+
+    push(world, **{"a.py": "abc\n"})
+    _remove_after_the_build(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=store.logger.name):
+        status = world.request_commit()
+        with pytest.raises(FileNotFoundError):
+            world.wait_commit(status["requestedEpoch"], 60)
+        with store._builds_guard:
+            run = store._builds.get(str(world.dir))
+        assert run is None or run.done.wait(10)
+    mine = [r for r in caplog.records if r.name == store.logger.name]
+    removed = logged_line(mine, logging.INFO, "local_repo.commit_removed")
+    assert removed.getMessage() == "local_repo.commit_removed" and not removed.exc_info and not removed.exc_text
+    assert_event_absent(mine, "local_repo.commit_failed")
+    assert not [r for r in mine if r.levelno >= logging.WARNING], [(r.levelname, r.getMessage()) for r in mine]
+
+
+@pytest.mark.parametrize("kind", ["file_not_found", "store_error", "os_error"])
+def test_a_build_failure_of_a_repository_that_still_exists_is_logged_as_a_failure(world, monkeypatch, caplog, kind):
+    """Only a removal goes to INFO: a FileNotFoundError (or any failure) of a repository that is still there stays an ERROR."""
+    import logging
+
+    push(world, **{"a.py": "abc\n"})
+    world.store([{"path": "b.py", "sha256": sha("b\n"), "content": "b\n"}])
+
+    errors = {
+        "file_not_found": FileNotFoundError("an object of a repository that is still there"),
+        "store_error": store.StoreError("staged_bytes_missing"),
+        "os_error": OSError(5, "a driver's io text"),
+    }
+
+    def broken(self, *args, **kwargs):
+        raise errors[kind]
+
+    monkeypatch.setattr(store.Repo, "_build_generation", broken)
+    with caplog.at_level(logging.INFO, logger=store.logger.name):
+        status = world.request_commit()
+        with pytest.raises((FileNotFoundError, store.StoreError, OSError)):
+            world.wait_commit(status["requestedEpoch"], 30)
+    assert world.exists()
+    mine = [r for r in caplog.records if r.name == store.logger.name]
+    fields = failure_line(mine, "local_repo.commit_failed", classify_error(errors[kind]), logging.ERROR,
+                          "an object of a repository that is still there", "a driver's io text", str(world.dir))
+    assert fields["repo_key"] == world.key
+    assert_event_absent(mine, "local_repo.commit_removed")
 
 
 def test_an_io_error_from_a_database_that_went_under_a_transaction_is_a_removed_repository(world):

@@ -530,6 +530,11 @@ class ArtifactManager:
                 ),
             })
 
+        from app.agents.agent_loop.artifact_provenance import note_read_artifact
+
+        # What this file was made from counts for whatever the model makes of it next.
+        await note_read_artifact(self.chat_state, registry, org_id=actor.org_id, artifact_id=metadata.artifact_id)
+
         total = len(text)
         start = max(0, offset)
         limit = max(1, min(max_chars, _MAX_ARTIFACT_CONTENT_CHARS))
@@ -615,6 +620,7 @@ class ArtifactManager:
         try:
             outside = await ids_outside_scope(
                 self.chat_state, graph_provider, self.chat_state.get("user_id", ""), org_id, [record_id],
+                with_dates=True,
             )
         except Exception:
             logger.exception("[get_record_download_url] scope check failed for %s", record_id)
@@ -876,6 +882,18 @@ class ArtifactManager:
                     "Failed to resolve download URL for artifact %s — delivering the "
                     "marker without one", metadata.artifact_id, exc_info=True,
                 )
+                # Authorizing the link is what notes the read of the version shown. A run that only re-shows
+                # a file (a promote, or a save of bytes the file already holds) did not write that version, so
+                # its answer must still name the run that did, or the marker is not delivered.
+                try:
+                    await registry.note_shown_version(metadata.artifact_id, metadata.version)
+                except Exception as e:
+                    # The marker is dropped: shown, it would pass for a file this answer wrote.
+                    log_failure(
+                        logger, "artifact.note_shown_version_failed", e, level=logging.WARNING,
+                        include_error_text=False, artifact_id=metadata.artifact_id,
+                    )
+                    return None
                 download_url = ""
             return {"type": "artifacts", "artifacts": [{
                 "documentId": metadata.document_id,

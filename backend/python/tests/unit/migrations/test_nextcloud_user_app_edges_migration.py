@@ -9,6 +9,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.migrations.nextcloud_user_app_edges_migration import (
     NextcloudUserAppEdgesMigrationService,
 )
+from tests.support.config_double import bridge_cas_class
 
 
 class FakeGraph:
@@ -60,6 +61,10 @@ class FakeConfig:
 
     async def set_config(self, key: str, value: Any) -> None:  # noqa: ANN401
         self.values[key] = value
+
+bridge_cas_class(FakeConfig)
+
+bridge_cas_class(FakeConfig)
 
 
 @pytest.mark.parametrize("shape", ["neo4j", "arango"])

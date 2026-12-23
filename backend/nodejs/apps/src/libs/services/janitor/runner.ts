@@ -1,13 +1,13 @@
 import { randomUUID } from 'crypto';
 import type { Logger } from '../logger.service';
-import { spawnDetached, system } from '../../context/orgContext';
+import { spawnDetached, system, systemTick } from '../../context/orgContext';
 import {
   envSeconds,
   ResolvedRetention,
   taskSwitches,
   upperSnake,
 } from '../../janitor/data-retention';
-import { janitorMetrics } from '../telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../platform-events';
 import { JanitorLease, LeaseFactory, nullLease } from './lease';
 import { readRetention } from './settings';
 import { AttemptLedger, TaskState, loadState, saveState } from './state';
@@ -82,16 +82,31 @@ function isDue(state: TaskState, intervalMs: number, now: number): boolean {
   return state.lastRunAt === null || now - state.lastRunAt >= intervalMs;
 }
 
-/** Rejects when `work` has not settled in `ms`; the work itself is not cancelled. */
-function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
+/**
+ * Rejects when `work` has not settled in `ms`, and aborts `signal` then. The work is not cancelled: once the tick
+ * gives up, the lease is released and another replica may take the task, so a task with side effects checks
+ * `ctx.signal` before each one.
+ */
+function withinMs<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+): Promise<T> {
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(`batch took longer than ${String(ms)} ms`));
+      const error = new Error(`batch took longer than ${String(ms)} ms`);
+      // Settled first: work that an abort listener resolves would otherwise win the race and count as finished.
+      reject(error);
+      controller.abort(error);
     }, ms);
     timer.unref();
   });
-  return Promise.race([work, timeout]).finally(() => {
+  // A synchronous throw from `work` becomes a rejection here, so the timer below is still cleared.
+  const running = new Promise<T>((resolve) => {
+    resolve(work(controller.signal));
+  });
+  return Promise.race([running, timeout]).finally(() => {
     clearTimeout(timer);
   });
 }
@@ -160,17 +175,20 @@ export class JanitorRunner {
     if (this.stopped) return;
     // the timer outlives the caller's context: a tick must not carry whichever org was bound when it was created
     this.timer = spawnDetached(() =>
-      setTimeout(() => {
-        this.loop = this.runAll().finally(() => {
-          this.loop = null;
-          const tick = envSeconds('JANITOR_TICK_SECONDS');
-          this.schedule(
-            tick !== null && tick > 0
-              ? tick * 1000
-              : (this.opts.tickMs ?? DEFAULT_TICK_MS),
-          );
-        });
-      }, ms),
+      setTimeout(
+        systemTick(() => {
+          this.loop = this.runAll().finally(() => {
+            this.loop = null;
+            const tick = envSeconds('JANITOR_TICK_SECONDS');
+            this.schedule(
+              tick !== null && tick > 0
+                ? tick * 1000
+                : (this.opts.tickMs ?? DEFAULT_TICK_MS),
+            );
+          });
+        }, 'janitor'),
+        ms,
+      ),
     );
     this.timer.unref();
   }
@@ -199,7 +217,10 @@ export class JanitorRunner {
           task: task.name,
           error: error instanceof Error ? error.message : String(error),
         });
-        janitorMetrics.run(task.name, Outcome.FAILED);
+        emitPlatformEvent('janitor.task.ran', {
+          task: task.name,
+          outcome: Outcome.FAILED,
+        });
       }
     }
   }
@@ -222,7 +243,10 @@ export class JanitorRunner {
     const lease = this.leaseFor(task);
     if (!(await lease.tryAcquire())) {
       this.opts.logger.debug('Janitor task: not leader', { task: task.name });
-      janitorMetrics.run(task.name, Outcome.NOT_LEADER);
+      emitPlatformEvent('janitor.task.ran', {
+        task: task.name,
+        outcome: Outcome.NOT_LEADER,
+      });
       return Outcome.NOT_LEADER;
     }
     let outcome: Outcome;
@@ -233,7 +257,10 @@ export class JanitorRunner {
     } finally {
       if (task.leased) await lease.release();
     }
-    janitorMetrics.run(task.name, outcome);
+    emitPlatformEvent('janitor.task.ran', {
+      task: task.name,
+      outcome: outcome,
+    });
     return outcome;
   }
 
@@ -311,23 +338,25 @@ export class JanitorRunner {
       try {
         // A batch that hangs past the lease would let a second replica run the same cursor.
         result = await withinMs(
-          task.runBatch({
-            settings,
-            task: switches,
-            cursor: { ...state.cursor },
-            attempts: ledger,
-            now: new Date(this.clock()),
-            logger: this.opts.logger,
-          }),
+          (signal) =>
+            task.runBatch({
+              settings,
+              task: switches,
+              cursor: { ...state.cursor },
+              attempts: ledger,
+              now: new Date(this.clock()),
+              logger: this.opts.logger,
+              signal,
+            }),
           maxTickMs,
         );
       } catch (error) {
         return this.failed(task, state, counts, intervalMs, error);
       }
-      janitorMetrics.batch(
-        task.name,
-        Math.max(0, this.clock() - started) / 1000,
-      );
+      emitPlatformEvent('janitor.batch.finished', {
+        task: task.name,
+        durationSeconds: Math.max(0, this.clock() - started) / 1000,
+      });
       batches += 1;
       this.apply(task, state, counts, result, switches);
       let outcome: Outcome | null = null;
@@ -368,11 +397,19 @@ export class JanitorRunner {
       counts[k] = (counts[k] ?? 0) + Math.max(0, Math.trunc(result[k] || 0));
     state.lastCounts = { ...counts };
     for (const k of ['deleted', 'skipped', 'failed'] as const)
-      janitorMetrics.items(task.name, k, result[k] || 0, switches.dryRun);
+      emitPlatformEvent('janitor.items.processed', {
+        task: task.name,
+        result: k,
+        count: result[k] || 0,
+        dryRun: switches.dryRun,
+      });
     if (result.cursor !== undefined) state.cursor = result.cursor;
     if (result.backlog !== undefined) {
       state.backlog = result.backlog;
-      janitorMetrics.backlog(task.name, result.backlog);
+      emitPlatformEvent('janitor.backlog.measured', {
+        task: task.name,
+        pending: result.backlog,
+      });
     }
     if (switches.dryRun && result.deleted > 0)
       this.opts.logger.info(

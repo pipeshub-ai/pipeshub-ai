@@ -204,6 +204,11 @@ describe('security headers (SEC-D-07, ADR-WEB-01)', () => {
     })
   })
 
+  it('allows the one script of the sandboxed file preview, whose frame inherits this policy, on every page', () => {
+    const csp = documentCsp(securityHeaderPolicy({ PIPESHUB_HARDENED: 'true' }, NONE), '/chat/', [])
+    expect(directive(csp, 'script-src').filter((s) => s.startsWith("'sha256-"))).to.have.length(1)
+  })
+
   it("holds an edition's decision pages to the same rule (EditionBoot.unframeablePaths)", () => {
     const policy = securityHeaderPolicy({ PIPESHUB_HARDENED: 'true', CSP_FRAME_ANCESTORS: 'https://intranet.example.com' }, NONE, undefined, ['/Decide'])
     expect(directive(documentCsp(policy, '/decide/', []), 'frame-ancestors')).to.deep.equal(["'none'"])

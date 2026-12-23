@@ -13,7 +13,8 @@ The law, first match wins (see ``PoolController._law``):
   draining, for at most a minute). The resource policy does not halve an adaptive index pool on a throttle:
   this is the one reaction. After a throttle-free window the threshold is cleared and a pool below the highest
   limit it ran cleanly at probes back toward it in halving steps, stopping at the first throttle.
-* The memory reservation ledger is the only reason records are released without pressure.
+* The memory reservation ledger is the only reason records are released without pressure. The limit it allows is the
+  records in flight plus the (negative) room, so one shortfall is taken off once however long the pool drains.
 * When a signal is missing the controller does not decide: it returns ``Decision.defer`` and the
   resource policy's own grow branch raises the pool. The threshold is still exposed
   (``growth_threshold`` and ``cap_growth``) so that raise is capped the same way.
@@ -30,8 +31,6 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
-
-from app.services.resource_governor.memory_ratio import unlanded_reserve
 
 # Hold and growth reasons. The set is closed: the observability layer maps every one.
 REASONS = frozenset(
@@ -144,6 +143,7 @@ class PoolSignals:
     declared_per_record: float | None = None
     k_hat: float | None = None  # learned memory per declared memory
     unlanded: int = 0  # records admitted whose memory has not fully landed yet
+    outstanding_gb: float = 0.0  # what those records are still expected to add, from the committed-memory ledger (this worker's)
     registry_limit: int | None = (
         None  # the limit now in the registry; the policy may have moved it
     )
@@ -206,16 +206,14 @@ def memory_step_limit(s: PoolSignals, room: int) -> int:
     """Records the dynamic headroom allows in one growth step (the caller has checked it is known).
 
     Uses the larger of the learned and the observed memory per declared record. Memory that records
-    admitted earlier have yet to land is reserved first (the shared ``unlanded_reserve``, with no ledger
-    holding the declared part); of what is left at most half is used, never more than the ledger ``room``."""
+    admitted earlier have yet to land is reserved first (the committed-memory ledger's figure, ``outstanding_gb``); of what is
+    left at most half is used, never more than the ledger ``room``."""
     headroom, declared = s.dynamic_headroom or 0.0, s.declared_per_record or 0.0
     if declared <= 0:
         return 0
     k_eff = max(s.k_hat or 1.0, s.k_obs, 1.0)
     per_record = k_eff * declared
-    usable = headroom - unlanded_reserve(
-        max(0, s.unlanded) * declared, k_eff, declared_held=False
-    )
+    usable = headroom - max(0.0, s.outstanding_gb)
     return min(room, max(0, math.floor(HEADROOM_STEP_FRACTION * usable / per_record)))
 
 
@@ -453,7 +451,13 @@ class _Engine:
             return False
         room, limit = s.room, self._limit
         if room is not None and room < 0:  # ledger over-committed: the only release
-            self._cut(max(math.floor(0.75 * limit), limit + room), "ledger", 0)
+            # ``room`` is counted on the records in flight. While the pool drains to an earlier cut they are more than the limit, and
+            # taking the same shortfall off the lowered limit again every tick would walk it down to the floor.
+            fits = max(limit, s.in_use) + room
+            if fits < limit:
+                self._cut(max(math.floor(0.75 * limit), fits), "ledger", 0)
+            else:
+                self._reason = "draining"
             return False
         if self._holdoff > 0:
             self._holdoff -= 1

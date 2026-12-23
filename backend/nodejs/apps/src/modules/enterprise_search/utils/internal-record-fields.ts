@@ -51,6 +51,7 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'propsSrc',
   'propsVer',
   'pendingVirtualRecordId',
+  'indexedRevisionId',
   'indexedParser',
   'indexedParserAt',
   'indexedParserVrid',

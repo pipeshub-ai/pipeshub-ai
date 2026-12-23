@@ -13,12 +13,13 @@ import contextvars
 import logging
 import math
 import re
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from types import MappingProxyType
 
-CONTEXT_FIELDS: tuple[str, ...] = ("org_id", "user_id", "ctx_kind", "ctx_source")
+CONTEXT_FIELDS: tuple[str, ...] = ("org_id", "user_id", "ctx_kind", "ctx_source", "channel")
 """Set by the record factory from the bound contexts; never bound here, and dropped from ``extra=``."""
 
 LOG_FIELD_NAMES: frozenset[str] = frozenset({
@@ -116,15 +117,19 @@ def log_event(logger: logging.Logger, event: str, /, *, level: int = logging.INF
 
 
 _log_once_last: dict[str, float] = {}
+_log_once_lock = threading.Lock()
 
 
 def log_once(key: str, interval_s: float = math.inf) -> bool:
     """True the first time ``key`` is seen, then again only once ``interval_s`` seconds have
     passed. Keys are process-wide: prefix them with the module, and keep their number bounded
     (no record or user ids in them)."""
-    now = time.monotonic()
-    last = _log_once_last.get(key)
-    if last is not None and now - last < interval_s:
-        return False
-    _log_once_last[key] = now
-    return True
+    # The read and the write are one step: of two threads here at the same moment, one gets True.
+    with _log_once_lock:
+        # Read under the lock: a time taken before a wait for the lock would be stored already old.
+        now = time.monotonic()
+        last = _log_once_last.get(key)
+        if last is not None and now - last < interval_s:
+            return False
+        _log_once_last[key] = now
+        return True

@@ -7,6 +7,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
+import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -41,6 +42,7 @@ import {
   pinForkExecutor,
 } from '../../../libs/repositories/agent-harness/session-fields';
 import { appendMessages, asTurnSession } from './utils';
+import type { CallerIdentity } from '../../../libs/types/caller-identity';
 
 import {
   answersACard,
@@ -234,6 +236,48 @@ function withExpiredApprovals(message: IMessage): IMessage {
     : message;
 }
 
+/** The rows whose author is who wrote them (`rowAuthorOf`); every other row is whoever asked for it. */
+const WRITTEN_ROWS = new Set(['user_query', 'note']);
+
+/**
+ * The copy of a row that is `authorId`'s own keeps them as its author. The server reads a row with no author as the
+ * chat owner's, which the copier is; a client matching a card's answer to the person it was put to reads only the
+ * stored author, so an answer copied without one answers no card and the card opens again.
+ *
+ * Another person's row keeps what its run read, never that it was read as a service agent (`withoutReadAsAgent`): the
+ * copy is judged as its new owner's answer, who has to be able to open those records.
+ */
+function withOwnAuthor(
+  message: IMessage,
+  authorId: string | undefined,
+): IMessage {
+  if (authorId === undefined)
+    return message.sourcesRead == null
+      ? message
+      : {
+          ...message,
+          sourcesRead: withoutReadAsAgent(
+            message.sourcesRead,
+          ) as IMessage['sourcesRead'],
+        };
+  return WRITTEN_ROWS.has(message.messageType)
+    ? { ...message, authorUserId: authorId }
+    : message;
+}
+
+/** The forker's own row: theirs by its author or asker, and, for a turn named only by `senderId`, by its sender. */
+const isForkersOwn = (
+  row: ReaderRow,
+  ownerId: string,
+  userId: string,
+): boolean => {
+  const forker = idOfValue(userId);
+  return (
+    rowAuthorOf(row, ownerId) === forker &&
+    rowAuthorOf(row, idOfValue(row.senderId) ?? ownerId) === forker
+  );
+};
+
 export interface ForkSessionFields {
   sessionType: 'chat' | 'agent';
   agentKey?: string;
@@ -248,14 +292,18 @@ export interface ForkChatSessionResult {
 
 /**
  * The source's project, or undefined when the caller can no longer see it: a
- * fork must not put a new chat into a project the caller lost access to.
+ * fork must not put a new chat into a project the caller lost access to. An
+ * agent chat's fork never goes in a project: agent chats can't be in one.
  */
 export async function resolveForkProjectId(
-  source: { projectId?: { toString(): string } | null },
+  source: {
+    projectId?: { toString(): string } | null;
+    sessionType?: 'chat' | 'agent';
+  },
   orgId: string,
   userId: string,
 ): Promise<string | undefined> {
-  if (!source.projectId) {
+  if (!source.projectId || source.sessionType === 'agent') {
     return undefined;
   }
   // A stored chat holds a driver id, a repository row a string.
@@ -539,6 +587,8 @@ export async function copySessionUpToMessage(
   artifacts?: ForkArtifacts,
   /** Narrows the rows copied, for a source whose readers do not all see every row. */
   rowFilter: EditionRowFilter = {},
+  /** The forker's request, which checks of what they may use (an agent behind an answer) call out as. */
+  identity?: CallerIdentity,
 ): Promise<ForkChatSessionResult> {
   const repo = getConversationRepository();
   const unit = tx ?? undefined;
@@ -589,6 +639,7 @@ export async function copySessionUpToMessage(
         forkedFromMessageId: messageId,
         forkedMessageCount: copiedCount,
       },
+      copyOf: sourceId,
     },
     unit,
   );
@@ -620,8 +671,15 @@ export async function copySessionUpToMessage(
         withExpiredApprovals(
           withPeopleOfSenderOnly(
             stubCollaboratorTurn(
-              detachCopiedRuns(
-                stripMessageForCopy(row as unknown as Record<string, unknown>),
+              withOwnAuthor(
+                detachCopiedRuns(
+                  stripMessageForCopy(
+                    row as unknown as Record<string, unknown>,
+                  ),
+                ),
+                isForkersOwn(row as ReaderRow, ownerId, userId)
+                  ? userId
+                  : undefined,
               ),
               userId,
             ),
@@ -660,7 +718,7 @@ export async function copySessionUpToMessage(
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
       const batch = await withLabelFields(page, orgId, repo);
       const kept = answered.take(
-        await forkerMaySee(source, forkId, batch, userId, orgId),
+        await forkerMaySee(source, forkId, batch, userId, orgId, identity),
       );
       await append(kept);
       afterSeq = page[page.length - 1]?.dto.seq;
@@ -804,9 +862,11 @@ async function forkerMaySee<R extends object>(
   batch: R[],
   userId: string,
   orgId: string,
+  identity?: CallerIdentity,
 ): Promise<Array<ForkRow<R>>> {
+  // Without the forker's identity an agent behind their own answer cannot be checked, and the answer would stay behind.
   const verdicts = await visibleRows(
-    { userId, orgId, member: true },
+    { userId, orgId, member: true, ...(identity && { identity }) },
     source,
     batch,
     { member: true, fresh: true, chatsRead: [forkId] },
@@ -827,11 +887,7 @@ async function forkerMaySee<R extends object>(
     }
     // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
     // Only the forker's own row goes as it is.
-    if (
-      mine &&
-      rowAuthorOf(r, idOfValue(r.senderId) ?? ownerId) === idOfValue(userId)
-    )
-      return [{ stored: r, view: row }];
+    if (isForkersOwn(r, ownerId, userId)) return [{ stored: r, view: row }];
     // Another person's answer to a card goes as the forker read it: that it was answered, never with what. Their
     // run's steps are theirs: the fork is the forker's own chat, so no later read would cut them.
     return [
@@ -927,9 +983,13 @@ class QuestionsWithAnswers {
 const opensTurn = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' && !answersACard(row);
 
-const copyOf = (row: MessageRow): NewMessage =>
-  withExpiredApprovals(
-    stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+/** `authorId`: the person the row is the own of, who stays its author in the copy (`withOwnAuthor`). */
+const copyOf = (row: MessageRow, authorId?: string): NewMessage =>
+  withOwnAuthor(
+    withExpiredApprovals(
+      stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+    ),
+    authorId,
   ) as unknown as NewMessage;
 
 /**
@@ -958,14 +1018,17 @@ const compareCopyOf =
         }
       : row;
     // The people another person filtered by are theirs: the copy would read as the caller's own filter.
-    return copyOf({
-      ...shown,
-      dto: withPeopleOfSenderOnly(
-        shown.dto as unknown as IMessage,
-        asker ?? '',
-        userId,
-      ) as unknown as typeof shown.dto,
-    });
+    return copyOf(
+      {
+        ...shown,
+        dto: withPeopleOfSenderOnly(
+          shown.dto as unknown as IMessage,
+          asker ?? '',
+          userId,
+        ) as unknown as typeof shown.dto,
+      },
+      theirs ? undefined : userId,
+    );
   };
 
 export interface CompareBranchResult {
@@ -1007,6 +1070,7 @@ export async function createCompareBranch(
       compareOf: source._id,
       compareFromMessageId: question._id,
       metadata: { compareFromSeq: question.seq },
+      copyOf: source._id,
     },
     unit,
   );
@@ -1054,6 +1118,9 @@ export async function redactMarkedCitationRows(
   sessionId: string,
   orgId: string,
   repo: ConversationRepository = getConversationRepository(),
+  // Every step of a record delete for a caller that has them (an admitted run's history check); else the rows'.
+  redact: (orgId: string, recordIds: string[]) => Promise<unknown> = (o, ids) =>
+    repo.redactRecordText(o, ids),
 ): Promise<void> {
   const named = new Set<string>();
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
@@ -1090,7 +1157,7 @@ export async function redactMarkedCitationRows(
   }
   if (named.size === 0) return;
   const requested = await repo.listRedactedRecordIds(orgId, [...named]);
-  if (requested.length > 0) await repo.redactRecordText(orgId, requested);
+  if (requested.length > 0) await redact(orgId, requested);
 }
 
 /**
@@ -1225,7 +1292,10 @@ export async function replaceTurnWithBranch(
         rows.map(
           (r) =>
             pointMessageAtCopies(
-              copyOf(r) as unknown as IMessage,
+              copyOf(
+                r,
+                isOwnersRow(r.dto, branch.userId) ? branch.userId : undefined,
+              ) as unknown as IMessage,
               copies,
             ) as unknown as NewMessage,
         ),

@@ -54,6 +54,7 @@ import {
   requestPrincipalKind,
   requestVia,
 } from './request-identity';
+import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import {
   admissionBodySchema,
   controlSessionRunSchema,
@@ -1090,6 +1091,7 @@ export class AgentHarnessSessionController {
             ...(agentCapabilities !== undefined ? { agentCapabilities } : {}),
             model,
             ...(body.timezone !== undefined ? { timezone: body.timezone } : {}),
+            ...turnDatesOf(body),
             ...(body.currentTime !== undefined
               ? { currentTime: body.currentTime }
               : {}),

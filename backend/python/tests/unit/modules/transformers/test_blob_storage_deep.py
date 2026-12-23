@@ -483,7 +483,7 @@ class TestGetAuthAndConfig:
             await bs._get_auth_and_config("org-1")
 
     @pytest.mark.asyncio
-    async def test_missing_storage_type(self):
+    async def test_missing_storage_type_defaults_to_local(self):
         bs = _make_blob_storage()
         bs.config_service.get_config = AsyncMock(
             side_effect=[
@@ -492,8 +492,8 @@ class TestGetAuthAndConfig:
                 {},  # No storageType
             ]
         )
-        with pytest.raises(ValueError, match="Missing storage type"):
-            await bs._get_auth_and_config("org-1")
+        _, _, storage_type = await bs._get_auth_and_config("org-1")
+        assert storage_type == "local"
 
 
 # ===================================================================

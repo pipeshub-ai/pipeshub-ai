@@ -6,15 +6,12 @@ from datetime import datetime
 from io import IOBase
 from typing import Any, Dict, Optional, Union
 
-from aiobotocore.config import AioConfig
 from aiobotocore.session import AioSession
 from botocore.config import Config
 from botocore.exceptions import ClientError, SSLError
 
-from app.connectors.sources.web.address_guard import GuardedResolver
 from app.sources.client.minio.minio import MinIOClient
 from app.sources.client.s3.s3 import S3Response
-from app.utils.url_fetcher import private_addresses_blocked
 
 # S3's wording for these names the signing algorithm, not what the admin has to change.
 _ACTIONABLE_ERRORS = {
@@ -37,7 +34,7 @@ def _client_error_text(e: ClientError) -> str:
 def _unexpected_error_text(e: Exception) -> str:
     if isinstance(e, SSLError) and "WRONG_VERSION_NUMBER" in str(e):
         return (
-            "Unexpected error: the server does not answer HTTPS at this address. "
+            "HttpsNotServed: the server does not answer HTTPS at this address. "
             "Use an http:// endpoint URL, or turn TLS on in MinIO"
         )
     return f"Unexpected error: {str(e).rstrip('.')}"
@@ -82,12 +79,10 @@ class MinIODataSource:
         return {
             'endpoint_url': self._endpoint_url,
             'verify': self._verify_ssl,
-            # Every connection goes to an address the guard checked when it looked the name up,
-            # so a name that later resolves elsewhere is refused. Merged with the session's
+            # The connection's address policy: every connection goes to an address the guard
+            # checked, and every request and redirect hop is checked. Merged with the session's
             # default config (the retry budget).
-            'config': AioConfig(
-                connector_args={"resolver": GuardedResolver(allow_private=not private_addresses_blocked())}
-            ),
+            'config': self._minio_client.client_config(),
         }
 
     @asynccontextmanager

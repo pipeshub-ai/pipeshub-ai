@@ -9,8 +9,10 @@ with one warning; indexing is unaffected.
 
 import asyncio
 import email.utils
+import inspect
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -20,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from yarl import URL
 
+from app import platform_events
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import Routes
 from app.modules.artifacts.models import SignedFileUrl
@@ -28,7 +31,7 @@ from app.modules.transformers.blob_storage import (
     _storage_status_error,
     get_shared_session,
 )
-from app.telemetry.backend import METRICS_BACKEND
+from app.services.paid_cache import call_failures
 
 if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
@@ -58,17 +61,6 @@ PURGE_BATCH_TIMEOUT_S = 60.0
 #: missing, up to the cap. Short on purpose: the route arrives with a storage upgrade, and the per-id loop is only slower.
 BATCH_REPROBE_BASE_S = 30.0
 BATCH_REPROBE_MAX_S = 300.0
-
-PURGE_REQUESTS = METRICS_BACKEND.counter(
-    "pipeshub_paid_purge_storage_requests_total",
-    "Storage-service requests made to purge paid-result folders, by route (batch carries up to 100 records, record one)",
-    ["route"],
-)
-PURGE_RECORDS = METRICS_BACKEND.counter(
-    "pipeshub_paid_purge_records_total",
-    "Paid-result folders purged, by the route that purged them and the outcome",
-    ["route", "outcome"],
-)
 
 
 class PaidResultStoreError(Exception):
@@ -205,6 +197,7 @@ class NodePaidResultStore:
         self._blob_storage = blob_storage
         self.logger = logger or logging.getLogger(__name__)
         self._cutoff_route_warned = False
+        self._reach_warned = False
         #: What the storage service said it honours (``conditionalDelete``, ``bump``) in its last reply. A reply that
         #: names none (a service of an earlier release) means none; nothing is latched, the next reply decides.
         self.capabilities: frozenset[str] = frozenset()
@@ -215,6 +208,34 @@ class NodePaidResultStore:
         self._artifacts = NodeArtifactStore(blob_storage, self.logger)
 
     # -- routes ---------------------------------------------------------------------------------
+
+    async def _retry(self, what: str, attempt: Callable[[], Awaitable[Any]], *, idempotent: bool = True) -> Any:  # noqa: ANN401
+        """Every storage request of this client goes through here. The cache is optional: a transport failure that
+        outlasts the retries is counted (``call_failures``, ``paid_result.storage_call.failed``) and raised, but is not reported to the
+        indexing brake as storage being down."""
+        try:
+            return await self._blob_storage._with_storage_retry(what, attempt, idempotent=idempotent, report_downstream=False)
+        except Exception as error:
+            reason = call_failures.reason_for(error)
+            if reason is not None:
+                call_failures.record(error)
+                platform_events.emit("paid_result.storage_call.failed", reason=reason)
+            raise
+
+    async def _reach(self, url: str) -> str:
+        """*url* as this pod can reach it: a file URL Node signed with its own loopback address follows the pod's
+        ``PIPESHUB_NODE_ENDPOINT`` (see ``ConfigurationService.rewrite_node_served_url``); any other URL is unchanged."""
+        rewrite = getattr(getattr(self._blob_storage, "config_service", None), "rewrite_node_served_url", None)
+        if rewrite is None:
+            # A configuration service that cannot rewrite leaves a parsing pod PUTting its own loopback: say so, once.
+            if os.environ.get("PIPESHUB_NODE_ENDPOINT") and not self._reach_warned:
+                self._reach_warned = True
+                self.logger.warning("The configuration service cannot rewrite storage URLs; paid-result transfers may fail")
+            return url
+        rewritten = rewrite(url)
+        if inspect.isawaitable(rewritten):
+            rewritten = await rewritten
+        return rewritten if isinstance(rewritten, str) else url
 
     async def _call(
         self, org_id: str, method: str, route: str, *, body: dict[str, Any] | None = None,
@@ -232,9 +253,7 @@ class NodePaidResultStore:
                 return await self._artifacts._json_reply(response, route, missing_route=True)
 
         try:
-            return await self._blob_storage._with_storage_retry(
-                f"paid-result request {method} {route}", attempt, idempotent=idempotent,
-            )
+            return await self._retry(f"paid-result request {method} {route}", attempt, idempotent=idempotent)
         except ArtifactRoutesUnavailable as exc:
             # ``latch`` False: a route that is newer than the others says nothing about whether the cache exists.
             if latch and PAID_RESULT_ROUTES.mark_unavailable():
@@ -288,7 +307,7 @@ class NodePaidResultStore:
                 if mode not in ("put", "get", "replace", "refresh", "bump") or not isinstance(headers, dict):
                     raise PaidResultStoreError("storage answered a malformed paid-result URL entry")
                 signed[(entry["path"], str(mode))] = SignedFileUrl(
-                    url=str(entry["url"]),
+                    url=await self._reach(str(entry["url"])),
                     method="GET" if mode == "get" else "PUT",
                     headers={str(k): str(v) for k, v in headers.items()},
                 )
@@ -396,13 +415,13 @@ class NodePaidResultStore:
                         )
                 except Exception as exc:
                     outcomes.update(dict.fromkeys(chunk, exc))
-                    PURGE_RECORDS.inc("batch", "failed", value=float(len(chunk)))
+                    platform_events.emit("paid_result.purge.completed", route="batch", outcome="failed", count=float(len(chunk)))
                     continue
             outcomes.update(await self._purge_one_by_one(org_id, chunk))
         return outcomes
 
     async def _purge_chunk(self, org_id: str, chunk: list[str]) -> dict[str, BaseException | None]:
-        PURGE_REQUESTS.inc("batch")          # counted when sent: a probe the storage service answers 404 is a request too
+        platform_events.emit("paid_result.purge.requested", route="batch")          # counted when sent: a probe the storage service answers 404 is a request too
         # The deadline is for the whole call, retries included (the per-request timeout alone is reset by each retry).
         body = await asyncio.wait_for(
             self._call(
@@ -423,8 +442,8 @@ class NodePaidResultStore:
             # An id the reply leaves out, or does not confirm, is not purged: it is a failure to repeat.
             outcomes[rid] = None if answered.get(rid) else PaidResultStoreError("batch purge did not confirm the record")
         done = sum(1 for e in outcomes.values() if e is None)
-        PURGE_RECORDS.inc("batch", "purged", value=float(done))
-        PURGE_RECORDS.inc("batch", "failed", value=float(len(chunk) - done))
+        platform_events.emit("paid_result.purge.completed", route="batch", outcome="purged", count=float(done))
+        platform_events.emit("paid_result.purge.completed", route="batch", outcome="failed", count=float(len(chunk) - done))
         return outcomes
 
     async def _purge_one_by_one(self, org_id: str, chunk: list[str]) -> dict[str, BaseException | None]:
@@ -433,14 +452,14 @@ class NodePaidResultStore:
 
         async def one(rid: str) -> None:
             async with gate:
-                PURGE_REQUESTS.inc("record")
+                platform_events.emit("paid_result.purge.requested", route="record")
                 try:
                     await self.purge_record(org_id, rid)
                     outcomes[rid] = None
-                    PURGE_RECORDS.inc("record", "purged")
+                    platform_events.emit("paid_result.purge.completed", route="record", outcome="purged")
                 except Exception as exc:
                     outcomes[rid] = exc
-                    PURGE_RECORDS.inc("record", "failed")
+                    platform_events.emit("paid_result.purge.completed", route="record", outcome="failed")
 
         await asyncio.gather(*(one(rid) for rid in chunk))
         return outcomes
@@ -558,7 +577,7 @@ class NodePaidResultStore:
                 return True
             return False
 
-        return bool(await self._blob_storage._with_storage_retry("paid-result upload", attempt))
+        return bool(await self._retry("paid-result upload", attempt))
 
     async def bump_to(
         self, entry: SignedFileUrl, data: bytes, charge: Callable[[int], None] | None = None,
@@ -600,7 +619,7 @@ class NodePaidResultStore:
                 return BUMPED, etag
             return CONFLICT, None
 
-        result: tuple[BumpOutcome, str | None] = await self._blob_storage._with_storage_retry("paid-result bump", attempt)
+        result: tuple[BumpOutcome, str | None] = await self._retry("paid-result bump", attempt)
         return result
 
     async def get_versioned_if_present(
@@ -628,7 +647,7 @@ class NodePaidResultStore:
             except aiohttp.InvalidURL:
                 raise PaidResultStoreError("paid-result download URL is malformed") from None
 
-        result: Awaitable[Any] = self._blob_storage._with_storage_retry("paid-result download", attempt)
+        result: Awaitable[Any] = self._retry("paid-result download", attempt)
         return await result  # type: ignore[no-any-return]
 
     async def get_if_present(self, entry: SignedFileUrl) -> bytes | None:
@@ -648,5 +667,5 @@ class NodePaidResultStore:
             except aiohttp.InvalidURL:
                 raise PaidResultStoreError("paid-result download URL is malformed") from None
 
-        result: Awaitable[Any] = self._blob_storage._with_storage_retry("paid-result download", attempt)
+        result: Awaitable[Any] = self._retry("paid-result download", attempt)
         return await result  # type: ignore[no-any-return]

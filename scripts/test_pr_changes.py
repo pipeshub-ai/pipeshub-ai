@@ -81,6 +81,13 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue({"node_unit", "python_unit"} <= runs(path))
 
+    def test_the_local_mount_path_tables_run_both_the_node_and_the_python_reader(self) -> None:
+        # local-mount-path.test.ts (Node) and test_storage_search_mount_root.py (Python) read the same two tables.
+        for name in ("local-mount-path.cases.json", "local-mount-path.generated.json"):
+            with self.subTest(name=name):
+                checks = runs(f"backend/nodejs/apps/tests/modules/storage/providers/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -401,11 +408,11 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertNotIn("integration_helpers", runs("backend/python/tests/unit/x.py"))
 
     def test_a_connectors_own_code_runs_its_shard_and_core(self) -> None:
-        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-1", "connectors-4", "core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-4", "core"})
         # The demo connector reads Zendesk's status tables, so its suite runs too.
-        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "connectors-6", "core", "demo"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-6", "core", "demo"})
         self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-5", "core"})
-        self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-4", "connectors-5", "core"})
+        self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-5", "core"})
 
     def test_a_connector_with_no_suite_runs_core(self) -> None:
         self.assertEqual(shards("backend/python/app/connectors/sources/asana/connector.py"), {"core"})
@@ -495,10 +502,12 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertLess(text.index("/api/v1/health/services"), text.index("seed_fake_ai.py"))
 
     def test_a_connectors_tests_run_its_shard(self) -> None:
-        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2", "connectors-6"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-6", "core"})
         self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})
         self.assertEqual(shards("integration-tests/connectors/demo/test_demo.py"), {"demo"})
         self.assertEqual(shards("integration-tests/connectors/cifs/test_x.py"), {"core"})
+        # Its live suite runs on dispatch only.
+        self.assertEqual(shards("integration-tests/connectors/google_drive_individual/test_x.py"), {"core"})
         self.assertEqual(shards("integration-tests/connectors/local_fs/local_fs_sim_world.py"), {"connectors-1"})
 
     def test_the_desktop_local_fs_code_runs_the_local_fs_sim_shard(self) -> None:
@@ -523,7 +532,7 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_markdown_the_code_or_tests_read_is_not_docs(self) -> None:
         self.assertEqual(shards("integration-tests/parsers/fixtures/research.md"), {"core"})
-        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-2", "connectors-6"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-6", "core"})
         self.assertEqual(shards("backend/python/app/agents/skills/x/SKILL.md"), ALL_SHARDS)
         self.assertEqual(shards("docs/indexing-service.md", "changelog/1.0.0.md"), set())
         self.assertEqual(shards("integration-tests/README.md"), set())
@@ -568,7 +577,7 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_shards_come_out_in_the_workflows_order(self) -> None:
         listed = list(pc.integration_shards(["frontend/app/page.tsx", "integration-tests/connectors/zendesk/test_x.py"]))
-        self.assertEqual(listed, ["connectors-2", "connectors-6", "core"])
+        self.assertEqual(listed, ["connectors-6", "core"])
 
 
 def _imports(path: Path, package: str) -> set[str]:

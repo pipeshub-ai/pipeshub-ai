@@ -15,6 +15,7 @@ import { resolveS3Credentials } from '../utils/s3-credentials';
 import { toast } from '@/lib/store/toast-store';
 import type { StorageFormData, StorageProviderType, OnboardingStepId } from '../types';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 
 
 const selectStyle: React.CSSProperties = {
@@ -27,15 +28,17 @@ const selectStyle: React.CSSProperties = {
   fontSize: '14px',
   width: '100%',
   outline: 'none',
-  appearance: 'auto',
 };
 
 interface StepStorageProps {
   onSuccess: (nextStep: OnboardingStepId | null) => void;
+  /** Shown in the setup side panel: no wizard heading. */
+  inSettings?: boolean;
 }
 
 export function StepStorage({
   onSuccess,
+  inSettings = false,
 }: StepStorageProps) {
   const { t } = useTranslation();
   const { storage, setStorage, markStepCompleted, unmarkStepCompleted, submitting, setSubmitting, setSubmitStatus } =
@@ -49,6 +52,8 @@ export function StepStorage({
   const [showAccountKey, setShowAccountKey] = useState(false);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Keys are never read back: with S3 keys stored, blank fields would save as "use the IAM role" and drop them.
+  const [s3KeysStored, setS3KeysStored] = useState(false);
   const isDirtyRef = useRef(false);
 
   // Mark step as pre-completed only for local storage (S3 requires successful save + health check).
@@ -61,9 +66,11 @@ export function StepStorage({
   useEffect(() => {
     getStorageConfig()
       .then((config) => {
+        setS3KeysStored(config.storageType === 's3' && config.useIamRole === false);
         setForm((prev) => ({
           ...prev,
-          providerType: config.storageType || prev.providerType,
+          // Unconfirmed: the stored `local` is the boot default, not a choice.
+          providerType: (!config.confirmPending && config.storageType) || prev.providerType,
           s3AccessKeyId: config.s3AccessKeyId,
           s3SecretAccessKey: config.s3SecretAccessKey,
           s3Region: config.s3Region,
@@ -134,6 +141,7 @@ export function StepStorage({
     isLocal ||
     (isS3 &&
       s3Credentials.kind !== 'partial' &&
+      !(s3KeysStored && s3Credentials.kind !== 'explicit') &&
       (form.s3Region?.trim() ?? '') !== '' &&
       (form.s3BucketName?.trim() ?? '') !== '') ||
     (isAzure &&
@@ -150,13 +158,10 @@ export function StepStorage({
           borderRadius: 'var(--radius-3)',
           padding: '24px',
           width: 'min(576px, 100%)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
           minHeight: '200px',
         }}
       >
-        <Spinner size="3" />
+        <FormFieldsSkeleton fields={3} />
       </Box>
     );
   }
@@ -174,35 +179,38 @@ export function StepStorage({
         overflow: 'hidden',
       }}
     >
-      {/* Fixed Sub-header */}
-      <Box
-        style={{
-          flexShrink: 0,
-          padding: '12px 16px 12px',
-          borderBottom: '1px solid var(--gray-4)',
-        }}
-      >
-        <Text
-          as="div"
-          size="1"
-          style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
+      {/* Fixed Sub-header: the wizard's, not the settings page's */}
+      {!inSettings && (
+        <Box
+          style={{
+            flexShrink: 0,
+            padding: '12px 16px 12px',
+            borderBottom: '1px solid var(--gray-4)',
+          }}
         >
-          {t('onboarding.systemConfig')}
-        </Text>
-        <Text
-          as="div"
-          size="4"
-          weight="bold"
-          style={{ color: 'var(--gray-12)' }}
-        >
-          {t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') })}
-        </Text>
-      </Box>
+          <Text
+            as="div"
+            size="1"
+            style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
+          >
+            {t('onboarding.systemConfig')}
+          </Text>
+          <Text
+            as="div"
+            size="4"
+            weight="bold"
+            style={{ color: 'var(--gray-12)' }}
+          >
+            {t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') })}
+          </Text>
+        </Box>
+      )}
 
       {/* Scrollable fields */}
       <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px' }}>
         <Flex direction="column" gap="6">
-        <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />
+        {/* The wizard's banner says storage can be skipped; here it cannot. */}
+        {!inSettings && <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />}
 
         {saveError && (
           <Text size="2" style={{ color: 'var(--red-11)' }}>
@@ -265,7 +273,9 @@ export function StepStorage({
             >
               {s3Credentials.kind === 'partial'
                 ? t('onboarding.stepStorage.credentialsPartialError')
-                : t('onboarding.stepStorage.credentialsHint')}
+                : s3KeysStored
+                  ? t('storageSettings.keysSaved')
+                  : t('onboarding.stepStorage.credentialsHint')}
             </Text>
             {/* Bucket full width */}
             <Flex direction="column" gap="1">
@@ -376,14 +386,8 @@ export function StepStorage({
         <Button
           onClick={handleSubmit}
           disabled={submitting || !isFormValid}
-          style={{
-            width: '100%',
-            backgroundColor: submitting || !isFormValid ? 'var(--gray-4)' : 'var(--accent-9)',
-            color: submitting || !isFormValid ? 'var(--gray-11)' : 'white',
-            cursor: submitting || !isFormValid ? 'not-allowed' : 'pointer',
-            height: '40px',
-            opacity: 1,
-          }}
+          size="3"
+          style={{ width: '100%' }}
         >
           {submitting ? (
             <Flex align="center" gap="2">

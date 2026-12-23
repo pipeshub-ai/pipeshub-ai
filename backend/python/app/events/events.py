@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
 import hashlib
 import json
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
+from app import platform_events
 from app.ai_mode.resolver import AiModeResolver
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
@@ -42,12 +44,16 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
 )
 from app.models.entities import Record
-from app.modules.code_graph.connectors import is_repo_file_without_points
+from app.modules.code_graph.connectors import (
+    is_catalog_or_metrics,
+    is_repo_file_without_points,
+)
 from app.modules.indexing import keep_old_copy, replay_set
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
     SameBytesSkipPending,
     enrichment_cut_short,
+    indexed_revision_fields,
 )
 from app.modules.indexing.embed_resume import (
     DELIVERY_ID_KEY,
@@ -116,9 +122,11 @@ from app.modules.parsers.code_parser.secret_scan import (
 )
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
+from app.modules.parsers.pdf.page_ocr import needs_page_ocr_for_a_scan
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
+from app.modules.parsers.signed_envelope import signed_content
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
@@ -132,6 +140,10 @@ from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
+from app.modules.pipeline.record_indexed import (
+    RECORD_INDEXED_BUDGET_SECONDS,
+    run_record_indexed_hook,
+)
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
@@ -206,9 +218,8 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
-from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.utils.cpu_offload import offload_if_large
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
 from app.utils.indexing_timing import note, stage
 from app.utils.logging_fields import log_event
@@ -226,6 +237,7 @@ from app.utils.user_errors import (
     PDF_PAGE_LIMIT_NOTE,
     RETRY_SCHEDULED,
     binary_text_file,
+    signed_file_without_content,
 )
 
 if TYPE_CHECKING:
@@ -263,6 +275,71 @@ def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
 
 # Test aid for widening the race window on a dev stack: a pause under the duplicate attach's guard, after the twin is read again.
 DEDUP_ATTACH_TEST_DELAY_SECONDS = float(os.getenv("DEDUP_ATTACH_TEST_DELAY_SECONDS") or 0)
+
+# The duplicate check runs while the record holds an index permit, and it calls storage and the graph (and may wait on the twin's lease).
+# A storage service that answers slowly or not at all used to keep the permit for as long as the calls' own timeouts add up to (five minutes
+# observed, twice, on a pool of two permits). Past this the run is cancelled (the attach restores the record's identity when cancelled) and
+# the event is handed back like any other timeout, so the permit and the message go back.
+DEDUP_STEP_TIMEOUT_SECONDS = 120.0
+
+
+def dedup_step_timeout_seconds() -> float:
+    try:
+        value = float(os.getenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS") or DEDUP_STEP_TIMEOUT_SECONDS)
+    except ValueError:
+        return DEDUP_STEP_TIMEOUT_SECONDS
+    return value if value > 0 else DEDUP_STEP_TIMEOUT_SECONDS
+
+
+INLINE_SETTLE_BUDGET_SECONDS = 10.0
+
+
+def inline_settle_budget_seconds() -> float:
+    """How long the attach waits for its inline settle of a copy's owed enrichment (the markers and due times carry what it leaves)."""
+    try:
+        value = float(os.getenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS") or INLINE_SETTLE_BUDGET_SECONDS)
+    except ValueError:
+        return INLINE_SETTLE_BUDGET_SECONDS
+    return value if value > 0 else INLINE_SETTLE_BUDGET_SECONDS
+
+
+_DEDUP_DEADLINE: contextvars.ContextVar[asyncio.Timeout | None] = contextvars.ContextVar("dedup_deadline", default=None)
+
+
+async def within_dedup_budget[T](awaitable: Awaitable[T]) -> T:
+    """Await the duplicate check for at most ``dedup_step_timeout_seconds()``; a ``TimeoutError`` ends it, the check cancelled."""
+    async with asyncio.timeout(dedup_step_timeout_seconds()) as deadline:
+        token = _DEDUP_DEADLINE.set(deadline)
+        try:
+            return await awaitable
+        finally:
+            _DEDUP_DEADLINE.reset(token)
+
+
+def extend_dedup_deadline(seconds: float) -> None:
+    """Give the duplicate check at least ``seconds`` more, once its attach has committed.
+
+    The attach is cancelled at the deadline and restores the record's identity, but past the commit that would turn an
+    indexed duplicate into a failed one; the settle that follows is bounded by its own budget, so it gets its own time.
+    A deadline that has already fired is left as it is: its cancel was delivered and the attach kept the commit.
+    """
+    deadline = _DEDUP_DEADLINE.get()
+    if deadline is None or deadline.expired() or (when := deadline.when()) is None:
+        return
+    loop_now = asyncio.get_running_loop().time()
+    deadline.reschedule(max(when, loop_now + seconds))
+
+
+def _cancelled_by_dedup_deadline() -> bool:
+    """The running task's only pending cancel is the duplicate check's own deadline (not a shutdown or an outer deadline)."""
+    deadline = _DEDUP_DEADLINE.get()
+    task = asyncio.current_task()
+    return deadline is not None and deadline.expired() and task is not None and task.cancelling() <= 1
+
+
+# The restore after a failed or cancelled attach calls the graph again, and a deadline that has fired does not cancel a second
+# time: unbounded, a graph that stopped answering held the index permit for its own request timeout (300 s) past the deadline.
+ATTACH_RESTORE_BUDGET_SECONDS = 30.0
 
 
 class AttachAborted(IndexingError):
@@ -310,6 +387,15 @@ def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's da
 def _gets_no_points(record: Mapping[str, Any]) -> bool:
     return is_repo_file_without_points(
         record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
+
+
+def _has_no_points_at_all(record: Mapping[str, Any]) -> bool:
+    """Whether a file whose text gets no points has nothing else that gets one. A file under ``locale/`` with a reader of its own
+    (a CSV, a workbook, a PDF) can hold tables or images, which keep their points; one read as its own lines holds only text."""
+    return _gets_no_points(record) and (
+        is_catalog_or_metrics(record.get("recordName"), record.get("externalRecordId"))
+        or parser_identity.is_source_text_key(parser_identity.graph_parser_key(record, None))
+    )
 
 
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
@@ -789,7 +875,7 @@ class EventProcessor:
             )
         return shares
 
-    async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str) -> bool:
+    async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str, *, record_events: bool = False) -> bool:
         """Settle a same-bytes update without parsing or embedding; False when it must run in full.
 
         0. The record's own points are still in the store (a cleanup or reset of the index leaves a COMPLETED record with none).
@@ -823,7 +909,7 @@ class EventProcessor:
             if pipeline is None or org_id not in await pipeline.orgs_holding_points(vrid):
                 return False
             await self.sync_vector_membership(vrid)
-            dispatched = await ingress.redrive_unchanged(vrid, rev, record)
+            dispatched = await ingress.redrive_unchanged(vrid, rev, record, record_events=record_events)
         except Exception as exc:
             # The record is indexed and stays as it is: no status is written and nothing is re-indexed
             # (a full run of a type not reconciled block by block replaces its vrid and takes its points
@@ -855,6 +941,7 @@ class EventProcessor:
         content_rev: str,
         *,
         spool: SpoolHandle | None = None,
+        md5: str | None = None,
     ) -> None:
         """After a same-bytes skip, put back ``parsingStatus`` and ``md5Checksum`` when the write that sent the update
         reset them: a Collection file replaced with the same bytes is saved again with neither (``NOT_STARTED``, no
@@ -867,7 +954,9 @@ class EventProcessor:
             if record.get("parsingStatus") != ProgressStatus.COMPLETED.value:
                 fields["parsingStatus"] = ProgressStatus.COMPLETED.value
             if content or spool is not None:  # as `_check_duplicate_by_md5`: no bytes, no checksum
-                if spool is not None:
+                if md5:
+                    pass
+                elif spool is not None:
                     md5 = await self._spooled_md5(
                         spool, record.get("recordType"), record.get("mimeType"), record.get("connectorName"),
                     )
@@ -878,13 +967,15 @@ class EventProcessor:
                     )
                 if md5 and record.get("md5Checksum") != md5:
                     fields["md5Checksum"] = md5
+            # The bytes indexed are this revision's too, so its next duplicate update is skipped before a download.
+            fields.update({k: v for k, v in indexed_revision_fields(record_id).items() if record.get(k) != v})
             if not fields:
                 return
             match = {"contentRev": content_rev, "indexingStatus": ProgressStatus.COMPLETED.value}
             if await self.graph_provider.update_node_fields_if_match(record_id, CollectionNames.RECORDS.value, fields, match):
                 self.logger.info("Record %s: restored %s after a same-bytes skip", record_id, ", ".join(sorted(fields)))
         except Exception as exc:
-            self.logger.warning("Record %s: could not restore the parsing status and checksum after a same-bytes skip: %s", record_id, exc)
+            self.logger.warning("Record %s: could not restore the parsing status and checksum after a same-bytes skip: %s", record_id, error_text(exc))
 
     async def _release_abandoned_vrid(self, org_id: str, virtual_record_id: str) -> None:
         """Release a copy this run no longer needs: its points, then its stored content, then its mapping row.
@@ -903,9 +994,10 @@ class EventProcessor:
         try:
             await pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
         except Exception as e:
-            # Logged once, without the error's text (a storage error can echo a path or a name).
+            # Logged once, without the error's text (a storage error can echo a path or a name), at its class's level: the
+            # orphan sweep retries it, so an outage is a WARNING and only our own bug an ERROR.
             log_failure(
-                self.logger, "index.abandoned_release_failed", e, level=logging.ERROR,
+                self.logger, "index.abandoned_release_failed", e,
                 virtual_record_id=virtual_record_id, include_error_text=False,
             )
 
@@ -987,7 +1079,7 @@ class EventProcessor:
                 record_id, CollectionNames.RECORDS.value, {PAGE_COUNT: count}, match
             )
         except Exception as error:  # diagnostic only
-            self.logger.warning("Could not record the page count of %s: %s", record_id, error)
+            self.logger.warning("Could not record the page count of %s: %s", record_id, error_text(error))
 
     async def _finish_stale_fallback_note(self, record_id: str, *, completed: bool) -> None:
         """End of an in-process run that began with a parse's note on the record (read as plain text, or pages not read whole).
@@ -1032,10 +1124,10 @@ class EventProcessor:
                     record_doc.update(shaped)
                     return
             except Exception as error:  # fall back to the plain write
-                self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
+                self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error_text(error))
             if note is not None:
                 # The conditional write did not land, so this parse's note is not on the record; the next indexing writes it again.
-                PARSE_NOTE_WRITE_FAILED.inc("service")
+                platform_events.emit("record.parse_note.write_failed", site="service")
                 self.logger.warning("parse.note_write_failed", extra={"record_id": record_id, "where": "service"})
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
@@ -1193,6 +1285,9 @@ class EventProcessor:
                 "PDF has %d pages, more than Docling takes (%s=%d); using the PdfPlumber+OpenCV processor",
                 inspected.page_count, MAX_PAGES_ENV, docling_max_pages(),
             )
+        elif ocr is None and await needs_page_ocr_for_a_scan(pdf_binary, self.logger):
+            # Docling keeps a scanned page as a picture without its text; the layout parser reads it with page OCR.
+            self.logger.debug("PDF holds a scanned page; using the PdfPlumber+OpenCV processor")
         else:
             docling_attempted = True
             docling_failed = False
@@ -1717,7 +1812,7 @@ class EventProcessor:
             if not success:
                 raise
             # The write landed, so a retry sees the new id and cannot redo this; the failed connector stays not current, and the caller still owes the old id's clean-up.
-            self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, e)
+            self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, error_text(e))
         if not success:
             self.logger.warning(
                 f"Failed to update record {record_id} fields {tuple(fields)}"
@@ -2005,7 +2100,7 @@ class EventProcessor:
                 "Could not resolve a collection for record %s (%s); treating it as "
                 "a different collection so it is indexed rather than skipped",
                 _record_key(record_doc),
-                e,
+                error_text(e),
             )
             return None
 
@@ -2039,6 +2134,7 @@ class EventProcessor:
         store_only: bool,
         embed_marker: Any,  # noqa: ANN401 - the embed-resume marker of the run, if any
         spool: SpoolHandle | None = None,
+        md5: str | None = None,
     ) -> PageLimitGate:
         """The page limit of one event, the only place the event handler applies it (the first of two checks).
 
@@ -2059,7 +2155,7 @@ class EventProcessor:
         # This frame can outlive the call (a logged traceback keeps its callers' frames): it holds no reference to the
         # event's own buffer, which the handler drops when parsing completes.
         del file_content
-        md5 = await offload_if_large(self._hash_for_dedup, content, record_type, mime_type)
+        md5 = md5 or await offload_if_large(self._hash_for_dedup, content, record_type, mime_type)
         long_doc = LongDocument(
             record_id=record_id,
             snapshot=record,
@@ -2288,8 +2384,8 @@ class EventProcessor:
         identity is copied onto the record, which is indexed itself (a shared VRID it already holds is rebuilt, as
         for a twin whose stored content is gone).
 
-        ``md5`` is the hash the caller already took of these bytes (the page-limit check hashes a PDF first); it is
-        used as is instead of hashing again.
+        ``md5`` is the hash the caller already took of these bytes (the page-limit check hashes a PDF first), or of
+        the signed envelope they arrived in; it is used as is instead of hashing again.
 
         ``spool`` is the record's spool file when the content is not in memory: it is hashed in pieces in a thread, to
         the same value as its bytes.
@@ -2593,7 +2689,13 @@ class EventProcessor:
             if DEDUP_ATTACH_TEST_DELAY_SECONDS > 0:
                 await asyncio.sleep(DEDUP_ATTACH_TEST_DELAY_SECONDS)
             completed = bool(attached_vrid) and twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
-            if completed and match.same_collection and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection):
+            # A repository file indexed to no points on purpose (a catalog, a text file under ``locale/``) has none to find, and
+            # neither will its copy: an empty answer says nothing was lost, and indexing the copy itself would write none either.
+            points_expected = not (_has_no_points_at_all(twin) and _has_no_points_at_all(doc))
+            if (
+                completed and match.same_collection and points_expected
+                and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection)
+            ):
                 # The twin's vectors were deleted under it (a delete or purge that won the guard first): copying its status
                 # would leave this record COMPLETED with nothing to find it by.
                 self.logger.warning(
@@ -2619,10 +2721,11 @@ class EventProcessor:
                 # The vectors this record needs already exist.
                 try:
                     await self._attach_to_finished_twin(
-                        twin, doc, content_rev=content_rev, verify_points_in=current_collection if completed else None
+                        twin, doc, content_rev=content_rev,
+                        verify_points_in=current_collection if completed and points_expected else None,
                     )
                 except AttachAborted as aborted:
-                    self.logger.warning("Attach of %s to %s aborted: %s; indexing it itself", _record_key(doc), _record_key(twin), aborted)
+                    self.logger.warning("Attach of %s to %s aborted: %s; indexing it itself", _record_key(doc), _record_key(twin), error_text(aborted))
                     return DedupDecision()
             else:
                 # With the old copy kept, the twin's vrid is not taken before the run: that write is what dropped the old copy.
@@ -2698,6 +2801,7 @@ class EventProcessor:
         membership alone, without the virtual record's guard, so one may have
         landed between the VRID write and the sync.
         """
+        org_id = doc.get("orgId")
         target_key = _record_key(doc)
         vrid = twin.get("virtualRecordId")
         prior_identity = {
@@ -2742,7 +2846,7 @@ class EventProcessor:
                 # have written some of the points.
                 sync_attempted = True
                 await self.sync_vector_membership(vrid)
-                if verify_points_in and not await self._vrid_has_points_in(doc.get("orgId") or "", vrid, verify_points_in):
+                if verify_points_in and not await self._vrid_has_points_in(org_id or "", vrid, verify_points_in):
                     raise AttachAborted(
                         f"virtual record {vrid} has no points left after the attach",
                         details={"record_id": target_key, "virtual_record_id": vrid},
@@ -2793,14 +2897,39 @@ class EventProcessor:
                 "Failed to persist duplicate record fields",
                 doc,
             )
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             # Left holding the twin's VRID after a failure, the record would
             # keep its connectorId on that VRID's points, and a later reindex
             # of it would overwrite the twin's vectors.
-            await self._restore_identity_after_failed_attach(
-                target_key, prior_identity, vrid if sync_attempted else None
+            committed = False
+            try:
+                async with asyncio.timeout(ATTACH_RESTORE_BUDGET_SECONDS):
+                    committed = await self._restore_identity_after_failed_attach(
+                        target_key, prior_identity, vrid if sync_attempted else None
+                    )
+            except TimeoutError:
+                # The event fails as it would have anyway; its retry redoes the attach from the identity it finds.
+                self.logger.error(
+                    "Could not restore the previous content identity of %s within %.0fs after a failed duplicate attach; "
+                    "it may still hold VRID %s until its retry",
+                    target_key, ATTACH_RESTORE_BUDGET_SECONDS, vrid,
+                )
+            # The duplicate check's deadline cut the wait for the answer of a status write that had landed: the duplicate is
+            # indexed, and the TimeoutError would have the handler mark an indexed record FAILED. Any other failure, and a
+            # shutdown's cancel, still goes up.
+            if not (committed and isinstance(exc, asyncio.CancelledError) and _cancelled_by_dedup_deadline()):
+                raise
+        if twin.get("indexingStatus") == ProgressStatus.COMPLETED.value:
+            # The attach is committed: the hook gets its own time, as the settle below does.
+            extend_dedup_deadline(RECORD_INDEXED_BUDGET_SECONDS + 1.0)
+            # Searchable now: a slow hook must not hold that back (the skip path notifies again, harmlessly).
+            await notify_record_indexed(
+                connector_name=doc.get("connectorName"),
+                connector_id=doc.get("connectorId"),
+                external_record_group_id=doc.get("externalGroupId"),
+                org_id=org_id,
             )
-            raise
+            await run_record_indexed_hook(self.graph_provider, org_id, target_key, vrid)
         await self._settle_owed_inline(doc)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
@@ -2808,12 +2937,17 @@ class EventProcessor:
         due times (follower job, sweep) carry anything this does not finish."""
         if self.settle_owed_copy is None:
             return
+        extend_dedup_deadline(2 * inline_settle_budget_seconds() + 1.0)  # the attach is committed: its deadline no longer applies
         for owed_stage in ("classify", "entities"):
             marker = OWED_FIELDS[owed_stage][0]
             if not doc.get(marker):
                 continue
             try:
-                await self.settle_owed_copy(_record_key(doc), owed_stage)
+                # Bounded: this runs inside the event that holds the record's own lease, and the settle's writes wait for that
+                # lease for the follower's whole deadline (300 s, pipeline/runtime.py), i.e. for this very event. Without the bound
+                # the attach held its index permit for 301 s and then failed the settle with RecordBusy.
+                async with asyncio.timeout(inline_settle_budget_seconds()):
+                    await self.settle_owed_copy(_record_key(doc), owed_stage)
             except Exception as exc:
                 self.logger.warning("Inline settle of %s for %s deferred: %s", owed_stage, _record_key(doc), type(exc).__name__)
 
@@ -2834,7 +2968,7 @@ class EventProcessor:
             self.logger.warning(
                 "Entity vector sync failed for duplicate %s (non-fatal): %s",
                 _record_key(doc),
-                exc,
+                error_text(exc),
             )
 
     async def _restore_identity_after_failed_attach(
@@ -2842,8 +2976,9 @@ class EventProcessor:
         record_key: str,
         prior_identity: dict[str, Any],
         attached_vrid: str | None,
-    ) -> None:
-        """Best effort: the event is already failing, and its retry redoes the attach."""
+    ) -> bool:
+        """Best effort: the event is already failing, and its retry redoes the attach. True when the attach had in fact
+        committed (its status write landed), so there is nothing to restore."""
         restored = False
         try:
             current = await self.graph_provider.get_document(
@@ -2855,7 +2990,7 @@ class EventProcessor:
                 # The status write landed and only its answer was lost. The
                 # attach is complete; taking its identity away now would leave
                 # a finished record with no VRID and nothing to retry it.
-                return
+                return True
             left_vrid = (current or {}).get("virtualRecordId")
             leaving = bool(left_vrid) and "virtualRecordId" in prior_identity and left_vrid != prior_identity["virtualRecordId"] and scope_fields_enabled()
             # The record leaves the virtual record it attached to: fenced like any other move off a shared one (see leaving_vrid)
@@ -2872,18 +3007,18 @@ class EventProcessor:
                     "duplicate attach; it may still hold VRID %s until its retry: %s",
                     record_key,
                     attached_vrid,
-                    e,
+                    error_text(e),
                 )
-                return
+                return False
             # The identity is back and only the fence failed, which leaves the connector not current: the re-sync is still owed.
             self.logger.error(
                 "Restored the previous content identity of %s, but could not register the "
                 "records still sharing its VRID: %s",
                 record_key,
-                e,
+                error_text(e),
             )
         if not attached_vrid:
-            return
+            return False
         try:
             await self.sync_vector_membership(attached_vrid)
         except Exception as e:
@@ -2892,8 +3027,9 @@ class EventProcessor:
                 "still list %s until its retry or the next sync of that VRID: %s",
                 attached_vrid,
                 record_key,
-                e,
+                error_text(e),
             )
+        return False
 
     async def on_event(
         self, event_data: dict[str, Any], spool_handle: SpoolHandle | None = None
@@ -2962,6 +3098,7 @@ class EventProcessor:
         # reference, regardless of where in the try block an exception occurs.
         file_content: bytes | str | None = None
         forced_record_id: str | None = None
+        reported_record_id: str | None = None
         store_only = store_only_active()
         try:
             # Extract event type and record ID
@@ -3071,6 +3208,37 @@ class EventProcessor:
             )
             self.logger.debug(f"file_content type: {type(file_content)} length: {content_len}")
             record_type = doc.get("recordType")
+            held = None if record_type == RecordTypes.CODE_FILE.value else file_types.inside_envelope(extension, record_name)
+            envelope_md5 = None
+            if held is not None:
+                # A signed envelope (.p7m) is read as the file it holds, under that file's labels. `content_rev` stays
+                # the envelope's: it is what the source sent and what a same-bytes update is compared with.
+                envelope = await asyncio.to_thread(spool.read_bytes) if spool is not None else file_content
+                inner = (
+                    await asyncio.to_thread(signed_content, bytes(envelope))
+                    if isinstance(envelope, (bytes, bytearray)) else None
+                )
+                if inner is None:
+                    await self.processor._mark_record(
+                        record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=signed_file_without_content()
+                    )
+                    yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    return
+                # `md5Checksum` stays the envelope's, like `content_rev`: a source compares it with the checksum of the
+                # file it sent, and the held file's would read there as a change on every sync.
+                envelope_md5 = await offload_if_large(
+                    self._hash_for_dedup, bytes(envelope), record_type, doc.get("mimeType"), doc.get("connectorName"),
+                )
+                del envelope
+                if spool is not None:
+                    # The held file takes the envelope's place in the spool: a large one is still parsed from the
+                    # file, on its reader's own memory estimate, like the same file unsigned.
+                    await asyncio.to_thread(spool.replace_content, inner)
+                else:
+                    file_content = inner
+                content_len, (extension, mime_type) = len(inner), held
+                del inner  # the parse below drops its own reference when it is done; this one would outlive it
             # What this run's parse will be recorded as: the type the event carries now, never the graph's at write time.
             parser_identity.begin_run_identity(None, path_decided=parser_identity.path_decides(
                 mime_type, extension, record_name, record_type, event_data.get("filePath"),
@@ -3087,7 +3255,8 @@ class EventProcessor:
                 dispatch, spool, scans_for_secrets=scans_for_secrets, code_ext=code_ext
             )
             if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
-                # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
+                # A parser that cannot read a file takes bytes: with the signed envelope above, the only places a spool
+                # file is read whole.
                 file_content = await asyncio.to_thread(spool.read_bytes)
                 spool = None
 
@@ -3114,11 +3283,13 @@ class EventProcessor:
                 record, record_id,
                 event_labels=(mime_type, extension, record_name, record_type, event_data.get("filePath")),
             ))[0] and await self._skip_same_bytes(
-                record, record_id
+                record, record_id, record_events=event_data.get("recordEvents") is True
             ):
                 if parser_ok[1]:
                     await self._adopt_parser_identity(record, record_id, parser_ok[1])
-                await self._restore_indexed_fields(record, record_id, file_content, content_rev, spool=spool)
+                await self._restore_indexed_fields(
+                    record, record_id, file_content, content_rev, spool=spool, md5=envelope_md5
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
@@ -3182,7 +3353,7 @@ class EventProcessor:
             page_gate = await self._gate_page_limit(
                 record=record, doc=doc, record_id=record_id, org_id=org_id, file_content=file_content,
                 content_rev=content_rev, record_type=record_type, mime_type=mime_type, event_data=event_data,
-                dispatch=dispatch, store_only=store_only, embed_marker=embed_marker, spool=spool,
+                dispatch=dispatch, store_only=store_only, embed_marker=embed_marker, spool=spool, md5=envelope_md5,
             )
             if page_gate.settled:
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
@@ -3210,14 +3381,14 @@ class EventProcessor:
             # A store-only run stands on its own: attaching to a finished twin would copy that
             # record's statuses onto one whose statuses must stay as they are.
             with stage("graph.dedup"):
-                dedup_decision = DedupDecision() if store_only else await self._check_duplicate_by_md5(
+                dedup_decision = DedupDecision() if store_only else await within_dedup_budget(self._check_duplicate_by_md5(
                     file_content, doc, before_reusing_status=before_reusing_status,
-                    content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5,
+                    content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5 or envelope_md5,
                     skip_over_limit_twins=skip_over_limit_twins, spool=spool,
                     # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
                     # identity is never copied onto it before the decision is made.
                     force_index=refresh_requested(event_data),
-                )
+                ))
             if dedup_decision.skip_indexing:
                 self.logger.debug("Duplicate record detected, skipping processing")
                 if embed_marker:
@@ -3340,6 +3511,10 @@ class EventProcessor:
             if self.stage_ingress is not None and bool(event_data.get("forceReindex")):
                 self.stage_ingress.mark_forced(record_id)
                 forced_record_id = record_id
+            if self.stage_ingress is not None and event_data.get("recordEvents") is True:
+                # The request asked that its outcome be reported: the stage jobs it leads to carry the flag.
+                self.stage_ingress.mark_record_events(record_id)
+                reported_record_id = record_id
 
             prev_virtual_record_id = None
             abandoned_virtual_record_id = None
@@ -3471,12 +3646,14 @@ class EventProcessor:
             # token and the refused mark are taken here, before the first write that names the vrid. A deferred run opens nothing.
             fresh_token = await membership_seq.open_first_index_token(virtual_record_id, deferred=defer_isolation) if first_index_vrid else None
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
-                if virtual_record_id == swap_old_vrid and event_type in (
-                    EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
+                # A Force reindex of a collection file is sent as newRecord, so the request decides, not only the event type.
+                forced = refresh_requested(event_data)
+                if virtual_record_id == swap_old_vrid and (
+                    forced or event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
                 ):
                     # Kept in place for a diff: only a forced run (it re-embeds everything) and a first pass (no stored
                     # reconciliation metadata to diff against) replace the copy. Both used to purge the old points first.
-                    replace = refresh_requested(event_data)
+                    replace = forced
                     if not replace:
                         blob_storage = getattr(self.sink_orchestrator or getattr(self.processor, "sink_orchestrator", None), "blob_storage", None)
                         if blob_storage is not None:
@@ -4251,6 +4428,8 @@ class EventProcessor:
         finally:
             if forced_record_id is not None and self.stage_ingress is not None:
                 self.stage_ingress.clear_forced(forced_record_id)
+            if reported_record_id is not None and self.stage_ingress is not None:
+                self.stage_ingress.clear_record_events(reported_record_id)
             # Release the file-content reference so the async-generator frame
             # does not keep megabytes of raw bytes alive after aclose().
             # Buffer cleanup from the payload dict is handled by record.py's

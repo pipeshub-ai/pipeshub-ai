@@ -31,6 +31,7 @@ from app.connectors.core.sync.run_context import (
 )
 from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
+from app.utils.error_class import log_skipped_part
 from app.utils.logger import log_record_fields
 from tests.unit.connectors.core.test_data_source_entities_processor import (
     _make_ctx,
@@ -51,6 +52,7 @@ P7A_END_FIELDS = {"run_id", "connector_id", "sync_type", "duration_ms", "outcome
 COUNT_FIELDS = [
     "records_new", "records_updated", "records_unchanged", "records_deleted", "records_failed",
     "records_skipped", "skipped_owned_elsewhere", "skipped_in_trash", "skipped_not_content", "backoff_wait_ms",
+    "parts_failed",
 ]
 
 
@@ -201,6 +203,21 @@ class TestCountsOnTheEndLine:
         assert _counts(end) == EXPECTED
         assert end["outcome"] == "success" and end["sync_type"] == "incremental"
         assert isinstance(end["duration_ms"], int)
+
+    async def test_a_run_that_went_past_a_failed_part_says_so_in_a_warning(self, records) -> None:
+        proc = _processor()
+
+        async def read_folder() -> None:
+            log_skipped_part(_log(), ConnectionError("down"), "Could not read folder f1")
+
+        async def run_sync() -> None:
+            await asyncio.gather(read_folder(), read_folder())  # child tasks, as a connector's fan-out
+
+        await _run(_connector(proc, run_sync))
+
+        end = _end(records)
+        assert (end["outcome"], end["parts_failed"]) == ("success", 2)
+        assert [r.levelno for r in records if r.getMessage() == "sync_run.end"] == [logging.WARNING]
 
     async def test_a_failed_run_carries_what_it_did_before_it_raised(self, records) -> None:
         proc = _processor()

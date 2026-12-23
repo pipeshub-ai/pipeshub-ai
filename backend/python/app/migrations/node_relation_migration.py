@@ -3,6 +3,8 @@ from typing import Any
 from app.config.configuration_service import ConfigurationService
 from app.core.org_context import system
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # The only module that names the pre-rename edge: a guard test exempts it by
@@ -45,31 +47,30 @@ class NodeRelationMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
-            self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read migration flag (assuming not done): {error_text(e)}")
             return False
 
     async def _mark_migration_done(self, result: dict) -> None:
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {
                     "done": True,
                     "migrated": result.get("migrated", 0),
                     "already_current": result.get("already_current", False),
                     "timestamp": get_epoch_timestamp_in_ms(),
-                },
-            )
-            self.logger.info("✅ Node relation migration completion flag set successfully")
+                })
+            self.logger.info("Node relation migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Failed to set migration completion flag: {e}. "
+                f"Failed to set migration completion flag: {error_text(e)}. "
                 "Migration completed but may run again on next startup."
             )
 
     async def migrate(self) -> dict[str, Any]:
         if await self._is_migration_already_done():
-            self.logger.info("✅ Node relation migration already completed - skipping")
+            self.logger.info("Node relation migration already completed - skipping")
             return {
                 "success": True,
                 "migrated": 0,
@@ -89,9 +90,9 @@ class NodeRelationMigrationService:
             migrated = (result or {}).get("migrated", 0)
             already_current = (result or {}).get("already_current", False)
             if already_current:
-                self.logger.info("✅ Hierarchy edge already carries the new name")
+                self.logger.info("Hierarchy edge already carries the new name")
             else:
-                self.logger.info(f"✅ Migrated {migrated} hierarchy edge(s) to the new name")
+                self.logger.info(f"Migrated {migrated} hierarchy edge(s) to the new name")
 
             outcome = {
                 "success": True,
@@ -103,7 +104,7 @@ class NodeRelationMigrationService:
 
         except Exception as e:
             # Flag deliberately left unset so the next startup retries.
-            self.logger.error(f"❌ Node relation migration failed: {e}", exc_info=True)
+            self.logger.error(f"Node relation migration failed: {error_text(e)}", exc_info=True)
             return {"success": False, "migrated": 0, "error": str(e)}
 
 

@@ -300,7 +300,7 @@ Durable runs are given the facts and preferences their actor (or agent) kept, la
 | Needs | On when | Otherwise | Reason |
 |---|---|---|---|
 | feature `durable_chat` | true | absent | the legacy route has no memory |
-| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); unreadable or malformed: off (fail closed) |
+| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); malformed: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
 | condition `worker_feature_governed_memory` | true | waits | a run whose spec pins memory is routed only to workers advertising governed_memory |
 
 ### `collaborator_turns`
@@ -654,6 +654,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_MAX_TOTAL` | env | tuning: the install's ceiling on live sandboxes (default 50; 0 or less is none). The sandbox broker counts every sandbox of its namespace, whichever broker made it, and a create at the ceiling waits as capacity (C2.19); the legacy per-process governor reads the same value |
 | `SANDBOX_SLOT_WAIT_S` | env | tuning: how long a sandbox call waits for a free slot of the per-process governor (main #5245; default 120 s) |
 | `SANDBOX_WITHHOLD_RUNTIMES` | env | operator: runtimes the Docker daemon has that the sandbox broker must not offer (only `runsc`; comma-separated, empty by default, any other name refuses to start). Withholding runsc leaves engines to the gVisor floor: refused on a production install, hardened runc under `PIPESHUB_ENGINES_WITHOUT_GVISOR`; the broker logs `withheld=runsc`. The e2e lane sets it with `E2E_SANDBOX_RUNTIME=runc` (R31-GVISO) |
+| `SANDBOX_RUNSC_RELEASE` | env | operator, written by `install.sh`: the release (`YYYYMMDD.N`) of the `runsc` the Docker daemon runs, which Docker does not report. The sandbox broker reports it in its health (`gvisorRelease`); a gVisor below `minRelease`, inside a `knownBad` range or with this unset does not count as gVisor for coding engines, so a production install refuses engine runs (`gvisor_unavailable`) and the dev/test override runs them on hardened runc. Re-run `./install.sh` after changing `runsc`. Defined in `policy/release.json` `engineIsolation.gvisor` |
 | `SANDBOX_MAX_PER_ORG` | env | tuning: governor cap |
 | `SANDBOX_ALLOW_LOCAL` | env | security opt-in from main (#3803), not a harness flag: `SANDBOX_MODE=local` is refused unless it is true; read by the sandbox resolver's own fail-closed parse (a typo stays refused) |
 | `SANDBOX_EGRESS_ALLOW_CIDRS` | env | address: private ranges a sandbox with open egress may still reach (main #3780; docker mode and the sandbox broker) |
@@ -764,6 +765,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_BROKER_COMPONENT_KEY` | env | key material: the sandbox broker's own key, held by Node and the broker (ADR-KEY-02); install.sh generates it |
 | `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` | env | key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
 | `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS` | env | key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
+| `PG_CORE_CONNECTORS_URL` | env | deployment: the connector service's PostgreSQL login, which the sync point step of a SECRET_KEY rotation uses (ADR-KEY-01); unset, the process's own login |
 
 ## Deep-run defaults (WP-62, not flags)
 

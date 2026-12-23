@@ -27,7 +27,7 @@ Commit rules applied: admission (Node) and claim + spec pin (Node) are one commi
 | `chat-kb-answer` | internal_search | 1 | 0 | 0 | 3 (1 + 2) | 11 | 23 | 5.5 | 0.0 | — |
 | `deep-kb-lookup` | deep | 9 | 4 | 0 | 15 (13 + 2) | 63 | 123 | 31.0 | 0.0 | 2 (≤ 4) |
 | `plan-execute-two-sources` | planExecute | 8 | 5 | 0 | 14 (12 + 2) | 59 | 115 | 29.7 | 0.0 | 2 (≤ 4) |
-| `quick-ask-user-question` | quick | 1 | 1 | 0 | 4 (2 + 2) | 10 | 26 | 5.7 | 0.0 | 2 (≤ 4) |
+| `quick-ask-user-question` | quick | 1 | 1 | 0 | 4 (2 + 2) | 10 | 26 | 5.8 | 0.0 | 2 (≤ 4) |
 | `quick-kb-lookup` | quick | 2 | 1 | 0 | 5 (3 + 2) | 18 | 38 | 8.9 | 0.0 | 2 (≤ 4) |
 | `quick-slack-post-with-secrets` | quick | 3 | 2 | 1 | 8 (6 + 2) | 25 | 57 | 12.8 | 0.0 | 3 (≤ 4) |
 | `react-ticket-error-then-success` | react | 4 | 2 | 0 | 8 (6 + 2) | 31 | 63 | 14.8 | 0.0 | 2 (≤ 4) |
@@ -42,9 +42,9 @@ Commits/s = N × commits ÷ assumed run duration; journal growth = N × inline b
 | Profile | Metric | N=1 | N=4 | N=16 | N=64 |
 | --- | --- | ---: | ---: | ---: | ---: |
 | corpus mean | commits/s | 0.6 | 2.5 | 10.0 | 40.1 |
-| | journal MB/hour | 4.2 | 16.8 | 67.2 | 268.6 |
+| | journal MB/hour | 4.2 | 16.8 | 67.2 | 268.7 |
 | busiest recording (`quick-ask-user-question`) | commits/s | 1.1 | 4.6 | 18.3 | 73.1 |
-| | journal MB/hour | 5.8 | 23.1 | 92.2 | 369.0 |
+| | journal MB/hour | 5.8 | 23.3 | 93.1 | 372.2 |
 | synthetic: code mode, 5,000 calls | commits/s | 0.5 | 2.1 | 8.5 | 33.8 |
 | | journal MB/hour | 400.9 | 1,603.5 | 6,413.9 | 25,655.7 |
 
