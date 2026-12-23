@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
 from app.config.constants.arangodb import CollectionNames
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 # A new login user's graph node is keyed by (org, userId), not by a random id, so every writer of one user (the
 # userAdded event, a redelivery of it, the user's own first requests, any number of workers) upserts the same node:
@@ -111,7 +115,7 @@ def released_address(user_id: str) -> str:
     return f"removed+{user_id}@removed.invalid"
 
 
-async def is_account_node(provider, org_id: str, node: dict, transaction: str | None = None) -> bool:
+async def is_account_node(provider: IGraphDBProvider, org_id: str, node: dict, transaction: str | None = None) -> bool:
     """Whether a graph user is, or was, someone's account, and so is never handed to another account of its address.
 
     A connector's stub never carries these marks. Nodes older than all of them still hold the membership of the
@@ -134,7 +138,7 @@ async def is_account_node(provider, org_id: str, node: dict, transaction: str | 
 
 
 async def split_stub_peers(
-    provider, org_id: str, peers: list[dict], transaction: str | None = None,
+    provider: IGraphDBProvider, org_id: str, peers: list[dict], transaction: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Of the peers ``classify_email_peer`` calls stubs: the keys to merge, and the removed accounts among them, which
     keep what they had and only give up the address (key -> the address they get)."""

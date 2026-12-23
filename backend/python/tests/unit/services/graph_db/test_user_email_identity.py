@@ -492,7 +492,7 @@ class TestARemovedAccountIsNoStub:
     @pytest.mark.parametrize("mark", [
         {"kind": "human"}, {"connectorStub": False}, {"defaultKnowledgeBaseId": "kb"}, {"id": login_user_key("org-1", "c" * 24)}, {"id": "older"},
     ])
-    def test_it_gives_up_the_address_only(self, provider_cls, mark):
+    def test_it_gives_up_the_address_only(self, provider_cls, mark) -> None:
         async def _run() -> None:
             provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
             keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
@@ -507,7 +507,7 @@ class TestARemovedAccountIsNoStub:
 
         asyncio.run(_run())
 
-    def test_an_unreadable_membership_is_no_answer(self):
+    def test_an_unreadable_membership_is_no_answer(self) -> None:
         provider = MagicMock(get_edge=AsyncMock(side_effect=RuntimeError("graph down")))
         with pytest.raises(RuntimeError):
             asyncio.run(is_account_node(provider, "org-1", {"id": "older", "userId": "u"}))
