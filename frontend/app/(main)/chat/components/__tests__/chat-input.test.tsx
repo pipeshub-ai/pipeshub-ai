@@ -1031,6 +1031,10 @@ describe('ChatInput — attachments', () => {
     fireEvent.click(sendButton());
 
     expect(onSend).toHaveBeenCalledWith('Compare these', [ref('rec-ok')], undefined);
+    // The one left out is named, and stays with its retry.
+    expect(toastTitles()).toContain("Couldn't attach bad.pdf. Please try again.");
+    expect(screen.queryByText('good.pdf')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry uploading bad.pdf' })).toBeTruthy();
   });
 
   it('keeps a failed attachment and its retry when there is nothing else to send', async () => {
