@@ -16,9 +16,14 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from app.agents.actions.artifacts.artifacts import ArtifactManager
+from app.agents.agent_loop.artifact_provenance import note_listed_files
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.harness.citations import CitationJournal
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
-from app.modules.agents.privacy.sources_read import sources_read_of_state
+from app.modules.agents.privacy.sources_read import (
+    MAX_SOURCES_READ,
+    sources_read_of_state,
+)
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
     NoChatContentAccess,
@@ -287,6 +292,22 @@ async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: 
     given = {"recordIds": ["other"], "complete": True}
     assert await _read_by_listing(world, sources_given=given) == {"recordIds": ["src"], "complete": True}
     assert await _read_by_listing(world, sources_given={"recordIds": ["other", "src"], "complete": True}) is None
+
+
+async def test_a_list_of_more_sources_than_an_answer_can_name_names_the_most_and_is_not_whole(world: World) -> None:
+    ids = [f"{i:036d}" for i in range(2 * MAX_SOURCES_READ)]
+    shown = (await world.registry.resolve(actor=MAKER, ref=await world.make([])))
+    halves = [frozenset(ids[:MAX_SOURCES_READ]), frozenset(ids[MAX_SOURCES_READ:])]
+    files = [shown.model_copy(update={"source_record_ids": half, "owner_record_ids": half}) for half in halves]
+    state: dict[str, Any] = {}
+    note_listed_files(state, files[:1])
+    # As many as an answer can name are named, and it is whole.
+    assert sources_read_of_state(state) == {"recordIds": ids[:MAX_SOURCES_READ], "complete": True}
+    note_listed_files(state, files)
+    named = CitationJournal(SimpleNamespace(tool_state=state)).delta()["knownRecordIds"]
+    assert [rid for rid in named if rid] == ids[:MAX_SOURCES_READ]
+    assert "" in named
+    assert (sources_read_of_state(state) or {})["complete"] is False
 
 
 async def test_an_answer_told_of_a_file_of_unknown_sources_cannot_say_all_it_read(world: World) -> None:

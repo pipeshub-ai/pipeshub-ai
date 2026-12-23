@@ -49,7 +49,12 @@ from app.harness.labels import (
     unknown_label,
 )
 from app.models.citation_source import LIVE_SOURCE_KIND
-from app.modules.agents.privacy.ledger import note_named, note_unnamed
+from app.modules.agents.privacy.ledger import (
+    NAMED_STATE_KEY,
+    note_named,
+    note_unnamed,
+)
+from app.modules.agents.privacy.sources_read import MAX_SOURCES_READ
 from app.services.artifact_registry.models import (
     ArtifactProvenance,
     ArtifactVersionPin,
@@ -217,8 +222,12 @@ def note_listed_files(state: dict[str, Any], files: Iterable[ArtifactMetadata]) 
         ids = (every or frozenset()) if read_as_agent(state) else file.owner_record_ids
         named |= ids - used
         whole = whole and every is not None and every <= ids | used
-    if named:
-        note_named(state, records=sorted(named))
+    before = state.get(NAMED_STATE_KEY) or ()
+    # An answer lists no more than this, and the event that journals them has a bound.
+    fresh, room = sorted(named.difference(before)), max(0, MAX_SOURCES_READ - len(before))
+    if fresh:
+        note_named(state, records=fresh[:room])
+        whole = whole and len(fresh) <= room
     if not whole and not (isinstance(given, dict) and given.get("complete") is not True):
         note_unnamed(state)
 
