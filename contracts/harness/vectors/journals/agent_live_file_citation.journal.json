@@ -242,10 +242,10 @@
       "react": {
        "ref": {
         "ref": "sealed:memory/1",
-        "hash": "sha256:23b3d7718bf3c104786745083ff14a1b6b76ceeb434f04120afc13e369e09841",
-        "size": 18782
+        "hash": "sha256:86436c22bf0345c004856aa139bf4d43d538b1715451286ea957a8019dc3919d",
+        "size": 19107
        },
-       "digest": "sha256:eaf771ae463df92f692adc9701f2e061a9cb09dd5ac99c8889c6f54568edbda2",
+       "digest": "sha256:b5efd4ca1b212e82176d0c4ea769698537ae758c616560e5ff3afaa5db481d2f",
        "count": 16
       }
      }

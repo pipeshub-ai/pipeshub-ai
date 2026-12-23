@@ -359,10 +359,10 @@
       "react": {
        "ref": {
         "ref": "sealed:memory/1",
-        "hash": "sha256:356b3d2cbb4125fa9674d1f7f06a9fb401c35edc648f834c279a6a1349aac845",
-        "size": 17895
+        "hash": "sha256:4cc51bbbf0cd0dad6629cb20fbfae5a1353bbb0646f28162b76286248db3d24d",
+        "size": 18220
        },
-       "digest": "sha256:3758c5794254a142519a14d7717163fcb7ab5004bbb000ea2b033182b2020fb8",
+       "digest": "sha256:ad165c9ce2f429c95bcc3f138aa07dbb7dc00f1f4a7cb6e42b00434a794694d0",
        "count": 14
       }
      }
