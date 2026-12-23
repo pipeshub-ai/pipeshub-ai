@@ -29,6 +29,7 @@ from app.connectors.core.base.error.stream_errors import (
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.sources.external.github.github_async import rate_limit_reserve_exempt
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 
@@ -190,7 +191,7 @@ class StreamingHelper:
                     else:
                         non_updated.append(record)
                 except Exception as e:
-                    self.logger.error("Error checking GitHub record %s at source: %s", record.id, e)
+                    log_skipped_part(self.logger, e, "Error checking GitHub record %s at source: %s", record.id, e)
                     continue
 
             # A write of the changed records that fails (a graph read for their links, say) still lets the unchanged

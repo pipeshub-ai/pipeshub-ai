@@ -4367,6 +4367,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_response_language_agent_mode.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_room_withheld_skills.py",
      "level": "unit",
      "markers": []
@@ -8222,6 +8227,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-check-unavailable.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
      "level": "unit",
      "markers": []
@@ -8740,6 +8750,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/security/test_r40text_card_text.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py",
      "level": "unit",
      "markers": []
     },
@@ -10151,6 +10166,11 @@
      "markers": [
       "docker"
      ]
+    },
+    {
+     "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_erase_fresh_daemon.py",
+     "level": "unit",
+     "markers": []
     },
     {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_networks.py",
@@ -16437,6 +16457,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_listing_citations_turn_filters.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_listing_row_scope.py",
      "level": "unit",
      "markers": []
@@ -19172,6 +19197,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_health_missing_credentials.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_health_missing_v1.py",
      "level": "unit",
      "markers": []
     },
@@ -22070,6 +22100,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/memory-unavailable-notice.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.payloads.test.tsx",
      "level": "unit",
      "markers": []
@@ -23180,6 +23215,11 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/api/__tests__/upload-readiness.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/api/__tests__/upload-setup-required.test.ts",
      "level": "unit",
      "markers": []
@@ -23621,6 +23661,11 @@
     },
     {
      "path": "frontend/lib/utils/__tests__/contrast.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/utils/__tests__/format-app-language.test.ts",
      "level": "unit",
      "markers": []
     },

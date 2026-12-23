@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 # turns as a stub through the pinned `x.pipeshub.audience` (SS2);
 # `turn_labels`: an audience listing other participants' runs whose label passed (P2.5a);
 # `governed_memory`: a spec pinning memories (`x.pipeshub.memory`) and the remember tool (P7.3);
+# `memory_unavailable`: a memory pin marked `unavailable` (the policy could not be read at admission): the run tells its
+# model memory could not be checked and its memory tools answer incomplete (check_unavailable);
 # `agent_code`: a loop run pinned `sandboxProfile: agent-code`, its `run_code` with the legacy
 # sandbox hooks and receipts (P5.11); `inherited_labels`: a child whose spec pins its parent's label,
 # `x.pipeshub.inheritedLabel`, which its source ledger starts from (UX2); `inherited_grants`: a child whose spec pins
@@ -124,6 +126,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "knowledge_selection",
     "mcp_carried_pins",
     "mcp_first_use",
+    "memory_unavailable",
     "model_fallback",
     "output_locale",
     "pinned_history",
