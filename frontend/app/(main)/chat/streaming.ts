@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities, projectOfChat, projectOfSwitches } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, chatSwitches, projectOfChat } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -2941,8 +2941,7 @@ export async function streamRegenerateForSlot(
       const regenTools = agentToolsSel === null
         ? undefined
         : [...new Set(agentToolsSel.map(stripInstancePrefix))];
-      const scopedCaps = useChatStore.getState().scopedAgentCapabilities[threadAgentId]
-        ?? { internalSearch: true, webSearch: true };
+      const scopedCaps = chatSwitches(useChatStore.getState(), slot, threadAgentId);
       const agentRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamAgentRegenerate(
         threadAgentId,
@@ -2982,10 +2981,7 @@ export async function streamRegenerateForSlot(
       const regenState = useChatStore.getState();
       const regenSlot = regenState.slots[slotId] ?? slot;
       const regenProjectId = projectOfChat(regenState, regenSlot);
-      const switchesProjectId = projectOfSwitches(regenState, regenSlot);
-      const regenCaps = switchesProjectId
-        ? projectAgentCapabilities(regenState.scopedAgentCapabilities, switchesProjectId)
-        : store.settings.agentCapabilities;
+      const regenCaps = chatSwitches(regenState, regenSlot);
       const assistantRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamRegenerate(slot.convId, messageId, regenerateCallbacks, {
         modelKey: resolvedModel.modelKey,

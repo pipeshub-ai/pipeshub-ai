@@ -205,7 +205,7 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 }));
 
 import { ChatInput } from '../chat-input';
-import { ASSISTANT_CTX, projectCapabilitiesKey, useChatStore } from '@/chat/store';
+import { ASSISTANT_CTX, chatSwitches, projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
@@ -2199,12 +2199,36 @@ describe('ChatInput — @ in agent and project chats', () => {
       expect(internalSearch()).toBe(false);
     });
 
+    it.each([
+      ['p1', 'p2'],
+      ['p2', 'p1'],
+    ])('shows Web search and Internal search as the next question of a chat moved from %s to %s sends it', (from, to) => {
+      webSearchSetup.configured = true;
+      const saved: Record<string, boolean> = { p1: true, p2: false };
+      for (const id of ['p1', 'p2']) {
+        useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey(id), { webSearch: saved[id], internalSearch: saved[id] });
+      }
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: from });
+      // The page still holds the project the chat left.
+      useChatStore.setState({ activeSlotId: slotId, projectScope: { ...projectScope({ apps: [], kb: [] }), projectId: from } });
+      useChatStore.getState().moveConversationToProject('conv-1', to);
+      renderInput();
+      openPlusMenu();
+
+      for (const name of ['Web search', 'Internal search']) {
+        expect(screen.getByRole('switch', { name }).getAttribute('data-state')).toBe(saved[to] ? 'checked' : 'unchecked');
+      }
+      const state = useChatStore.getState();
+      expect(chatSwitches(state, state.slots[slotId])).toMatchObject({ webSearch: saved[to], internalSearch: saved[to] });
+    });
+
     it('turns on the general switch of a chat moved out of its project, while the page still holds the project', () => {
       const key = projectCapabilitiesKey('p1');
       useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
       const slotId = useChatStore.getState().createSlot('conv-1');
       useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
-      useChatStore.setState({ activeSlotId: slotId, projectScope: null, activeProjectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null, activeProjectId: 'p1', addressProjectId: 'p1' });
       useChatStore.getState().moveConversationToProject('conv-1', null);
       renderInput();
       nameSource();

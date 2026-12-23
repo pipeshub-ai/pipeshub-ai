@@ -95,11 +95,28 @@ vi.mock('@/config', async (importOriginal) => ({
 
 const fetchConversations = vi.fn();
 const fetchConversation = vi.fn();
+/** The real calls that write a question's request, set by the tests that read what is sent. */
+const wire = vi.hoisted(() => ({ api: null as typeof import('@/chat/api').ChatApi | null }));
 vi.mock('@/chat/api', () => ({
   ChatApi: {
+    streamMessage: (...args: Parameters<typeof import('@/chat/api').ChatApi.streamMessage>) => wire.api?.streamMessage(...args),
+    streamRegenerate: (...args: Parameters<typeof import('@/chat/api').ChatApi.streamRegenerate>) => wire.api?.streamRegenerate(...args),
     fetchConversations: (...args: unknown[]) => fetchConversations(...args),
     fetchConversation: (...args: unknown[]) => fetchConversation(...args),
   },
+}));
+
+const streamSSERequest = vi.fn();
+vi.mock('@/lib/api/streaming', () => ({
+  FRAMES_HEADER: 'X-PipesHub-Frames',
+  FRAMES_VERSION: '2',
+  UploadHttpError: class extends Error {},
+  streamClientHeaders: () => ({}),
+  streamRequest: vi.fn(),
+  createStreamController: vi.fn(),
+  streamSSERequest: (...args: unknown[]) => streamSSERequest(...args),
+  streamSSEGet: vi.fn(),
+  streamSSEUpload: vi.fn(),
 }));
 
 const getAgent = vi.fn();
@@ -181,7 +198,28 @@ vi.mock('@/chat/project-api', () => ({
   ProjectApi: { get: (...args: unknown[]) => Promise.resolve(getProject(...args)) },
   projectDetailKey: (id: string) => ['projects/detail', id] as const,
 }));
-vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));
+// As the real one, for a project the test gave sources; without its reads of the tools and the sources' names.
+vi.mock('@/chat/hooks/use-project-scope-hydration', async () => {
+  const { useEffect } = await import('react');
+  const { useChatStore } = await import('../store');
+  return {
+    useProjectScopeHydration: (project: { _id: string; knowledgeScope?: { apps: string[]; kb: string[] }; tools?: string[] } | null) => {
+      useEffect(() => {
+        if (!project?.knowledgeScope) return;
+        useChatStore.getState().setProjectScope({
+          projectId: project._id,
+          connectors: [],
+          knowledgeCollectionRows: [],
+          knowledgeDefaults: project.knowledgeScope,
+          toolGroups: [],
+          mcpGroups: [],
+          toolCatalogFullNames: project.tools ?? [],
+        });
+        return () => useChatStore.getState().setProjectScope(null);
+      }, [project]);
+    },
+  };
+});
 vi.mock('@/chat/hooks/use-hydrate-unread-conversations', () => ({ useHydrateUnreadConversations: () => {} }));
 
 // The setup chat has its own tests; here only where the page puts it.
@@ -219,7 +257,9 @@ import { chatExtension } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
-import { ASSISTANT_CTX, useChatStore } from '../store';
+import { ASSISTANT_CTX, chatSwitches, projectCapabilitiesKey, useChatStore } from '../store';
+import { buildExternalStoreConfig, buildStreamChatRequestForSlot } from '../runtime';
+import { streamRegenerateForSlot } from '../streaming';
 import { useUserStore } from '@/lib/store/user-store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -2300,6 +2340,117 @@ describe('Chat page — a project chat opens in its project', () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(routerReplace).toHaveBeenCalledTimes(calls);
     expect(fetchConversation).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each([
+    ['p-1', 'p-2'],
+    ['p-2', 'p-1'],
+  ])('a chat moved from %s to %s while open', (from, to) => {
+    const MODEL = { modelKey: 'k', modelName: 'gpt-x', modelFriendlyName: 'GPT-X' };
+    const SAVED: Record<string, { internalSearch: boolean; webSearch: boolean; actions: boolean }> = {
+      'p-1': { internalSearch: true, webSearch: true, actions: true },
+      'p-2': { internalSearch: false, webSearch: false, actions: false },
+    };
+
+    /** Opens the chat in `from`, with sources and actions picked there, and moves it to `to`; returns its slot. */
+    async function moved(): Promise<string> {
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({
+        settings: { ...settings, queryMode: 'agent', agentCapabilities: { internalSearch: false, webSearch: true, actions: true } },
+        scopedAgentCapabilities: { [projectCapabilitiesKey('p-1')]: SAVED['p-1'], [projectCapabilitiesKey('p-2')]: SAVED['p-2'] },
+      });
+      wire.api = (await vi.importActual<typeof import('@/chat/api')>('@/chat/api')).ChatApi;
+      // The run never answers: what was asked is all that is read.
+      streamSSERequest.mockReturnValue(new Promise(() => {}));
+      fetchConversation.mockResolvedValue(chatIn(from));
+      getProject.mockImplementation(async (id: string) => ({
+        ...PROJECT,
+        _id: id,
+        id,
+        knowledgeScope: { apps: [`mail-${id}`, `wiki-${id}`], kb: [] },
+        tools: [`tool.${id}`],
+      }));
+      const loaded = () => useChatStore.getState().projectScope?.projectId;
+
+      const { rerender } = openAt(`projectId=${from}&conversationId=conv-1`);
+      await waitFor(() => expect(loaded()).toBe(from));
+      act(() => {
+        useChatStore.getState().setProjectKnowledgeScope({ apps: [`mail-${from}`], kb: [] });
+        useChatStore.getState().setProjectStreamTools([`tool.${from}`]);
+      });
+
+      act(() => useChatStore.getState().moveConversationToProject('conv-1', to));
+      const href = `/chat/?projectId=${to}&conversationId=conv-1`;
+      await waitFor(() => expect(routerReplace).toHaveBeenLastCalledWith(href));
+      window.history.replaceState(null, '', href);
+      follow(rerender, href);
+      await waitFor(() => expect(loaded()).toBe(to));
+      return useChatStore.getState().activeSlotId as string;
+    }
+
+    /** The body of the one request sent, checked against the switches the message box shows. */
+    async function sent(slotId: string): Promise<Record<string, unknown>> {
+      await waitFor(() => expect(streamSSERequest).toHaveBeenCalledTimes(1));
+      const body = streamSSERequest.mock.calls[0][1] as Record<string, unknown>;
+      const state = useChatStore.getState();
+      expect(body.agentCapabilities).toEqual(SAVED[to]);
+      expect(body.agentCapabilities).toEqual(chatSwitches(state, state.slots[slotId]));
+      // Nothing picked in the project it left goes along.
+      expect(JSON.stringify(body)).not.toContain(from);
+      expect(body).not.toHaveProperty('tools');
+      return body;
+    }
+
+    it('sends the next question with the switches, the actions and the sources of the project it is in', async () => {
+      const slotId = await moved();
+      const message = { role: 'user', content: [{ type: 'text', text: 'And then?' }] };
+      const { onNew } = buildExternalStoreConfig(slotId);
+      act(() => {
+        void onNew(message as unknown as Parameters<typeof onNew>[0]);
+      });
+
+      const body = await sent(slotId);
+      expect(body).toMatchObject({
+        query: 'And then?',
+        appliedFilters: { apps: [{ id: `mail-${to}` }, { id: `wiki-${to}` }], kb: [] },
+      });
+    });
+
+    it.each([
+      ['Regenerate', undefined],
+      ['an edited question', { query: 'How many this year?' }],
+    ])('sends %s with the switches of the project it is in, and the sources the question was asked with', async (_name, edit) => {
+      const slotId = await moved();
+      act(() => {
+        void streamRegenerateForSlot(slotId, 'b1', MODEL, { apps: ['asked-in'], kb: [] }, edit);
+      });
+
+      const body = await sent(slotId);
+      expect(body.query).toBe(edit?.query);
+      expect(body).toHaveProperty('filters.apps', ['asked-in']);
+    });
+  });
+
+  it('a chat whose history could not be read asks with the switches saved for the project the address names', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const off = { internalSearch: true, webSearch: false, actions: false };
+    const { settings } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent' },
+      scopedAgentCapabilities: { [projectCapabilitiesKey('p-1')]: off },
+    });
+    fetchConversation.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'page')"));
+    getProject.mockResolvedValue(PROJECT);
+
+    openAt('projectId=p-1&conversationId=conv-1');
+
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    const slotId = useChatStore.getState().activeSlotId as string;
+    await waitFor(() => expect(useChatStore.getState().slots[slotId].isInitialized).toBe(true));
+    // The project's view stays closed, and nothing says the chat is in the project.
+    expect(useChatStore.getState().activeProjectId).toBeNull();
+    expect(useChatStore.getState().slots[slotId].projectId).toBeNull();
+    expect(buildStreamChatRequestForSlot(slotId, 'And then?')?.agentCapabilities).toEqual(off);
   });
 
   it('a chat read again after it left its project elsewhere is in none', async () => {

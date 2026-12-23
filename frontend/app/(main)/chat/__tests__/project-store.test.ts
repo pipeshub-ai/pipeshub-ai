@@ -53,6 +53,7 @@ function resetStore() {
     projectsError: null,
     projectsVersion: 0,
     activeProjectId: null,
+    addressProjectId: null,
     conversations: [],
     agentConversations: [],
     pendingConversations: {},
@@ -169,6 +170,7 @@ describe('moveConversationToProject', () => {
       settings: { ...settings, queryMode: 'agent' },
       scopedAgentCapabilities: { 'project:p1': { internalSearch: false, webSearch: true }, 'project:p2': offIn2 },
       activeProjectId: 'p1',
+      addressProjectId: 'p1',
     });
     const slotId = useChatStore.getState().createSlot('c1');
     useChatStore.getState().confirmChatProject('c1', 'p1', 1);
@@ -478,7 +480,7 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
       useChatStore.setState({
         settings: { ...settings, queryMode: 'agent' },
         scopedAgentCapabilities: { 'project:p1': off },
-        activeProjectId: 'p1',
+        addressProjectId: 'p1',
       });
       const slotId = useChatStore.getState().createSlot('conv-unread');
       expect(buildStreamChatRequestForSlot(slotId, 'hello')?.agentCapabilities).toEqual(off);

@@ -649,6 +649,11 @@ function ChatContent() {
   useEffect(() => {
     useChatStore.getState().setActiveProjectId(projectId);
   }, [projectId]);
+  // Whose saved switches count while the chat's own project is not known (`chatSwitches`).
+  useEffect(() => {
+    useChatStore.setState({ addressProjectId });
+    return () => useChatStore.setState({ addressProjectId: null });
+  }, [addressProjectId]);
 
   // ── URL → Store sync ──────────────────────────────────────────────
   // When URL changes (sidebar click, browser back), create/reuse a slot.

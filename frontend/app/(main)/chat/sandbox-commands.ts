@@ -11,7 +11,7 @@ import { failedResult, useBuiltinResults, useWorkspaceHeads, type BuiltinResult,
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { useActivityPanelStore } from './components/activity-panel/activity-panel-store';
 import { followDurableRunInSlot } from './streaming';
-import { useChatStore } from './store';
+import { chatSwitches, useChatStore } from './store';
 import {
   buildStreamRequestModeFields,
   streamChatModeToAgentApiChatMode,
@@ -303,6 +303,7 @@ export function nextTurnFields(
   model: ModelOverride | null,
 ): Omit<SandboxCommandRequest, 'command' | 'idempotencyKey' | 'timeoutS'> {
   const state = useChatStore.getState();
+  const slot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
   const strip = (key: string) => {
     const colon = key.indexOf(':');
     return colon >= 0 ? key.slice(colon + 1) : key;
@@ -322,7 +323,7 @@ export function nextTurnFields(
       chatMode: streamChatModeToAgentApiChatMode(chatMode),
       ...models,
       ...(selected === null ? {} : { tools: [...new Set(selected.map(strip))] }),
-      agentCapabilities: state.scopedAgentCapabilities[agentId] ?? { internalSearch: true, webSearch: true },
+      agentCapabilities: chatSwitches(state, slot, agentId),
     };
   }
   const { chatMode } = buildStreamRequestModeFields(state.settings, false);
@@ -332,7 +333,7 @@ export function nextTurnFields(
     chatMode: String(chatMode),
     ...models,
     tools: [...new Set(selected.map(strip))],
-    agentCapabilities: state.settings.agentCapabilities,
+    agentCapabilities: chatSwitches(state, slot),
   };
 }
 

@@ -15,7 +15,7 @@ import { runFailureWords } from './run-failure-words';
 import { i18n } from '@/lib/i18n';
 import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities, projectOfChat, projectOfSwitches } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, chatSwitches, projectOfChat } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
@@ -297,9 +297,6 @@ export function buildStreamChatRequestForSlot(
     Boolean(currentSlot.projectId) &&
     currentState.projectKnowledgeScopeRestoredFor === currentSlot.projectId;
   const projectPicked = projectScope || pickAhead ? currentState.projectKnowledgeScope : null;
-  const projectIdForCaps = effectiveAgentId
-    ? null
-    : projectOfSwitches(currentState, currentSlot);
 
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
@@ -519,15 +516,12 @@ export function buildStreamChatRequestForSlot(
           // that "no filter" meaning and needlessly re-approach the
           // request-size cap on agents with many multi-action toolsets.
           ...(toolsSel !== null ? { agentStreamTools: streamTools } : {}),
-          agentCapabilities: currentState.scopedAgentCapabilities[effectiveAgentId]
-            ?? { internalSearch: true, webSearch: true },
+          agentCapabilities: chatSwitches(currentState, currentSlot, effectiveAgentId),
         }
       : isUniversalAgentMode
         ? {
             ...(toolsSel !== null ? { agentStreamTools: streamTools } : {}),
-            agentCapabilities: projectIdForCaps
-              ? projectAgentCapabilities(currentState.scopedAgentCapabilities, projectIdForCaps)
-              : currentState.settings.agentCapabilities,
+            agentCapabilities: chatSwitches(currentState, currentSlot),
           }
         : {}),
     ...(toolApproval ? { toolApproval } : {}),

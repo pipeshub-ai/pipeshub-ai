@@ -330,7 +330,7 @@ describe('regenerating with an edited question', () => {
       useChatStore.setState({
         settings: { ...settings, queryMode: 'agent' },
         scopedAgentCapabilities: { 'project:p1': inP1, 'project:p2': inP2 },
-        activeProjectId: 'p1',
+        addressProjectId: 'p1',
       });
       const slotId = newSlot();
       place();
