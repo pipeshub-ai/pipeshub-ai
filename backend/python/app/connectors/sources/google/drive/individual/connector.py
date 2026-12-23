@@ -63,7 +63,7 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
-from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,

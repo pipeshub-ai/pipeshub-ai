@@ -975,6 +975,7 @@ def _make_dropbox_connector(mock_logger, mock_data_entities_processor,
     connector.dropbox_cursor_sync_point = MagicMock()
     connector.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={})
     connector.dropbox_cursor_sync_point.update_sync_point = AsyncMock()
+    connector.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
     return connector
 
 
@@ -1321,7 +1322,9 @@ def _make_connector():
     dep.reindex_existing_records = AsyncMock()
     dsp = MagicMock()
     cs = AsyncMock()
-    return DropboxConnector(logger, dep, dsp, cs, "conn-dbx-1", "team", "test-user-id")
+    conn = DropboxConnector(logger, dep, dsp, cs, "conn-dbx-1", "team", "test-user-id")
+    conn.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
+    return conn
 
 
 def _make_file_metadata(name="test.pdf"):
@@ -1814,6 +1817,7 @@ def connector(mock_logger_fullcov, mock_data_entities_processor_fullcov,
     conn.dropbox_cursor_sync_point.update_sync_point = AsyncMock()
     conn.user_sync_point = AsyncMock()
     conn.user_group_sync_point = AsyncMock()
+    conn.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
     return conn
 
 
