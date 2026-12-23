@@ -10415,13 +10415,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             {self._kh_gate_cypher(org="gateOrg", carry="gateOrg")}
             UNWIND gatedApps AS appId
             MATCH (app:App {{id: appId}})
-            RETURN DISTINCT app
+            WITH DISTINCT app
+            RETURN properties(app) AS app
             """
-            results = await self.client.execute_query(
-                query,
-                parameters={"user_id": user_id},
-                txn_id=transaction,
-            )
+            # Seconds to plan, over one user: through `_kh_query` a request keeps the cached plan and requests that meet share the planning.
+            results = await self._kh_query(query, parameters={"user_id": user_id}, txn_id=transaction)
 
             apps = []
             for r in results:
@@ -10758,7 +10756,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     {"ids": list(ids), "after": after, "page": page},
                 )
 
-            seed_rows = await self.client.execute_query(seed_query, parameters=parameters, plain=True)
+            # Seconds to plan, over one user: the plan is kept (`_kh_query`). Only what the statement reads is sent: a filter or a date
+            # bound of this search would make it another statement to plan.
+            seed_rows = await self._kh_query(
+                seed_query, parameters={k: parameters[k] for k in self._kh_lists_read(seed_query, tuple(parameters))})
             seeds = (seed_rows[0].get("seeds") if seed_rows else None) or []
             # An app-level app admits a record the walk does not reach: one that belongs to the app, or that sits under it by the
             # hierarchy or under a group that declares its own scope (RULE-K01, RULE-K02). Of such an app, the candidates are its
@@ -11336,7 +11337,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u")).replace(
             "__APP_OF_ORG__", cypher_app_in_org("app", "$org_id")).replace(
             "__TEAM_APP_IN_ORG__", cypher_app_in_org("app", "$org_id"))
-        rows = await self.client.execute_query(
+        # Seconds to plan, over one user: the plan is kept (`_kh_query`), so a question does not wait for it.
+        rows = await self._kh_query(
             query,
             parameters={
                 "user_id": user_id,
@@ -23862,11 +23864,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         {self._kh_gate_cypher()}
         UNWIND gatedApps AS appId
         MATCH (app:App {{id: appId}})
-        RETURN DISTINCT app
+        WITH DISTINCT app
+        RETURN properties(app) AS app
         """
-        results = await self.client.execute_query(
-            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
-        )
+        # Seconds to plan, over one user: the plan is kept, as `get_user_apps` keeps its own.
+        results = await self._kh_query(query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction)
         return [
             self._neo4j_to_arango_node(dict(r["app"]), CollectionNames.APPS.value)
             for r in results or [] if r.get("app")
@@ -24366,7 +24368,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "CYPHER replan=force EXPLAIN " + entry[0].lstrip(), parameters=entry[1], plain=True, timeout=self._KH_QUERY_TIMEOUT_S)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                    op="kh_refresh_plans", step="explain")
+                                    op="_kh_plan_again", step="explain")
             return False
         entry[2] = time.monotonic()
         return True

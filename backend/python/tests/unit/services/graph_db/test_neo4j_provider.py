@@ -3548,11 +3548,14 @@ class TestVirtualAccessAndRecordLookup:
         assert result == {"v1": "r1", "v2": "r2"}
         for query, parameters, kwargs in walk.calls:
             assert kwargs["plain"] is True
-            if query.startswith("SHOW SETTINGS"):  # the page bound is read from the server's settings
+            if query.startswith("SHOW SETTINGS") or "queryJmx" in query:  # the page bound and the start time are the server's own
                 continue
             assert parameters["userId"] == "user-1"
             assert parameters["orgId"] == "org-1"
             assert parameters["connectorId"] == "conn-1"
+            if "AS seeds" in query:  # the seed read filters on nothing of the search, so its plan serves every search
+                assert "departmentNames" not in parameters
+                continue
             assert parameters["departmentNames"] == ["Engineering"]
             assert parameters["languageNames"] == ["English"]
             assert parameters["topicNames"] == ["AI"]

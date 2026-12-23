@@ -32,6 +32,8 @@ def _neo4j(*answers: object) -> tuple[Neo4jProvider, list[tuple[str, dict]]]:
     left = list(answers)
 
     async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
+        if "EXPLAIN " in query or "queryJmx" in query:
+            return []  # a cold statement being planned, or the server's start time: neither is a read of the graph
         seen.append((query, dict(parameters or {})))
         answer = left.pop(0) if left else []
         if isinstance(answer, Exception):
@@ -410,6 +412,8 @@ def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, f
         return None if r[0] else [f"e-{r[4]}", r[1], plain, not r[2] and not r[1]]      # grant-only: no parent, no record group
 
     async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
+        if "EXPLAIN " in query or "queryJmx" in query:
+            return []  # a cold statement being planned, or the server's start time: neither is a read of the graph
         sent.append(query)
         if "$appLevel" in query:
             return WIDE_SEED
