@@ -217,7 +217,7 @@ import { chatExtension } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
-import { useChatStore } from '../store';
+import { ASSISTANT_CTX, useChatStore } from '../store';
 import { useUserStore } from '@/lib/store/user-store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -736,6 +736,43 @@ describe('Chat page — opening a conversation', () => {
     expect(slot?.isInitialized).toBe(false);
     expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3000 })).toBeTruthy();
     expect(fetchConversation).toHaveBeenCalledTimes(5);
+  });
+
+  describe('the reasoning effort of the last question', () => {
+    const askedWith = (reasoningEffort?: string, isOwner = true) => {
+      fetchConversation.mockResolvedValue(conversationDetail({
+        isOwner,
+        messages: [
+          apiMessage({ _id: 'u1', content: 'Why?', modelInfo: { chatMode: 'standard', reasoningEffort } as ConversationMessage['modelInfo'] }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'Because.' }),
+        ],
+      }));
+    };
+    const effortAfterLoad = async () => {
+      renderPage('conversationId=conv-1');
+      await screen.findByText('Because.');
+      return useChatStore.getState().settings.reasoningEffort[ASSISTANT_CTX];
+    };
+
+    it('is chosen again after a reload', async () => {
+      askedWith('high');
+      expect(await effortAfterLoad()).toBe('high');
+    });
+
+    it('does not replace one chosen since the page opened', async () => {
+      askedWith('high');
+      act(() => useChatStore.getState().setReasoningEffortForCtx(ASSISTANT_CTX, 'low'));
+      expect(await effortAfterLoad()).toBe('low');
+    });
+
+    it('stays unset for a question sent without one, and for a reader of a shared chat', async () => {
+      askedWith(undefined);
+      expect(await effortAfterLoad()).toBeUndefined();
+      cleanup();
+      act(() => useChatStore.getState().reset());
+      askedWith('high', false);
+      expect(await effortAfterLoad()).toBeUndefined();
+    });
   });
 
   it('restores what the last question was scoped to, at every level of the hierarchy', async () => {

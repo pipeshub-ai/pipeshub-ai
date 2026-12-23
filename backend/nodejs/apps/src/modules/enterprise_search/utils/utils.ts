@@ -208,13 +208,20 @@ export const buildUserQueryMessage = (
   attachments?: IChatAttachmentRef[],
   command?: RunCommand,
   authorship?: UserQueryAuthorship,
+  reasoningEffort?: IAIModel['reasoningEffort'],
   // A question carries no citations, so the row suits both the conversation's and the repository's message types.
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
   content: storedQuestion(query, command),
   contentFormat: 'MARKDOWN',
   ...(appliedFilters ? { appliedFilters } : {}),
-  modelInfo: chatMode ? ({ chatMode } as IAIModel) : undefined,
+  modelInfo:
+    chatMode || reasoningEffort
+      ? (definedFields({
+          chatMode,
+          reasoningEffort: reasoningEffort || undefined,
+        }) as IAIModel)
+      : undefined,
   ...(attachments && attachments.length > 0 ? { attachments } : {}),
   ...(command !== undefined ? { command } : {}),
   ...definedFields(authorship),

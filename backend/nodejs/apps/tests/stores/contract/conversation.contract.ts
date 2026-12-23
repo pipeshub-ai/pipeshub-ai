@@ -2328,7 +2328,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const command = { name: 'review', version: '1', contentDigest: 'c', args: { a: '1' }, typed: '/review', owner: 'builtin' };
       await repo.appendMessages(s._id, org, [
         botMsg('answer', harnessFields(sender)),
-        { ...userMsg('q'), command } as NewMessage,
+        { ...userMsg('q'), command, runId: 'run-2' } as NewMessage,
       ]);
       const [plain] = (await repo.listMessages(s._id, { orgId: org, afterSeq: 1 })).map((r) => r.dto);
       expect(plain).to.include({ senderId: sender, runId: 'run-1', errorCode: 'mcp_tool_withdrawn', truncatedBy: 'budget', budgetScope: 'pool-a', copied: true, foreignTurn: true });
@@ -2342,6 +2342,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const labelled = (await repo.listMessages(s._id, { orgId: org, withLabels: true, afterSeq: 1 })).map((r) => r.dto);
       expect(labelled[0]!.label).to.deep.equal({ complete: true, sources: [{ kind: 'record', recordId: 'r-1' }] });
       expect(labelled[1]!.command).to.deep.include({ name: 'review', typed: '/review', owner: 'builtin' });
+      expect(labelled[1]!.runId, 'a question names the run that answers it').to.equal('run-2');
       expect(labelled[1]).to.not.have.property('label');
       const found = await repo.findMessage(s._id, org, plain!._id);
       expect(found).to.include({ senderId: sender, runId: 'run-1' });

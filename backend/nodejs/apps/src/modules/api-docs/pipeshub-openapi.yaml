@@ -15939,9 +15939,11 @@ components:
         runId:
           type: string
           description: |
-            The durable run that wrote this answer (UX5), so the activity panel
-            finds the run after a reload. Always a run of this conversation;
-            absent on messages of other paths and on copied messages.
+            The run that wrote this answer (UX5), so the activity panel finds
+            the run after a reload; on a question, the run that answers it, so
+            its asker can still stop it after a reload. Always a run of this
+            conversation; absent on copied messages and, in a shared chat, on
+            another person's messages.
         truncatedBy:
           type: string
           enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
