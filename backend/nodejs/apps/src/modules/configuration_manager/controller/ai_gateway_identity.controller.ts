@@ -200,15 +200,17 @@ function usesBackgroundKey(
   const key: unknown =
     body.serviceApiKey ??
     entry.configuration[IDENTITY_FORWARDING_KEYS.serviceApiKey];
-  return typeof key === 'string' && key.trim() !== '';
+  // Not trimmed: the AI service takes any non-empty string as the key, so a blank one kept from before is tried too.
+  return typeof key === 'string' && key !== '';
 }
 
-/** What a check of a member covered: the model, its endpoint, and the stored key a save that sends none keeps. */
+/** What a check of a member covered: the model, its endpoint, and the stored key and headers a save that sends none keeps. */
 function backgroundKeyTarget(entry: AIModelConfiguration): string {
   return JSON.stringify([
     entry.configuration.endpoint,
     entry.configuration.model,
     entry.configuration[IDENTITY_FORWARDING_KEYS.serviceApiKey],
+    entry.configuration[IDENTITY_FORWARDING_KEYS.headerTemplates],
   ]);
 }
 
@@ -226,7 +228,8 @@ async function checkBackgroundKey(
   body: ConnectionForwardingBody,
   newSecret: boolean,
 ): Promise<
-  { checked: Map<string, string> | null } | { refusal: Record<string, unknown> }
+  | { checked: Map<string, string> | null }
+  | { refusal: Record<string, unknown>; status: number }
 > {
   const stored = await new AiModelsConfigRepository(
     keyValueStoreService,
@@ -242,7 +245,7 @@ async function checkBackgroundKey(
   const spansEndpoints = newSecret
     ? connectionEndpointsDifferBody(connection)
     : null;
-  if (spansEndpoints) return { refusal: spansEndpoints };
+  if (spansEndpoints) return { refusal: spansEndpoints, status: 400 };
   const members = connection.filter(({ modelType, entry }) =>
     usesBackgroundKey(modelType, entry, body),
   );
@@ -284,7 +287,18 @@ async function checkBackgroundKey(
     const name = String(
       entry.modelFriendlyName || entry.configuration.model || entry.modelKey,
     );
+    // A timeout or a server error says nothing about the key: keep its status and ask for a retry.
+    if (result.status !== undefined && result.status >= 500) {
+      return {
+        refusal: {
+          status: 'error',
+          message: `The check of the service API key for background work with ${name} did not finish: ${result.message} Nothing was saved. Try again.`,
+        },
+        status: result.status,
+      };
+    }
     return {
+      status: 400,
       refusal: {
         status: 'error',
         message:
@@ -343,7 +357,7 @@ export function setConnectionIdentityForwarding(
         newSecret,
       );
       if ('refusal' in check) {
-        res.status(400).json(check.refusal);
+        res.status(check.status).json(check.refusal);
         return;
       }
       const checked = check.checked;
@@ -367,10 +381,8 @@ export function setConnectionIdentityForwarding(
                   members.push({ modelType, entry });
               }
             }
-            // A new secret is for one endpoint; with several, nothing is saved.
-            refusal = newSecret ? connectionEndpointsDifferBody(members) : null;
-            if (refusal) throw new AiModelsWriteAborted();
-            // The check ran on the models it read; one added or moved since was never tried with the key.
+            // The check ran on the models it read; one added or moved since was never tried with the key. Checked first,
+            // so a checked model moved to another endpoint reads as this race (409), not as a connection that spans endpoints.
             if (
               members.some(
                 ({ modelType, entry }) =>
@@ -386,6 +398,9 @@ export function setConnectionIdentityForwarding(
               refusalStatus = 409;
               throw new AiModelsWriteAborted();
             }
+            // A new secret is for one endpoint; with several, nothing is saved.
+            refusal = newSecret ? connectionEndpointsDifferBody(members) : null;
+            if (refusal) throw new AiModelsWriteAborted();
             for (const { modelType, entry } of members) {
               entry.configuration = forwardingConfiguration(entry, body);
               updated += 1;

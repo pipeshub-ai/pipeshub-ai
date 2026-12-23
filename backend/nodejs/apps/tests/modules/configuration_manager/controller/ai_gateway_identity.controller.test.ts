@@ -13,7 +13,12 @@ import {
   setConnectionIdentityForwarding,
 } from '../../../../src/modules/configuration_manager/controller/ai_gateway_identity.controller';
 import { stripAiModelsStoredConfig } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
-import { captureLogRecords } from '../../../helpers/log-capture';
+import {
+  captureLogRecords,
+  inRequestContext,
+  newRequestId,
+  recordsOf,
+} from '../../../helpers/log-capture';
 import {
   connectionIdentityForwardingSchema,
   identityPolicySchema,
@@ -242,12 +247,20 @@ describe('ai gateway identity', () => {
         });
         const events = eventService();
         const records = captureLogRecords();
-        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-limited' }, events);
+        const id = newRequestId();
+        const res = await inRequestContext(id, () =>
+          put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-limited' }, events),
+        );
         expect(res.statusCode).to.equal(400);
-        const warned = records.filter((r) => r.message === 'ai_model.health_check.failed');
+        const ours = recordsOf(records, id);
+        const warned = ours.filter((r) => r.message === 'ai_model.health_check.failed');
         expect(warned.map((r) => [r.level, r.status])).to.deep.equal([['warning', 403]]);
         expect(warned[0]?.metadata).to.deep.equal({ model_type: 'llm', provider: 'litellmProxy' });
-        expect(JSON.stringify(records)).to.not.include('sk-limited').and.to.not.include("isn't allowed");
+        // An Error's message is not an own enumerable field, so it is spelled out for the secret check.
+        const logged = JSON.stringify(ours, (_key, value: unknown) =>
+          value instanceof Error ? { message: value.message, stack: value.stack } : value,
+        );
+        expect(logged).to.not.include('sk-limited').and.to.not.include("isn't allowed");
         expect(res.body.message).to.include("can't be used with b");
         expect(res.body.message).to.include("This LiteLLM key isn't allowed to use b.");
         expect(res.body.message).to.include('Nothing was saved');
@@ -301,10 +314,10 @@ describe('ai gateway identity', () => {
       });
 
       it('is not tried on image, speech or decision models, which background work never calls, and they are still saved', async () => {
-        const models = seed();
-        const [first] = models.llm;
+        const models: Record<string, unknown> = seed();
+        const sample = seed().llm[0] as ReturnType<typeof seed>['llm'][number];
         for (const modelType of ['imageGeneration', 'tts', 'stt', 'decision']) {
-          models[modelType] = [{ ...first, modelKey: modelType, configuration: { ...first.configuration, model: modelType } }];
+          models[modelType] = [{ ...sample, modelKey: modelType, configuration: { ...sample.configuration, model: modelType } }];
         }
         const store = keyedStore({ [MODELS_PATH]: models });
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
@@ -343,6 +356,57 @@ describe('ai gateway identity', () => {
         expect(res.statusCode).to.equal(409);
         expect(store.read(MODELS_PATH).llm.map((entry: any) => entry.configuration.identityForwardingServiceApiKey))
           .to.deep.equal(['sk-svc', 'sk-svc', 'sk-svc', 'sk-svc']);
+      });
+
+      /** Changes model b in the store once, the first time a check is sent. */
+      function changeDuringCheck(store: ReturnType<typeof keyedStore>, change: (entry: any) => void) {
+        let changed = false;
+        execute.callsFake(async () => {
+          if (!changed) {
+            changed = true;
+            const raw = await store.get<string>(MODELS_PATH);
+            const doc = store.read(MODELS_PATH);
+            change(doc.llm[1]);
+            await store.compareAndSet(MODELS_PATH, raw, `encrypted:${JSON.stringify(doc)}`);
+          }
+          return { statusCode: 200, data: { status: 'healthy' } };
+        });
+      }
+
+      it('answers 409, not 400, when a checked model moves to another endpoint during the check', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        changeDuringCheck(store, (entry) => { entry.configuration.endpoint = 'https://other.example/v1'; });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(409);
+        expect(store.read(MODELS_PATH).llm[0].configuration.identityForwardingServiceApiKey).to.equal('sk-svc');
+      });
+
+      it('answers 409 when the stored headers change during the check, so an unchecked pair is never saved', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        changeDuringCheck(store, (entry) => { entry.configuration.identityForwardingHeaderTemplates = { 'x-team': 'b' }; });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(409);
+      });
+
+      it('keeps a timed-out check\'s status and asks for a retry, instead of calling the key refused', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        const before = await store.get(MODELS_PATH);
+        execute.resolves({ statusCode: 504, data: { message: 'The model did not answer in time.' } });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(504);
+        expect(res.body.message).to.include('did not finish').and.to.include('Try again');
+        expect(res.body.message).to.not.include('Allow this model');
+        expect(await store.get(MODELS_PATH)).to.equal(before);
+      });
+
+      it('tries a blank key kept from before, as the AI service would send it', async () => {
+        const models = seed();
+        for (const entry of models.llm) entry.configuration.identityForwardingServiceApiKey = '  ';
+        const store = keyedStore({ [MODELS_PATH]: models });
+        execute.resolves({ statusCode: 401, data: { message: 'No API key was sent.' } });
+        const res = await put(store, 'conn-1', forwarding);
+        expect(res.statusCode).to.equal(400);
+        expect(res.body.message).to.include('Nothing was saved');
       });
     });
 

@@ -282,6 +282,17 @@ def watch_refusals() -> Iterator[list[GatewayPolicyError]]:
         _watched_refusals.reset(token)
 
 
+@contextmanager
+def recovered_refusals() -> Iterator[None]:
+    """A block whose caller falls back when its model call is refused: a refusal it met and handled is forgotten, so a
+    later, unrelated retry of the stage is not failed for it. One that escapes the block (or a cancel) is kept."""
+    seen = _watched_refusals.get()
+    mark = len(seen) if seen is not None else 0
+    yield
+    if seen is not None:
+        del seen[mark:]
+
+
 def _note_watched(error: GatewayPolicyError) -> None:
     seen = _watched_refusals.get()
     if seen is not None:

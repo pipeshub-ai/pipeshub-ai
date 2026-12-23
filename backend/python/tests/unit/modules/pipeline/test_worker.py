@@ -2228,6 +2228,30 @@ async def test_a_budget_or_rate_limit_refusal_still_retries(kind: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("escapes", [False, True], ids=["handled-by-a-fallback", "escapes-the-fallback"])
+async def test_a_refusal_a_fallback_handled_does_not_fail_a_later_retry(escapes: bool) -> None:
+    """Entity resolution falls back when its model is refused; the stage then retries for another reason."""
+    from app.services.model_identity.errors import recovered_refusals
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        try:
+            with recovered_refusals():
+                record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, 403), "background")
+                if escapes:
+                    raise RuntimeError("refused")
+        except RuntimeError:
+            pass
+        return StageResult(outcome=StageOutcome.RETRY, reason="record lease busy")
+
+    h.stage.run = run  # type: ignore[method-assign]
+    with pytest.raises(StageFailed if escapes else StageRetry):
+        await h.deliver(job)
+
+
+@pytest.mark.asyncio
 async def test_a_refusal_in_an_earlier_run_does_not_fail_the_next_one() -> None:
     h, job = _Harness(), _job()
     h.seed(job)
