@@ -7,6 +7,8 @@ describe('versionWhen', () => {
     const ms = Date.parse(iso);
     expect(versionWhen(ms)).toBe(versionWhen(iso));
     expect(versionWhen(ms / 1000)).toBe(versionWhen(iso));
+    // The server sends the milliseconds as text.
+    expect(versionWhen(String(ms))).toBe(versionWhen(iso));
     expect(versionWhen(iso)).not.toBe('');
   });
 
