@@ -183,6 +183,8 @@ const idOf = (value: unknown): string | undefined => {
   const id = value as { toHexString?: () => string } | null | undefined;
   return typeof id?.toHexString === 'function' ? id.toHexString() : undefined;
 };
+export const ACCOUNT_BLOCKED_NO_PASSWORD_CHANGE =
+  "You can't change your password while your account is blocked after too many wrong sign-in attempts. Ask an admin to unblock you.";
 export const RESET_LINK_ALREADY_USED =
   'This reset link has already been used. Request a new one from the sign-in page.';
 export const RESET_LINK_NOT_CHECKED =
@@ -853,7 +855,7 @@ export class UserAccountController {
     orgId: string,
     newPassword: string,
     ipAddress: string,
-    onPasswordSaved?: () => void,
+    onPasswordSaved?: (hadPassword: boolean) => void,
     beforeSave?: () => Promise<void>,
   ) {
     try {
@@ -872,16 +874,8 @@ export class UserAccountController {
         userCredentialData &&
         (await this.ensureBlockStatus(userCredentialData))
       ) {
-        const blockedUntil = this.getBlockedUntilIso(userCredentialData);
-        // Tagged here, not at the callers: locked means the same for all three.
-        throw authRefusal(
-          new BadRequestError(
-            blockedUntil
-              ? `You cannot change you password as your account is blocked due to multiple incorrect logins [blockedUntil:${blockedUntil}]`
-              : 'You cannot change you password as your account is blocked due to multiple incorrect logins',
-          ),
-          'locked',
-        );
+        // Tagged there, not at the callers: locked means the same for all three.
+        throw this.passwordChangeBlocked(userCredentialData);
       }
 
       if (
@@ -904,7 +898,7 @@ export class UserAccountController {
         hashedPassword,
         ipAddress,
       );
-      onPasswordSaved?.();
+      onPasswordSaved?.(!!userCredentialData?.hashedPassword);
 
       await getActivityRepository().record({
         orgId: orgId,
@@ -917,6 +911,21 @@ export class UserAccountController {
     } catch (error) {
       throw error;
     }
+  }
+
+  /** The refusal of a password change on a locked account, with when the lock ends if that is known. */
+  protected passwordChangeBlocked(
+    credential: CredentialDto | null,
+  ): BadRequestError {
+    const blockedUntil = credential && this.getBlockedUntilIso(credential);
+    return authRefusal(
+      new BadRequestError(
+        blockedUntil
+          ? `${ACCOUNT_BLOCKED_NO_PASSWORD_CHANGE} [blockedUntil:${blockedUntil}]`
+          : ACCOUNT_BLOCKED_NO_PASSWORD_CHANGE,
+      ),
+      'locked',
+    );
   }
 
   forgotPasswordEmail = async (
@@ -985,9 +994,17 @@ export class UserAccountController {
       const authToken = iamJwtGenerator(email, this.config.scopedJwtSecret);
       const user = await this.iamService.getUserByEmail(email, authToken);
 
-      if (user.statusCode === 200 && user.data) {
-        const account = user.data as { _id?: unknown; orgId?: unknown };
-        await this.sendForgotPasswordEmail(user.data);
+      const account = user.data as
+        { _id?: unknown; orgId?: unknown; isDisabled?: unknown } | undefined;
+      if (user.statusCode === 200 && account?.isDisabled === true) {
+        audit('auth.password_reset.request', {
+          actor: idOf(account._id),
+          org: idOf(account.orgId),
+          outcome: 'failure',
+          reason: 'account_disabled',
+        });
+      } else if (user.statusCode === 200 && account) {
+        await this.sendForgotPasswordEmail(account);
         audit('auth.password_reset.request', {
           actor: idOf(account._id),
           org: idOf(account.orgId),
@@ -1228,19 +1245,28 @@ export class UserAccountController {
             'unknown_user',
           );
         }
-        await this.updatePassword(userId, orgId, password, req.ip!, () => {
-          passwordSaved = true;
-          // Once saved, the reset happened, even if recording it fails next.
-          emitPlatformEvent('user.password_reset.completed', {
-            orgId: String(orgId),
-            userId: String(userId),
-          });
-          notifyEachMembership(
-            (userFindResult.data as { email: string }).email,
-            AUTH_PASSWORD_RESET,
-            { orgId: orgId as string, userId: userId as string },
-          );
-        });
+        await this.updatePassword(
+          userId,
+          orgId,
+          password,
+          req.ip!,
+          (hadPassword) => {
+            passwordSaved = true;
+            // Once saved, the reset happened, even if recording it fails next.
+            emitPlatformEvent('user.password_reset.completed', {
+              orgId: String(orgId),
+              userId: String(userId),
+            });
+            // A first password, set from an invitation or the profile, replaces nothing: no alarm.
+            if (hadPassword) {
+              notifyEachMembership(
+                (userFindResult.data as { email: string }).email,
+                AUTH_PASSWORD_RESET,
+                { orgId: orgId as string, userId: userId as string },
+              );
+            }
+          },
+        );
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
         // Until the new password is saved nothing has changed, so the link is
@@ -1358,9 +1384,10 @@ export class UserAccountController {
         }
       }
 
+      const { userId, orgId } = this.callerIdentity(req);
       const userCredentialData = await getCredentialRepository().find(
-        req.user?.userId,
-        req.user?.orgId,
+        userId,
+        orgId,
       );
 
       if (!userCredentialData) {
@@ -1369,17 +1396,39 @@ export class UserAccountController {
       if (currentPassword === newPassword) {
         throw new BadRequestError('Current and new password cannot be same');
       }
+      if (await this.ensureBlockStatus(userCredentialData)) {
+        throw this.passwordChangeBlocked(userCredentialData);
+      }
 
-      const isPasswordCorrect = await bcrypt.compare(
-        currentPassword,
-        userCredentialData?.hashedPassword || ' ',
-      );
+      // Counted like a sign-in's, before the compare: an open session must not be a way to guess on without end.
+      // An account with no password has nothing to guess, so nothing is counted.
+      const attempt = userCredentialData.hashedPassword
+        ? await this.reserveCredentialAttempt(userId, orgId)
+        : userCredentialData;
+      if (!attempt) {
+        throw this.passwordChangeBlocked(null);
+      }
+      const isPasswordCorrect =
+        !!attempt.hashedPassword &&
+        (await bcrypt.compare(currentPassword, attempt.hashedPassword));
       if (!isPasswordCorrect) {
+        if (attempt.hashedPassword) {
+          await this.lockAfterLastAttempt(
+            attempt,
+            { userId, orgId, email: String(req.user?.email ?? '') },
+            req.ip || ' ',
+          );
+        }
         throw authRefusal(
           new BadRequestError('Current password is incorrect.'),
           'bad_current_password',
         );
       }
+      await this.releaseCredentialAttempt(
+        userId,
+        orgId,
+        attempt.wrongCredentialCount,
+      );
       // A sign-out, lock or removal that landed while the current password was being checked ends this session: it must not
       // change the password either, so the session is looked at again right before the change is saved.
       const sessionBefore = req.user as Record<string, unknown> | undefined;
@@ -1588,15 +1637,26 @@ export class UserAccountController {
         _id: string;
         orgId: string;
         fullName: string;
+        isDisabled?: boolean;
       };
 
-      // A locked account or a failed send gets the same answer as an unknown
+      // A locked or disabled account or a failed send gets the same answer as an unknown
       // email, so the answer never shows that the account exists.
       const who = {
         actor: idOf(user._id),
         org: idOf(user.orgId),
         authMethod: AuthMethodType.OTP,
       };
+      if (user.isDisabled === true) {
+        await this.generateHashedOTP();
+        audit('auth.otp.send', {
+          ...who,
+          outcome: 'failure',
+          reason: 'account_disabled',
+        });
+        res.status(200).send(SIGN_IN_CODE_REQUESTED);
+        return;
+      }
       try {
         await asAccount(user.orgId, user._id, 'address-lookup', () =>
           this.generateAndSendLoginOtp(
@@ -1952,6 +2012,39 @@ export class UserAccountController {
     }
   }
 
+  /** Locks the account when this wrong password was the last attempt it had, and tells its owner. */
+  protected async lockAfterLastAttempt(
+    attempt: CredentialDto,
+    who: { userId: string; orgId: string; email: string },
+    ip: string,
+  ): Promise<void> {
+    if (attempt.wrongCredentialCount < MAX_WRONG_CREDENTIAL_ATTEMPTS) return;
+    const { userId, orgId, email } = who;
+    attempt.isBlocked = true;
+    attempt.blockExpiresAt = new Date(Date.now() + BLOCK_COOLDOWN_DURATION_MS);
+    await getCredentialRepository().setBlocked(
+      userId,
+      orgId,
+      attempt.blockExpiresAt,
+    );
+    await getActivityRepository().record({
+      userId,
+      orgId,
+      email,
+      activityType: ACCOUNT_BLOCKED,
+      ipAddress: ip,
+      loginMode: 'PASSWORD',
+    });
+    audit('auth.account.lock', {
+      actor: userId,
+      org: orgId,
+      outcome: 'success',
+      reason: 'too_many_attempts',
+      authMethod: AuthMethodType.PASSWORD,
+    });
+    this.notifyAccountLocked(email, userId, orgId);
+  }
+
   async authenticateWithPassword(
     user: Record<string, any>,
     password: unknown,
@@ -2003,33 +2096,11 @@ export class UserAccountController {
         ipAddress: ip,
         loginMode: 'PASSWORD',
       });
-      if (attempt.wrongCredentialCount >= MAX_WRONG_CREDENTIAL_ATTEMPTS) {
-        attempt.isBlocked = true;
-        attempt.blockExpiresAt = new Date(
-          Date.now() + BLOCK_COOLDOWN_DURATION_MS,
-        );
-        await getCredentialRepository().setBlocked(
-          userId,
-          orgId,
-          attempt.blockExpiresAt,
-        );
-        await getActivityRepository().record({
-          userId: userId,
-          orgId: orgId,
-          email: email,
-          activityType: ACCOUNT_BLOCKED,
-          ipAddress: ip,
-          loginMode: 'PASSWORD',
-        });
-        audit('auth.account.lock', {
-          actor: userId,
-          org: orgId,
-          outcome: 'success',
-          reason: 'too_many_attempts',
-          authMethod: AuthMethodType.PASSWORD,
-        });
-        this.notifyAccountLocked(String(email), userId, orgId);
-      }
+      await this.lockAfterLastAttempt(
+        attempt,
+        { userId, orgId, email: String(email) },
+        ip,
+      );
       throw authRefusal(
         new BadRequestError(WRONG_EMAIL_OR_PASSWORD),
         'bad_password',
