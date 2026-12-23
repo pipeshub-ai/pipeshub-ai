@@ -1,4 +1,4 @@
-"""How long a Drive feed may stay on its checkpoint because some of its items could not be stored.
+"""How long a connector feed may stay on its checkpoint because some of its items could not be stored.
 
 One job: count, in the feed's own sync point, the runs in a row its checkpoint was held for failed items, and
 say when to stop holding. Holding re-reads the failed changes next run; holding for ever would stop every later

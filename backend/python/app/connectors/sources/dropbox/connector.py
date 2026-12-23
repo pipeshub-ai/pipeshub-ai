@@ -118,6 +118,7 @@ from app.ee.permission_sync.dropbox_access import DropboxGrants
 from app.ee.permission_sync.dropbox_team import (
     DropboxPermissionsMixin,
     _next_cursor,
+    member_grant_id,
 )
 
 # Model imports
@@ -328,6 +329,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
         self.connector_name = Connectors.DROPBOX
         self.connector_id = connector_id
+        self.source_accounts = data_entities_processor.source_accounts(connector_id)
 
 
 
@@ -2028,6 +2030,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             }
 
             permissions_list = []
+            await self._check_outside_members(all_users_list, f"team folder {folder_id}")
 
             for user_info in all_users_list:
                 access_level_tag = user_info.access_type._tag
@@ -2035,6 +2038,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
                 user_permission = Permission(
                     email=user_info.user.email,
+                    external_id=member_grant_id(user_info.user),
                     type=permission_type,
                     entity_type=EntityType.USER
                 )
