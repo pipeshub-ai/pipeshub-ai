@@ -693,10 +693,14 @@ def _permissions_for_holder(
 
 
 def _account_of(person: object) -> str | None:
-    """The id a user field names its person by, as the user holder reads it (Cloud ``accountId``, Data Center ``key``)."""
+    """The id a Jira user object names its account by, the id the connectors list users with: Cloud's carry accountId
+    ("`id` (for account ID) used instead of `name` for user fields, such as `reporter` and `assignee`",
+    https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-user-privacy-api-migration-guide/); Data
+    Center's carry the user key (UserJsonBean ``key``, https://docs.atlassian.com/software/jira/docs/api/REST/8.20.0/),
+    and a legacy user only its ``name``, which the Data Center user sync then lists it by."""
     if not isinstance(person, dict):
         return None
-    account = person.get("accountId") or person.get("key")
+    account = person.get("accountId") or person.get("key") or person.get("name")
     return str(account) if account else None
 
 

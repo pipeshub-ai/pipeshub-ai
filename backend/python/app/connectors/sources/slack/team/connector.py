@@ -1434,6 +1434,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             return None
         if not await self.authenticator_gets_token_view(getattr(self, "_user_listing", None)):
             return None
+        # shortcut: this grant is for the PipesHub user holding the token, not a Slack account (a bot token has none),
+        # so it names no Slack id; after the authenticator's address passes to another Slack account, the address check
+        # refuses it. Upgrade by exempting the authenticator's own grant from that check.
         return Permission(email=email, entity_type=EntityType.USER, type=PermissionType.READ)
 
     def _with_authenticator(self, perms: list[Permission]) -> list[Permission]:

@@ -1,6 +1,7 @@
 import { isDocxFile, resolvePreviewMimeAfterStream, streamRecordForPreview } from '@/app/components/file-preview/utils';
 import { KnowledgeBaseApi } from '@/knowledge-base/api';
 import { useChatStore } from '../../../store';
+import { downloadOriginal } from '../../../utils/download-original';
 import type { ChatArtifact } from '../../../types';
 import { isArtifactGone } from '../artifacts-panel';
 
@@ -29,5 +30,6 @@ export async function previewJobFile(artifact: ChatArtifact): Promise<void> {
     type: resolvePreviewMimeAfterStream(artifact.mimeType === 'application/octet-stream' ? '' : artifact.mimeType, artifact.fileName, blob, asPdf),
     hideFileDetails: true,
     showDownload: true,
+    onDownload: () => void downloadOriginal(recordId, artifact.fileName),
   });
 }

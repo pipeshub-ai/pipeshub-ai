@@ -84,10 +84,12 @@ APPS_PINNED = {
     9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
     10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
     11: "eb8613495d79a9dae4c0cced61e444bb2eb12527d65373bccfb7686b75d4c771",  # + failedSyncsInARow
-    # This change's own builds stamped 7, then 8, then 11, for their rule (f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237,
-    # 18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3 and 69c5efaddb33fed512d86a8f15a65914e56979e40fca8aac21fd2be662ddd461:
-    # the sync progress fields on main's 6, then 7, then 10), which collide with main's own; 12 is above them all.
-    12: "82042bbd2fd2cc531e5b40f2701063376b532cb4cd3add5c3ec401b66c4743b6",  # 11 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
+    12: "239de0ad84910230520c8d70c4db0238f1a7c9a297ee513923232ee8a8a1a16c",  # + syncRunPod, syncStopRequestedFor
+    # This change's own builds stamped 7, then 8, then 11, then 12, for their rule (f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237,
+    # 18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3, 69c5efaddb33fed512d86a8f15a65914e56979e40fca8aac21fd2be662ddd461 and
+    # 82042bbd2fd2cc531e5b40f2701063376b532cb4cd3add5c3ec401b66c4743b6: the sync progress fields on main's 6, then 7, then 10, then 11),
+    # which collide with main's own; 13 is above them all.
+    13: "63769dfffcdaff1cd3c55f6e59d21f73ce883d694fbc01aa92ca045135771280",  # 12 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
 }
 
 # The shared pins, before a build adds its own: only these go in schema_pins.ledger.

@@ -191,13 +191,15 @@ from app.connectors.core.sync.progress_view import build_progress_view
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
     get_coordinator,
+    run_left_by_this_pod,
 )
 from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
+    SYNC_STOP_REQUESTED_FOR,
     repair_stale_sync,
+    run_looks_dead,
     stale_sync_after_ms,
-    sync_progress_is_stale,
     write_app_status,
 )
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -333,7 +335,7 @@ from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl
+from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
 from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
@@ -3083,6 +3085,8 @@ async def get_record_content(
             preparing = unindexed.get("preparing")
             body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
+        if storage_failed(result, record_id):
+            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to fetch record content")
         return {"content": "No record found"}
 
     try:
@@ -6766,20 +6770,38 @@ async def stop_connector_sync(
             ):
                 # The stop was sent above, to this worker only. A running sync moves its
                 # heartbeat every minute, so a status with none for the stale window is left by a worker that died, and
-                # is repaired while the document still shows that run.
+                # is repaired while the document still shows that run. So is a run this pod's previous process started.
                 now = get_epoch_timestamp_in_ms()
+                left_here = run_left_by_this_pod(app_doc, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
                 # Not owing a resync: the person asked to stop, and the flag was cleared above.
-                if sync_progress_is_stale(app_doc, now, logger) and await repair_stale_sync(
+                looks_dead = run_looks_dead(app_doc, now, logger, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
+                if (left_here or looks_dead) and await repair_stale_sync(
                     graph_provider, connector_id, app_doc, now, owe_resync=False,
                 ):
-                    logger.warning("Repaired a sync status with no progress for the stale window", extra={"connector_id": connector_id})
+                    logger.warning(
+                        "Repaired a sync status left by a process that is gone", extra={"connector_id": connector_id, "left_by_this_pod": left_here},
+                    )
                     return {
                         "success": True,
                         "stopped": False,
                         "status": AppStatus.IDLE.value,
-                        "message": "The sync had made no progress for a long time and was marked failed.",
+                        "message": (
+                            "The process running this sync had stopped; the sync was marked failed." if left_here
+                            else "The sync had made no progress for a long time and was marked failed."
+                        ),
                     }
                 logger.info("Stop sent; the sync may be running in another worker", extra={"connector_id": connector_id})
+                # Record the stop on that very run, so the later repair of it (start-up sweep or periodic check) leaves it
+                # stopped instead of owing it a resync (repair_stale_sync). A run that started since is not touched.
+                started = app_doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
+                if started is not None and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                    try:
+                        await graph_provider.update_node_fields_if_match(
+                            connector_id, CollectionNames.APPS.value, {SYNC_STOP_REQUESTED_FOR: started},
+                            {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started, "status": app_doc.get("status")},
+                        )
+                    except Exception as e:
+                        logger.warning(f"Could not record the stop on {connector_id}'s run: {e}")
                 message = "Stop sent, but another worker may be running this sync, and this one cannot stop it there."
                 # The periodic repair only picks up a running status: a queued or locked connector is not promised it.
                 if app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
