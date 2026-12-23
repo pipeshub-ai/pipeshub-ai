@@ -1111,6 +1111,10 @@ async def retrieve(
                 # With a cap, nothing is cut here: _retrieve_chunks caps each record
                 # over every candidate, then the page is cut to `limit`. Cutting first
                 # lets one expanded section fill the window and leaves the page short.
+                # The reader's own answer first, as /search does: the limit then narrows it.
+                await hide_record_parents_from_reader(
+                    graph_provider, ctx.org_id if (ctx := peek()) is not None else None, user.get("userId"), results,
+                )
                 await hide_record_parents_outside_connection(
                     request, graph_provider, user.get("orgId"), user.get("userId"), results,
                 )
