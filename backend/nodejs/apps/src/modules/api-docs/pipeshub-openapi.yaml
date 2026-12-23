@@ -11452,7 +11452,9 @@ components:
         password-protected file) gets the `Not indexed:` paragraph.
 
         `content` is the literal `No record found` when the caller may read
-        an indexed record but its stored content could not be loaded. An id
+        an indexed record but no stored content is found, or, on an unbudgeted
+        read, it could not be loaded. A budgeted read in record mode whose
+        store failed while loading the content answers `503` instead. An id
         that does not exist, a record in the trash, and a record the caller
         may not read all answer `403` instead.
 
