@@ -159,6 +159,41 @@ describe('regenerate the latest answer', () => {
           }
         })
 
+        for (const edit of [undefined, 'And for interns?']) {
+          it(`${edit === undefined ? 'regenerated' : 'edited'}: nothing of its excerpt and closed sources is sent, streamed or stored in the new answer`, async () => {
+            opens(['kb-open', 'kb-other'])
+            const w = world(agent)
+            const appliedFilters = { apps: [], kb: [source('kb-closed'), source('kb-open')] }
+            const command = { name: 'recap', version: '1', contentDigest: 'c', args: { about: 'TYPED-9' }, typed: '/recap TYPED-9', owner: 'org' }
+            lastTurn(w, { content: `${QUOTED}What was first?`, appliedFilters, command }, EARLIER)
+            const answerId = lastTurn(w, { content: `${QUOTED}And for contractors?`, appliedFilters, command }, EARLIER)
+            const run = regenerate(w, agent, answerId, { filters: { apps: [], kb: ['kb-other'] }, ...(edit !== undefined && { query: edit }) })
+            await settle()
+            expect(w.ai.streamCalls).to.have.length(1)
+            const sent = w.ai.streamCalls[0]?.body as { query: string; filters: Record<string, unknown>; previousConversations: Array<{ content: string }> }
+            expect(sent.query).to.equal(edit ?? 'And for contractors?')
+            expect(sent.filters.kb).to.deep.equal(['kb-open'])
+            expect(sent.previousConversations.map((turn) => turn.content)).to.include('What was first?')
+            for (const kept of ['HERON-7', 'kb-closed', 'TYPED-9']) {
+              for (const call of w.ai.calls) expect(JSON.stringify(call.body), call.url).to.not.contain(kept)
+            }
+
+            const args = JSON.stringify({ query: sent.query, filters: sent.filters })
+            const step = { type: 'tool_call', toolCallId: 'c1', toolName: 'search', args, argsSummary: `Search ${args}`, status: 'completed' }
+            const final = finalAnswer(`On ${sent.query}`)
+            w.ai.send('RUN_FINISHED', { ...final, result: { ...(final.result as object), parts: [step, { type: 'text', content: `On ${sent.query}`, isFinal: true }] } })
+            w.ai.finish()
+            await run.done
+            await settle()
+
+            expect(run.res.eventsOf('RUN_ERROR')).to.deep.equal([])
+            const answer = w.store.messagesOf(w.session._id).find((m) => String(m._id) === answerId)
+            expect(answer?.content).to.equal(`On ${sent.query}`)
+            expect(JSON.stringify(answer?.parts)).to.contain('kb-open')
+            for (const held of [JSON.stringify(answer), run.res.body]) expect(held).to.not.contain('HERON-7').and.not.contain('kb-closed')
+          })
+        }
+
         for (const [when, open] of [['none of its sources is open', []], ['access could not be checked', null]] as const) {
           it(`is refused when ${when}, and the answer stays`, async () => {
             opens(open as string[] | null)
