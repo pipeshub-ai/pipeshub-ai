@@ -47,6 +47,7 @@ from app.services.resource_governor.pod_memory import (
     request_fallback_memory,
     request_text_route_price,
 )
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 
 logger = logging.getLogger(__name__)
@@ -312,7 +313,7 @@ class SmartPDFParser:
                 getattr(exc, "log_level", logging.WARNING),
                 "SmartPDFParser: Docling is unavailable for '%s' (%s). Using the PdfPlumber+OpenCV parser.",
                 record_name,
-                exc,
+                error_text(exc),
             )
             try:
                 await request_fallback_memory(fallback_pdf_bytes(len(content)))

@@ -164,6 +164,7 @@ const contextFieldsSchema = {
       internalSearch: z.boolean().optional(),
       webSearch: z.boolean().optional(),
       deepSearch: z.boolean().optional(),
+      actions: z.boolean().optional(),
     })
     .optional(),
   // Client-generated identifier for this run so a later `POST .../cancel

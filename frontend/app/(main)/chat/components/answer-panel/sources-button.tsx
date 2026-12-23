@@ -22,8 +22,9 @@ export function sourceConnectors({ sourcesOrder, sources, citations }: CitationM
 /**
  * An answer's Sources: the marks of the places it drew on, then the word, at the end of its actions. The one item
  * there that opens something: the column beside the chat, on its Sources tab. With `answerKey`, the column describes
- * this answer; without, the answer being read. With no connectors (an answer that used no sources), a plain info mark
- * stands in for the marks, and the column opens on its first tab with something in it.
+ * this answer; without, the answer being read. With no connectors (an answer that used no sources), a plain document
+ * mark stands in for the marks (an info mark read as a warning), and the column opens on its first tab with something
+ * in it.
  */
 export function SourcesButton({
   slotId,
@@ -67,7 +68,7 @@ export function SourcesButton({
         />
       ) : (
         <span aria-hidden data-testid="answer-sources-none" style={{ display: 'inline-flex' }}>
-          <MaterialIcon name="info" size={14} color="var(--text-secondary)" />
+          <MaterialIcon name="description" size={14} color="var(--text-secondary)" />
         </span>
       )}
       <Text size="1" style={{ color: 'var(--text-secondary)' }}>

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from app.core.envelope import ctx_of
 from app.core.org_context import bind_optional
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -88,7 +89,7 @@ async def settle_connector_off(
         except Exception as e:
             logger.warning(
                 "Could not check this batch for events of turned-off connectors; "
-                "it goes through the normal path: %s", e,
+                "it goes through the normal path: %s", error_text(e),
             )
             continue
         settled.update(positions[i] for i in result.settled if 0 <= i < len(positions))
