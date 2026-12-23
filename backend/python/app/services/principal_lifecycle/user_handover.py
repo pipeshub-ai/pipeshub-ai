@@ -4,7 +4,7 @@ user's purge, so a restore inside the grace window gives back what the heir has 
 Recorded before anything moves and merged across redeliveries; an item is given back while it still names the heir as
 its creator and carries the version it got at the hand-over (a collection: its name, because each sync, and so each
 start of the service, moves its version). Its creator is rewritten last, as in the hand-over, so a
-crashed give-back resumes.
+crashed give-back resumes. The heir keeps only the role they had on an item before the hand-over (``heirRole``).
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ def handover_key(org_id: str, user_id: str) -> str:
 
 
 async def record_handover(
+    graph: Any,  # noqa: ANN401 - IGraphDBProvider
     config_service: ConfigurationService,
     org_id: str,
     user_id: str,
@@ -39,17 +40,27 @@ async def record_handover(
     heir_key: str,
     items: list[dict[str, Any]],
 ) -> None:
-    """Adds ``items`` to the user's record. Raises when the store refuses, so nothing moves unrecorded."""
+    """Adds ``items`` to the user's record, each with the role the heir already has on it. Raises when a store
+    refuses, so nothing moves unrecorded."""
     key = handover_key(org_id, user_id)
     new_ids = {(i["c"], i["id"]) for i in items}
+    for item in items:
+        edge = await graph.get_edge(
+            heir_key, _USERS, item["id"], item["c"], CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
+        if edge and edge.get("role"):
+            item["heirRole"] = edge["role"]
 
     def add(current: Any) -> dict[str, Any]:  # noqa: ANN401
         # Merged into the record as stored, so a hand-over recorded meanwhile keeps its items.
         kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
+        # A redelivery finds the heir as the owner the first run made them: what that run read of their role stands.
+        first = {(i.get("c"), i.get("id")): i.get("heirRole") for i in kept}
         return {
             "heirUserId": heir_user_id,
             "heirKey": heir_key,
-            "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids] + items,
+            "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids]
+            + [{**i, "heirRole": first.get((i["c"], i["id"]), i.get("heirRole"))} for i in items],
         }
 
     try:
@@ -58,6 +69,20 @@ async def record_handover(
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored") from e
     if not stored:
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored")
+
+
+async def drop_membership(graph: Any, user_key: str, kb_id: str) -> bool:  # noqa: ANN401
+    """Takes away a person's membership edge of a collection they no longer own: on its own it lets them read all of
+    it. Only owning a collection gives that edge. A share is a permission edge (theirs, or their team's) and stays, and
+    so does an external collaborator's edge."""
+    edge = await graph.get_edge(user_key, _USERS, kb_id, _APPS, CollectionNames.USER_APP_RELATION.value, raise_on_error=True)
+    if not edge or edge.get("isExternalUser") is True:
+        return False
+    await graph.batch_delete_edges(
+        [{"from_id": user_key, "from_collection": _USERS, "to_id": kb_id, "to_collection": _APPS}],
+        CollectionNames.USER_APP_RELATION.value,
+    )
+    return True
 
 
 async def forget_handover(config_service: ConfigurationService, org_id: str, user_id: str) -> None:
@@ -89,14 +114,16 @@ async def give_back_handover(
         if doc.get("name") != item["name"] if "name" in item else doc.get("updatedAtTimestamp") != item.get("at"):
             continue
         now = get_epoch_timestamp_in_ms()
-        # shortcut: an edge the heir had to the item before the hand-over is not put back; record it if heirs miss it.
+        before = item.get("heirRole")
         if collection == _APPS:
             await _move_owner_edge(
-                graph, heir_key, user_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
+                graph, heir_key, user_key, key, _APPS, left_role=before, externalPermissionId="",
+                lastUpdatedTimestampAtSource=now,
             )
             await graph.ensure_app_membership(user_key, _USERS, key, is_external=False)
+            await drop_membership(graph, heir_key, key)
         else:
-            await _move_owner_edge(graph, heir_key, user_key, key, collection)
+            await _move_owner_edge(graph, heir_key, user_key, key, collection, left_role=before)
         update = dict(item.get("set") or {})
         # A new save, as the hand-over was: an edit read while the heir held it is refused.
         held = int(doc.get("updatedAtTimestamp") or 0)

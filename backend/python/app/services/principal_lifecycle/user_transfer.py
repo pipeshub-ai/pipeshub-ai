@@ -60,14 +60,17 @@ def runs_as_creator(agent: dict[str, Any]) -> bool:
     return bool(agent.get("isServiceAccount")) and not agent.get("serviceAccountUserId")
 
 
-async def _move_owner_edge(graph: Any, user_key: str | None, heir_key: str, key: str, collection: str, **edge: Any) -> None:  # noqa: ANN401
-    """The heir's edge becomes OWNER (created, or its role replaced); the user's edge goes."""
+async def _move_owner_edge(
+    graph: Any, user_key: str | None, heir_key: str, key: str, collection: str, *, left_role: str | None = None, **edge: Any,  # noqa: ANN401
+) -> None:
+    """The heir's edge becomes OWNER (created, or its role replaced); the user's edge goes, or falls back to
+    ``left_role``."""
     now = get_epoch_timestamp_in_ms()
     await graph.batch_create_edges([{
-        "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": collection,
-        "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now, **edge,
-    }], _PERMISSION)
-    if user_key:
+        "from_id": holder, "from_collection": _USERS, "to_id": key, "to_collection": collection,
+        "type": "USER", "role": role, "createdAtTimestamp": now, "updatedAtTimestamp": now, **edge,
+    } for holder, role in ((heir_key, "OWNER"), (user_key, left_role)) if holder and role], _PERMISSION)
+    if user_key and not left_role:
         await graph.batch_delete_edges(
             [{"from_id": user_key, "from_collection": _USERS, "to_id": key, "to_collection": collection}], _PERMISSION,
         )

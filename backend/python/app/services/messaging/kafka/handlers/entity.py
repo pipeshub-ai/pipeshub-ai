@@ -1100,7 +1100,7 @@ class EntityEventService(BaseEventService):
 
             async def record(items: list[dict]) -> None:
                 await record_handover(
-                    config_service, org_id, user_id, heir_user_id=heir, heir_key=heir_key, items=items,
+                    self.graph_provider, config_service, org_id, user_id, heir_user_id=heir, heir_key=heir_key, items=items,
                 )
 
             # The admin chose to delete their data: only what someone else reaches moves now; the purge deletes the
