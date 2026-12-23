@@ -4424,7 +4424,9 @@
       "methodsSubtitle": "Attiva uno o più metodi di autenticazione. Gli utenti possono accedere con qualsiasi metodo attivo.",
       "policyHeading": "Criterio dei metodi di autenticazione",
       "policyDescription": "Più metodi possono essere attivi contemporaneamente. Gli utenti potranno scegliere qualsiasi metodo attivo al momento dell'accesso.",
-      "smtpWarning": "⚠ SMTP non è configurato. L'autenticazione con password monouso richiede SMTP. Configuralo in Area di lavoro → Posta.",
+      "smtpWarning": "⚠ L'e-mail non è configurata o è disattivata. L'autenticazione con password monouso ne ha bisogno. Configurala o attivala in Area di lavoro → Posta.",
+      "loadError": "Impossibile caricare le impostazioni di autenticazione. Riprova.",
+      "multiStepNotice": "Qui l'accesso richiede più di un passaggio. Questa pagina può modificare solo l'accesso in un passaggio, quindi la modifica è disattivata. Usa l'API per cambiare i passaggi.",
       "loadingConfig": "Caricamento configurazione…",
       "toasts": {
         "configureSuccess": "Autenticazione {{label}} configurata!",
@@ -4434,7 +4436,7 @@
         "saveError": "Impossibile salvare le impostazioni di autenticazione"
       },
       "disabledReasons": {
-        "requiresSmtp": "Richiede la configurazione SMTP. Configura prima SMTP nelle impostazioni Posta.",
+        "requiresSmtp": "Richiede l'e-mail. Configura o attiva prima l'e-mail nelle impostazioni Posta.",
         "notConfigured": "Configura questo metodo prima di attivarlo."
       },
       "badges": {

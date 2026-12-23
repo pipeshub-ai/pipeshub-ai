@@ -4488,7 +4488,9 @@
       "methodsSubtitle": "Povolte jednu nebo více metod ověřování. Uživatelé se mohou přihlásit kteroukoli povolenou metodou.",
       "policyHeading": "Zásady metod ověřování",
       "policyDescription": "Současně může být aktivních více metod. Uživatelé si při přihlašování budou moci vybrat kteroukoli povolenou metodu.",
-      "smtpWarning": "⚠ SMTP není nakonfigurováno. Ověřování jednorázovým heslem vyžaduje SMTP. Nakonfigurujte je v sekci Pracovní prostor → Pošta.",
+      "smtpWarning": "⚠ E-mail není nastaven nebo je vypnutý. Ověřování jednorázovým heslem ho potřebuje. Nastavte ho nebo zapněte v sekci Pracovní prostor → Pošta.",
+      "loadError": "Nastavení ověřování se nepodařilo načíst. Zkuste to znovu.",
+      "multiStepNotice": "Přihlášení zde má více než jeden krok. Na této stránce lze změnit jen jednokrokové přihlášení, proto jsou úpravy vypnuté. Kroky změňte přes API.",
       "loadingConfig": "Načítání konfigurace…",
       "toasts": {
         "configureSuccess": "Ověřování {{label}} bylo úspěšně nakonfigurováno!",
@@ -4498,7 +4500,7 @@
         "saveError": "Nepodařilo se uložit nastavení ověřování"
       },
       "disabledReasons": {
-        "requiresSmtp": "Vyžaduje konfiguraci SMTP. Nejprve nakonfigurujte SMTP v nastavení Pošty.",
+        "requiresSmtp": "Vyžaduje e-mail. Nejprve e-mail nastavte nebo zapněte v nastavení Pošty.",
         "notConfigured": "Před povolením tuto metodu nejprve nakonfigurujte."
       },
       "badges": {

@@ -4246,7 +4246,9 @@
       "methodsSubtitle": "Aktivieren Sie eine oder mehrere Authentifizierungsmethoden. Benutzer können sich mit jeder aktivierten Methode anmelden.",
       "policyHeading": "Richtlinie für Authentifizierungsmethoden",
       "policyDescription": "Mehrere Methoden können gleichzeitig aktiv sein. Benutzer können beim Anmelden jede aktivierte Methode wählen.",
-      "smtpWarning": "⚠ SMTP ist nicht konfiguriert. Die Einmalpasswort-Authentifizierung erfordert SMTP. Konfigurieren Sie es unter Arbeitsbereich → E-Mail.",
+      "smtpWarning": "⚠ E-Mail ist nicht eingerichtet oder ausgeschaltet. Die Einmalpasswort-Authentifizierung benötigt E-Mail. Richten Sie sie unter Arbeitsbereich → E-Mail ein oder schalten Sie sie dort ein.",
+      "loadError": "Die Authentifizierungseinstellungen konnten nicht geladen werden. Versuchen Sie es erneut.",
+      "multiStepNotice": "Die Anmeldung besteht hier aus mehr als einem Schritt. Auf dieser Seite lässt sich nur eine einstufige Anmeldung ändern, daher ist die Bearbeitung deaktiviert. Ändern Sie die Schritte über die API.",
       "loadingConfig": "Konfiguration wird geladen…",
       "toasts": {
         "configureSuccess": "{{label}}-Authentifizierung erfolgreich konfiguriert!",
@@ -4256,7 +4258,7 @@
         "saveError": "Authentifizierungseinstellungen konnten nicht gespeichert werden"
       },
       "disabledReasons": {
-        "requiresSmtp": "Erfordert SMTP-Konfiguration. Konfigurieren Sie zuerst SMTP in den E-Mail-Einstellungen.",
+        "requiresSmtp": "Benötigt E-Mail. Richten Sie zuerst E-Mail in den E-Mail-Einstellungen ein oder schalten Sie sie ein.",
         "notConfigured": "Konfigurieren Sie diese Methode, bevor Sie sie aktivieren."
       },
       "badges": {
