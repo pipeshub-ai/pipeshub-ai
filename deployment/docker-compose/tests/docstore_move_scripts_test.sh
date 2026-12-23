@@ -174,7 +174,7 @@ check_eq "exits 0" "$RC" 0
 check_eq "steps in order" "$(steps)" \
   "verifier login-open stop:pipeshub-ai tool:preflight tool:migrate --offline login-close"
 check "the login is opened with a SCRAM verifier, not the password" "$(cat "$SQL")" "ALTER ROLE pipeshub_import LOGIN PASSWORD 'SCRAM-SHA-256\$"
-pw="$(sed -n 's#^postgresql://pipeshub_import:\(.*\)@postgres:5432/pipeshub$#\1#p' "$IMPORT_URLS" | head -1)"
+pw="$(sed -n 's#^postgresql://pipeshub_import:\(.*\)@postgres:5432/pipeshub$#\1#p' "$IMPORT_URLS" | sed -n 1p)"
 check_not "the tool gets a non-empty import password" "x${pw}x" "xx"
 no_secret_shown "the import password is never shown" "$pw"
 no_secret_shown "the migrate password is never shown" "$MIGRATE_PW"

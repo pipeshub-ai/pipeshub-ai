@@ -158,8 +158,10 @@ async def test_a_group_that_could_not_be_looked_up_is_kept_and_the_run_raises(st
     logger = MagicMock()
     with pytest.raises(RuntimeError, match=r"1 Entra group\(s\) could not be looked up; 1 deleted"):
         await _remove({ID(1): 404, ID(2): status}, logger=logger)
+    # Kept and looked up again next run, so a WARNING; the run's own failure line decides the alert.
     logged = logger.warning.call_args.args
     assert ID(2) in logged and status in logged and "Request_BadRequest" in logged
+    logger.error.assert_not_called()
 
 
 async def test_a_removal_that_fails_raises() -> None:

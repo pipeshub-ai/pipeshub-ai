@@ -262,7 +262,9 @@ async def test_outlook_absent_account_that_cannot_be_confirmed_keeps_access(fail
     with caplog.at_level(logging.WARNING):
         await c._sync_users()
     assert set(stored) == {"a", "x"}
-    assert any("user x" in r.message and r.levelno == logging.WARNING for r in caplog.records)
+    # A skipped part the next sync reads again: a WARNING naming the account; the run's end line decides the alert.
+    logged_line(caplog.records, logging.WARNING, "user x", "keeping the access")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 @pytest.mark.asyncio
@@ -340,7 +342,8 @@ async def test_sharepoint_absent_account_that_cannot_be_confirmed_keeps_access(f
     with caplog.at_level(logging.WARNING):
         await c._sync_users()
     assert set(stored) == {"a", "x"}
-    assert any("user x" in r.message and r.levelno == logging.WARNING for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "user x", "keeping the access")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 @pytest.mark.asyncio

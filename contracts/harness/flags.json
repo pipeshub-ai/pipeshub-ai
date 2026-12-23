@@ -2965,6 +2965,11 @@
       "reason": "tuning (C6.40, SEC-DOS-04): connections Node's internal listener holds at once (default 1024)"
     },
     {
+      "name": "MEMORY_PARTS_CONSUMERS",
+      "kind": "env",
+      "reason": "tuning (MEM-V2 V1.1): conversation-change consumers per Node process for the memory parts registry (1-64, default 32)"
+    },
+    {
       "name": "/services/agentHarness/roleCredentials/scrape",
       "kind": "config",
       "reason": "key material: the scraper's credential (SEC-C-10, ADR-CRED-01)"

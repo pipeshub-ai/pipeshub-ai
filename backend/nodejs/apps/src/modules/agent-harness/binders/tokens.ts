@@ -201,3 +201,6 @@ export const ORG_QUERY_SERVICE_ERASER = 'OrgQueryServiceEraser';
 /** The conversation module's check of a newly admitted run's history against record deletes (`AdmittedHistoryCheck`). */
 export const AGENT_HARNESS_ADMITTED_HISTORY_CHECK =
   'AgentHarnessAdmittedHistoryCheck';
+
+/** The parts layer's change consumer and reconciler (MEM-V2 V1.1). */
+export const AGENT_HARNESS_MEMORY_PARTS = 'AgentHarnessMemoryParts';
