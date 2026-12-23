@@ -51,7 +51,7 @@ from app.connectors.core.sync_routing import (
     save_synced_records,
     synced,
 )
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import RecordVisibility, in_connector_trash
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
@@ -1443,7 +1443,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             stored = {
                 r.external_record_id: r
                 for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
-                if r.external_record_id and not r.is_placeholder
+                if r.external_record_id and not r.is_placeholder and not in_connector_trash(r)
             }
 
             missing = [obj for i, obj in live.items() if i not in stored]
@@ -1576,7 +1576,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 r for r in await self.data_entities_processor.get_records_by_record_type(
                     self.connector_id, record_type
                 )
-                if r.external_record_id and not r.is_placeholder
+                if r.external_record_id and not r.is_placeholder and not in_connector_trash(r)
             ]
             stored_ids = {r.external_record_id for r in stored}
             live = {
@@ -3321,6 +3321,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             existing = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, record.external_record_id,
             )
+            if in_connector_trash(existing):
+                # Back in Notion: its grants start over from this one, as nobody's was checked while it was gone.
+                record.adds_permissions = False
             carry_stored_version(record, existing)
             routed.append(synced(record, permissions, existing))
         await save_synced_records(self.data_entities_processor, routed)
@@ -3405,7 +3408,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return out
 
         existing = await self.data_entities_processor.get_record_by_external_id(self.connector_id, obj_id)
-        known = existing is not None and not getattr(existing, "is_placeholder", False)
+        # One restored in Notion is read whole, unchanged or not: its files are in our trash with it.
+        known = (
+            existing is not None and not getattr(existing, "is_placeholder", False) and not in_connector_trash(existing)
+        )
         same_edit = known and _edit_part(existing.external_revision_id) == _edit_part(record.external_revision_id)
         if same_edit:
             # Keeps the comment digest or row marker that last_edited_time alone does not show.
