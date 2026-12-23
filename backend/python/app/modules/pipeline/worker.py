@@ -332,13 +332,11 @@ class StageJobHandler:
             note(foreign_status=state.status.value)
             return
         status = state.status
-        # A forced claim asks for one fresh run, whichever copy of the job brings it: the sweep publishes a job that waits
-        # again, a broker may deliver one twice, and an ordinary copy from before the claim may come first. Until the state
-        # ends, a copy runs as the claim on it asks. The run that ends it clears the state's ``force`` (``_settle``), and
-        # the forced copies left are then ordinary deliveries, or each of them would call the model again.
-        forced = (job.force and state.force) if status in _TERMINAL else (job.force or state.force)
-        if forced is not job.force:
-            job = job.model_copy(update={"force": forced})
+        if job.force and not state.force and status in _TERMINAL:
+            # A forced claim asks for one fresh run, and every copy of its job says ``force``: the sweep publishes a job that
+            # waits again, and a broker may deliver one twice. A forced run that ended cleared the state's ``force``
+            # (``_settle``), so this copy is a leftover and an ordinary delivery, or each of them would call the model again.
+            job = job.model_copy(update={"force": False})
         fingerprint = (await stage.fingerprint(job, io)).digest()
 
         # A fingerprint is stored only by a run that completed, and cleared when a run
@@ -837,8 +835,9 @@ class StageJobHandler:
         since, settle from wherever it is unless that is terminal. Once another run has claimed it,
         the state is that run's: this one writes nothing.
 
-        The end of a forced run answers the forced claim, so it clears ``force`` (``_handle_job`` reads it), but only
-        while the state is still this run's: one the sweeper reclaimed may have been claimed by a new request since.
+        A forced run that ends answers the forced claim, so it clears ``force`` (``_handle_job`` reads it). Nothing else
+        does: not an ordinary run, whose job may be older than the claim; not a superseded one, which did nothing for it;
+        and not a run the sweeper took for dead, since a new request may have claimed the state meanwhile.
 
         ``paused`` is what a PAUSED outcome writes to ``paused_output`` and its fingerprint. COMPLETED and SKIPPED drop
         them; QUEUED and FAILED leave them, as the budget does, for a later run with the same fingerprint."""
@@ -852,7 +851,7 @@ class StageJobHandler:
             if terminal
             else StageStatePatch(reason=reason, worker_id=None, **(paused or {}))
         )
-        answered = patch.model_copy(update={"force": False}) if terminal and job.force else patch
+        answered = patch.model_copy(update={"force": False}) if terminal and job.force and not superseded else patch
         if await self._states.cas(
             job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=answered, expected_attempt=attempt
         ):
