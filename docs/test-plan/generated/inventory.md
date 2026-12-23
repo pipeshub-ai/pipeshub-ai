@@ -78,7 +78,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - **TGW**: tests ['backend/python/tests/unit/sources/client/saferetry_fakes.py', 'backend/python/tests/unit/harness/recs_audit/__init__.py']; source ['backend/nodejs/apps/src/modules/control-plane/domain/write-identity.ts']
 - **MCP**: tests ['backend/python/tests/unit/api/routes/sec5_mcp_world.py']; source []
 - **TSC**: tests ['backend/nodejs/apps/tests/modules/control-plane/support/binding-world.ts', 'backend/nodejs/apps/tests/modules/control-plane/support/binding-vault-cli.ts', 'backend/nodejs/apps/src/modules/agent-harness/domain/run-token-standing.ts', 'backend/python/tests/support/regex_linearity.py', 'backend/python/harness_core/archive_reader.py', 'backend/nodejs/apps/src/modules/agent-harness/adapters/etcd/etcd-component-roles.ts']; source []
-- **MEM**: tests ['backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json']; source []
+- **MEM**: tests ['backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts']; source []
 - **APR**: tests ['frontend/app/(main)/workspace/approvals/**/*.test.ts*', 'backend/python/tests/unit/harness/security/acl_canary.py']; source []
 - **EGR**: tests ['backend/nodejs/apps/tests/modules/control-plane/r38egress-relay-sites.test.ts']; source []
 - **WSP**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/slash2-workspace-world.ts']; source []
@@ -1724,6 +1724,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-policy-boundary.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-ranking.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/memory-recall-slices.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/memory-recall-worlds.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-routes.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts` integration
