@@ -37,7 +37,13 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .access import AccessDeniedError, AccessPolicy, ArtifactNotFoundError
 from .limits import input_max_bytes
-from .lineage import LineageTracker, copied
+from .lineage import (
+    LineageTracker,
+    copied,
+    every_source,
+    owner_sources,
+    parse_provenance,
+)
 from .models import Actor, ArtifactCopy, ArtifactMetadata, ArtifactVersion, UploadGrant
 from .signed_urls import GrantVerificationError, SignedUrlBroker
 from .source_access import withheld_versions
@@ -211,6 +217,21 @@ def _metadata_at(record: dict, artifact_doc: dict, version: int) -> ArtifactMeta
         "content_hash": entry.get("contentHash"),
         "mime_type": entry.get("mimeType") or metadata.mime_type,
         "updated_at": created,
+    })
+
+
+def _with_sources(metadata: ArtifactMetadata, artifact_doc: dict) -> ArtifactMetadata:
+    """`metadata` with what the version listed was made from, and the first one while its description is shown.
+    One whose source was removed says nothing of it, so what it was made from is not known."""
+    if metadata.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
+        return metadata
+    listed = {metadata.version, 1} if metadata.description else {metadata.version}
+    entries = [e for e in parse_provenance(metadata.artifact_id, artifact_doc.get("provenance")) if e.version in listed]
+    known = {e.version for e in entries if e.source_record_ids is not None} == listed
+    agent_made = artifact_doc.get("serviceAgentRun") is True
+    return metadata.model_copy(update={
+        "source_record_ids": frozenset().union(*map(every_source, entries)) if known else None,
+        "owner_record_ids": frozenset().union(*(owner_sources(e, agent_made=agent_made) for e in entries)),
     })
 
 
@@ -838,7 +859,7 @@ class ArtifactRegistryService:
                     continue
                 if include_lineage:
                     metadata = await self._with_lineage(metadata)
-                results.append(metadata)
+                results.append(_with_sources(metadata, artifact_doc))
                 if len(results) >= limit:
                     return results
         return results

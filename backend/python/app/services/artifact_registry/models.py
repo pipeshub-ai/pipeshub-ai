@@ -238,6 +238,10 @@ class ArtifactMetadata(BaseModel):
     derived_from_code_artifact_id: str | None = None
     derived_from_code_version: int | None = None
     run_id: str | None = None
+    # Of a file listed for a run's model, never sent: every record what is said of it can repeat (None: not all known),
+    # and those of them its owner must be able to open (`source_access`).
+    source_record_ids: frozenset[str] | None = Field(default=None, exclude=True)
+    owner_record_ids: frozenset[str] = Field(default=frozenset(), exclude=True)
 
     def to_tool_response(self) -> dict:
         """Compact block appended to a tool's response so the model sees

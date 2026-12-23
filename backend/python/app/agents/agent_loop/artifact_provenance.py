@@ -49,19 +49,20 @@ from app.harness.labels import (
     unknown_label,
 )
 from app.models.citation_source import LIVE_SOURCE_KIND
+from app.modules.agents.privacy.ledger import note_named, note_unnamed
 from app.services.artifact_registry.models import (
     ArtifactProvenance,
     ArtifactVersionPin,
     artifact_owner_id,
 )
-from app.utils.record_access import knowledge_user_id_of
+from app.utils.record_access import knowledge_user_id_of, read_as_agent
 from harness_core.artifacts.types import union_sources
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from app.agents.agent_loop.context import AgentContext
-    from app.services.artifact_registry.models import Actor
+    from app.services.artifact_registry.models import Actor, ArtifactMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,7 @@ __all__ = [
     "answer_names_all",
     "bind_session_records",
     "note_artifact_inputs",
+    "note_listed_files",
     "note_staged_inputs",
     "note_unlabelled_workspace",
     "noted_inputs",
@@ -186,6 +188,26 @@ async def note_artifact_inputs(
     if named:
         known = state.get("known_record_ids")
         state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
+
+
+def note_listed_files(state: dict[str, Any], files: Iterable[ArtifactMetadata]) -> None:
+    """The model was told of these files of the chat, by name: the answer can repeat what a name or a description says,
+    so what they were made from counts as read. What the turn was given of the answers before it counts already. A file
+    can be one no such answer made: that of the answer being written again."""
+    used = _answers_used(state)
+    given = state.get("sources_given")
+    named: set[str] = set()
+    whole = True
+    for file in files:
+        every = file.source_record_ids
+        # A record the file's owner need not open is not named as one they read: the answer is then not known to be whole.
+        ids = (every or frozenset()) if read_as_agent(state) else file.owner_record_ids
+        named |= ids - used
+        whole = whole and every is not None and every <= ids | used
+    if named:
+        note_named(state, records=sorted(named))
+    if not whole and not (isinstance(given, dict) and given.get("complete") is not True):
+        note_unnamed(state)
 
 
 def note_unlabelled_workspace(context: AgentContext) -> None:

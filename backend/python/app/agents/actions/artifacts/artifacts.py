@@ -719,6 +719,9 @@ class ArtifactManager:
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
             return _result(False, {"success": False, "error": "Failed to list artifacts"})
+        from app.agents.agent_loop.artifact_provenance import note_listed_files
+
+        note_listed_files(self.chat_state, artifacts)
 
         return _result(True, {
             "success": True,

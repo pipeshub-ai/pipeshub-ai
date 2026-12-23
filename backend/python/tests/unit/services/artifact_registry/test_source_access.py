@@ -18,6 +18,7 @@ from fastapi.responses import Response
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
     NoChatContentAccess,
@@ -264,6 +265,43 @@ async def test_the_model_is_neither_told_of_the_file_nor_given_its_text(world: W
     # What `list_artifacts` and the reminder at the start of a turn are built from.
     listed = await world.registry.list_for_conversation(actor=MAKER, conversation_id=CHAT)
     assert [m.artifact_id for m in listed] == [kept]
+
+
+async def _read_by_listing(world: World, **state: Any) -> dict[str, Any] | None:  # noqa: ANN401
+    """What an answer says it read when its run did nothing but list the chat's files."""
+    state = {"org_id": ORG, "user_id": "maker", "conversation_id": CHAT, **state}
+    manager = ArtifactManager(state)  # type: ignore[arg-type]
+    manager._registry = lambda: world.registry  # type: ignore[method-assign]
+    ok, _ = await manager.list_artifacts()
+    assert ok
+    return sources_read_of_state(state)
+
+
+async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: World) -> None:
+    """A name can say what the records said. An answer written again is given no answer that names them."""
+    _ = await world.make(["other"], name="budget-2027.md")
+    _ = await world.make(["src"], name="budget-2027.md", content=b"v2")
+    both = {"recordIds": ["src"], "complete": True}
+    assert await _read_by_listing(world) == both
+    assert await _read_by_listing(world, sources_given={"recordIds": ["other"], "complete": True}) == both
+    # What the turn was given of the answers before it counts already.
+    assert await _read_by_listing(world, sources_given={"recordIds": ["src"], "complete": True}) is None
+
+
+async def test_an_answer_told_of_a_file_of_unknown_sources_cannot_say_all_it_read(world: World) -> None:
+    _ = await world.make(None)
+    unknown = {"recordIds": [], "complete": False}
+    assert await _read_by_listing(world) == unknown
+    assert await _read_by_listing(world, sources_given={"recordIds": [], "complete": True}) == unknown
+    # The answers before it can't say it either, and that is kept with them.
+    assert await _read_by_listing(world, sources_given={"recordIds": [], "complete": False}) is None
+
+
+async def test_a_record_its_maker_need_not_open_is_not_named_as_theirs(world: World) -> None:
+    _ = await world.make(["src"], read_as_agent=True)
+    assert await _read_by_listing(world) == {"recordIds": [], "complete": False}
+    as_agent = await _read_by_listing(world, service_agent=True, knowledge_user_id="reader")
+    assert as_agent == {"recordIds": ["src"], "complete": True, "asAgent": True}
 
 
 async def test_a_list_asks_one_access_check_for_every_file_and_version(world: World) -> None:
