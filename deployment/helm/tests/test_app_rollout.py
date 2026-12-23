@@ -3,7 +3,7 @@
 An upgrade must never leave the app without a Ready pod. With maxSurge 0 and maxUnavailable 1 the Deployment deletes the
 only Ready pod of a one-pod app before its replacement exists, and the load balancer answers 503 until the new pod has
 started (about 3 minutes on a cold node). The chart therefore always rolls with surge first (pipeshub-ai.appRollout),
-whatever a profile or a customer's values file asks for, unless the app holds a ReadWriteOnce volume (a surge pod on
+whatever a profile or an operator's values file asks for, unless the app holds a ReadWriteOnce volume (a surge pod on
 another node could never attach it, so the values are used as given). The EKS profile points the load balancer's health
 check, for every target group, at the app's readiness path on port 3001. Renders the chart with helm (skipped when helm
 is not on PATH).
@@ -76,7 +76,7 @@ NO_DISK = ("persistence.enabled=false",)
 RWX = ("persistence.enabled=true", "persistence.accessModes={ReadWriteMany}")
 RWO = ("persistence.enabled=true", "persistence.accessModes={ReadWriteOnce}", "replicaCount=1")
 
-# Every way the app's strategy has been asked for: the profiles, the old EKS override, and a customer's own file.
+# Every way the app's strategy has been asked for: the profiles, the old EKS override, and an operator's own file.
 CASES = {
     "default": [],
     "eks profile": ["-f", str(CHART / "values-eks.yaml")],
