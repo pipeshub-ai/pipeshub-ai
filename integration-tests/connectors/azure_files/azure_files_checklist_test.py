@@ -58,6 +58,7 @@ from helper.clients.agents_client import AgentsClient
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import wait_until_graph_condition
 from helper.second_user import SecondUser
+from helper.source_removal import group_removed
 
 logger = logging.getLogger("azure-files-checklist-test")
 
@@ -311,7 +312,7 @@ class TestAzureFilesChecklist:
         async def removed() -> bool:
             return (
                 await graph_provider.get_record_by_external_id(connector_id, f"{gone}/g.txt") is None
-                and await graph_provider.get_record_group_by_external_id(connector_id, gone) is None
+                and await group_removed(graph_provider, connector_id, gone)
             )
 
         await _wait(connector_id, removed, "the gone share and its group removed")
@@ -321,7 +322,7 @@ class TestAzureFilesChecklist:
         _resync(pipeshub_client, connector_id)
         pipeshub_client.wait(60)
         # Not written again by the next sync, and not announced again.
-        assert await graph_provider.get_record_group_by_external_id(connector_id, gone) is None
+        assert await group_removed(graph_provider, connector_id, gone)
         assert _count_notifications(pipeshub_client, title) == 1
         assert await _has(graph_provider, connector_id, f"{keep}/k.txt")
 
