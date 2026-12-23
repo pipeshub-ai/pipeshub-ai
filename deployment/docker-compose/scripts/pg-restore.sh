@@ -86,6 +86,8 @@ else
     echo "pg-restore: volume $volume already exists; name a new one with --into" >&2; exit 3
   fi
   docker volume create "$volume" >/dev/null
+  # a restore that fails or is stopped leaves files no server can start from: the volume made here goes with it
+  trap 'rc=$?; echo "pg-restore: the restore failed; removing the new volume $volume" >&2; docker volume rm "$volume" >/dev/null || true; exit "$rc"' EXIT
   # a copy must never archive into the repository it was restored from
   restore+=(--archive-mode=off)
 fi
@@ -100,6 +102,7 @@ compose run --rm --no-deps -T -u root --cap-add CHOWN --cap-add FOWNER -v "$volu
 # pg1-path through the environment, not the command line: pgBackRest copies command-line options into the restored restore_command, and
 # the server that replays the WAL has its data at another path (the stack's server at /var/lib/postgresql/data)
 compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" -e PGBACKREST_PG1_PATH=/pgbackrest-restore pg-backup "${restore[@]}"
+trap - EXIT   # from here on the copy stays, to inspect
 
 if [ "$in_place" = 1 ]; then
   echo "pg-restore: restored in $(( $(date +%s) - start ))s. Start the stack (./install.sh --no-pull or scripts/pipeshub-compose.sh up -d); the server replays WAL to the target first."
