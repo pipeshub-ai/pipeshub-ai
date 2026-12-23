@@ -60,6 +60,7 @@ import {
 } from '../constants/agent-auth.constants';
 import { parseScopeString } from './scope.validator.service';
 import { hashOpaqueToken } from '../../../libs/repositories/oauth-token/token-hash';
+import { isValidId, newObjectId } from '../../../libs/repositories/ids';
 
 /**
  * A grant is covered only when it asks for something and every requested
@@ -214,6 +215,23 @@ export class OAuthTokenService {
       signOptions,
     );
 
+    // A refresh token if requested and user is present.
+    //
+    // Never for a delegated token, whatever the caller asked for. Its whole
+    // safety argument is that it lasts minutes, and a refresh token would
+    // turn it into a standing right to be that person — renewable long after
+    // the allow-list entry behind it was withdrawn. The check belongs here
+    // rather than at the call site so no future caller can opt back into it.
+    const refreshScopes = opts?.refreshScopes ?? scopes;
+    const issuesRefresh =
+      includeRefreshToken &&
+      opts?.actorUserId === undefined &&
+      refreshScopes.includes('offline_access');
+    // Kept with both tokens, so a replayed refresh token ends its own sign-in and no other.
+    const signInId = issuesRefresh
+      ? (opts?.signInId ?? newObjectId())
+      : undefined;
+
     // Store access token hash for revocation lookup
     const accessTokenHash = this.hashToken(accessToken);
     const storedAccessToken = await getOAuthTokenRepository().issueAccess({
@@ -226,6 +244,7 @@ export class OAuthTokenService {
       name: opts?.name,
       actorUserId: opts?.actorUserId,
       knowledgeLimit,
+      ...(userId && signInId !== undefined ? { signInId } : {}),
     });
 
     const result: GeneratedTokens = {
@@ -237,19 +256,7 @@ export class OAuthTokenService {
       scope: scopes.join(' '),
     };
 
-    // Generate refresh token if requested and user is present.
-    //
-    // Never for a delegated token, whatever the caller asked for. Its whole
-    // safety argument is that it lasts minutes, and a refresh token would
-    // turn it into a standing right to be that person — renewable long after
-    // the allow-list entry behind it was withdrawn. The check belongs here
-    // rather than at the call site so no future caller can opt back into it.
-    if (
-      includeRefreshToken &&
-      userId &&
-      opts?.actorUserId === undefined &&
-      scopes.includes('offline_access')
-    ) {
+    if (issuesRefresh && userId) {
       const refreshJti = randomUUID();
       const refreshTokenPayload: OAuthTokenPayload = {
         userId: userId,
@@ -258,7 +265,7 @@ export class OAuthTokenService {
         exp: now + app.refreshTokenLifetime,
         iat: now,
         jti: refreshJti,
-        scope: scopes.join(' '),
+        scope: refreshScopes.join(' '),
         client_id: app.clientId,
         tokenType: 'oauth',
         isRefreshToken: true,
@@ -283,7 +290,8 @@ export class OAuthTokenService {
         clientId: app.clientId,
         userId,
         orgId,
-        scopes,
+        scopes: refreshScopes,
+        signInId,
         expiresAt: new Date((now + app.refreshTokenLifetime) * 1000),
         // Stored as null when there is none, so a refresh can tell "no
         // limit" from a token issued before the limit was stored here.
@@ -297,7 +305,7 @@ export class OAuthTokenService {
       await this.revokeIfAppChanged(
         app.clientId,
         app.clientSecretEncrypted,
-        scopes,
+        [...new Set([...scopes, ...refreshScopes])],
         // A personal access token's own limit is not the app's to change.
         opts.knowledgeLimit === undefined ? { knowledgeLimit } : undefined,
         result,
@@ -675,27 +683,22 @@ export class OAuthTokenService {
       inAccountOrg(storedToken.orgId, storedToken.userId, 'oauth.token', fn);
 
     if (this.isRotatedRefreshReplay(storedToken)) {
-      await asTokenOrg(() =>
-        this.rejectRefreshReplay(
-          storedToken.clientId,
-          storedToken.userId,
-          storedToken._id,
-        ),
-      );
+      await asTokenOrg(() => this.rejectRefreshReplay(storedToken));
     }
 
     if (storedToken.isRevoked) {
       throw new InvalidTokenError('Refresh token has been revoked');
     }
 
-    // Determine scopes - can only be reduced, not expanded
-    let scopes = storedToken.scopes;
-    if (requestedScopes && requestedScopes.length > 0) {
-      // Filter to only include scopes that were in the original grant
-      scopes = requestedScopes.filter((s) => storedToken.scopes.includes(s));
-    }
-    // Nor beyond what the app allows now; it may have lost scopes since the grant.
-    scopes = scopes.filter((s) => app.allowedScopes.includes(s));
+    // What the grant still carries: the app may have lost scopes since.
+    const grantedScopes = storedToken.scopes.filter((s) =>
+      app.allowedScopes.includes(s),
+    );
+    // The access token can ask for less, never for more; the new refresh token keeps the grant's.
+    const scopes =
+      requestedScopes && requestedScopes.length > 0
+        ? requestedScopes.filter((s) => grantedScopes.includes(s))
+        : grantedScopes;
     if (scopes.length === 0) {
       // Before rotation: a refresh that no longer overlaps the app must not
       // burn the client's still-valid refresh token.
@@ -709,13 +712,7 @@ export class OAuthTokenService {
     // token and must not be issued a second pair.
     const repo = getOAuthTokenRepository();
     if (!(await asTokenOrg(() => repo.rotateRefresh(storedToken._id)))) {
-      await asTokenOrg(() =>
-        this.rejectRefreshReplay(
-          storedToken.clientId,
-          storedToken.userId,
-          storedToken._id,
-        ),
-      );
+      await asTokenOrg(() => this.rejectRefreshReplay(storedToken));
     }
 
     // Generate new tokens
@@ -735,6 +732,8 @@ export class OAuthTokenService {
         recheckAppScopes: true,
         grantedKnowledgeLimit: storedToken.knowledgeLimit,
         audience,
+        refreshScopes: grantedScopes,
+        signInId: this.signInOf(storedToken),
       },
     );
 
@@ -748,11 +747,7 @@ export class OAuthTokenService {
           ? this.hashToken(newTokens.refreshToken)
           : undefined,
       );
-      await repo.revokeAllForClientUserBecause(
-        app.clientId,
-        storedToken.userId,
-        REFRESH_REUSE_DETECTED,
-      );
+      await this.endSignIn(storedToken);
       throw new InvalidGrantError('Refresh token has already been used');
     }
 
@@ -774,27 +769,47 @@ export class OAuthTokenService {
     );
   }
 
+  /** The sign-in a refresh token belongs to; undefined for one issued before sign-ins were told apart. */
+  private signInOf(token: RefreshTokenDto): string | undefined {
+    const id = token.previousTokenHash;
+    return id !== undefined && isValidId(id) ? id : undefined;
+  }
+
+  /**
+   * Revokes every token of the sign-in a replayed refresh token belongs to. One that does not say which it is may
+   * belong to any of them, so then all the user's sign-ins with that client end.
+   */
+  private async endSignIn(token: RefreshTokenDto): Promise<void> {
+    const signIn = this.signInOf(token);
+    const repo = getOAuthTokenRepository();
+    if (signIn === undefined) {
+      await repo.revokeAllForClientUserBecause(
+        token.clientId,
+        token.userId,
+        REFRESH_REUSE_DETECTED,
+      );
+      return;
+    }
+    await repo.revokeSignInBecause(
+      token.clientId,
+      token.userId,
+      signIn,
+      REFRESH_REUSE_DETECTED,
+    );
+  }
+
   /**
    * A used refresh token presented again: revoke the grant (RFC 6819) and
    * refuse. Flag first so a winner still minting sees the replay after it
    * inserts its pair.
    */
-  private async rejectRefreshReplay(
-    clientId: string,
-    userId: string,
-    refreshId: string,
-  ): Promise<never> {
+  private async rejectRefreshReplay(token: RefreshTokenDto): Promise<never> {
     this.logger.warn(
-      'Refresh token reuse detected. Revoking all tokens for this client and user',
-      { client_id: clientId, user_id: userId },
+      'Refresh token reuse detected. Revoking the tokens of its sign-in',
+      { client_id: token.clientId, user_id: token.userId },
     );
-    const repo = getOAuthTokenRepository();
-    await repo.flagRefreshReplayed(refreshId);
-    await repo.revokeAllForClientUserBecause(
-      clientId,
-      userId,
-      REFRESH_REUSE_DETECTED,
-    );
+    await getOAuthTokenRepository().flagRefreshReplayed(token._id);
+    await this.endSignIn(token);
     throw new InvalidGrantError('Refresh token has already been used');
   }
 
