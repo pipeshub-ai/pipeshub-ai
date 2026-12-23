@@ -3546,6 +3546,17 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             raise first_error
         return combined
 
+    def __log_backpressure(self, waiting: str, *, saturated: bool, buffer_full: bool = False) -> None:
+        """Say what stopped the reads, as the Kafka consumer does. With every index permit out nobody has to be waiting,
+        so the waiter counts alone would read as an idle queue."""
+        if saturated:
+            reason = "both index pools saturated (no permit free to start another record)"
+        elif buffer_full:
+            reason = "fair-scheduling buffer full"
+        else:
+            reason = "too many tasks waiting for indexing admission"
+        self.logger.warning("Backpressure engaged: %s; tasks waiting for indexing admission %s", reason, waiting)
+
     async def __read_phase(self) -> None:
         """Read a batch and enqueue each entry into the DRR scheduler."""
         budget = self._dispatch_budget()
@@ -3567,14 +3578,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if budget.blocked or saturated or scheduler_full:
             self._backpressure_active = True
             if self._backpressure_episode.engaged():
-                self.logger.warning(
-                    "Backpressure engaged: tasks waiting for indexing "
-                    "admission %s (index gates saturated: %s, scheduler "
-                    "buffer full: %s)",
-                    budget.describe(),
-                    saturated,
-                    scheduler_full,
-                )
+                self.__log_backpressure(budget.describe(), saturated=saturated, buffer_full=scheduler_full)
             await self.__wait_for_finish(_BACKPRESSURE_WAIT_SECONDS)
             return
         self._backpressure_active = False
@@ -4280,12 +4284,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     if not self.__fifo_admission_open(budget=budget, saturated=saturated):
                         self._backpressure_active = True
                         if self._backpressure_episode.engaged():
-                            self.logger.warning(
-                                "Backpressure engaged: tasks waiting for "
-                                "indexing admission %s (index gates saturated: %s)",
-                                budget.describe(),
-                                saturated,
-                            )
+                            self.__log_backpressure(budget.describe(), saturated=saturated)
                         await self.__wait_for_finish(_BACKPRESSURE_WAIT_SECONDS)
                         continue
                     self._backpressure_active = False
