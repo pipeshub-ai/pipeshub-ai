@@ -16,7 +16,8 @@ whose predicate the statement's conditions state. A matched condition is usable 
 function of the key are marked safe (as the running version marks them). A read of a row-security table is
 a finding when it has a matched condition that is not usable and none that is. The statements found when this test was written are
 listed in ``row_security_index_use.json``: some are the fallback a vetted read hands what it refuses (an over-long argument), the
-rest still read the org. The list only shrinks: a new finding fails, and so does a listed one that is gone (take it off the list).
+rest still read the org. The list holds, for each tag and table, how many of the tag's texts read that table past an index (a tag
+can name several texts). It only shrinks: a count above the list fails, and so does one below it (lower the list).
 
 Limits: statements built at run time (f-strings, ``${...}``) and ones the planner cannot type without values are not planned; a
 condition that joins two tables, an OR of conditions and a predicate the statement implies without stating it are not judged. Needs
@@ -49,6 +50,7 @@ ORG = "0" * 24
 OPS = (" = ANY ", " <> ", " <= ", " >= ", " = ", " < ", " > ", " @> ", " <@ ", " && ", " ~~* ", " ~~ ", " !~~ ", " % ", " ?| ", " ?& ",
        " ? ", " @@ ", " IS NOT NULL", " IS NULL")
 NODE_STRING = re.compile(r"""(['"])(/\*\s*pipeshub:(?:(?!\1)[^\\\n]|\\.)*)\1""")
+JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 QUOTED = re.compile(r"'(?:[^']|'')*'")
 ARRAY = re.compile(r"ARRAY\[((?:'(?:[^']|'')*'::(\w+)(?:, )?)+)\]")
 LIKE_OPS = {"~~", "~~*", "!~~"}                      # only a trigram or pattern_ops index serves LIKE
@@ -68,13 +70,19 @@ def statements() -> dict[str, list[str]]:
                 texts = [n.value for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
             else:
                 texts = [m.group(1) for m in re.finditer(r"`(/\*\s*pipeshub:[^`]*)`", src) if "${" not in m.group(1)]
-                texts += [re.sub(r"\\(.)", r"\1", m.group(2)) for m in NODE_STRING.finditer(src)]
+                texts += [js_string(m.group(2)) for m in NODE_STRING.finditer(src)]
             for text in texts:
                 tag = TAG.search(text)
                 body = TAG.sub("", text).strip().lower()
                 if tag and text.lstrip().startswith("/*") and body.startswith(("select", "with", "update", "delete")):
                     found.setdefault(tag.group(1), {})[text] = None
     return {tag: list(texts) for tag, texts in found.items()}
+
+
+def js_string(body: str) -> str:
+    """The value of a quoted JavaScript string from its source text: ``\\n`` and ``\\t`` are a newline and a tab, any other escaped
+    character stands for itself."""
+    return re.sub(r"\\(.)", lambda m: JS_ESCAPES.get(m[1], m[1]), body)
 
 
 def norm(expr: str) -> str:
@@ -289,18 +297,25 @@ async def test_no_new_statement_reads_an_org_table_past_an_index_row_security_ke
                 if got is None:
                     continue
                 planned += 1
-                if got:
-                    found[tag] = sorted(set(found.get(tag, [])) | got)
+                for rel in got:
+                    found.setdefault(tag, {})[rel] = found.get(tag, {}).get(rel, 0) + 1
     finally:
         await conn.close()
-    listed = set(json.loads(LISTED.read_text()))
     assert planned >= MIN_PLANNED, f"only {planned} statements were planned"
-    new = {t: r for t, r in found.items() if t not in listed}
-    gone = sorted(listed - set(found))
+    new, gone = drift(found, json.loads(LISTED.read_text()))
     assert not new, ("these statements read an org table past an index row security keeps them from (use a vetted read or a plain "
-                     f"column): {json.dumps(new, indent=1)}")
-    assert not gone, f"these listed statements no longer read past an index: take them off {LISTED.name}: {gone}"
+                     f"column): {new}")
+    assert not gone, f"these listed reads are gone: lower or remove them in {LISTED.name}: {gone}"
 
+
+def drift(found: dict[str, dict[str, int]], listed: dict[str, dict[str, int]]) -> tuple[list[str], list[str]]:
+    """The (tag, table) pairs found more often than listed, and those listed more often than found. A tag's texts are counted
+    one by one, so a second text of a listed tag that starts reading past an index fails, and so does one that stops."""
+    pairs = [(t, r) for d in (found, listed) for t in d for r in d[t]]
+    counts = {(t, r): (found.get(t, {}).get(r, 0), listed.get(t, {}).get(r, 0)) for t, r in pairs}
+    new = sorted(f"{t} on {r}: {f} > {n}" for (t, r), (f, n) in counts.items() if f > n)
+    gone = sorted(f"{t} on {r}: {f} < {n}" for (t, r), (f, n) in counts.items() if f < n)
+    return new, gone
 
 def test_quoted_text_is_neither_grouping_nor_an_operator() -> None:
     cond = "((m.content ~~ '% OR (x'::text) AND (m.org_id = $1))"
@@ -325,3 +340,14 @@ def test_every_text_of_a_tag_and_quoted_node_statements_are_planned() -> None:
     found = statements()
     assert len(found["graph.get_waiting_split_page"]) == 3
     assert found["conversation.message_chat"][0].startswith("/* pipeshub:conversation.message_chat */ SELECT m.session_id")
+
+
+def test_a_quoted_node_string_keeps_its_line_breaks() -> None:
+    assert js_string(r"SELECT 1\nFROM graph.nodes n\tWHERE n.id = \'x\'") == "SELECT 1\nFROM graph.nodes n\tWHERE n.id = 'x'"
+
+
+def test_each_text_of_a_listed_tag_is_held_to_the_list() -> None:
+    listed = {"graph.page": {"graph.nodes": 1}}
+    assert drift({"graph.page": {"graph.nodes": 2}}, listed) == (["graph.page on graph.nodes: 2 > 1"], [])
+    assert drift({}, listed) == ([], ["graph.page on graph.nodes: 0 < 1"])
+    assert drift({"graph.page": {"graph.nodes": 1}}, listed) == ([], [])
