@@ -427,6 +427,18 @@ class TestHeadingOnlyPassages:
         assert [c["text"] for c in body["chunks"]] == ["Monitor allowance\n\nEngineers\n\nTwo monitors, 900 USD."]
 
     @pytest.mark.asyncio
+    async def test_the_stored_level_wins_over_a_contrary_heading_mark(self) -> None:
+        heading = _hit("r1", 0, "Monitor allowance", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "sub_type": "heading", "data": "### Monitor allowance", "heading_level": 1},
+            {"index": 1, "type": "text", "sub_type": "heading", "data": "Engineers", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Two monitors, 900 USD."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Monitor allowance\n\nEngineers\n\nTwo monitors, 900 USD."]
+
+    @pytest.mark.asyncio
     async def test_rows_then_text_stop_at_the_rows(self) -> None:
         heading = _hit("r1", 0, "Budgets", 0.9)
         heading["block_sub_type"] = "heading"
