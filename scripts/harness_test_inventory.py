@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import json
 import os
 import re
@@ -198,14 +199,17 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _dotted(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        head = _dotted(node.value)
+        return f"{head}.{node.attr}" if head else None
+    return None
+
+
 def _base_names(cls: ast.ClassDef) -> list[str]:
-    out = []
-    for b in cls.bases:
-        if isinstance(b, ast.Name):
-            out.append(b.id)
-        elif isinstance(b, ast.Attribute):
-            out.append(b.attr)
-    return out
+    return [d for d in (_dotted(b) for b in cls.bases) if d]
 
 
 def _parse(text: str) -> ast.Module | None:
@@ -217,59 +221,143 @@ def _parse(text: str) -> ast.Module | None:
         return None
 
 
-def class_index(paths: list[Path]) -> dict[str, tuple[list[str], list[str]]]:
-    """Class name -> (base names, own test method names), over test files and contract-suite modules.
+# Directories Python test code imports from: the backend's packages, then the repository and scripts/.
+IMPORT_ROOTS = ("backend/python", "", "scripts")
 
-    Contract suites are written once and subclassed per adapter; a subclass usually has no test method of its own,
-    so its tests are counted through its bases.
+
+@dataclass
+class _Module:
+    classes: dict[str, tuple[list[str], list[str]]]  # class name -> (dotted base names, own test method names)
+    # Local name -> (relative-import level, module, imported name); imported name None for ``import a.b [as m]``.
+    imports: dict[str, tuple[int, str, str | None]]
+
+
+class ClassResolver:
+    """Finds the class a base name refers to by following the file's own definitions and imports.
+
+    Contract suites are written once and subclassed per adapter, often by a class with no test of its own, so a
+    file's tests include its bases'. A base is looked up by module identity, never by its bare name: test trees
+    reuse names such as ``_Contract`` for unrelated suites. A base it cannot find (a library class, an import it
+    cannot follow) adds no tests.
     """
-    index: dict[str, tuple[list[str], list[str]]] = {}
-    for path in paths:
-        tree = _parse(read_text(path))
-        if tree is None:
-            continue
+
+    def __init__(self, root: Path = ROOT) -> None:
+        self.root = root.resolve()
+        self._modules: dict[Path, _Module | None] = {}
+
+    def module(self, path: Path) -> _Module | None:
+        if path not in self._modules:
+            tree = _parse(read_text(path)) if path.is_file() else None
+            self._modules[path] = None if tree is None else self._read(tree)
+        return self._modules[path]
+
+    @staticmethod
+    def _read(tree: ast.Module) -> _Module:
+        classes: dict[str, tuple[list[str], list[str]]] = {}
+        imports: dict[str, tuple[int, str, str | None]] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
-                own = [i.name for i in node.body if isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) and i.name.startswith("test")]
-                bases = _base_names(node)
-                prev = index.get(node.name)
+                own = [i.name for i in node.body
+                       if isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) and i.name.startswith("test")]
+                prev = classes.get(node.name)
                 if prev is None or len(own) > len(prev[1]):
-                    index[node.name] = (bases, own)
-    return index
+                    classes[node.name] = (_base_names(node), own)
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    imports[alias.asname or alias.name] = (node.level, node.module or "", alias.name)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname:
+                        imports[alias.asname] = (0, alias.name, None)
+                    else:
+                        head = alias.name.split(".")[0]
+                        imports[head] = (0, head, None)
+        return _Module(classes, imports)
 
+    def module_file(self, name: str, level: int, here: Path) -> Path | None:
+        parts = [p for p in name.split(".") if p]
+        if level:
+            base = here.parent
+            for _ in range(level - 1):
+                base = base.parent
+            bases = [base]
+        else:
+            # pytest's default import mode puts a test file's first directory without an __init__.py on sys.path.
+            top = here.parent
+            while (top / "__init__.py").exists() and top.parent != top:
+                top = top.parent
+            bases = [here.parent, top] + [self.root / r for r in IMPORT_ROOTS]
+        for base in bases:
+            target = base.joinpath(*parts)
+            for candidate in (target.with_name(target.name + ".py") if parts else None, target / "__init__.py"):
+                if candidate is not None and candidate.is_file() and candidate.resolve().is_relative_to(self.root):
+                    return candidate.resolve()
+        return None
 
-def inherited_tests(name: str, index: dict, seen: set[str] | None = None) -> list[str]:
-    seen = seen or set()
-    if name in seen or name not in index:
-        return []
-    seen.add(name)
-    bases, own = index[name]
-    out = list(own)
-    for b in bases:
-        out += [t for t in inherited_tests(b, index, seen) if t not in out]
-    return out
+    def resolve(self, here: Path, dotted: str, depth: int = 0) -> tuple[Path, str] | None:
+        """The (file, class name) that *dotted*, written in *here*, names; None when it cannot be followed."""
+        mod = self.module(here)
+        if mod is None or depth > 20:
+            return None
+        head, *rest = dotted.split(".")
+        if not rest and head in mod.classes:
+            return here, head
+        imported = mod.imports.get(head)
+        if imported is None:
+            return None
+        level, module, name = imported
+        if name is not None and not rest:  # from module import Class [as head]: it may be a re-export
+            target = self.module_file(module, level, here)
+            return self.resolve(target, name, depth + 1) if target else None
+        if name is not None:  # from package import submodule [as head]
+            module = f"{module}.{name}" if module else name
+        if not rest:
+            return None
+        target = self.module_file(".".join([module, *rest[:-1]]), level, here)
+        return self.resolve(target, rest[-1], depth + 1) if target else None
 
+    def inherited_tests(self, here: Path, base: str, seen: set[tuple[Path, str]] | None = None) -> list[str]:
+        seen = set() if seen is None else seen
+        key = self.resolve(here, base)
+        if key is None or key in seen:
+            return []
+        seen.add(key)
+        path, name = key
+        bases, own = self.module(path).classes[name]  # type: ignore[union-attr]  # resolve() parsed it
+        out = list(own)
+        for b in bases:
+            out += [t for t in self.inherited_tests(path, b, seen) if t not in out]
+        return out
 
-CLASS_INDEX: dict[str, tuple[list[str], list[str]]] = {}
-
-
-def is_test_case(bases: list[str], index: dict, seen: set[str] | None = None) -> bool:
-    """Whether a class with these bases is a unittest case: unittest and pytest collect one whatever its name."""
-    seen = seen or set()
-    for b in bases:
-        if b.endswith("TestCase"):
-            return True
-        if b not in seen and b in index:
-            seen.add(b)
-            if is_test_case(index[b][0], index, seen):
+    def is_test_case(self, here: Path, bases: list[str], seen: set[tuple[Path, str]] | None = None) -> bool:
+        """Whether a class with these bases is a unittest case: unittest and pytest collect one whatever its name."""
+        seen = set() if seen is None else seen
+        for b in bases:
+            if b.rsplit(".", 1)[-1].endswith("TestCase"):
                 return True
-    return False
+            key = self.resolve(here, b)
+            if key is not None and key not in seen:
+                seen.add(key)
+                if self.is_test_case(key[0], self.module(key[0]).classes[key[1]][0], seen):  # type: ignore[union-attr]
+                    return True
+        return False
 
 
-def python_facts(text: str) -> tuple[list[str], list[str]]:
+def python_facts(text: str, path: Path | None = None, resolver: ClassResolver | None = None) -> tuple[list[str], list[str]]:
+    """Markers and test names of a Python test file; *path* lets a class's bases be followed to their tests."""
     tree = _parse(text)
     if tree is None:
         return [], []
+    if path is None or resolver is None:
+        resolver, path = None, None
+    else:
+        path = path.resolve()
+
+    def is_case(node: ast.ClassDef) -> bool:
+        if resolver is not None:
+            return resolver.is_test_case(path, _base_names(node))
+        return any(b.rsplit(".", 1)[-1].endswith("TestCase") for b in _base_names(node))
+
     markers: list[str] = []
     names: list[str] = []
     for node in tree.body:
@@ -279,7 +367,7 @@ def python_facts(text: str) -> tuple[list[str], list[str]]:
             names.append(node.name)
             for d in node.decorator_list:
                 markers += _mark_names(d)
-        if isinstance(node, ast.ClassDef) and (node.name.startswith("Test") or is_test_case(_base_names(node), CLASS_INDEX)):
+        if isinstance(node, ast.ClassDef) and (node.name.startswith("Test") or is_case(node)):
             for d in node.decorator_list:
                 markers += _mark_names(d)
             own = []
@@ -289,8 +377,9 @@ def python_facts(text: str) -> tuple[list[str], list[str]]:
                     for d in item.decorator_list:
                         markers += _mark_names(d)
             # A subclass runs its bases' tests too, whether or not it adds its own.
-            for b in _base_names(node):
-                own += [t for t in inherited_tests(b, CLASS_INDEX) if t not in own]
+            if resolver is not None:
+                for b in _base_names(node):
+                    own += [t for t in resolver.inherited_tests(path, b) if t not in own]
             names += [f"{node.name}.{t}" for t in own]
     ignore = {"parametrize", "asyncio", "usefixtures", "filterwarnings", "timeout", "skipif", "skip", "xfail"}
     return sorted(set(m for m in markers if m not in ignore)), names
@@ -352,10 +441,10 @@ def classify(rel: str, markers: list[str]) -> str:
     return "unit"
 
 
-def inspect(rel: str, root: Path = ROOT) -> TestFile:
+def inspect(rel: str, root: Path = ROOT, resolver: ClassResolver | None = None) -> TestFile:
     text = read_text(root / rel)
     if rel.endswith(".py"):
-        markers, names = python_facts(text)
+        markers, names = python_facts(text, root / rel, resolver or ClassResolver(root))
         return TestFile(rel, "python", classify(rel, markers), markers, len(names), names)
     if rel.endswith((".ts", ".tsx")):
         names = ts_facts(text)
@@ -366,12 +455,8 @@ def inspect(rel: str, root: Path = ROOT) -> TestFile:
 def build(root: Path = ROOT) -> dict:
     data = require_fields(load_components(root))
     rels = walk(root)
-    suite_modules = [p for p in (root / "backend/python/harness_core/testing").rglob("*.py")]
-    suite_modules += [root / r for r in rels if r.endswith(".py")]
-    suite_modules += list((root / "backend/python/tests").rglob("*contract*.py"))
-    CLASS_INDEX.clear()
-    CLASS_INDEX.update(class_index(sorted(set(suite_modules))))
-    files = {rel: inspect(rel, root) for rel in rels}
+    resolver = ClassResolver(root)
+    files = {rel: inspect(rel, root, resolver) for rel in rels}
     all_paths = None
     claimed: set[str] = set()
     components = []
@@ -584,7 +669,13 @@ def report_losses(ref: str, now: dict) -> None:
 
 
 def check(root: Path = ROOT) -> int:
-    """The rules a pull request must keep. The inventory is written on demand, so a local copy is never read here."""
+    """The rules a pull request must keep. The inventory is written on demand, so a local copy is never read here.
+
+    It reads this repository's own index and its disk, never an index a caller names in GIT_INDEX_FILE. ``git commit``
+    hands its hooks either that same index or, for ``-a`` and ``-o``, a temporary one built from it that adds no path
+    (both refuse a path git does not know), so a hook sees the same files. Only a tool that stages into an index of its
+    own is not seen here; CI runs this check on the commit itself.
+    """
     import affected_tests  # imports this module, so not at the top
 
     require_fields(load_components(root))
@@ -607,6 +698,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--component", help="print the test files of one component id")
     ap.add_argument("--counts", action="store_true", help="print files and tests per component, and the totals")
     args = ap.parse_args(argv)
+    # os.walk hands a file name that is not UTF-8 over as lone surrogates; printing one to a strict stdout would end the
+    # run with a traceback before the check, so every print escapes them instead.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
     printed = 0 if args.check and not (args.base or args.component or args.counts) else output(args)
     # The check runs after any output: --counts, --component or --base must not turn it off.
     return max(printed, check()) if args.check else printed

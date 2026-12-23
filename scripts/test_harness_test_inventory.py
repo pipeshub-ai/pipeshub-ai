@@ -1,5 +1,6 @@
 """Tests for scripts/harness_test_inventory.py (run: python3 -m unittest discover -s scripts -p 'test_*.py')."""
 
+import io
 import json
 import os
 import shutil
@@ -68,42 +69,77 @@ class FactsTest(unittest.TestCase):
         self.assertEqual(markers, ["docker", "slow"])
         self.assertEqual(names, ["test_a", "TestB.test_c"])
 
+    def _facts(self, files: dict[str, str], test_file: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            return inv.inspect(test_file, root).names
+
     def test_contract_subclass_counts_inherited_tests(self):
-        inv.CLASS_INDEX.clear()
-        inv.CLASS_INDEX.update({"PortContract": ([], ["test_one", "test_two"])})
-        try:
-            _, names = inv.python_facts("class TestInMemory(PortContract):\n    pass\n")
-        finally:
-            inv.CLASS_INDEX.clear()
+        names = self._facts({
+            "backend/python/app/ports/contracts.py": "class PortContract:\n    def test_one(self):\n        pass\n"
+                                                     "    def test_two(self):\n        pass\n",
+            "backend/python/tests/unit/test_mem.py": "from app.ports.contracts import PortContract\n"
+                                                     "class TestInMemory(PortContract):\n    pass\n",
+        }, "backend/python/tests/unit/test_mem.py")
         self.assertEqual(names, ["TestInMemory.test_one", "TestInMemory.test_two"])
 
     def test_a_subclass_with_its_own_tests_counts_its_bases_tests_too(self):
         # Adding a test to a subclass must not lower its file's count (the --base report would call that a loss).
-        inv.CLASS_INDEX.clear()
-        inv.CLASS_INDEX.update({"Helper": (["TestCase"], ["test_a", "test_b"])})
-        try:
-            _, names = inv.python_facts("class Suite(Helper):\n    def test_c(self):\n        pass\n"
-                                        "    def test_a(self):\n        pass\n")
-        finally:
-            inv.CLASS_INDEX.clear()
+        names = self._facts({
+            "backend/python/tests/unit/helper.py": "import unittest\nclass Helper(unittest.TestCase):\n"
+                                                   "    def test_a(self):\n        pass\n    def test_b(self):\n        pass\n",
+            "backend/python/tests/unit/test_suite.py": "from .helper import Helper\nclass Suite(Helper):\n"
+                                                       "    def test_c(self):\n        pass\n    def test_a(self):\n        pass\n",
+        }, "backend/python/tests/unit/test_suite.py")
         self.assertEqual(names, ["Suite.test_c", "Suite.test_a", "Suite.test_b"])
 
     def test_unittest_cases_count_whatever_their_name(self):
         # unittest and pytest collect every TestCase subclass; the name prefix applies only to plain classes.
-        inv.CLASS_INDEX.clear()
-        inv.CLASS_INDEX.update({"StoreCase": (["TestCase"], ["test_one"]), "Helper": ([], ["test_not_a_test"])})
-        try:
-            _, names = inv.python_facts(
+        names = self._facts({
+            "backend/python/tests/unit/cases.py": "from unittest import TestCase\nclass StoreCase(TestCase):\n"
+                                                  "    def test_one(self):\n        pass\n",
+            "backend/python/tests/unit/test_j.py": (
                 "import unittest\n"
+                "from tests.unit import cases\n"
                 "class JourneyMatrixTest(unittest.TestCase):\n    def test_rows(self):\n        pass\n"
                 "class AsyncChecks(unittest.IsolatedAsyncioTestCase):\n    async def test_wait(self):\n        pass\n"
-                "class PgStoreChecks(StoreCase):\n    pass\n"
+                "class PgStoreChecks(cases.StoreCase):\n    pass\n"
                 "class Helper:\n    def test_not_a_test(self):\n        pass\n"
                 "class UsesHelper(Helper):\n    pass\n"
-            )
-        finally:
-            inv.CLASS_INDEX.clear()
+            ),
+        }, "backend/python/tests/unit/test_j.py")
         self.assertEqual(names, ["JourneyMatrixTest.test_rows", "AsyncChecks.test_wait", "PgStoreChecks.test_one"])
+
+    def test_a_base_is_found_by_its_module_not_by_a_same_named_class_elsewhere(self):
+        # Test trees reuse private names such as _Contract; another file's suite must not be counted here.
+        other = "class _Contract:\n" + "".join(f"    def test_other_{i}(self):\n        pass\n" for i in range(4))
+        names = self._facts({
+            "backend/python/tests/integration/vector_db/test_scope.py": other,
+            "backend/python/tests/integration/graph_db/test_entities.py": (
+                "class _Contract:\n    def helper(self):\n        pass\n"
+                "class TestNeo4j(_Contract):\n    def test_mine(self):\n        pass\n"
+            ),
+        }, "backend/python/tests/integration/graph_db/test_entities.py")
+        self.assertEqual(names, ["TestNeo4j.test_mine"])
+
+    def test_a_base_re_exported_by_a_package_is_followed_to_its_definition(self):
+        names = self._facts({
+            "backend/python/app/testing/__init__.py": "from .suites import StoreContract as StoreContract\n",
+            "backend/python/app/testing/suites.py": "class StoreContract:\n    def test_put(self):\n        pass\n",
+            "backend/python/tests/unit/test_store.py": "import app.testing as t\nclass TestStore(t.StoreContract):\n    pass\n",
+        }, "backend/python/tests/unit/test_store.py")
+        self.assertEqual(names, ["TestStore.test_put"])
+
+    def test_a_base_that_cannot_be_followed_adds_no_tests(self):
+        names = self._facts({
+            "backend/python/tests/unit/elsewhere.py": "class LibraryBase:\n    def test_x(self):\n        pass\n",
+            "backend/python/tests/unit/test_lib.py": "from somelib import LibraryBase\n"
+                                                     "class TestLib(LibraryBase):\n    def test_y(self):\n        pass\n",
+        }, "backend/python/tests/unit/test_lib.py")
+        self.assertEqual(names, ["TestLib.test_y"])
 
     def test_typescript_it_and_test_calls(self):
         names = inv.ts_facts("describe('x', () => {\n  it('does a', () => {});\n  it.skip(\"does b\", () => {});\n  test(`c`, () => {});\n});\n")
@@ -297,6 +333,26 @@ class CheckTest(RepoFixture, unittest.TestCase):
 
         self.assertEqual(json.loads((out / "inventory.json").read_text())["unmappedHarnessTestFiles"], [odd])
         self.assertIn("test_\\udcff.py", (out / "inventory.md").read_text(encoding="utf-8"))
+
+    def test_a_file_name_that_is_not_utf8_is_printed_escaped(self) -> None:
+        odd = "backend/python/tests/unit/harness/test_\udcff.py"
+        built = inv.build(self.root)
+        # A component listing the file prints it with --component; a base that had it reports it gone with --base.
+        listed = {**built, "components": [{**built["components"][0], "testFiles": [
+            {"path": odd, "level": "unit", "markers": [], "tests": 1}]}]}
+        for argv, patches in (
+            (["--component", built["components"][0]["id"]], {"build": lambda: listed}),
+            (["--counts", "--base", "main"], {"build_at": lambda ref: {**built, "unmappedHarnessTestFiles": [], "components": [
+                {"id": "RTE", "testFiles": [{"path": odd, "tests": 1}], "unmatchedTestGlobs": [], "unmatchedSourceGlobs": []}]}}),
+        ):
+            with self.subTest(argv[0]):
+                raw = io.BytesIO()
+                strict = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+                with unittest.mock.patch.multiple(inv, **{"build": lambda: built, **patches}), \
+                        unittest.mock.patch("sys.stdout", strict):
+                    self.assertEqual(inv.main(argv), 0)
+                    strict.flush()
+                self.assertIn(b"test_\\udcff.py", raw.getvalue())
 
     def test_stale_gap_totals_fail(self) -> None:
         doc = self.root / "docs/test-plan/05-traceability-and-gaps.md"
