@@ -622,6 +622,10 @@ async def _read_at_most(response: aiohttp.ClientResponse, max_bytes: int, docume
     return bytes(raw)
 
 
+# Marked as PipesHub's own content, so the storage service does not hold it to the limit for people's uploads.
+_OWN_CONTENT_UPLOAD = f"{Routes.STORAGE_UPLOAD.value}?content=own"
+
+
 def _storage_status_error(
     status: int, message: str, detail: str | None = None
 ) -> aiohttp.ClientError:
@@ -2710,7 +2714,7 @@ class BlobStorage(Transformer):
             file_size_bytes = len(json_data)
 
             if storage_type == "local":
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 create_headers = _with_idempotency_key(headers)
 
                 async def _attempt() -> str:
@@ -2831,7 +2835,7 @@ class BlobStorage(Transformer):
             # Single session for all HTTP steps in this upload (local: one POST; cloud: placeholder + signed URL + PUT).
             async with _borrowed_session() as session:
                 if storage_type == "local":
-                    upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                    upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                     create_headers = _with_idempotency_key(headers)
 
                     async def _attempt() -> tuple[str | None, int | None]:
@@ -3892,7 +3896,7 @@ class BlobStorage(Transformer):
             effective_path = document_path or f"records/{virtual_record_id}"
 
             if storage_type == "local":
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 create_headers = _with_idempotency_key(headers)
 
                 async def _attempt() -> str:
@@ -4022,7 +4026,7 @@ class BlobStorage(Transformer):
                     if custom_metadata:
                         _add_custom_metadata_to_form(form_data, custom_metadata)
 
-                    upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                    upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                     async with session.post(upload_url, data=form_data, headers=headers) as response:
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
@@ -4157,7 +4161,7 @@ class BlobStorage(Transformer):
                 form_data.add_field("documentPath", document_path)
                 form_data.add_field("isVersionedFile", "true")
 
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 async with session.post(upload_url, data=form_data, headers=headers) as response:
                     if response.status != HttpStatusCode.SUCCESS.value:
                         error_text = (await response.text())[:500]

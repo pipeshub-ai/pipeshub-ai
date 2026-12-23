@@ -48566,6 +48566,17 @@ paths:
       operationId: internalUploadDocument
       security:
         - scopedToken: []
+      parameters:
+        - name: content
+          in: query
+          required: false
+          description: |
+            `own` for content PipesHub makes itself, such as a record's indexed content. It is taken up to
+            100 MiB, or up to the platform's upload limit where that is larger. Without it the file is a
+            person's upload and the platform's upload limit applies.
+          schema:
+            type: string
+            enum: [own]
       requestBody:
         description: The file to store.
         required: true
@@ -51011,7 +51022,7 @@ paths:
         - Internal Storage
       summary: Add a new version of a document (service-to-service)
       description: |
-        Uploads the next version.
+        Uploads the next version, up to 100 MiB or the platform's upload limit, whichever is larger.
         Moves the document's `storageFingerprint`: the write runs inside a writer window, so a verified read is not trusted until it ends.
       operationId: internalUploadNextVersion
       security:
