@@ -356,12 +356,13 @@ class AnswerFinalizer:
     def _cite_parts(self, parts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         """The citations of an ending that has no answer of its own: those of the texts written before it. They stay
         in the saved message, and its citations decide who may still read them."""
+        # The final part holds our own words, and the file cards of the run: nothing here may rewrite it.
+        parts = [p for p in parts or [] if not p.get("isFinal")]
         if not parts:
             return []
         from app.utils.streaming import strip_llm_authored_markers_in_parts
 
-        # The final part holds our own words, and the file cards of the run.
-        strip_llm_authored_markers_in_parts([p for p in parts if not p.get("isFinal")])
+        strip_llm_authored_markers_in_parts(parts)
         ref_mapper = self._collector.citation_ref_mapper
         removed = _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
         _, citations = self._normalize_all_parts_citations(

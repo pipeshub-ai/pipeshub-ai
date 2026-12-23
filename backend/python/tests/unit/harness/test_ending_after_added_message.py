@@ -3,11 +3,21 @@ the person has read and gone on from, keeps its text, and what the run ends with
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
-from app.harness.presentation import PipesHubPresenter
+from app.agents.agent_loop.hooks.citations import CitationCollector
+from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY, turn_profile
+from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
+from app.agents.agent_loop.respond import AnswerFinalizer
+from app.agents.chat_modes.private_mode import ChatProfile
+from app.ai_mode.budget import STARTING_BUDGETS
+from app.ai_mode.contract import load_contract
+from app.ai_mode.resolver import ResolvedMode
+from app.harness.presentation import PipesHubPresenter, _DiscardSink
+from app.utils.conversation_tasks import register_task
 from harness_core.journal.types import JournalEvent, NewEvent
 from harness_core.kernel.core.turn_limit import cut_short_fallback
 from harness_core.kernel.durable.ports import RunEnding
@@ -142,6 +152,27 @@ async def test_a_question_to_the_person_keeps_what_the_answer_before_it_cites() 
     [event] = [e for e in events if e.type == "x.pipeshub.answer.finalized"]
     assert event.data["answer"] == ""
     assert len(event.data["citations"]) == 1  # type: ignore[arg-type]
+
+
+async def test_a_question_in_private_mode_keeps_the_card_of_the_file_the_run_made() -> None:
+    async def made() -> dict[str, Any]:
+        return {"type": "artifacts", "artifacts": [{"fileName": "a.pdf", "mimeType": "application/pdf", "recordId": "r1"}]}
+
+    context = make_context(conversation_id="s-card", protocol="agui", run_id="run-1")
+    context.tool_state["web_records"] = [{"url": PAGE, "title": "Rivers", "content": "Rivers are long."}]
+    contract = load_contract()
+    context.tool_state[PROFILE_STATE_KEY] = ChatProfile(
+        ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {}), STARTING_BUDGETS["cpu"]
+    )
+    assert turn_profile(context).private
+    context.transcript_collector = TranscriptCollector()
+    context.transcript_collector.parts = [{"type": "text", "content": CITED}, {"type": "text", "content": ""}]
+    register_task("s-card", asyncio.ensure_future(made()))
+    completion = await AnswerFinalizer(context, CitationCollector(context)).run(
+        agent_success=True, agent_error=None, event_sink=_DiscardSink(), agent_output="", agent_needs_input="Waiting"
+    )
+    assert "::artifact[a.pdf](record:r1)" in completion["answer"]
+    assert completion["parts"][-1]["content"] == completion["answer"]
 
 
 async def test_an_empty_answer_alone_cites_nothing() -> None:
