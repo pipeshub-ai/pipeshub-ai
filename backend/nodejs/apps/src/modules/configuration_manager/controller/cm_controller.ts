@@ -4144,15 +4144,7 @@ export const updateAIModelProvider =
         });
         return;
       }
-      const {
-        provider,
-        configuration,
-        isMultimodal = false,
-        isReasoning = false,
-        isDefault = false,
-        contextLength,
-        locality,
-      } = req.body;
+      const { provider, configuration, locality } = req.body;
 
       // Validate required fields
       if (!provider || !configuration) {
@@ -4185,6 +4177,19 @@ export const updateAIModelProvider =
       }
       const targetModel = located.model;
       const targetModelType = located.modelType;
+      // A field the request leaves out stays as it is stored.
+      const sent = req.body as Pick<
+        AIModelConfiguration,
+        'isMultimodal' | 'isReasoning' | 'isDefault' | 'contextLength'
+      >;
+      const isMultimodal =
+        sent.isMultimodal ?? targetModel.isMultimodal ?? false;
+      const isReasoning = sent.isReasoning ?? targetModel.isReasoning ?? false;
+      const isDefault = sent.isDefault ?? targetModel.isDefault ?? false;
+      const contextLength =
+        sent.contextLength === undefined
+          ? targetModel.contextLength
+          : sent.contextLength;
 
       // Verify the model type matches if provided
       if (modelType && targetModelType !== modelType) {
@@ -4325,10 +4330,10 @@ export const updateAIModelProvider =
         activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
         isRateLimitOnlyUpdate(targetModel, {
           configuration: mergedConfiguration as Record<string, unknown>,
-          isDefault: isDefault as boolean,
-          isMultimodal: isMultimodal as boolean,
-          isReasoning: isReasoning as boolean,
-          contextLength: contextLength as number | null | undefined,
+          isDefault,
+          isMultimodal,
+          isReasoning,
+          contextLength,
         });
 
       if (!rateLimitOnly) {
@@ -4462,10 +4467,14 @@ export const updateAIModelProvider =
             configuration,
             moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
-          current.model.isMultimodal = isMultimodal;
-          current.model.isDefault = isDefault;
-          current.model.isReasoning = isReasoning;
-          current.model.contextLength = contextLength || null;
+          if (sent.isMultimodal !== undefined)
+            current.model.isMultimodal = sent.isMultimodal;
+          if (sent.isDefault !== undefined)
+            current.model.isDefault = sent.isDefault;
+          if (sent.isReasoning !== undefined)
+            current.model.isReasoning = sent.isReasoning;
+          if (sent.contextLength !== undefined)
+            current.model.contextLength = sent.contextLength || null;
           if (modelFriendlyName !== undefined) {
             current.model.modelFriendlyName = modelFriendlyName;
           }
@@ -4478,7 +4487,7 @@ export const updateAIModelProvider =
           localityRemoved =
             locality === undefined &&
             revalidateLocality(current.modelType, current.model);
-          if (isDefault) {
+          if (sent.isDefault === true) {
             for (const config of latest[current.modelType] ?? []) {
               if (config.modelKey !== modelKey) {
                 config.isDefault = false;

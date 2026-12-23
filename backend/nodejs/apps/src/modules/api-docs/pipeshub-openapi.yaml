@@ -26142,8 +26142,8 @@ components:
     UpdateAIModelProviderRequest:
       type: object
       description: |
-        Request to update an existing AI model provider. `isMultimodal`, `isReasoning` and
-        `isDefault` left out are saved as `false`. Top-level fields other than the ones below
+        Request to update an existing AI model provider. `isMultimodal`, `isReasoning`,
+        `isDefault` and `contextLength` left out keep their stored value. Top-level fields other than the ones below
         are dropped by the validator; keys inside `configuration` that are not listed are passed
         on to the health check and stored.
       required:
@@ -26172,15 +26172,12 @@ components:
         isMultimodal:
           type: boolean
           description: Whether the model supports multimodal inputs
-          default: false
         isReasoning:
           type: boolean
           description: Whether this is a reasoning model
-          default: false
         isDefault:
           type: boolean
           description: Set as default model for this type
-          default: false
         contextLength:
           type: number
           nullable: true
@@ -26189,8 +26186,8 @@ components:
           description: |
             Maximum context length (tokens). Any JSON number passes the gateway validator,
             fractions included; the health check then refuses a value outside 1,024 to
-            20,000,000 with 400 (`Context length N is not a usable window`). `null` or leaving
-            it out means unknown (the platform assumes 128,000).
+            20,000,000 with 400 (`Context length N is not a usable window`). `null` means unknown
+            (the platform assumes 128,000); left out, the stored value stays.
         locality:
           type: string
           # OAS 3.0: nullable does not widen an enum, so null is listed.
@@ -89553,8 +89550,8 @@ paths:
         Credential keys omitted from `configuration` retain their stored value,
         which is how a client that never received them can save other edits. The
         health check runs against the merged configuration. Send an empty string
-        to clear a credential. `isMultimodal`, `isReasoning` and `isDefault` are replaced
-        (left out: `false`), and `contextLength` left out or `null` is saved as `null`.
+        to clear a credential. `isMultimodal`, `isReasoning`, `isDefault` and
+        `contextLength` left out keep their stored value; `contextLength` `null` clears it.
       operationId: updateAIModelProvider
       security:
         - bearerAuth: []
