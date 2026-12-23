@@ -651,6 +651,41 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
     });
 
+    it('takes back what it added when the project cannot be read again', async () => {
+      const added = userMember('viewer');
+      const team = teamMember('viewer');
+      stored = project({ visibility: 'org', members: [added.member, team.member] });
+      after = {
+        method: HttpMethod.POST,
+        run: () => { (Project.findOne as unknown as sinon.SinonStub).rejects(new Error('store down')); },
+      };
+
+      await expectRejection(sync(), ServiceUnavailableError);
+
+      expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
+    });
+
+    it('takes back only what the project no longer gives when the access cannot be read again', async () => {
+      const added = userMember('viewer');
+      stored = project({ visibility: 'org', members: [added.member] });
+      after = {
+        method: HttpMethod.POST,
+        run: () => {
+          after = {
+            method: HttpMethod.POST,
+            run: () => {
+              stored = { ...stored, visibility: 'private' };
+              exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(respond(500));
+            },
+          };
+        },
+      };
+
+      await expectRejection(sync(), ServiceUnavailableError);
+
+      expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [added.id]: 'READER' }, teams: [] });
+    });
+
     it('stops after a bounded number of passes when the access keeps changing', async () => {
       users.set('outsider', 'READER');
       const again = () => {

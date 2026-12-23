@@ -388,6 +388,8 @@ export class ProjectKnowledgeBaseService {
     const taken = { users: 0, teams: 0, lowered: 0 };
     // Not given twice: the list leaves out the grant of a deactivated user.
     const given = new Set<string>();
+    // Who had no access before this call: taken back when it can't finish.
+    const added = { userIds: new Set<string>(), teamIds: new Set<string>() };
     try {
       for (let pass = 1; pass <= this.SYNC_PASSES; pass++) {
         const stored = await getProjectRepository().getLive(project._id);
@@ -437,6 +439,11 @@ export class ProjectKnowledgeBaseService {
 
         const grant = async (role: KbRole): Promise<void> => {
           const ids = open.filter(([, r]) => r === role).map(([id]) => id);
+          if (role !== 'OWNER') {
+            for (const id of ids) {
+              if (!has.users.has(id)) added.userIds.add(id);
+            }
+          }
           await this.grantUsers(appConfig, headers, linked, ids, role);
           ids.forEach((id) => given.add(`${id}:${role}`));
         };
@@ -456,12 +463,16 @@ export class ProjectKnowledgeBaseService {
         await grant('READER');
         await grant('WRITER');
         for (const id of openTeams) {
+          added.teamIds.add(id);
           await this.grantTeam(appConfig, headers, linked, id);
           given.add(id);
         }
       }
       throw new Error('The access kept changing');
     } catch (error) {
+      if (kbId) {
+        await this.takeBackAdded(appConfig, headers, project._id, kbId, added);
+      }
       throw filesNotUpToDate(project, error, kbId);
     } finally {
       if (taken.users + taken.teams + taken.lowered > 0) {
@@ -471,6 +482,54 @@ export class ProjectKnowledgeBaseService {
           ...taken,
         });
       }
+    }
+  }
+
+  /**
+   * After a sync that could not finish: what it added may be older than the
+   * stored project. Keeps only what the project gives now, and nothing when it
+   * can't be read. Doesn't throw; the sync's own error is the answer.
+   */
+  private static async takeBackAdded(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    projectId: string,
+    kbId: string,
+    added: { userIds: Set<string>; teamIds: Set<string> },
+  ): Promise<void> {
+    if (added.userIds.size + added.teamIds.size === 0) return;
+    const stored = await getProjectRepository()
+      .getLive(projectId)
+      .catch(() => null);
+    const keep = new Set<string>();
+    if (stored) {
+      const { editorUserIds, viewerUserIds, teamIds } =
+        memberGrantBuckets(stored);
+      for (const id of [
+        stored.userId,
+        ...editorUserIds,
+        ...viewerUserIds,
+        ...teamIds,
+      ]) {
+        keep.add(id);
+      }
+      if (stored.visibility === 'org') keep.add(allOrgTeamId(stored.orgId));
+    }
+    const drop = (ids: Set<string>): string[] =>
+      [...ids].filter((id) => !keep.has(id));
+    try {
+      await this.revokeGrants(appConfig, headers, kbId, {
+        userIds: drop(added.userIds),
+        teamIds: drop(added.teamIds),
+      });
+    } catch {
+      logger.error(
+        'Access just given to project files could not be taken back',
+        {
+          projectId,
+          knowledgeBaseId: kbId,
+        },
+      );
     }
   }
 
