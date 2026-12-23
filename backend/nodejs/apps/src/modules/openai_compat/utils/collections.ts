@@ -2,6 +2,8 @@
  * The collection and record operations behind OpenAI files and vector stores.
  * Every call goes through the knowledge base routes with the caller's token.
  */
+import { createHash } from 'crypto';
+
 import { ChatRunError } from './chat-run';
 import { asString, isJson, Json } from './openai-format';
 import { ApiCaller, apiJson, callApi, failUnlessOk } from './pipeshub-api';
@@ -29,6 +31,8 @@ export interface FileInfo {
   /** PipesHub indexing status: COMPLETED, FAILED, QUEUED, IN_PROGRESS, ... */
   indexingStatus: string;
   kbId: string;
+  /** Name of the folder that holds the file; only listings set it. */
+  folder?: string;
 }
 
 const num = (value: unknown): number =>
@@ -168,6 +172,16 @@ export async function deleteCollection(
   );
 }
 
+/** The folder name of a listed item; the collection itself, or a group, is not a folder. */
+function folderOf(item: Json, kbId: string): string {
+  const parent = isJson(item.parent) ? item.parent : {};
+  return parent.id === kbId ||
+    parent.nodeType === 'app' ||
+    parent.nodeType === 'recordGroup'
+    ? ''
+    : asString(parent.name);
+}
+
 /** Every file record in a collection, folders included, newest first. */
 export async function listCollectionFiles(
   caller: ApiCaller,
@@ -204,6 +218,7 @@ export async function listCollectionFiles(
         createdAt: num(item.createdAt),
         indexingStatus: asString(item.indexingStatus),
         kbId,
+        folder: folderOf(item, kbId),
       });
     }
     const pagination =
@@ -241,13 +256,21 @@ export async function getFile(
   };
 }
 
-/** Uploads one file into a collection's root and returns its record id. */
+/** The code of the error for an upload whose place already holds a file of that name. */
+export const DUPLICATE_NAME = 'duplicate_name';
+
+/** Each "/" in an upload path makes a folder, so one in the name would move the file out of its folder. */
+export const copyFilename = (filename: string): string =>
+  filename.replace(/\//g, '_');
+
+/** Uploads one file into a folder of a collection, made when missing, and returns its record id. */
 export async function uploadFile(
   caller: ApiCaller,
   kbId: string,
   filename: string,
   bytes: Uint8Array,
   mimeType: string,
+  folder: string,
 ): Promise<string> {
   const form = new FormData();
   form.append(
@@ -257,7 +280,12 @@ export async function uploadFile(
   );
   form.append(
     'files_metadata',
-    JSON.stringify([{ file_path: filename, last_modified: Date.now() }]),
+    JSON.stringify([
+      {
+        file_path: `${folder}/${copyFilename(filename)}`,
+        last_modified: Date.now(),
+      },
+    ]),
   );
   const response = await callApi(
     caller,
@@ -296,24 +324,67 @@ export async function uploadFile(
       throw new ChatRunError(
         message || 'The upload failed',
         400,
-        'invalid_request',
+        isJson(data) && data.reason === 'DUPLICATE_NAME'
+          ? DUPLICATE_NAME
+          : 'invalid_request',
       );
     }
   }
   throw new ChatRunError('The upload returned no file', 502, 'server_error');
 }
 
+const streamFile = (
+  caller: ApiCaller,
+  recordId: string,
+  headers?: Record<string, string>,
+): Promise<Response> =>
+  callApi(
+    caller,
+    `/knowledgeBase/stream/record/${encodeURIComponent(recordId)}`,
+    { accept: '*/*', headers },
+  );
+
 export async function downloadFile(
   caller: ApiCaller,
   recordId: string,
+  headers?: Record<string, string>,
 ): Promise<Response> {
-  const response = await callApi(
-    caller,
-    `/knowledgeBase/stream/record/${encodeURIComponent(recordId)}`,
-    { accept: '*/*' },
-  );
+  const response = await streamFile(caller, recordId, headers);
   await failUnlessOk(response, 'Downloading the file');
   return response;
+}
+
+/**
+ * The checksum of a file's bytes, read as a stream so that a large file is never held in memory (a record keeps no
+ * checksum that is always current), and the tag of the version read, or null when the route gives none.
+ */
+export async function readContent(
+  caller: ApiCaller,
+  recordId: string,
+): Promise<{ sha256: string; etag: string | null }> {
+  // The route answers with an ETag only when asked for one.
+  const response = await downloadFile(caller, recordId, {
+    'X-Record-Content-Open': '1',
+  });
+  const hash = createHash('sha256');
+  if (response.body !== null) {
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>)
+      hash.update(chunk);
+  }
+  return { sha256: hash.digest('hex'), etag: response.headers.get('etag') };
+}
+
+/** Whether the file still has the version `etag` names. */
+export async function isUnchanged(
+  caller: ApiCaller,
+  recordId: string,
+  etag: string,
+): Promise<boolean> {
+  const response = await streamFile(caller, recordId, {
+    'If-None-Match': etag,
+  });
+  await response.body?.cancel();
+  return response.status === 304;
 }
 
 export async function deleteFile(

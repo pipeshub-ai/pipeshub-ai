@@ -34349,6 +34349,7 @@ paths:
       summary: Upload a file (OpenAI-compatible)
       description: 'OpenAI `POST /v1/files` (multipart, `file` and `purpose`). The file is stored as a record
         in the caller''s "OpenAI API files" collection, created on first upload, and indexed like any upload.
+        Each file has a folder of its own there, so several files can have the same name.
         The returned `purpose` echoes the request. The platform upload size limit applies.
 
 
@@ -34885,9 +34886,13 @@ paths:
       summary: Add a file to a vector store (OpenAI-compatible)
       description: OpenAI `POST /v1/vector_stores/{vector_store_id}/files`. A record belongs to one collection,
         so a file from another collection (the files collection, another store) is copied in and indexed
-        there. Adding a file the store already holds (same id, or a copy with the same name and size) changes
-        nothing. The returned object keeps the requested `file_id`, and `GET .../files/{file_id}` finds
-        the copy by it. `attributes` and `chunking_strategy` are ignored.
+        there, in a folder named after its `file_id`. Two files with the same name, size or content get
+        a copy each. Adding a file the store already holds changes nothing. A file kept outside such a
+        folder (a copy made by an earlier version, or a file uploaded to the collection) does not record
+        a file id; when it has the same name and content as the file being added, it is returned and no
+        copy is made. The content is compared before a file is returned as the copy; one that takes the
+        place of the copy but has other content is a 409. The returned object keeps the requested `file_id`, and `GET .../files/{file_id}`
+        finds the copy by it. `attributes` and `chunking_strategy` are ignored.
       operationId: createVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -34944,13 +34949,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OpenAIModelError'
+        '409':
+          description: Another request is adding the same file (try again in a few seconds), or the store has
+            a file with other content in the place of the copy; the message names it (`conflict`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIModelError'
   /openai/vector_stores/{vectorStoreId}/files/{fileId}:
     get:
       tags:
       - AI Models Providers
       summary: Retrieve a vector store file (OpenAI-compatible)
       description: OpenAI `GET /v1/vector_stores/{vector_store_id}/files/{file_id}`, by the file's own id
-        or the id it was added with.
+        or the id it was added with. By the id it was added with, a file is found by its folder and name,
+        or by name and size for a copy of an earlier version, and its content is not compared. When the
+        original file is gone or cannot be read by the caller, its folder alone decides. So the answer can be a file that someone put in the place
+        of the copy, or one with the same name and size as a copy made by an earlier version.
       operationId: retrieveVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -35000,7 +35015,15 @@ paths:
       - AI Models Providers
       summary: Remove a file from a vector store (OpenAI-compatible)
       description: 'OpenAI `DELETE /v1/vector_stores/{vector_store_id}/files/{file_id}`: deletes the record
-        that holds it in the collection (the copy, for a copied file). Needs `kb:delete`.'
+        that holds it in the collection (the copy, for a copied file). OpenAI only removes the file from the
+        store; here a file that lives in the collection itself is deleted, however it was added. Needs `kb:delete`. By the id it was
+        added with, a copy is deleted only when its content is the same as the original file''s. When it is
+        not certain that a file is the copy made for this id, nothing is deleted and the answer is 409:
+        delete it by its id from `GET .../files`. This is so for a copy made by an earlier version, a
+        renamed copy, a copy whose original file was changed, renamed or deleted or cannot be read by the
+        caller, a file whose content could not be compared or changed meanwhile, and a file from a
+        connected source that is converted anew on each download. A copy of an earlier version whose
+        original is gone cannot be linked to this id at all, so it answers 404.'
       operationId: deleteVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -35042,6 +35065,12 @@ paths:
                 $ref: '#/components/schemas/OpenAIModelError'
         '404':
           description: No such object, or not one the caller can see (`not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIModelError'
+        '409':
+          description: It is not certain which file is the copy made for this id; nothing is deleted (`conflict`).
           content:
             application/json:
               schema:
@@ -35110,6 +35139,13 @@ paths:
                 $ref: '#/components/schemas/OpenAIModelError'
         '400':
           description: '`file_ids` is empty, too long, or holds a non-file id (`invalid_request`).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIModelError'
+        '409':
+          description: Another request is adding the same file (try again in a few seconds), or the store has
+            a file with other content in the place of the copy; the message names it (`conflict`).
           content:
             application/json:
               schema:
