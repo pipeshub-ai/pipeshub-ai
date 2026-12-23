@@ -7,6 +7,7 @@
 import { expect } from 'chai';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
 import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
@@ -2988,6 +2989,30 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await holds(bob, 'bob-6')).to.equal(false);
       await repo.softDelete(chat._id, actor(org, eve));
       expect(await holds(bob, 'bob-1'), 'deleted').to.equal(false);
+    });
+
+    it('a chat taken over says whose it was, beside what is read, and is listed for them while it lives', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
+      const [first, second, own] = [await open(org, bob), await open(org, bob), await open(org, bob)];
+      const detail = async (id: string) => (await repo.findDetail(CHAT, id, org))!;
+      await repo.transferOwners(org, [first._id, second._id], bob, ann);
+      await repo.transferOwners(org, [second._id], ann, eve);
+      expect(earlierOwnersOf(await detail(first._id))).to.deep.equal([bob]);
+      expect(earlierOwnersOf(await detail(second._id))).to.deep.equal([bob, ann]);
+      expect(earlierOwnersOf(await detail(own._id))).to.deep.equal([]);
+      expect(JSON.stringify(await detail(first._id))).to.not.include(bob);
+
+      expect(await repo.listTakenFrom(org, bob, 10)).to.deep.equal([first._id, second._id].sort());
+      expect(await repo.listTakenFrom(org, bob, 1)).to.have.length(1);
+      expect(await repo.listTakenFrom(org, ann, 10)).to.deep.equal([second._id]);
+      expect(await repo.listTakenFrom(org, eve, 10)).to.deep.equal([]);
+      expect(await repo.listTakenFrom(fx.newId(), bob, 10), 'another org').to.deep.equal([]);
+      expect(await repo.listTakenFrom(org, 'not-an-id', 10)).to.deep.equal([]);
+      await repo.softDelete(first._id, actor(org, ann));
+      expect(await repo.listTakenFrom(org, bob, 10), 'deleted').to.deep.equal([second._id]);
+      // Back with the person: it is no one else's.
+      await repo.transferOwners(org, [second._id], eve, bob);
+      expect(await repo.listTakenFrom(org, bob, 10)).to.deep.equal([]);
     });
 
     describe('a file on a message counts for whoever put it there', () => {

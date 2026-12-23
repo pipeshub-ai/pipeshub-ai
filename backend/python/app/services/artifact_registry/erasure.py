@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
@@ -24,6 +24,9 @@ from app.models.entities import (
 
 from .lineage import _parse_provenance
 from .registry import DRAFT_DISCARDED_REASON
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +143,11 @@ class ArtifactEraser:
             await self._graph.delete_nodes_and_edges(keys, CollectionNames.ARTIFACTS.value)
         return ArtifactErasureReport(len(keys), 0, remaining=len(orphans) > self._page)
 
-    async def erase_owned_by(self, org_id: str, user_key: str) -> ArtifactErasureReport:
-        """Up to one page of the artifacts a deleted user owns, whatever their conversation; `remaining` while more exist."""
+    async def erase_owned_by(
+        self, org_id: str, user_key: str, *, stays: Callable[[str], bool] = lambda _conversation: False,
+    ) -> ArtifactErasureReport:
+        """Up to one page of the artifacts a deleted user owns, but for those made in a conversation that ``stays``;
+        `remaining` while more exist."""
         # shortcut: reads every permission edge of the user to find the OWNER ones on artifact records; a store-side
         # filter would be cheaper for a user with many record permissions, add one if purges get slow.
         edges = await self._graph.get_edges_from_node(
@@ -155,6 +161,11 @@ class ArtifactEraser:
                 continue
             record = await self._graph.get_document(key, CollectionNames.RECORDS.value)
             if record is not None and record.get("recordType") == RecordType.ARTIFACT.value:
+                # A failed read raises: an artifact whose conversation is not known would be erased.
+                artifact = await self._graph.get_document(key, CollectionNames.ARTIFACTS.value, raise_on_error=True)
+                conversation = (artifact or {}).get("conversationId")
+                if conversation and stays(str(conversation)):
+                    continue
                 owned.append(key)
                 if len(owned) > self._page:
                     break

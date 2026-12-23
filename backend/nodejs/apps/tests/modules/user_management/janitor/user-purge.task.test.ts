@@ -8,6 +8,7 @@ import {
   createUserPurgeTask,
   eraseUserDocs,
   installUserPurgeHooks,
+  PASSED_ON_CHATS_MAX,
   purgeResultKey,
   userPurgeGraceMs,
 } from '../../../../src/modules/user_management/janitor/user-purge.task';
@@ -95,6 +96,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
     },
   };
   const heirs: { heir: string | null; stored?: string | null } = { heir: HEIR };
+  const taken = { chats: [] as string[] };
   const task = createUserPurgeTask(
     {
       get: async <T>(key: string) => (kv.get(key) ?? null) as T | null,
@@ -132,6 +134,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
         return heirs.heir;
       },
       users: () => users,
+      chatsTakenFrom: async (org, user, limit) => (org === ORG && user === U1 ? taken.chats.slice(0, limit) : []),
       eraseDocs: async () => {
         on.erase?.();
         calls.push('docs');
@@ -153,6 +156,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
     calls,
     published,
     heirs,
+    taken,
     on,
     txOf,
     get row() {
@@ -233,6 +237,20 @@ describe('userPurge janitor task', () => {
     expect(w.row?.purge?.attempts).to.equal(1);
   });
 
+  it('names the chats that are someone else\'s now, and leaves the list out when it is not known in full', async () => {
+    const asked = async (chats: string[], dryRun = false) => {
+      const w = world();
+      w.taken.chats = chats;
+      await w.task.runBatch(ctx(dryRun));
+      expect(w.published).to.have.length(1);
+      return w.published[0]!.payload as { passedOnChats?: string[] };
+    };
+    expect((await asked(['c-1', 'c-2'])).passedOnChats).to.deep.equal(['c-1', 'c-2']);
+    expect((await asked([])).passedOnChats).to.deep.equal([]);
+    expect(await asked(Array.from({ length: PASSED_ON_CHATS_MAX + 1 }, (_, i) => String(i)))).to.not.have.property('passedOnChats');
+    expect(await asked(['c-1'], true), 'a dry run changes nothing').to.not.have.property('passedOnChats');
+  });
+
   it('a busy answer hands its deleting connectors back, and a failed connector delete is recorded and asked again at once', async () => {
     const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
     // Stamped with `at`, as the connectors service writes every answer.
@@ -291,6 +309,7 @@ describe('userPurge janitor task', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
+        chatsTakenFrom: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => {
           published.push(e);
@@ -433,6 +452,7 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
+        chatsTakenFrom: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push(e),
         heirOf: async () => HEIR,
@@ -485,6 +505,7 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
+        chatsTakenFrom: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push((e.payload as { userId: string }).userId),
         heirOf: async () => HEIR,
@@ -564,6 +585,7 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async <T>() => JSON.stringify({ state: 'done', counts: {} }) as T, delete: async () => undefined },
       {
+        chatsTakenFrom: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -685,6 +707,7 @@ describe('userPurge: a batch the runner gives up on', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
+        chatsTakenFrom: async () => [],
         orgs: async () => {
           controller.abort(stopped());
           return [ORG];
@@ -711,6 +734,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
+        chatsTakenFrom: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -1030,6 +1054,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     const task = createUserPurgeTask(
       { get: async <T>() => w.kv.get(key) as T, delete: async () => undefined },
       {
+        chatsTakenFrom: async () => [],
         orgs: async () => [ORG],
         heirOf: async () => HEIR,
         users: () => ({

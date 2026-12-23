@@ -119,8 +119,17 @@ export interface UserPurgeDeps {
     deletedAt: Date,
     signal?: AbortSignal,
   ) => Promise<void>;
+  /** Up to `limit` live chats of the person that are someone else's now. */
+  chatsTakenFrom: (
+    orgId: string,
+    userId: string,
+    limit: number,
+  ) => Promise<string[]>;
   hooks: UserPurgeHooks;
 }
+
+/** More chats than this are not named in an event: without the list the made files of every chat stay. */
+export const PASSED_ON_CHATS_MAX = 20_000;
 
 /** Chats and search history go to their own purge, then activities, the calls made with their tokens, used reset links,
  * sign-ins (refresh-token families), picture and Slack links. */
@@ -179,6 +188,8 @@ const defaultDeps = (
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
+  chatsTakenFrom: (orgId, userId, limit) =>
+    getConversationRepository().listTakenFrom(orgId, userId, limit),
   hooks: installed,
 });
 
@@ -231,28 +242,40 @@ export function createUserPurgeTask(
 ): JanitorTask {
   const deps = { ...defaultDeps(kv), ...overrides };
 
-  const purgeEvent = (
+  const purgeEvent = async (
     user: UserDto,
     deletedAt: Date,
     heirUserId: string,
     dryRun: boolean,
     requestedAt: number,
     connectorDeletes?: string[],
-  ): Event => ({
-    eventType: EventType.PurgeUserEvent,
-    timestamp: Date.now(),
-    payload: {
-      orgId: user.orgId,
-      userId: user._id,
-      email: user.email,
-      heirUserId,
-      deletedAt: deletedAt.getTime(),
-      dryRun,
-      requestedAt,
-      ...(connectorDeletes?.length ? { connectorDeletes } : {}),
-      ...(user.purge?.deleteData ? { deleteData: true } : {}),
-    },
-  });
+  ): Promise<Event> => {
+    const passedOnChats = dryRun
+      ? undefined
+      : await deps.chatsTakenFrom(
+          user.orgId,
+          user._id,
+          PASSED_ON_CHATS_MAX + 1,
+        );
+    return {
+      eventType: EventType.PurgeUserEvent,
+      timestamp: Date.now(),
+      payload: {
+        orgId: user.orgId,
+        userId: user._id,
+        email: user.email,
+        heirUserId,
+        deletedAt: deletedAt.getTime(),
+        dryRun,
+        requestedAt,
+        ...(connectorDeletes?.length ? { connectorDeletes } : {}),
+        ...(passedOnChats && passedOnChats.length <= PASSED_ON_CHATS_MAX
+          ? { passedOnChats }
+          : {}),
+        ...(user.purge?.deleteData ? { deleteData: true } : {}),
+      },
+    };
+  };
 
   /**
    * Stores the request and its event in one commit: a successor reads a request as sent only when its event was
@@ -386,7 +409,13 @@ export function createUserPurgeTask(
         return 'skipped';
       }
       stillOurs();
-      const event = purgeEvent(user, deletedAt, heir, ctx.task.dryRun, now);
+      const event = await purgeEvent(
+        user,
+        deletedAt,
+        heir,
+        ctx.task.dryRun,
+        now,
+      );
       if (ctx.task.dryRun) {
         await deps.appendEvent(event);
         return 'waiting';
@@ -489,7 +518,7 @@ export function createUserPurgeTask(
         ...(answer?.error ? { lastError: answer.error } : {}),
         ...retried,
       },
-      purgeEvent(
+      await purgeEvent(
         user,
         deletedAt,
         heir,

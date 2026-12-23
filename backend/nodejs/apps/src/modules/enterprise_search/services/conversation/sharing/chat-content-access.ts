@@ -279,6 +279,8 @@ export interface ConversationView {
   appConfig: AppConfig;
   conversationId: string;
   ownerId: string;
+  /** Whose chat it was before (`earlierOwnersOf`): the files they left in it are still theirs. */
+  earlierOwnerIds?: readonly string[];
   viewerId: string;
   orgId: string;
   /** 1 for the newest page. */
@@ -305,7 +307,7 @@ export interface IChatContentAccess {
    * the revoke ran is undone.
    */
   unshared(change: ShareChange): Promise<void>;
-  /** Someone other than the owner opened a page of the conversation. */
+  /** Someone opened a page of the conversation. */
   viewed(view: ConversationView): Promise<void>;
 }
 
@@ -363,15 +365,26 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
   }
 
   async viewed(view: ConversationView): Promise<void> {
-    const { appConfig, conversationId, ownerId, viewerId, orgId, requestId } =
-      view;
-    if (!ownerId || ownerId === viewerId) {
-      return;
-    }
+    const { ownerId, earlierOwnerIds = [], viewerId } = view;
+    if (!ownerId) return;
+    // Only a file's owner can give it, so a chat taken over asks for each: its new owner is a reader of the files the
+    // earlier ones left in it.
+    const owners = new Set([ownerId, ...earlierOwnerIds]);
+    owners.delete(viewerId);
+    await Promise.all(
+      [...owners].map((owner) => this.grantOnView(view, owner)),
+    );
+  }
+
+  private async grantOnView(
+    view: ConversationView,
+    fileOwnerId: string,
+  ): Promise<void> {
+    const { appConfig, conversationId, viewerId, orgId, requestId } = view;
     const grantor = {
       appConfig,
       method: HttpMethod.POST,
-      grantorUserId: ownerId,
+      grantorUserId: fileOwnerId,
       orgId,
       requestId,
       conversationId,
@@ -396,6 +409,12 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
         records: 'attachments',
         body: { userIds: [viewerId], recordIds: attachmentRecordIds },
       });
+    }
+    if (fileOwnerId !== view.ownerId) {
+      // The attachments first: a file made from one is given only to a reader of it, and nothing was given to the new
+      // owner before.
+      for (const sync of syncs.reverse()) await syncOnView(sync);
+      return;
     }
     // Side by side: a slow service holds the read for one sync's budget, and none while they keep failing.
     await Promise.all(syncs.map(syncOnView));

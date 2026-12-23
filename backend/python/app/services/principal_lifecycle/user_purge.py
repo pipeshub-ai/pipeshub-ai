@@ -21,6 +21,7 @@ from app.connectors.core.base.user_access import delete_user_everywhere, prune_r
 from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.core.org_context import org_of
+from app.models.entities import RecordType
 from app.services.artifact_registry.erasure import ArtifactEraser
 from app.services.chat_attachments.uploads import (
     UPLOADER_USER_FIELD,
@@ -85,8 +86,8 @@ async def forget_uploader(graph: Any, org_id: str, uploader_ids: list[str | None
 
 
 async def keep_uploader_of_chat_files(graph: Any, org_id: str, user_id: str, user_key: str) -> int:  # noqa: ANN401
-    """The person's chat attachments that are still there name them by user id, where none is named yet. Their chats may
-    have passed to an admin, and whose a file was decides which chats open it to the others in them; the OWNER edge that
+    """The person's chat attachments and files made in chats that are still there name them by user id, where none is
+    named yet. Their chats may have passed to an admin, and whose a file was decides which chats open it to the others in them; the OWNER edge that
     says so goes with the graph user. Returns how many were written."""
     records = CollectionNames.RECORDS.value
     edges = await graph.get_edges_from_node(
@@ -100,7 +101,7 @@ async def keep_uploader_of_chat_files(graph: Any, org_id: str, user_id: str, use
         written += len(await graph.update_nodes_fields_if_match(records, [
             (key, {UPLOADER_USER_FIELD: user_id}, {UPLOADER_USER_FIELD: None}) for row in rows
             if (key := _doc_key(row)) and org_of(row) == org_id and recorded_uploader(row) is None
-            and row.get("connectorName") == Connectors.ATTACHMENTS.value
+            and (row.get("connectorName") == Connectors.ATTACHMENTS.value or row.get("recordType") == RecordType.ARTIFACT.value)
         ]))
     return written
 
@@ -170,12 +171,14 @@ async def purge_user(
     connector_deletes: list[str] | None = None,
     delete_data: bool = False,
     requested_at: int | None = None,
+    passed_on_chats: list[str] | None = None,
 ) -> dict[str, Any]:
     """Purges one deleted user and stores the answer: done, busy (connector deletes still running), refused (the
     user is active again), failed (with the step) or dryRun (counts only). ``connector_deletes`` are the connectors an
     earlier answer listed as deleting (``deleting``), which Node hands back. With ``delete_data`` (the admin's choice at
     the delete) only what someone else reaches passes to the heir; the rest is deleted. ``requested_at`` names the
-    request; the answer carries it back, since every request of the user is answered at the same key. Raises only
+    request; ``passed_on_chats`` are the user's chats that are someone else's now, whose made files stay (None: not known,
+    so files made in any chat stay); the answer carries the request back, since every request of the user is answered at the same key. Raises only
     when the answer cannot be stored."""
     counts: dict[str, int] = {}
     step = ["resolve"]
@@ -183,6 +186,7 @@ async def purge_user(
         result = await _purge(
             deps, org_id, user_id, user_key, heir_user_id, dry_run=dry_run, counts=counts, step=step,
             connector_deletes=set(connector_deletes or ()), delete_data=delete_data,
+            passed_on_chats=None if passed_on_chats is None else frozenset(passed_on_chats),
         )
     except Exception:
         deps.logger.error("user purge failed at step %s", step[0], exc_info=True)
@@ -208,6 +212,7 @@ async def _purge(
     step: list[str],
     connector_deletes: set[str],
     delete_data: bool = False,
+    passed_on_chats: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     graph = deps.graph
     user = await graph.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True) if user_key else None
@@ -280,7 +285,9 @@ async def _purge(
         eraser = ArtifactEraser(graph, deps.blobs)
         counts["artifacts"] = 0
         for _ in range(ARTIFACT_ROUNDS):
-            report = await eraser.erase_owned_by(org_id, user_key)
+            report = await eraser.erase_owned_by(
+                org_id, user_key, stays=lambda chat: passed_on_chats is None or chat in passed_on_chats,
+            )
             counts["artifacts"] += report.artifacts
             if not report.remaining:
                 break

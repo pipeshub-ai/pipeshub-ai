@@ -37,7 +37,24 @@ const ownerAt = (
 ): string =>
   handOversOf(chat.handedOver).find((h) => seq <= h.seq)?.from ?? chat.ownerId;
 
-/** A session's metadata without its hand-overs, which name earlier owners: only `chatsHolding` reads them. */
+/** The earlier owners of sessions read with their hand-overs taken out: beside the session, so no answer carries them. */
+const earlierOwners = new WeakMap<object, readonly string[]>();
+
+/** Whose chat a session just read was before its owner's; none for a copy of it (`keepEarlierOwners`). */
+export const earlierOwnersOf = (session: object): readonly string[] =>
+  earlierOwners.get(session) ?? [];
+
+/** `to`, made from `from`, still knows its earlier owners. */
+export function keepEarlierOwners<T extends object>(from: object, to: T): T {
+  const known = earlierOwners.get(from);
+  if (known) earlierOwners.set(to, known);
+  return to;
+}
+
+/**
+ * A session's metadata without its hand-overs, which name earlier owners: only `chatsHolding` and `earlierOwnersOf`
+ * read them.
+ */
 export function withoutHandOvers<T extends object>(session: T): T {
   const { metadata, ...rest } = session as T & { metadata?: unknown };
   const entries =
@@ -53,6 +70,10 @@ export function withoutHandOvers<T extends object>(session: T): T {
         metadata instanceof Map ? new Map(kept) : Object.fromEntries(kept),
     }),
   };
+  const handedOver = entries.find(([key]) => key === HANDED_OVER)?.[1];
+  earlierOwners.set(shown as T, [
+    ...new Set(handOversOf(handedOver).map((h) => h.from)),
+  ]);
   return shown as T;
 }
 

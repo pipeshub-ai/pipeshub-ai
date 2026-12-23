@@ -61,6 +61,7 @@ import {
   chatsHolding,
   filesPutByAfterEdit,
   HANDED_OVER,
+  keepEarlierOwners,
   whoPutFiles,
   type FileRow,
 } from './chat-files';
@@ -1166,7 +1167,7 @@ export class PgConversationRepository
       if (d.conversationErrors?.length)
         out.conversationErrors = d.conversationErrors.slice(-1);
       if (row.failed_run_by !== null) out.failedRunBy = row.failed_run_by;
-      return out as unknown as SessionDetailDto;
+      return keepEarlierOwners(d, out) as unknown as SessionDetailDto;
     });
   }
 
@@ -5058,6 +5059,26 @@ export class PgConversationRepository
         [k.orgId, user],
       );
       return rows.map((r) => ({ sessionId: r.id, shared: r.shared }));
+    });
+  }
+
+  async listTakenFrom(
+    orgId: string,
+    userId: string,
+    limit: number,
+  ): Promise<string[]> {
+    const user = oidOf(userId);
+    if (!oidOf(orgId) || !user) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:conversation.taken_from */ SELECT s.id FROM conversation.chat_sessions s
+          WHERE s.org_id = $1 AND s.user_id <> $2::text AND NOT s.is_deleted
+            AND s.metadata->'${HANDED_OVER}' @> jsonb_build_array(jsonb_build_object('from', $2::text))
+          ORDER BY s.id LIMIT $3`,
+        [k.orgId, user, limit],
+      );
+      return rows.map((r) => r.id);
     });
   }
 

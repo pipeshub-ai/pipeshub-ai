@@ -47,6 +47,7 @@ import {
   type ConversationRepository,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
+import { earlierOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
 import {
   getSemanticSearchRepository,
@@ -1777,6 +1778,7 @@ export const getConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: session.initiator ?? '',
+        earlierOwnerIds: earlierOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -7215,6 +7217,7 @@ export const getAgentConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: initiatorId,
+        earlierOwnerIds: earlierOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,

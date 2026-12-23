@@ -1158,6 +1158,9 @@ class EntityEventService(BaseEventService):
             connector_deletes=[str(c) for c in payload.get("connectorDeletes") or [] if c],
             delete_data=payload.get("deleteData") is True,
             requested_at=_request_time(payload.get("requestedAt")),
+            passed_on_chats=(
+                [str(c) for c in payload["passedOnChats"]] if isinstance(payload.get("passedOnChats"), list) else None
+            ),
         )
         if result["state"] == "done":
             await notify_principals_changed(org_id)

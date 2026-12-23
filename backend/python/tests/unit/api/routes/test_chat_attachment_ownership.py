@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes.chatbot import (
+    _grant_reader_permissions,
     delete_chat_attachment,
     grant_attachment_permissions,
     revoke_attachment_permissions,
@@ -88,6 +89,37 @@ async def test_grant_for_a_grantor_who_uploaded_nothing_writes_nothing() -> None
     out = await grant_attachment_permissions(_request(body), graph, CLAIMS)
 
     assert out == {"granted": 0}
+    graph.batch_create_edges.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_grantor_whose_account_is_gone_gives_what_names_them() -> None:
+    records = {
+        "theirs": {**_attachment(), "uploaderUserId": "gone"},
+        "made": {"orgId": ORG, "recordType": "ARTIFACT", "uploaderUserId": "gone"},
+        "someone-elses": {**_attachment(), "uploaderUserId": "me"},
+        "unnamed": _attachment(),
+        "other-org": {**_attachment("org-2"), "uploaderUserId": "gone"},
+    }
+    graph = _graph(records, owned=set(), users=USERS)
+    graph.get_nodes_by_field_in = AsyncMock(
+        side_effect=lambda _collection, _field, ids, **_: [{"_key": rid, **records[rid]} for rid in ids],
+    )
+    body = {"userIds": ["colleague", "outsider"], "recordIds": list(records)}
+
+    out = await grant_attachment_permissions(_request(body), graph, {"orgId": ORG, "userId": "gone"})
+
+    edges = graph.batch_create_edges.await_args.args[0]
+    # A file made in a chat goes through the artifact route.
+    assert [(e["from_id"], e["to_id"], e["role"]) for e in edges] == [("k-col", "theirs", "READER")]
+    assert out == {"granted": 1}
+    assert await _grant_reader_permissions(graph, ORG, "gone", ["colleague"], list(records)) == 2
+    given = graph.batch_create_edges.await_args.args[0]
+    assert {e["to_id"] for e in given} == {"theirs", "made"}
+
+    # While the account is there, only its OWNER edge counts.
+    graph.batch_create_edges.reset_mock()
+    assert await _grant_reader_permissions(graph, ORG, "me", ["colleague"], ["someone-elses"]) == 0
     graph.batch_create_edges.assert_not_called()
 
 

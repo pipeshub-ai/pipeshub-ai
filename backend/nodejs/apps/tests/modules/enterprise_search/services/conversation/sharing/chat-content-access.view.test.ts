@@ -77,4 +77,28 @@ describe('a viewer’s file permission syncs', () => {
     await new RecordPermissionChatContentAccess().viewed(view({ viewerId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }))
     expect(execute.callCount).to.equal(0)
   })
+
+  it('a chat taken over asks for each owner it had, and a new owner is given what the earlier ones left', async () => {
+    const [ann, bob, carol] = ['aaaaaaaaaaaaaaaaaaaaaaaa', 'eeeeeeeeeeeeeeeeeeeeeeee', 'cccccccccccccccccccccccc']
+    const sent: Array<[string, string, unknown]> = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; headers: Record<string, string>; body: { userIds: string[] } }) {
+      const token = this.headers.Authorization!.split('.')[1]!
+      const { userId } = JSON.parse(Buffer.from(token, 'base64url').toString()) as { userId: string }
+      sent.push([userId, this.uri.split('/').at(-2)!, this.body.userIds])
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+    const access = new RecordPermissionChatContentAccess()
+
+    await access.viewed(view({ earlierOwnerIds: [bob], viewerId: ann }))
+    // The attachments before the files made from them.
+    expect(sent).to.deep.equal([[bob, 'attachments', [ann]], [bob, 'artifacts', [ann]]])
+
+    sent.length = 0
+    await access.viewed(view({ earlierOwnerIds: [bob], viewerId: carol }))
+    expect(sent.map(([owner, records]) => `${owner[0]} ${records}`).sort()).to.deep.equal(['a artifacts', 'a attachments', 'e artifacts', 'e attachments'])
+
+    sent.length = 0
+    await access.viewed(view({ earlierOwnerIds: [bob], viewerId: bob }))
+    expect(new Set(sent.map(([owner]) => owner)), 'never for their own files').to.deep.equal(new Set([ann]))
+  })
 })

@@ -185,6 +185,7 @@ describe('files a person may open through a chat', () => {
         expect(await ask({ ...file, orgId: OTHER_ORG }), 'another org').to.deep.equal([])
         chats = [handedOver(chat, EVE, 4)]
         expect(await ask(file), 'handed over again').to.deep.equal([file.recordId])
+        expect(await ask({ ...file, reader: ANN }), 'who no longer has it').to.deep.equal([])
         chats = [{ ...chat, sharedWith: [] }]
         expect(await ask(file), 'taken out of the chat').to.deep.equal([])
         chats = [{ ...chat, isDeleted: true }]

@@ -823,10 +823,10 @@ export class MongoConversationRepository implements ConversationRepository {
       .exec();
     if (!row) return null;
     // A session written before change stamps has no `rev` yet.
-    const detail = withoutHandOvers(
-      toPlain<Omit<SessionDetailDto, 'rev'> & { rev?: number }>(row),
+    const detail = toPlain<Omit<SessionDetailDto, 'rev'> & { rev?: number }>(
+      row,
     );
-    return { ...detail, rev: detail.rev ?? 0 };
+    return withoutHandOvers({ ...detail, rev: detail.rev ?? 0 });
   }
 
   async renameSession(
@@ -4435,6 +4435,28 @@ export class MongoConversationRepository implements ConversationRepository {
       shared:
         session.isShared === true && (session.sharedWith ?? []).length > 0,
     }));
+  }
+
+  async listTakenFrom(
+    orgId: string,
+    userId: string,
+    limit: number,
+  ): Promise<string[]> {
+    if (!validIds(orgId, userId)) return [];
+    const taken = await ChatSession.find(
+      {
+        orgId: oid(orgId),
+        userId: { $ne: oid(userId) },
+        isDeleted: false,
+        [`metadata.${HANDED_OVER}.from`]: userId,
+      },
+      { _id: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<Array<{ _id: unknown }>>();
+    return taken.map((session) => String(session._id));
   }
 
   async transferOwners(
