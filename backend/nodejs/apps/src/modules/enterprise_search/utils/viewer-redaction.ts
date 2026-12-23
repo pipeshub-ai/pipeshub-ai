@@ -1494,7 +1494,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const byChat = given.tooMany === true && !isWhole;
       if (
         (!given.complete && !byChat) ||
-        (isWhole && given.readCut === true && given.allNamed !== true)
+        (isWhole &&
+          given.readCut === true &&
+          given.allNamed !== true &&
+          (given.olderText !== true || hasUnnamedResults(m)))
       )
         isUnnamed = true;
     }
@@ -1674,14 +1677,24 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ((m.content ?? '') !== '' || (m.parts ?? []).length > 0) &&
     // A bare error is the product's own words.
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+  // Another person's answer that was given the text of older ones: it is shown while each answer before it is.
+  const repeatsOlder = (m: M): boolean =>
+    (ofAnother(m) || judgedWhole(m)) &&
+    fresh?.(m) !== true &&
+    givenOf(m)?.olderText === true;
   let ownHidden = false;
+  let anyHidden = false;
   const unread: number[] = [];
   messages.forEach((m, i) => {
-    if (answerVerdict[i] === null && mayRepeat(m)) {
-      if (ownHidden) answerVerdict[i] = ANSWER_UNCONFIRMED;
+    const older = repeatsOlder(m);
+    if (answerVerdict[i] === null && (older || mayRepeat(m))) {
+      if (older ? anyHidden : ownHidden) answerVerdict[i] = ANSWER_UNCONFIRMED;
       else unread.push(i);
     }
-    if (answerVerdict[i] !== null && !ofAnother(m)) ownHidden = true;
+    if (answerVerdict[i] !== null) {
+      anyHidden = true;
+      if (!ofAnother(m)) ownHidden = true;
+    }
   });
   // A list that holds every row before the answer settles it; the rest are read from the store.
   const placeOf = (m: M): string | undefined =>
@@ -1706,7 +1719,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const before = places.get(seq);
       if (before === undefined) return true;
       isBuilt ||=
-        answerVerdict[before] !== null && !ofAnother(messages[before] as M);
+        answerVerdict[before] !== null &&
+        (repeatsOlder(m) || !ofAnother(messages[before] as M));
     }
     if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
     return false;
@@ -1718,6 +1732,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       toRead.map((i) => messages[i] as M),
       ownerOf as (message: ViewerMessage) => string | undefined,
       opts as RedactOptions<ViewerMessage>,
+      new Set(toRead.map((i) => messages[i] as M).filter(repeatsOlder)),
     );
     toRead.forEach((i) => {
       if (built.has(messages[i] as M)) answerVerdict[i] = ANSWER_UNCONFIRMED;
@@ -1880,9 +1895,9 @@ const CHAT_READ_STEPS = 10;
 
 /**
  * Of `answers`, the viewer's own from before `sourcesGiven` was stored that name no source, those that came after an
- * answer of theirs their chat now hides from them. The rows before each are read from the store: a page or a frame
- * holds only some of them. One whose chat can't be read back to its start is among them; one the store has no place
- * for stands as its list shows it.
+ * answer of theirs their chat now hides from them; and those of `byAny` that came after any answer it hides from them.
+ * The rows before each are read from the store: a page or a frame holds only some of them. One whose chat can't be read
+ * back to its start is among them; one the store has no place for stands as its list shows it, one of `byAny` does not.
  */
 async function builtOnHidden(
   appConfig: AppConfig,
@@ -1890,6 +1905,7 @@ async function builtOnHidden(
   answers: ViewerMessage[],
   ownerOf: (message: ViewerMessage) => string | undefined,
   opts: RedactOptions<ViewerMessage>,
+  byAny: ReadonlySet<ViewerMessage>,
 ): Promise<ReadonlySet<ViewerMessage>> {
   const deadline =
     opts.known?.deadline ??
@@ -1913,20 +1929,22 @@ async function builtOnHidden(
       if (sessionId !== undefined && seq !== undefined)
         place(m, sessionId, seq);
       else if (id !== undefined && isValidId(id)) byId.set(id, m);
-      else unsettled.delete(m);
+      else if (!byAny.has(m)) unsettled.delete(m);
     }
     if (byId.size > 0) {
       const places = await beforeDeadline(deadline, placesOf([...byId.keys()]));
       for (const [id, m] of byId) {
         const at = places.get(id);
         if (at !== undefined) place(m, at.sessionId, at.seq);
-        else unsettled.delete(m);
+        else if (!byAny.has(m)) unsettled.delete(m);
       }
     }
     for (const [sessionId, list] of placed) {
-      // Read back from the newest: an answer hidden before the oldest of the list settles them all, and ends the read.
-      const oldest = Math.min(...list.map(({ seq }) => seq));
+      // Read back from the newest: the read ends once each of the list has a hidden answer before it.
       const hiddenAt: number[] = [];
+      const ownHiddenAt: number[] = [];
+      const isBuilt = ({ m, seq }: { m: ViewerMessage; seq: number }) =>
+        (byAny.has(m) ? hiddenAt : ownHiddenAt).some((at) => at < seq);
       let before = Math.max(...list.map(({ seq }) => seq));
       let carried: ViewerMessage[] = [];
       let whole = false;
@@ -1962,17 +1980,18 @@ async function builtOnHidden(
         judged.forEach((row, i) => {
           if (
             isAnswer(row) &&
-            ownerOf(row) === viewer.userId &&
             (seen[i] as { answerHidden?: unknown }).answerHidden !== undefined
-          )
+          ) {
             hiddenAt.push(seqOf(row) ?? 0);
+            if (ownerOf(row) === viewer.userId)
+              ownHiddenAt.push(seqOf(row) ?? 0);
+          }
         });
-        if (hiddenAt.some((at) => at < oldest)) break;
+        if (list.every(isBuilt)) break;
       }
-      for (const { m, seq } of list) {
-        const isBuilt = hiddenAt.some((at) => at < seq);
-        if (isBuilt) out.add(m);
-        if (isBuilt || whole) unsettled.delete(m);
+      for (const entry of list) {
+        if (isBuilt(entry)) out.add(entry.m);
+        if (isBuilt(entry) || whole) unsettled.delete(entry.m);
       }
     }
   } catch (error) {
@@ -2813,9 +2832,17 @@ export const sourcesGivenBy = async (
     },
   ];
   let questions: ViewerMessage[] = [];
+  // Whether every answer and every file so far is among what is given: an older answer does not say what it was given.
+  let givenAll = true;
   for (const m of rows) {
     if (startsTurn(m)) questions = [];
     if (m.messageType === 'user_query') questions.push(m);
+    if (
+      isAnswer(m)
+        ? !isTold.has(m)
+        : attachedIds(m).length > 0 && !told.has(idOfValue(m._id) ?? '')
+    )
+      givenAll = false;
     if (!isTold.has(m)) continue;
     const mine =
       (actorNamedBy(m) ?? opts.ownerId ?? viewer.userId) === viewer.userId;
@@ -2823,13 +2850,16 @@ export const sourcesGivenBy = async (
     const before = (m as { sourcesGiven?: unknown }).sourcesGiven;
     const inherited = mine
       ? parseSourcesGiven(before)
-      : sourcesGivenToOthers(before);
+      : sourcesGivenToOthers(before, true);
     // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
     const unopened = new Set(inherited?.unopened ?? []);
     const part: Required<
-      Omit<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany' | 'unopened'>
+      Omit<
+        SourcesGiven,
+        'readCut' | 'allNamed' | 'olderText' | 'tooMany' | 'unopened'
+      >
     > &
-      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany'> = {
+      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'olderText' | 'tooMany'> = {
       recordIds: [],
       urls: [],
       picked: [],
@@ -2896,6 +2926,13 @@ export const sourcesGivenBy = async (
     // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
     if (part.readCut === true && part.complete && saysAllNamed(m))
       part.allNamed = true;
+    if (
+      part.readCut === true &&
+      part.complete &&
+      givenAll &&
+      isOlderText(m, questions, metas)
+    )
+      part.olderText = true;
     parts.push(part, ...(inherited === undefined ? [] : [inherited]));
   }
   return joinSourcesGiven(parts);
@@ -3305,6 +3342,43 @@ export const broughtByAsker = (
         ),
       ]),
   );
+
+/**
+ * Whether an answer is from before runs kept what they read, and shows by what it names: it has no list and no label,
+ * its steps are here and none used what nothing names, and every citation and reference of its turn names what the
+ * access check can be asked about. A later answer was then given its text and nothing else of it (`resultsUnlisted`).
+ */
+const isOlderText = (
+  m: ViewerMessage,
+  questions: readonly ViewerMessage[],
+  metas: ReadonlyMap<string, CitedMeta | undefined>,
+): boolean => {
+  const row = m as ViewerMessage & Record<string, unknown>;
+  return (
+    [row.sourcesRead, row.sourcesGiven, row.label].every(
+      (kept) => (kept ?? null) === null,
+    ) &&
+    m.messageType !== 'error' &&
+    row.status !== 'stopped' &&
+    row.copied !== true &&
+    row.activityWithheld !== true &&
+    row.earlierResults !== true &&
+    (m.parts ?? []).some((part) => part !== null) &&
+    !stepsUseUnnamed(m.parts ?? [], false) &&
+    (m.citations ?? []).every((c) => {
+      const doc = citedDoc(c);
+      const meta = typeof doc === 'string' ? metas.get(doc) : doc?.metadata;
+      const id = meta?.recordId ?? '';
+      return (
+        !id.startsWith(LIVE_RECORD_ID_PREFIX) &&
+        (id !== '' || (meta?.webUrl ?? '') !== '')
+      );
+    }) &&
+    [m, ...questions].every((q) =>
+      (q.referenceData ?? []).every((e) => e === null || namesPlace(e)),
+    )
+  );
+};
 
 /** Whether a reference names something the access check can be asked about: a record or an address. */
 const namesPlace = (e: RefEntry | null): boolean =>

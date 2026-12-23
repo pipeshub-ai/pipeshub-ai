@@ -417,7 +417,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
     expect(await given({ sourcesRead: NONE, sourcesGiven: FROM_1 })).to.deep.equal(FROM_1)
     expect(await given({ sourcesRead: NONE, parts: [step('jira__search')] })).to.deep.equal({ recordIds: [], readCut: true, complete: true })
-    // Never recorded what it read: what it cites is known, the rest is not.
+    // Never recorded what it read, and keeps no steps: what it cites is known, the rest is not.
     expect(await given({ citations: [cite('rec-1')] })).to.deep.equal({ recordIds: ['rec-1'], readCut: true, complete: true })
   })
 
@@ -751,6 +751,190 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('the file of a question whose answer it is not given counts for others', async () => {
       const withFile = { ...ask(1), attachments: [{ recordId: 'rec-2' }] } as Row
       expect(await given(withFile)).to.deep.equal({ recordIds: [], read: ['rec-2'], complete: true })
+    })
+  })
+
+  describe('a follow-up in a chat from before runs kept what they read', () => {
+    const TEXT = { type: 'text', content: 'It is so.' }
+    const SEARCH = { ...step('knowledgegraph__search'), args: '{"query":"plans"}', resultPreview: 'found' }
+    const OLD = { citations: [cite('rec-1')], parts: [SEARCH, TEXT] }
+    const PLAIN = { sourcesRead: NONE, parts: [TEXT] }
+    const KEPT = { recordIds: ['rec-1'], readCut: true, olderText: true, complete: true }
+    const opts = { ownerId: DANA }
+    const given = (rows: Row[], told: Row[] = rows, who = DANA) => sourcesGivenBy(viewerOf(who, ORG), rows, told, opts)
+    /** `rows`, then `count` plain follow-ups, each given everything before it. */
+    const followed = async (rows: Row[], count = 1, over: Record<string, unknown> = {}): Promise<Row[]> => {
+      const all = [...rows]
+      for (let i = 0; i < count; i += 1) {
+        const seq = all.length + 1
+        const sourcesGiven = await given(all)
+        all.push(ask(seq), answer(seq + 1, { ...PLAIN, sourcesGiven, ...over }))
+      }
+      return all
+    }
+    const hidden = async (who: string, known: Readable, rows: Row[]) =>
+      (await view(who, known, ...rows)).filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+    /** The follow-up alone, to a reader who can open every source. */
+    const alone = (sourcesGiven: unknown, over: Record<string, unknown> = {}) =>
+      verdict(CAROL, settled('rec-1', 'rec-2', 'kb-1'), { ...PLAIN, sourcesGiven, ...over })
+
+    for (const [store, absent] of [
+      ['a document', {}],
+      ['a table', {
+        label: null, provenance: null, copied: null, status: null, referenceData: null, appliedFilters: null, activityWithheld: null,
+        sourcesRead: null, sourcesGiven: null, earlierResults: null, attachments: null,
+      }],
+    ] as const) {
+      const old = (seq: number, over: Record<string, unknown> = {}): Row[] =>
+        [{ ...absent, ...ask(seq) }, { ...absent, ...answer(seq + 1, { ...OLD, ...over }) }]
+
+      it(`shows to a reader who can open its sources, turn after turn, and to nobody else (${store})`, async () => {
+        const one = await followed(old(1), 2)
+        expect(one[3]!.sourcesGiven).to.deep.equal(KEPT)
+        expect(await hidden(CAROL, settled('rec-1'), one)).to.deep.equal([undefined, undefined, undefined])
+        expect(await hidden(CAROL, settled(), one)).to.deep.equal([LOST, LOST, LOST])
+        expect(await hidden(DANA, settled('rec-1'), one)).to.deep.equal([undefined, undefined, undefined])
+
+        const two = await followed([...old(1), ...old(3, { citations: [cite('rec-2')] })])
+        expect(await hidden(CAROL, settled('rec-1', 'rec-2'), two)).to.deep.equal([undefined, undefined, undefined])
+        expect(await alone(two[5]!.sourcesGiven)).to.equal(undefined)
+        expect(await verdict(CAROL, settled('rec-2'), { ...PLAIN, sourcesGiven: two[5]!.sourcesGiven })).to.deep.equal(LOST)
+      })
+
+      it(`the same after one that only read public pages (${store})`, async () => {
+        const page = { citationId: 'c-web', citationData: { _id: 'c-web', chunkIndex: 1, metadata: { recordId: 'https://a.test/x', webUrl: 'https://a.test/x', origin: 'WEB_SEARCH' } } }
+        const rows = await followed(old(1, { citations: [page], parts: [step('web_search'), TEXT] }))
+        const known = settled()
+        known.asked.add('u:https://a.test/x')
+        known.unmatched.add('https://a.test/x')
+        expect(await hidden(CAROL, known, rows)).to.deep.equal([undefined, undefined])
+      })
+
+      it(`stays with its asker where the older answer does not name all it brought (${store})`, async () => {
+        const nested = { type: 'sub_agent', runId: 'r', roleName: 'explorer', parts: [] }
+        for (const [why, over] of Object.entries({
+          code: { parts: [step('run_code'), TEXT] },
+          'a connector': { parts: [SEARCH, step('jira__search_issues'), TEXT] },
+          'a connector call that failed': { parts: [{ ...step('jira__search_issues'), status: 'failed' }, TEXT] },
+          'an MCP server': { parts: [step('mcp_tracker__list'), TEXT] },
+          SQL: { parts: [step('sql__execute_sql_query'), TEXT] },
+          'a report on records it does not list': { parts: [step('knowledgegraph__find_records'), TEXT] },
+          'a sub-agent without its steps': { parts: [nested, TEXT] },
+          'no steps kept': { parts: [] },
+          stopped: { status: 'stopped' },
+          failed: { messageType: 'error' },
+          copied: { copied: true },
+          'steps left out': { activityWithheld: true },
+          'results it was given': { earlierResults: true },
+          'a label and no list': { label: { complete: false, sources: [] } },
+          'a list that is whole': { sourcesRead: FROM_1, parts: [step('knowledgegraph__navigate'), TEXT] },
+          'a live citation': { citations: [cite('rec-1'), cite('live:1')] },
+          'a sub-agent whose steps used a connector': { parts: [{ ...nested, parts: [step('jira__search_issues')] }, TEXT] },
+          'an empty citation': { citations: [cite('rec-1'), null] },
+          'a citation that names nothing': { citations: [{ citationId: 'c-0', citationData: { _id: 'c-0', chunkIndex: 1, metadata: {} } }] },
+          'a reference only the vendor knows': { referenceData: [{ name: 'PROJ-1', id: '10001', app: 'jira' }] },
+        })) {
+          const kept = await given(old(1, over))
+          expect(kept, why).to.not.have.property('olderText')
+          expect(await alone(kept), why).to.deep.equal(UNNAMED)
+        }
+      })
+    }
+
+    const old = (seq: number, over: Record<string, unknown> = {}): Row[] => [ask(seq), answer(seq + 1, { ...OLD, ...over })]
+
+    it('a citation whose row is gone leaves it unknown', async () => {
+      setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), getCitations: sinon.stub().resolves([]), sourcesReadOf: async () => new Map() } as never)
+      const kept = await given(old(1, { citations: [{ citationId: 'gone' }] }))
+      expect(kept).to.include({ complete: false }).and.not.have.property('olderText')
+      expect(await alone(kept)).to.deep.equal(UNNAMED)
+    })
+
+    it('says nothing when an answer or a file before the older one was not given', async () => {
+      const rows = [...old(1), ...old(3, { citations: [cite('rec-2')] })]
+      const closed = async (told: Row[], stored = rows) => {
+        const kept = await given(stored, told)
+        expect(kept).to.not.have.property('olderText')
+        expect(await alone(kept)).to.deep.equal(UNNAMED)
+      }
+      await closed(rows.slice(2))
+      await closed([rows[0]!, { ...rows[1]!, content: '', answerHidden: LOST } as Row, ...rows.slice(2)])
+      const emptied = [rows[0]!, { ...rows[1]!, content: '', sourceRemoved: true } as Row, ...rows.slice(2)]
+      await closed(emptied, emptied)
+      const file = { ...ask(1), attachments: [{ recordId: 'rec-1' }] } as Row
+      await closed(rows.slice(2), [file, ...rows.slice(2)])
+      // An answer after it changes nothing of what it was given.
+      expect(await given(rows, rows.slice(0, 2))).to.deep.equal(KEPT)
+    })
+
+    it('one older answer that names all does not speak for another that does not', async () => {
+      const kept = await given([...old(1), ...old(3, { parts: [step('jira__search_issues'), TEXT] })])
+      expect(kept).to.not.have.property('olderText')
+      expect(await alone(kept)).to.deep.equal(UNNAMED)
+    })
+
+    it('a follow-up given results again, or one that read what it can’t name, stays with its asker', async () => {
+      const kept = await given(old(1))
+      expect(await alone(kept, { earlierResults: true })).to.deep.equal(UNNAMED)
+      const next = await given(await followed(old(1), 1, { parts: [step('jira__search_issues'), TEXT] }))
+      expect(await alone(next)).to.deep.equal(UNNAMED)
+      const again = await given(await followed(old(1), 1, { earlierResults: true }))
+      expect(await alone(again)).to.deep.equal(UNNAMED)
+    })
+
+    it('a file made in it is as unknown as before, and so is a copy', async () => {
+      const kept = await given(old(1))
+      expect(sourcesGivenToRun(kept)).to.deep.equal({ ...FROM_1, complete: false })
+      const copy = sourcesGivenToOthers(kept)
+      expect(copy).to.not.have.property('olderText')
+      expect(await alone(copy, { copied: true })).to.deep.equal(UNNAMED)
+    })
+
+    it('another person’s follow-up shows to the next one who asks, and so does what they are answered', async () => {
+      const rows = await followed(old(1))
+      const next = await given(rows, rows, CAROL)
+      expect(next).to.deep.equal(KEPT)
+      const all = [...rows, { ...ask(5), authorUserId: CAROL }, answer(6, { ...PLAIN, requestedBy: CAROL, sourcesGiven: next })]
+      for (const who of [DANA, CAROL]) {
+        expect(await hidden(who, settled('rec-1'), all), who).to.deep.equal([undefined, undefined, undefined])
+        expect(await hidden(who, settled(), all), who).to.deep.equal([LOST, LOST, LOST])
+      }
+    })
+
+    it('in an agent’s chat it goes with the older answer, which counts the agent’s own knowledge for others', async () => {
+      const rows = old(1)
+      rows[0] = { ...rows[0]!, appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } } as Row
+      const kept = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ...opts, agentChat: true })
+      expect(kept).to.deep.equal(KEPT)
+      const all = [...rows, ask(3), answer(4, { ...PLAIN, sourcesGiven: kept })]
+      expect(await hidden(CAROL, settled('rec-1'), all)).to.deep.equal([LOST, UNCONFIRMED])
+      expect(await hidden(CAROL, settled('rec-1', 'kb-1'), all)).to.deep.equal([undefined, undefined])
+      const own = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), all, ownerOf, { known: settled('rec-1'), whole: true, agentChat: true })
+      for (const m of own) expect(m).to.not.have.property('answerHidden')
+    })
+
+    it('a page that starts after the older answers asks for them: shown while each shows, hidden while one can’t be read', async () => {
+      const all = await followed([...old(1), ...old(3, { citations: [cite('rec-2')] })])
+      const code = [ask(1), answer(2, { ...OLD, parts: [step('run_code'), TEXT] }), ...all.slice(2)]
+      const page = async (chat: Row[] | Error, known: Readable) => {
+        const rowsBefore = async (_id: string, before: number, limit: number) => {
+          if (chat instanceof Error) throw chat
+          return chat.filter((m) => (m.seq as number) < before).reverse().slice(0, limit)
+        }
+        return ((await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), all.slice(-1), ownerOf, { known, rowsBefore }))[0] as { answerHidden?: unknown }).answerHidden
+      }
+      const open = () => settled('rec-1', 'rec-2')
+      expect(await page(all, open())).to.equal(undefined)
+      // Its own list says nothing of that: the chat before it does.
+      expect(await page(code, open())).to.deep.equal(UNCONFIRMED)
+      expect(await page(new Error('down'), open())).to.deep.equal(UNCONFIRMED)
+      expect(await page(all, settled('rec-1'))).to.deep.equal(LOST)
+      // A row the store has no place for: nobody can tell what came before it.
+      const { seq: _seq, sessionId: _chat, ...unplaced } = all.at(-1)!
+      for (const _id of [undefined, 'f00000000000000000000009']) {
+        const [seen] = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), [{ ...unplaced, _id } as Row], ownerOf, { known: open(), placesOf: async () => new Map() })
+        expect((seen as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNCONFIRMED)
+      }
     })
   })
 

@@ -3395,16 +3395,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const given = {
           recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], mayLack: ['rec-2'], readCut: true, allNamed: true, complete: true,
         };
+        const older = { recordIds: ['rec-1'], readCut: true, olderText: true, complete: true };
         await repo.appendMessages(session._id, org, [
           botMsg('read nothing', { sourcesRead: none, sourcesGiven: none } as Partial<NewMessage>),
           botMsg('not known'),
           botMsg('given some', { sourcesRead: code, sourcesGiven: given } as Partial<NewMessage>),
+          botMsg('given older text', { sourcesRead: none, sourcesGiven: older } as Partial<NewMessage>),
         ]);
         const rows = await repo.listMessages(session._id, { orgId: org });
         const kept = rows
           .filter(({ dto }) => dto.messageType === 'bot_response')
           .map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
-        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [code, given]]);
+        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [code, given], [none, older]]);
       });
 
       it('every plain answer after one that ran code is told that all is named, until one read what no list names', async () => {

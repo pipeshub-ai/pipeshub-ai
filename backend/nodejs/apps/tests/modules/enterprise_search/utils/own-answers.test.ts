@@ -490,6 +490,21 @@ describe("the harness's checks of a person's own answers", () => {
       expect(contents(await history())).to.deep.equal(['again', ''])
     })
 
+    it('an old answer that names all it used says so to the turn, unless one before it is left out or it is asked again', async () => {
+      readable = ['rec-1']
+      const search = { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', args: '{"query":"budget"}', status: 'completed', resultPreview: 'other rows' }
+      const older = (seq: number, recordId: string, toolName = search.toolName) =>
+        [ask(seq, 'budget?'), answer(seq + 1, FACT, { citations: [cite(recordId)], parts: [{ ...search, toolName }, { type: 'text', content: FACT }] })]
+      rows = older(1, 'rec-1')
+      expect((await check())?.given).to.deep.equal({ recordIds: ['rec-1'], readCut: true, olderText: true, complete: true })
+      expect((await check({ leaving: rows[1]!._id }))?.given).to.not.have.property('olderText')
+      // With the first one lost, the next may repeat it: neither is given.
+      rows = [...older(1, 'rec-2'), ...older(3, 'rec-1')]
+      expect((await check())?.given).to.deep.equal(NONE)
+      rows = [...older(1, 'rec-1', 'jira__search_issues'), ...older(3, 'rec-1')]
+      expect((await check())?.given).to.include({ readCut: true }).and.not.have.property('olderText')
+    })
+
     it('an old chat where nothing is lost: an ordinary turn of the chat, though an answer never recorded what it read', async () => {
       readable = ['rec-1']
       rows = [
