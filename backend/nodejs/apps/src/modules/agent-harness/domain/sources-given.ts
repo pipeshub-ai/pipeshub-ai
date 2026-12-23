@@ -17,6 +17,11 @@ export interface SourcesGiven {
    */
   read?: string[];
   /**
+   * What those runs read as a service agent's own identity, by agent: `read` holds these ids too. The answer stays, for
+   * its asker as for anyone, only while the agent can still open them.
+   */
+  asAgents?: AgentSources[];
+  /**
    * Not all those runs read is named (a connector action, code, a live item, an incomplete list, or too many ids to
    * keep): the answer is unconfirmed for everyone but its asker.
    */
@@ -28,6 +33,15 @@ export interface SourcesGiven {
   tooMany?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
+}
+
+/** What earlier answers used of what their runs read as one service agent. */
+export interface AgentSources {
+  agentKey: string;
+  /** Record ids those answers show, or all their runs read where they show no source. */
+  recordIds: string[];
+  /** Record ids their runs read beside those. */
+  read?: string[];
 }
 
 /** Ids and addresses an answer keeps at most; past it none is kept (`tooMany`), and it is unconfirmed for others. */
@@ -44,6 +58,40 @@ const texts = (value: unknown): string[] | undefined =>
 const sorted = (values: Iterable<string>): string[] =>
   [...new Set(values)].sort();
 
+const joinAgentSources = (parts: readonly AgentSources[]): AgentSources[] =>
+  sorted(parts.map((part) => part.agentKey)).map((agentKey) => {
+    const mine = parts.filter((part) => part.agentKey === agentKey);
+    const recordIds = sorted(mine.flatMap((part) => part.recordIds));
+    const named = new Set(recordIds);
+    const read = sorted(
+      mine.flatMap((part) => part.read ?? []).filter((id) => !named.has(id)),
+    );
+    return { agentKey, recordIds, ...(read.length > 0 && { read }) };
+  });
+
+const parseAgentSources = (value: unknown): AgentSources[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out: AgentSources[] = [];
+  for (const item of value as unknown[]) {
+    const entry = (item ?? {}) as Record<string, unknown>;
+    const recordIds = texts(entry.recordIds);
+    const read = texts(entry.read ?? []);
+    if (
+      typeof entry.agentKey !== 'string' ||
+      entry.agentKey === '' ||
+      recordIds === undefined ||
+      read === undefined
+    )
+      return undefined;
+    out.push({
+      agentKey: entry.agentKey,
+      recordIds,
+      ...(read.length > 0 && { read }),
+    });
+  }
+  return out;
+};
+
 /** The sources of every one of `parts`; incomplete when one of them is, or when there are too many to keep. */
 export function joinSourcesGiven(
   parts: Iterable<SourcesGiven | undefined>,
@@ -54,8 +102,15 @@ export function joinSourcesGiven(
   const recordIds = sorted(all.flatMap((part) => part.recordIds));
   const urls = sorted(all.flatMap((part) => part.urls ?? []));
   const picked = sorted(all.flatMap((part) => part.picked ?? []));
+  const asAgents = joinAgentSources(all.flatMap((part) => part.asAgents ?? []));
+  const agentIds = asAgents.reduce(
+    (n, part) => n + part.recordIds.length + (part.read ?? []).length,
+    0,
+  );
+  // An agent's ids decide for the asker too: with too many of them, the chat's earlier answers do (`tooMany`).
   const isOver =
-    recordIds.length + urls.length + picked.length > MAX_SOURCES_GIVEN;
+    recordIds.length + urls.length + picked.length + agentIds >
+    MAX_SOURCES_GIVEN;
   const tooMany =
     (isOver || all.some((part) => part.tooMany === true)) &&
     all.every((part) => part.complete || part.tooMany === true);
@@ -76,6 +131,7 @@ export function joinSourcesGiven(
     recordIds,
     ...(urls.length > 0 && { urls }),
     ...(picked.length > 0 && { picked }),
+    ...(asAgents.length > 0 && { asAgents }),
     ...(cut ? { readCut: true as const } : read.length > 0 && { read }),
     ...(tooMany && { tooMany }),
     complete: all.every((part) => part.complete),
@@ -90,11 +146,13 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   const urls = texts(given.urls ?? []);
   const picked = texts(given.picked ?? []);
   const read = texts(given.read ?? []);
+  const asAgents = parseAgentSources(given.asAgents ?? []);
   if (
     recordIds === undefined ||
     urls === undefined ||
     picked === undefined ||
-    read === undefined
+    read === undefined ||
+    asAgents === undefined
   )
     return { recordIds: [], readCut: true, complete: false };
   return {
@@ -102,6 +160,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(urls.length > 0 && { urls }),
     ...(picked.length > 0 && { picked }),
     ...(read.length > 0 && { read }),
+    ...(asAgents.length > 0 && { asAgents }),
     ...(given.readCut === true && { readCut: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
@@ -131,12 +190,21 @@ export function withSourcesLeft(
   ]);
 }
 
-/** `value` as a copy for someone other than its asker keeps it: all its runs read counts for them. */
+/**
+ * `value` as a copy for someone other than its asker keeps it: all its runs read counts for them, whoever read it. What
+ * a service agent read is theirs to be able to open, so the copy is not asked about the agent.
+ */
 export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
   const given = parseSourcesGiven(value);
   if (given === undefined) return undefined;
   // Nobody else is judged by the earlier answers of the chat: too many to keep is unknown to them.
-  const { read, readCut, tooMany: _tooMany, ...rest } = given;
+  const {
+    read,
+    readCut,
+    tooMany: _tooMany,
+    asAgents: _asAgents,
+    ...rest
+  } = given;
   return joinSourcesGiven([
     rest,
     { recordIds: read ?? [], complete: readCut !== true },

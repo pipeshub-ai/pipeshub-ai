@@ -79,6 +79,8 @@ describe("the harness's checks of a person's own answers", () => {
   /** Deleted, whether it is in the trash or gone: the access service says them apart from what is closed. */
   let trashed: string[]
   let accessStatus: number
+  /** What the agent `agent-1` can open as itself. */
+  let agentOpens: string[]
   /** The chat's own fields beside its owner. */
   let chat: Record<string, unknown>
   let chatId: string
@@ -90,6 +92,7 @@ describe("the harness's checks of a person's own answers", () => {
     removed = []
     trashed = []
     accessStatus = 200
+    agentOpens = ['rec-agent']
     accessCheckBreakers.reset()
     registerAppUpstreams(appConfig)
     const backend = new FakeAIBackend()
@@ -97,7 +100,10 @@ describe("the harness's checks of a person's own answers", () => {
     backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
       status: accessStatus,
       body: {
-        accessible: (body.recordIds as string[]).filter((id) => readable.includes(id)),
+        ...(body.agentKey !== undefined && { agentKey: body.agentKey }),
+        accessible: (body.recordIds as string[]).filter((id) =>
+          (body.agentKey === undefined ? readable : body.agentKey === 'agent-1' ? agentOpens : []).includes(id),
+        ),
         deleted: (body.recordIds as string[]).filter((id) => trashed.includes(id)),
         accessibleUrls: [],
         unmatchedUrls: [],
@@ -373,6 +379,22 @@ describe("the harness's checks of a person's own answers", () => {
       expect(checked?.given.read ?? checked?.given.readCut).to.not.equal(undefined)
     })
 
+    it('once the agent itself can no longer open it, the answer and its repeat go with nothing; back with the access', async () => {
+      const read = { recordIds: ['rec-agent'], complete: true, asAgent: true }
+      const used = { recordIds: [], read: ['rec-agent'], asAgents: [{ agentKey: 'agent-1', recordIds: ['rec-agent'] }], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { sourcesRead: read, sourcesGiven: { recordIds: [], complete: true } }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: used }),
+      ]
+      expect((await check({ agentKey: 'agent-1' }))?.given).to.deep.equal(used)
+      agentOpens = []
+      expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', '', 'again', ''])
+      agentOpens = ['rec-agent']
+      expect(await history({ agentKey: 'agent-1' })).to.equal(null)
+    })
+
     it('regenerate: the turn it leaves is no earlier turn, but its lost source still ends an engine’s own conversation', async () => {
       rows = [ask(1, 'hello'), answer(2, 'Hello Dana.'), ask(3, 'budget?'), answer(4, FACT, { citations: [cite('rec-1')] })]
       expect(contents(await history({ leaving: rows[3]!._id }))).to.deep.equal(['hello', 'Hello Dana.'])
@@ -523,7 +545,7 @@ describe("the harness's checks of a person's own answers", () => {
       ownAnswerCheck(() => appConfig)({
         orgId: ORG,
         userId: DANA,
-        answers: runIds.map((runId) => ({ sessionId: CHAT, runId, agentChat: false })),
+        answers: runIds.map((runId) => ({ sessionId: CHAT, runId })),
         ...over,
       })
     const shown = async (runIds: string[], over: Record<string, unknown> = {}) => [...(await verdicts(runIds, over)).shown]
@@ -562,6 +584,16 @@ describe("the harness's checks of a person's own answers", () => {
       expect([await viewsHidden('run-2'), await viewsHidden('run-4'), await viewsHidden('run-6')]).to.deep.equal([true, true, false])
       readable = ['rec-1', 'kb-1']
       expect(await shown(['run-2', 'run-4', 'run-6'])).to.have.length(3)
+    })
+
+    it('not a service agent’s once the agent can no longer open what the run read; its views follow', async () => {
+      rows = [ask(1, 'budget?'), answer(2, FACT, { sourcesRead: { recordIds: ['rec-agent'], complete: true, asAgent: true }, sourcesGiven: NONE })]
+      const ofAgent = { answers: [{ sessionId: CHAT, runId: 'run-2', agentKey: 'agent-1' }] }
+      expect(await shown(['run-2'], ofAgent)).to.deep.equal(['run-2'])
+      agentOpens = []
+      expect(await shown(['run-2'], ofAgent)).to.deep.equal([])
+      const run = { runId: 'run-2', orgId: ORG, sessionId: CHAT, actorId: DANA, agentKey: 'agent-1', status: 'completed' } as HarnessRun
+      expect(await new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)).hidden(run)).to.equal(true)
     })
 
     it('not a run with no answer in the chat, one removed from it, or one of another org', async () => {

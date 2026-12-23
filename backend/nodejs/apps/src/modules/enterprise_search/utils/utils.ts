@@ -781,7 +781,7 @@ export const redactRunConversationFor = async (
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         (await redactMessagesFor(
           appConfig,

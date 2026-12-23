@@ -62,7 +62,7 @@ const leftOut = (row: Row): Row => ({
  * cites it or not. An answer that stays goes as its text only, since what its tools returned may hold a source that is
  * left out. The turn a regeneration leaves counts too: an engine's state would still hold it. An answer that can't say
  * all it read is no loss: its own results stay out of the history (`asHistory`), and the turn is an ordinary one.
- * What a service agent read is the agent's, not the sender's to have lost. Another participant's turns go as stubs; an
+ * What a service agent read is the agent's, not the sender's to have lost: it is lost once the agent can't open it. Another participant's turns go as stubs; an
  * answer of theirs that a chat of the sender's own holds as part of it, as a copy does, counts like the sender's. A
  * record that was deleted and removed everywhere leaves nothing out.
  */
@@ -109,7 +109,7 @@ export const senderHistoryCheck =
         known,
         timeoutMs: HISTORY_CHECK_MS,
         whole: true,
-        ...(agentChat && { agentChat }),
+        ...(agentChat && { agentChat, agentKey }),
       },
     )) as unknown as Row[];
 
@@ -125,6 +125,7 @@ export const senderHistoryCheck =
         },
         known,
         timeoutMs: HISTORY_CHECK_MS,
+        ...(agentChat && { agentKey }),
       },
     );
 
@@ -149,7 +150,7 @@ export const senderHistoryCheck =
         viewer,
         stored,
         rows.flatMap((row) => shown.get(row) ?? []),
-        { ownerId, ...(agentChat && { agentChat }) },
+        { ownerId, ...(agentChat && { agentChat, agentKey }) },
       );
     const rows = beforeTurnOf(stored, leaving);
     if (!cut.textOnly) {
@@ -215,9 +216,7 @@ export const ownAnswerCheck =
       [...new Set(answers.map((answer) => answer.sessionId))],
       [...runIds],
     );
-    const agentChats = new Set(
-      answers.filter((a) => a.agentChat).map((a) => a.sessionId),
-    );
+    const agentOf = new Map(answers.map((a) => [a.sessionId, a.agentKey]));
     const present = labels.filter(
       (row) =>
         row.runId !== undefined &&
@@ -248,13 +247,13 @@ export const ownAnswerCheck =
     const known = newReadable();
     const viewer = viewerOf(userId, orgId);
     const shown = new Set<string>();
-    for (const agentChat of [false, true]) {
+    for (const agentKey of new Set(agentOf.values())) {
       const seen = await redactWithTurns(
         appConfig(),
         viewer,
-        rows.filter((row) => agentChats.has(row.sessionId) === agentChat),
+        rows.filter((row) => agentOf.get(row.sessionId) === agentKey),
         () => userId,
-        { known, ...(agentChat && { agentChat }) },
+        { known, ...(agentKey !== undefined && { agentChat: true, agentKey }) },
       );
       for (const row of seen) {
         if (row.runId !== undefined && !isHidden(row as unknown as Row))

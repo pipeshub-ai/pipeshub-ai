@@ -53,6 +53,21 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(sourcesGivenToOthers(cut)).to.deep.include({ recordIds: ['a'], complete: false });
   });
 
+  it('keeps what a service agent read by agent, for the chat; a copy for someone else asks nothing of the agent', () => {
+    const joined = joinSourcesGiven([
+      { recordIds: [], read: ['a'], asAgents: [{ agentKey: 'g', recordIds: ['a'] }], complete: true },
+      { recordIds: [], read: ['a', 'b'], asAgents: [{ agentKey: 'g', recordIds: [], read: ['a', 'b'] }], complete: true },
+    ]);
+    expect(joined).to.deep.equal({ recordIds: [], read: ['a', 'b'], asAgents: [{ agentKey: 'g', recordIds: ['a'], read: ['b'] }], complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(joined)))).to.deep.equal(joined);
+    expect(sourcesGivenToOthers(joined)).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
+    // One that can't be read is unknown, never none.
+    expect(parseSourcesGiven({ ...joined, asAgents: [{ recordIds: ['a'] }] })?.complete).to.equal(false);
+    // Too many to keep: the asker is judged by the chat's earlier answers.
+    const over = joinSourcesGiven([{ recordIds: [], asAgents: [{ agentKey: 'g', recordIds: ids(MAX_SOURCES_GIVEN + 1) }], complete: true }]);
+    expect(over).to.deep.equal({ recordIds: [], readCut: true, tooMany: true, complete: false });
+  });
+
   it('a copy for someone else is judged by all of it', () => {
     expect(sourcesGivenToOthers({ recordIds: ['a'], read: ['b'], complete: true })).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
     expect(sourcesGivenToOthers(undefined)).to.equal(undefined);

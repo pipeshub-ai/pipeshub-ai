@@ -69,6 +69,7 @@ import {
   ANSWER_UNCONFIRMED,
   REDACTED,
   beforeDeadline,
+  agentReadsCheck,
   historyForModel,
   newReadable,
   readableRecordIds,
@@ -427,6 +428,8 @@ export interface VisibilityDeps {
       timeoutMs: number;
       leadUnknown: boolean;
       appConfig?: AppConfig;
+      /** The agent whose chat the rows are (`RedactOptions.agentKey`). */
+      agentKey?: string;
     },
   ): Promise<ReaderRow[]>;
 }
@@ -555,6 +558,7 @@ const defaultDeps = (): VisibilityDeps => ({
         known: opts.known,
         timeoutMs: opts.timeoutMs,
         leadUnknown: opts.leadUnknown,
+        agentKey: opts.agentKey,
       },
     ),
 });
@@ -2061,6 +2065,7 @@ class Judge {
               // The read may begin inside a turn whose question it left out: that turn cannot be judged.
               leadUnknown: rows.length >= limit,
               appConfig: this.opts.appConfig,
+              agentKey: idOf(chat.agentKey),
             },
           );
           const byId = new Map(shown.map((m) => [idOf(m._id), m]));
@@ -6617,8 +6622,11 @@ export interface ReaderViewOptions extends VisibleRowsOptions {
     rows: M[],
     known: Readable,
     appConfig: AppConfig | undefined,
-    /** What the read knows of the chat that the per-record view needs: whether it is an agent's or a project's (`RedactOptions.agentChat`). */
-    chat: { agentChat: boolean },
+    /**
+     * What the read knows of the chat that the per-record view needs: whether it is an agent's or a project's, and which
+     * agent's (`RedactOptions.agentChat`, `RedactOptions.agentKey`).
+     */
+    chat: { agentChat: boolean; agentKey?: string },
   ) => Promise<M[]>;
   /**
    * Which rows pass the per-record view; every row unless said. A channel with its own check of a question's
@@ -6681,6 +6689,9 @@ export async function readerView<M extends object>(
     agentChat:
       idOf(session?.agentKey) !== undefined ||
       idOf(session?.projectId) !== undefined,
+    ...(idOf(session?.agentKey) !== undefined && {
+      agentKey: idOf(session?.agentKey),
+    }),
   };
   const perRecord =
     opts.perRecordView ??
@@ -6714,6 +6725,7 @@ export async function readerView<M extends object>(
             ownerId,
             appConfig,
             sessionId: idOf(session?._id),
+            agentKey: idOf(session?.agentKey),
             timeoutMs: opts.timeoutMs,
           })
         : Promise.resolve(undefined),
@@ -6794,6 +6806,49 @@ export async function readerView<M extends object>(
       );
     });
   const viewed: Array<M | undefined> = new Array<M | undefined>(rows.length);
+  // An answer its label alone decides says nothing of whether the service agent can still open what it read.
+  const viewedByRecord = new Set(through.map(({ i }) => i));
+  const agentLost = await agentReadsCheck(
+    appConfig as AppConfig,
+    viewer,
+    rows.filter(
+      (_m, i) =>
+        !viewedByRecord.has(i) || asRows[i]?.messageType === 'user_query',
+    ) as unknown as ViewerMessage[],
+    {
+      ...chat,
+      known,
+      timeoutMs: opts.timeoutMs,
+      sessionId: idOf(session?._id),
+    },
+  );
+  if (agentLost.size > 0) {
+    const turns = turnsOf(asRows);
+    const byTurn = new Map<number, Plain>();
+    asRows.forEach((row, i) => {
+      const marker = agentLost.get(row as unknown as ViewerMessage);
+      const id = idOf(row._id);
+      if (marker === undefined || id === undefined) return;
+      const isFresh = opts.freshIds?.map(String).includes(id) === true;
+      if (marker !== ANSWER_UNCONFIRMED || !isFresh)
+        byTurn.set(turns[i] ?? 0, { ...marker });
+    });
+    // Its turn's cards go with it.
+    asRows.forEach((row, i) => {
+      const marker = byTurn.get(turns[i] ?? 0);
+      const id = idOf(row._id);
+      const verdict = id === undefined ? undefined : verdicts.get(id);
+      if (
+        marker !== undefined &&
+        id !== undefined &&
+        verdict !== undefined &&
+        verdict.verdict !== 'hidden' &&
+        (agentLost.has(row as unknown as ViewerMessage) ||
+          row.messageType === 'tool_call')
+      )
+        verdicts.set(id, perRecordVerdict(marker));
+    });
+  }
   if (through.length > 0) {
     const out = await perRecord(
       through.map(({ m }) => m),
@@ -7049,6 +7104,7 @@ async function hiddenBefore(
     ownerId: string | undefined;
     appConfig: AppConfig | undefined;
     sessionId: string | undefined;
+    agentKey: string | undefined;
     timeoutMs: number | undefined;
   },
 ): Promise<Extract<Verdict, 'hidden' | 'unchecked'> | undefined> {
@@ -7117,6 +7173,7 @@ async function hiddenBefore(
       timeoutMs: ctx.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS,
       // Past the cap, the oldest turn read may have begun before it: what it holds is not known.
       leadUnknown: cut,
+      agentKey: ctx.agentKey,
       ...(ctx.appConfig !== undefined && { appConfig: ctx.appConfig }),
     });
   } catch {
@@ -7688,6 +7745,7 @@ async function unemptiedServiceAnswers<R extends object>(
   reader: Reader,
   ownerId: string | undefined,
   opts: IncludableOptions,
+  agentKey: string | undefined,
 ): Promise<Map<R, R>> {
   const out = new Map<R, R>();
   if (unfiltered?.length !== rows.length) return out;
@@ -7737,6 +7795,7 @@ async function unemptiedServiceAnswers<R extends object>(
         : m,
     ) as ViewerMessage[],
     opts.known,
+    { agentKey },
   );
   const turns = turnsOf(asRows);
   /** Each turn with an emptied answer: whether every such answer of it goes as stored. */
@@ -7994,6 +8053,7 @@ export async function includableRows<R extends object>(
     reader,
     ownerId,
     opts,
+    idOf(session?.agentKey),
   );
   // Where others read the chat, an answer one of them can't see goes to the model only when the question replies to it,
   // so a later answer isn't kept from them for what it was never asked about. Its card goes with it. One that restricts

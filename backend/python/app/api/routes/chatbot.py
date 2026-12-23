@@ -1896,6 +1896,9 @@ class RecordAccessRequest(BaseModel):
     # With "provenance": answer within this many ms of receipt (the caller's deadline less a margin), without
     # provenance when that is all the time allows. Without it provenance gets PROVENANCE_DEFAULT_SECONDS at most.
     answerWithinMs: int | None = Field(default=None, ge=0, le=int(RECORD_ACCESS_BUDGET_SECONDS * 1000))
+    # Answer for what this agent reads its knowledge as now (``_agent_reader_id``), not for the viewer: an answer a
+    # service agent gave from its own access stays while the agent can still open what it read.
+    agentKey: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class InactiveReaderError(Exception):
@@ -1956,6 +1959,46 @@ async def readable_for_reader(
     ):
         readable.update(part)
     return readable
+
+
+async def _agent_reader_id(
+    request: Request, graph_provider: IGraphDBProvider, agent_key: str, viewer_id: str, org_id: str,
+) -> str | None:
+    """The ``userId`` this agent's knowledge is read as now, decided as a run of it decides it: a service agent's bound
+    account, else its creator; the person asking (the viewer) for any other agent. None when nothing is read as it: the
+    account or the agent is gone, switched off or of another organization. A deleted agent still names its account, so
+    its chats go by that account. A read that fails is a 503, never None."""
+    from app.agents.versions import AgentVersionStore, pinned_agent
+    from app.api.routes.agent import (
+        _assert_agent_belongs_to_caller_org,
+        _service_agent_knowledge_user_id,
+    )
+    from app.modules.agents.caller_policy import get_agent_caller_policy
+    from app.services.featureflag.platform_settings import is_agent_harness_on
+
+    try:
+        agent = await graph_provider.get_document(
+            agent_key, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True,
+        )
+        if not agent:
+            return None
+        await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_id, agent_key)
+        if not agent.get("isServiceAccount") or not get_agent_caller_policy().service_agents_keep_their_own_access():
+            return viewer_id
+        # The published binding, as a run takes it: an unpublished draft's decides nothing. Read only, so an agent with
+        # no version yet goes by its saved definition and gets none here.
+        if await is_agent_harness_on(await get_config_service(request)):
+            version = await AgentVersionStore(graph_provider).latest(org_id, agent_key)
+            if version is not None:
+                agent = pinned_agent(agent, version)
+        return await _service_agent_knowledge_user_id(agent, graph_provider, logger, org_id)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise
+        # Refused for good (the agent is not of this organization, or its identity is gone, switched off or unnamed).
+        return None
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
 
 
 def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
@@ -2080,7 +2123,8 @@ async def check_viewer_record_access(
     answers for every id of one read (up to `RECORD_ACCESS_MAX_IDS`), says which of
     the rest are deleted, and until when (`validUntil`, epoch ms) the answer holds.
     An access check that cannot answer is a 503, never a guess; a viewer whose
-    account was removed or switched off is refused (403)."""
+    account was removed or switched off is refused (403). With `agentKey` it answers
+    for what that agent reads as instead, and says so (`agentKey`), with no names."""
     org_id, viewer_id = _permission_grantor(claims)
     payload = await _parse_body(request, RecordAccessRequest, "Invalid request payload")
     ids = list(dict.fromkeys(r for r in payload.recordIds if r))
@@ -2103,8 +2147,11 @@ async def check_viewer_record_access(
                     raise HTTPException(status_code=503, detail="Access check unavailable") from exc
                 for row in rows:
                     by_url.setdefault(row.get("webUrl"), []).append(row["id"])
-            readable = await readable_for_reader(
-                graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, viewer_id, org_id,
+            reader_id: str | None = viewer_id
+            if payload.agentKey is not None:
+                reader_id = await _agent_reader_id(request, graph_provider, payload.agentKey, viewer_id, org_id)
+            readable = {} if reader_id is None else await readable_for_reader(
+                graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, reader_id, org_id,
                 timeout=ACCESS_CHECK_READ_TIMEOUT_SECONDS,
             )
             if payload.knowledgeLimit is not None and readable:
@@ -2135,13 +2182,15 @@ async def check_viewer_record_access(
                 None if payload.knowledgeLimit is None else ConnectionLimitBody(**payload.knowledgeLimit.model_dump())
             ),
         )}
-        if "provenance" in payload.include else {}
+        if "provenance" in payload.include and payload.agentKey is None else {}
     )
     return {
         **provenance,
+        # Whose access this answers for, when not the viewer's: the caller takes no other answer for it.
+        **({} if payload.agentKey is None else {"agentKey": payload.agentKey}),
         "accessible": accessible,
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
-        "names": {r: readable[r] for r in ids if r in readable},
+        "names": {} if payload.agentKey is not None else {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [
             u for u in urls
             if by_url.get(u)

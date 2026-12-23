@@ -208,6 +208,8 @@ export async function plainFollowUpContext(
             given,
             {
               ownerId: String(conversation.userId),
+              ...(typeof agentKey === 'string' &&
+                agentKey !== '' && { agentKey }),
               // A project's own sources are no more its asker's pick than an agent's are.
               ...(((typeof agentKey === 'string' && agentKey !== '') ||
                 conversation.projectId != null) && { agentChat: true }),
@@ -261,6 +263,7 @@ export const historyForSender = async <M extends IMessage>(
     viewerOf(senderId, orgId),
     rows,
     known,
+    typeof agentKey === 'string' && agentKey !== '' ? { agentKey } : {},
   );
   return includableRows(
     {

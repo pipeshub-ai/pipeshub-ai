@@ -869,7 +869,7 @@ const redactForViewer = async <M extends object>(
   ownerOf: (message: M) => string | undefined,
   chats: ReadonlyMap<
     string,
-    { userId?: string; initiator?: string }
+    { userId?: string; initiator?: string; agentKey?: string }
   > = new Map(),
   /** Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut). */
   sharedWithOf: (sessionId: string) => unknown = () => undefined,
@@ -893,6 +893,7 @@ const redactForViewer = async <M extends object>(
         _id: sid,
         orgId: String(req.user?.orgId),
         ...(chat?.userId !== undefined && { userId: chat.userId }),
+        ...(chat?.agentKey != null && { agentKey: chat.agentKey }),
         ...(sharedWithOf(sid) !== undefined && {
           sharedWith: sharedWithOf(sid),
         }),
@@ -908,7 +909,7 @@ const redactForViewer = async <M extends object>(
           list: R[],
           settled: Readable,
           _appConfig: AppConfig | undefined,
-          chat: { agentChat: boolean },
+          chat: { agentChat: boolean; agentKey?: string },
         ) =>
           redactWithTurns(
             appConfig,
@@ -1015,7 +1016,7 @@ const redactPageForViewer = async <M extends object>(
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         pickFrom(
           list,
@@ -3149,6 +3150,11 @@ async function regenerateAnswersInternal(
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
+    const ofAgent =
+      typeof existingConversation.agentKey === 'string' &&
+      existingConversation.agentKey !== ''
+        ? { agentKey: existingConversation.agentKey }
+        : {};
     // The history filter first (it reads what each answer names), then only what the reader check lets reach
     // the asker's model, sealed with each row's version.
     const regenGiven = await includableRows(
@@ -3164,6 +3170,7 @@ async function regenerateAnswersInternal(
         viewerOf(userId, orgId),
         regenHistory,
         accessMemo,
+        ofAgent,
       ),
       {
         appConfig,
@@ -3216,6 +3223,7 @@ async function regenerateAnswersInternal(
         regenGiven,
         {
           ownerId: String(existingConversation.userId),
+          ...ofAgent,
           // A project's own sources are no more its asker's pick than an agent's are.
           ...(((typeof existingConversation.agentKey === 'string' &&
             existingConversation.agentKey !== '') ||
@@ -4849,7 +4857,11 @@ export const listAllArchivesConversation =
             new Map(
               conversations.map((c) => [
                 c._id,
-                { userId: c.userId, initiator: c.initiator },
+                {
+                  userId: c.userId,
+                  initiator: c.initiator,
+                  agentKey: c.agentKey,
+                },
               ]),
             ),
             (sid) => sharedWithBySession.get(sid),
