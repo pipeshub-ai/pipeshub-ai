@@ -1301,7 +1301,9 @@ export const AGENT_HARNESS_OFF_MESSAGE =
   'The agent harness is not enabled on this install. Set AGENT_HARNESS_WORKER_ENABLED=true and restart to use it.';
 
 /** Each flag the install's document store cannot serve (ChatCompareFeature refuses it too), and why. */
-const unavailableFlags = (env: EnvFlagEnvironment): Map<string, string> =>
+export const unavailableFlags = (
+  env: EnvFlagEnvironment,
+): Map<string, string> =>
   new Map(
     docStore(env) === 'postgres'
       ? PLATFORM_FEATURE_FLAGS.flatMap((f) =>
