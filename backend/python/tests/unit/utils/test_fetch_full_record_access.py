@@ -317,9 +317,15 @@ async def test_a_stored_document_the_store_says_is_gone_is_not_available_not_a_s
     assert fields.get("record_id") == "r1"
 
 
+@pytest.mark.parametrize("error", ["storage_down", "relookup_failed"])
 @pytest.mark.parametrize("where", ["by_id", "map_entry"])
-async def test_any_other_stored_read_failure_is_still_a_storage_error(where: str) -> None:
+async def test_any_other_stored_read_failure_is_still_a_storage_error(where: str, error: str) -> None:
+    # relookup_failed: the store answered 404 and the reader could not re-read the mapping to see whether the
+    # document was replaced, so whether the record has content is unknown.
+    from app.modules.transformers.blob_storage import StorageLookupUnavailableError
+
     graph = FakeGraph(access={(READER, "r1")}, documents={"r1": dict(_INDEXED)})
     records = {} if where == "by_id" else {"v1": {**_INDEXED, "id": "r1"}}
-    result = await _fetch_with_stored_read(graph, records, ConnectionError("storage down"))
+    exc = ConnectionError("storage down") if error == "storage_down" else StorageLookupUnavailableError("mapping not re-read")
+    result = await _fetch_with_stored_read(graph, records, exc)
     assert result["unavailable_reasons"] == {"r1": STORAGE_ERROR}
