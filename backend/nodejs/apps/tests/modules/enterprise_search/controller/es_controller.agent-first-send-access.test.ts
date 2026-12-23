@@ -35,7 +35,7 @@ describe('agent first send checks the agent before it stores anything ', () => {
       const send = async (
         authorizeRun: sinon.SinonStub,
         headers: Record<string, string> = { authorization: 'Bearer user-token' },
-        scheduled = false,
+        scheduled: false | 'unchecked' | 'checked' = false,
       ) => {
         const store = new InMemoryChatStore()
         const ai = new FakeAIBackend()
@@ -53,7 +53,14 @@ describe('agent first send checks the agent before it stores anything ', () => {
           context: { requestId: 'req-agent-access' },
         }
         if (scheduled) {
-          markScheduledTurn(req as never, { scheduleId: 's', firingId: 'f', conversationId: new mongoose.Types.ObjectId().toString(), title: 't', deadlineAt: Date.now() + 60_000 })
+          markScheduledTurn(req as never, {
+            scheduleId: 's',
+            firingId: 'f',
+            conversationId: new mongoose.Types.ObjectId().toString(),
+            title: 't',
+            deadlineAt: Date.now() + 60_000,
+            ...(scheduled === 'checked' ? { agentChecked: true as const } : {}),
+          })
         }
         await route.make(turnDeps({ agentAccess: { authorizeRun } }))(req as never, res as never, next as never)
         await settle()
@@ -71,16 +78,22 @@ describe('agent first send checks the agent before it stores anything ', () => {
         expect(authorizeRun.firstCall.args[0]).to.include({ agentKey: AGENT_KEY, authorization: 'Bearer user-token', mcpFirstUse: true })
       })
 
-      it('a scheduled turn is checked too: an agent its owner can no longer run stores nothing', async () => {
-        // A schedule on the latest version is not checked by the schedule runner (it checks only a pinned version),
-        // so this check is the one that keeps its firing from storing a conversation.
+      it('a scheduled turn the runner did not check is checked here: an agent its owner can no longer run stores nothing', async () => {
         const authorizeRun = sinon.stub().resolves(null)
-        const r = await send(authorizeRun, { authorization: 'Bearer owner-token' }, true)
+        const r = await send(authorizeRun, { authorization: 'Bearer owner-token' }, 'unchecked')
         expect(r.error?.statusCode).to.equal(404)
         expect(authorizeRun.calledOnce).to.equal(true)
         expect(r.store.sessions).to.have.length(0)
         expect(r.store.writes).to.have.length(0)
         expect(r.ai.calls).to.have.length(0)
+      })
+
+      it('a scheduled turn the runner already checked is not asked again: the runner\'s answer is the one its firer settles', async () => {
+        const authorizeRun = sinon.stub().resolves(null)
+        const r = await send(authorizeRun, { authorization: 'Bearer owner-token' }, 'checked')
+        expect(authorizeRun.called).to.equal(false)
+        expect(r.error, String(r.error?.message)).to.equal(undefined)
+        expect(r.store.sessions).to.have.length(1)
       })
 
       it('an agent check that cannot be answered is a 503 with nothing stored', async () => {

@@ -67637,7 +67637,10 @@ paths:
             503. Once the stream
             opens, the conversation is saved and announced (`CUSTOM`
             `conversation_created`), so any later failure still answers 200 and
-            ends the stream with a `RUN_ERROR` frame.
+            ends the stream with a `RUN_ERROR` frame. Saving the conversation
+            can itself fail after the stream opens: that stream ends with
+            `RUN_ERROR` and has no `conversation_created` frame, so only that
+            frame says a conversation was saved.
           content:
             text/event-stream:
               schema:
