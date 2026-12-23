@@ -864,6 +864,7 @@ function KnowledgeBasePageContent() {
       }
       if (extraNotice?.action === 'show') {
         // No automatic retry: Retry, when it can help, is the person's.
+        shownAllRecordsRef.current = '';
         setAllRecordsRefused(!extraNotice.retryable);
         setAllRecordsTableError(extraNotice.message);
         return;
@@ -898,6 +899,7 @@ function KnowledgeBasePageContent() {
       // A 503 raises no toast (`quietListingRefusals`), so it is still said in place of the rows.
       const told = !refused && !gone && !(isProcessedError(error) && error.statusCode === 503);
       if (told && shownAllRecordsRef.current === listing && useKnowledgeBaseStore.getState().allRecordsTableData) return;
+      shownAllRecordsRef.current = '';
       setAllRecordsRefused(refused || gone);
       setAllRecordsTableError(gone ? t('accessNotice.noAccess.title') : refused ? error.message : t('kb.allRecordsLoadFailed'));
     } finally {
@@ -1357,6 +1359,8 @@ function KnowledgeBasePageContent() {
       }
       const refused = isProcessedError(error) && error.statusCode === 422;
       if (!refused && shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
+      // The error stands in the rows' place from here on: a later failure must not bring them back.
+      shownTableRef.current = '';
       setTableDataError(
         getUserFacingErrorMessage(
           error,

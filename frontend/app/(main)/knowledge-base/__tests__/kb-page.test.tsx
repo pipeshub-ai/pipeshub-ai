@@ -977,17 +977,34 @@ describe('Knowledge base page — inside a collection', () => {
     expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
 
-    // Refused as too large: the rows would pass for a current listing.
-    api.hub.loadFolderData.mockRejectedValueOnce({ type: 'VALIDATION_ERROR', message: 'Too many items.', statusCode: 422 });
-    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
-    expect(await screen.findByRole('alert')).toBeTruthy();
-
     act(() => useKnowledgeBaseStore.getState().setSearchQuery('other'));
     const retry = await screen.findByRole('button', { name: /Try again/ });
     expect(screen.queryByRole('row', { name: 'spec.pdf' })).toBeNull();
     api.hub.loadFolderData.mockImplementation(loaded!);
     fireEvent.click(retry);
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('refused as too large, the list of collections gives way to the reason, and a later failure does not bring it back', async () => {
+    let failure: object | null = null;
+    api.hub.getNavigationNodes.mockImplementation(async () => {
+      if (failure) throw failure;
+      return hubResponse([ENGINEERING, SALES]);
+    });
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+
+    failure = { type: 'VALIDATION_ERROR', message: 'Too many items.', statusCode: 422 };
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
+
+    failure = { type: 'SERVER_ERROR', message: 'down', statusCode: 500 };
+    const calls = api.hub.getNavigationNodes.mock.calls.length;
+    fireEvent.click(retry);
+    await waitFor(() => expect(api.hub.getNavigationNodes.mock.calls.length).toBeGreaterThan(calls));
+    expect(await screen.findByRole('button', { name: /Try again/ })).toBeTruthy();
+    expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
   });
 
   it('loads the members of an open collection once, even as the tree fills in', async () => {
