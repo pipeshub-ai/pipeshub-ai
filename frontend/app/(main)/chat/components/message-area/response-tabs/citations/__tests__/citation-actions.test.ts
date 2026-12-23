@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { installMemoryStorage, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
 import { en } from '@/lib/__tests__/test-i18n';
-import type { CitationApiResponse } from '@/chat/types';
+import type { CitationApiResponse, SearchResultItem } from '@/chat/types';
 import type { CitationData, CitationMaps, StreamingCitationData } from '../types';
 
 installMemoryStorage();
@@ -33,6 +33,7 @@ const {
   getCitationCopyHref,
 } = await import('../utils');
 const { useCitationActions } = await import('../use-citation-actions');
+const { searchResultToCitationData } = await import('../../../../search-results/search-result-to-citation');
 
 const KB = '/api/v1/knowledgeBase';
 
@@ -207,6 +208,25 @@ describe('clicking a citation', () => {
       });
       expect(preview()?.citations?.map((c) => c.id)).toEqual(['c1', 'c3']);
       expect(api.sent.find((r) => r.url.includes('/stream/'))?.config.params).toEqual({ textLayer: 'true' }); // the viewer asks for the OCR text layer; the server sends the original when there is none
+    });
+
+    it('opens a search result at its page with its text to highlight', async () => {
+      fakeApi({
+        [`GET ${KB}/record/r1`]: { status: 200, data: { record: { mimeType: 'application/pdf', recordName: 'Q3 report.pdf', previewRenderable: true } } },
+        [`GET ${KB}/stream/record/r1`]: { status: 200, data: new Blob(['%PDF'], { type: 'application/pdf' }) },
+      });
+      const hit = searchResultToCitationData({
+        score: 0.9,
+        citationType: 'vectordb|document',
+        content: 'Revenue grew 12%.',
+        block_index: 7,
+        metadata: { recordId: 'r1', recordName: 'Q3 report.pdf', mimeType: 'application/pdf', extension: 'pdf', pageNum: [9] },
+      } as unknown as SearchResultItem);
+
+      await actions().onPreview(hit);
+
+      expect(preview()).toMatchObject({ initialPage: 9, initialCitationId: hit.citationId });
+      expect(preview()?.citations).toMatchObject([{ id: hit.citationId, content: 'Revenue grew 12%.', pageNumbers: [9] }]);
     });
 
     it('asks for a PDF conversion of a slide deck', async () => {

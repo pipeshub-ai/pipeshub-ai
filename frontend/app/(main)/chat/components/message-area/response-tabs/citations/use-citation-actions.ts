@@ -82,7 +82,8 @@ export function useCitationActions(): CitationCallbacks {
    * Open the file preview sidebar for the cited record.
    * For PDFs, navigate to the cited page number.
    * When citationMaps is provided, all citations referencing the same record
-   * are extracted and stored so the file-preview CitationsPanel can display them.
+   * are extracted and stored so the file-preview CitationsPanel can display them;
+   * without it (a search result) the list is this one citation, whose text the viewer highlights.
    */
   const onPreview = useCallback(
     async (citation: CitationData, citationMaps?: CitationMaps) => {
@@ -90,22 +91,22 @@ export function useCitationActions(): CitationCallbacks {
       const highlightBox = citation.boundingBox;
 
       // Derive preview-level citations for this record from the full map
-      const recordCitations: PreviewCitation[] = citationMaps
+      const cited = citationMaps
         ? Object.entries(citationMaps.citationsOrder)
             .sort(([a], [b]) => Number(a) - Number(b))
             .map(([, citId]) => citationMaps.citations[citId])
             .filter((c) => c && c.recordId === citation.recordId)
-            .map((c) => ({
-              id: c.citationId,
-              content: c.content,
-              pageNumbers: c.pageNum,
-              paragraphNumbers: c.blockNum,
-              boundingBox: c.boundingBox,
-              sheetName: c.sheetName,
-              sheetNum: c.sheetNum,
-              slideNumber: c.slideNumber,
-            }))
-        : [];
+        : [citation];
+      const recordCitations: PreviewCitation[] = cited.map((c) => ({
+        id: c.citationId,
+        content: c.content,
+        pageNumbers: c.pageNum,
+        paragraphNumbers: c.blockNum,
+        boundingBox: c.boundingBox,
+        sheetName: c.sheetName,
+        sheetNum: c.sheetNum,
+        slideNumber: c.slideNumber,
+      }));
 
       await loadRecordPreview(
         {
