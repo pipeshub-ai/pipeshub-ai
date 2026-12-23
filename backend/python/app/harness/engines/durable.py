@@ -149,6 +149,7 @@ from app.harness.write_identity.settings import use_write_identity
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
+from app.utils.output_language import build_response_language
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
@@ -1162,8 +1163,9 @@ class PipesHubEngineAssembler:
             withhold=withholding(catalog),
             # G-05: the sources the run read; the kernel reads the workspace its turns saved.
             verify=VerifyPorts(citations=RunCitationSources(env.context)) if verify_gate(claim.spec) is not None else None,
-            # G-52: the person's language, from the run's pinned locale, at the first task's tail.
-            answer_language=engine_answer_language(claim.run),
+            # G-52: the organization's answer language, else the person's from the run's pinned locale, at the first
+            # task's tail.
+            answer_language=build_response_language(env.context.response_language) or engine_answer_language(claim.run),
         )
 
     def _repository_tools(
