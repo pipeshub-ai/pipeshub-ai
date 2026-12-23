@@ -1038,8 +1038,8 @@ class EntityEventService(BaseEventService):
                 await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address])
 
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
-        """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender
-        or for a service account, adds nothing). Suspend: the personal connectors stop. Delete: also the user's
+        """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender,
+        adds nothing). Suspend: the personal connectors stop. Delete: also the user's
         per-user connections to the org's connectors go, and what they own passes to the heir. Each step can run
         again, and a failure raises so the event is redelivered."""
         reason = payload.get("reason")

@@ -44336,7 +44336,8 @@ paths:
 
         Its conversations shared with nobody are erased; the ones shared with
         others move to the organization's earliest active admin, recorded in the
-        audit chain. Its model accounts, memories and control-plane installations,
+        audit chain. Its knowledge bases, agents, skills and projects go to the
+        admin who deletes it. Its model accounts, memories and control-plane installations,
         connections and grant are deleted, so a restored record starts empty.
       operationId: deleteServiceAccount
       security:
