@@ -381,6 +381,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     gate_opens_every_record,
     next_reconcile_token,
     record_filter_scope,
+    record_projection,
     refuse_key_field,
     requested_scope_ids,
 )
@@ -12079,6 +12080,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         visibility: RecordVisibility = RecordVisibility.LIVE,
         *,
         raise_on_error: bool = False,
+        fields: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Batch fetch full record documents by their record IDs (node id property).
@@ -12094,9 +12096,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         Returns:
             List[Dict[str, Any]]: List of full record dictionaries
         """
+        wanted = record_projection(fields)  # a bad name is the caller's error, raised whatever raise_on_error says
         try:
             if not record_ids:
                 return []
+            # Names checked by record_projection (identifiers only) before they reach the map projection.
+            projection = "r {.*}" if wanted is None else "r {" + ", ".join(f".{f}" for f in ("id", *wanted)) + "}"
 
             self.logger.debug(f"Fetching {len(record_ids)} records by record IDs")
 
@@ -12105,7 +12110,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WITH r
             WHERE r.orgId = $org_id
               AND {cypher_record_visibility("r", visibility)}
-            RETURN r {{.*}} AS r
+            RETURN {projection} AS r
             """
 
             parameters = {
@@ -12116,7 +12121,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             results = await self.client.execute_query(query, parameters=parameters, plain=True)
 
             records = [
-                self._neo4j_to_arango_node(result["r"], CollectionNames.RECORDS.value, in_place=True)
+                self._neo4j_to_arango_node(
+                    # a projection names a property the record lacks as null; the whole document leaves it out
+                    result["r"] if wanted is None else {k: v for k, v in result["r"].items() if v is not None},
+                    CollectionNames.RECORDS.value, in_place=True,
+                )
                 for result in results or []
                 if result.get("r")
             ]

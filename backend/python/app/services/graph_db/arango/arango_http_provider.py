@@ -411,6 +411,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     next_reconcile_token,
     other_owed_marker,
     record_filter_scope,
+    record_projection,
     refuse_key_field,
     requested_scope_ids,
 )
@@ -31623,6 +31624,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         visibility: RecordVisibility = RecordVisibility.LIVE,
         *,
         raise_on_error: bool = False,
+        fields: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Batch fetch full record documents by their _key (record IDs).
@@ -31638,6 +31640,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             List[Dict[str, Any]]: List of full record dictionaries
         """
+        wanted = record_projection(fields)  # a bad name is the caller's error, raised whatever raise_on_error says
         try:
             if not record_ids:
                 return []
@@ -31649,13 +31652,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER record._key IN @record_ids
                   AND record.orgId == @orgId
                   AND {aql_record_visibility("record", visibility)}
-                RETURN record
+                RETURN {'record' if wanted is None else 'KEEP(record, @fields)'}
             """
 
             bind_vars = {
                 "@records": CollectionNames.RECORDS.value,
                 "record_ids": record_ids,
                 "orgId": org_id,
+                **({} if wanted is None else {"fields": ["_key", "_id", *wanted]}),
             }
 
             results = await self.execute_query(query, bind_vars=bind_vars)

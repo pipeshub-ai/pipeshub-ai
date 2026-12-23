@@ -436,6 +436,40 @@ class TestLifespan:
             mock_config_service.close.assert_awaited_once()
             assert parse_pool.parse_pool_workers() == 0
 
+    async def test_the_rows_reads_are_warmed_before_the_service_takes_requests(self) -> None:
+        """The record rows warm-up starts before the lifespan yields (the service reports ready only after its bounded
+        wait), and its task is the lifespan's to cancel."""
+        from app.query_main import lifespan
+
+        mock_container = _make_container()
+        gp = _make_graph_provider(orgs=["org1"])
+        mock_container._graph_provider = gp
+        mock_retrieval = AsyncMock()
+        mock_retrieval.get_embedding_model_instance = AsyncMock()
+        mock_toolset_registry = MagicMock()
+        mock_toolset_registry.list_toolsets.return_value = ["t1"]
+        mock_app = MagicMock()
+        mock_app.container = None
+        mock_app.state = MagicMock()
+        mock_config_service = MagicMock()
+        mock_config_service.close = AsyncMock()
+        with (
+            patch("app.query_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.query_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[("aiconfig", AsyncMock())]),
+            patch("app.query_main.stop_kafka_consumers", new_callable=AsyncMock),
+            patch("app.query_main.container", mock_container),
+            patch("app.agents.registry.toolset_registry.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.sandbox.artifact_cleanup.start_cleanup_task"),
+            patch("app.sandbox.artifact_cleanup.stop_cleanup_task"),
+            patch("app.modules.record_rows.warm.start_rows_warmup", new_callable=AsyncMock) as rows_warm,
+        ):
+            mock_container.retrieval_service = AsyncMock(return_value=mock_retrieval)
+            mock_container.config_service.return_value = mock_config_service
+            async with lifespan(mock_app):
+                rows_warm.assert_awaited_once()
+                assert rows_warm.await_args.args[0] is gp
+                assert mock_app.state.rows_warmup_task is rows_warm.return_value
+
     async def test_startup_no_orgs(self):
         """When no orgs found, retrieval_service is NOT invoked."""
         from app.query_main import lifespan
@@ -502,8 +536,9 @@ class TestLifespan:
                 assert org_context.peek() is None
 
         assert all(ctx is not None and ctx.kind == "system" for ctx in seen)
-        # The view sweep lists the orgs too, in the background.
-        assert {"system:query_startup"} <= {ctx.source for ctx in seen} <= {"system:query_startup", "system:orphan_view_sweep"}
+        # The view sweep lists the orgs too, in the background, and the record rows warm-up before serving.
+        assert {"system:query_startup"} <= {ctx.source for ctx in seen} <= {
+            "system:query_startup", "system:orphan_view_sweep", "system:rows_warmup"}
 
     async def test_startup_seed_task_starts_with_no_org_context(self) -> None:
         """With orgs present the seeding task is started after the list; it must not inherit the list's cross-org scope."""
