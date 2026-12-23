@@ -6315,7 +6315,8 @@ const NOT_THEIRS = {
   no_access:
     "You can't see this answer. It used content you don't have access to.",
   // What it was made from is not all known, and never will be: trying again changes nothing.
-  [ANSWER_UNNAMED.reason]:
+  // `ANSWER_UNNAMED`'s reason, spelled out: its file may still be loading when this map is made.
+  sources_not_known:
     "You can't see this answer. It used content you don't have access to.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
