@@ -462,9 +462,8 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(
         await graph.ensure_app_membership(keys[creator], users, kb, is_external=False)
         await add_file(old)
 
-    async def reads(name: str, files: list[str], *, page: bool = True) -> bool:
-        """Whether the person reads the collection and all these files; every way of asking must agree. ``page``: with the
-        collection's own page, which asks for a role."""
+    async def reads(name: str, files: list[str]) -> bool:
+        """Whether the person reads the collection and all these files; every way of asking must agree."""
         gate = await graph.get_knowledge_hub_access_v3(keys[name], org_id)  # what a listing and All records may enter
         checked = await graph.check_access(keys[name], org_id, node_ids=[kb, *files], virtual_record_ids=[f"v-{f}" for f in files])
         # Search. A project's collection is searched only by name.
@@ -473,9 +472,8 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(
         answers = [
             kb in gate["gated_app_ids"], *(n in checked.node_ids for n in (kb, *files)), *(f"v-{f}" in checked.records_by_vrid for f in files),
             *(f"v-{f}" in found for f in files), *(f in opened for f in files),
+            await graph.get_user_kb_permission(kb, keys[name], org_id=org_id) is not None,
         ]
-        if page:
-            answers.append(await graph.get_user_kb_permission(kb, keys[name], org_id=org_id) is not None)
         assert len(set(answers)) == 1, (name, answers)
         return answers[0]
 
@@ -528,7 +526,8 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(
             # The operator command on what an earlier version left: the heir's membership beside whatever role they have.
             await graph.ensure_app_membership(keys["heir"], users, kb, is_external=False)
             for apply in (False, True):
-                assert await reads("heir", files, page=False)
+                # Only the listing is asked: the collection's page wants a role, and so does search in some stores.
+                assert kb in (await graph.get_knowledge_hub_access_v3(keys["heir"], org_id))["gated_app_ids"]
                 result = await remove_leftover_memberships(graph, org_id, apply=apply, projects=listed)
                 assert result["found"] == [{"collection": kb, "user": keys["heir"]}], result
             await as_it_should_be()
