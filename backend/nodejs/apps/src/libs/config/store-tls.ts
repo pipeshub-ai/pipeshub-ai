@@ -26,3 +26,17 @@ export function enforceTlsFloor(
     target.DEFAULT_MIN_VERSION = STORE_TLS_MIN_VERSION;
   }
 }
+
+/**
+ * The minVersion to pass when connecting to a data store: TLS 1.2, or the process floor when that is higher. An
+ * explicit minVersion overrides tls.DEFAULT_MIN_VERSION, so passing STORE_TLS_MIN_VERSION alone would let such a
+ * connection drop to TLS 1.2 under `--tls-min-v1.3`.
+ */
+export function storeTlsMinVersion(
+  source: { DEFAULT_MIN_VERSION: SecureVersion } = tls,
+): SecureVersion {
+  return ORDER.indexOf(source.DEFAULT_MIN_VERSION) >
+    ORDER.indexOf(STORE_TLS_MIN_VERSION)
+    ? source.DEFAULT_MIN_VERSION
+    : STORE_TLS_MIN_VERSION;
+}

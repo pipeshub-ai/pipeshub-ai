@@ -5,7 +5,7 @@ import { Agent, fetch as undiciFetch } from 'undici';
 import { hardenedProfile, securityProfile } from '../utils/security-profile';
 import { usesMongo } from '../repositories/store-select';
 import { usesInProcessCache } from '../services/redis.service';
-import { STORE_TLS_MIN_VERSION } from './store-tls';
+import { storeTlsMinVersion } from './store-tls';
 
 /**
  * SEC-D-06: every store the app uses must refuse a client without a credential. Compose and Helm start the bundled
@@ -192,7 +192,7 @@ export function redisAnonymousProbe(env: Env): AnonymousProbe {
             port,
             servername: host,
             ca,
-            minVersion: STORE_TLS_MIN_VERSION,
+            minVersion: storeTlsMinVersion(),
             rejectUnauthorized:
               (env.REDIS_TLS_REJECT_UNAUTHORIZED ?? 'true') !== 'false',
           })
@@ -245,7 +245,7 @@ export function qdrantAnonymousProbe(
         dispatcher = new Agent({
           connect: {
             ca: caPath !== '' ? readFileSync(caPath) : undefined,
-            minVersion: STORE_TLS_MIN_VERSION,
+            minVersion: storeTlsMinVersion(),
           },
         });
       }
