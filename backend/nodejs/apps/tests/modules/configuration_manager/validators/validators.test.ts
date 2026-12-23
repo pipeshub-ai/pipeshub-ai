@@ -476,7 +476,11 @@ describe('CM Validators', () => {
   describe('url schemas', () => {
     it('urlSchema should accept valid url', () => {
       expect(urlSchema.safeParse({ body: { url: 'https://example.com' } }).success).to.be.true
-      expect(urlSchema.safeParse({ body: { url: 'not-a-url' } }).success).to.be.false
+      expect(urlSchema.safeParse({ body: { url: 'http://localhost:3000' } }).success).to.be.true
+      for (const url of ['not-a-url', 'ftp://files.example.com/x', 'file:///etc/passwd']) {
+        const refused = urlSchema.safeParse({ body: { url } })
+        expect(refused.error?.issues.map((i) => i.path.join('.')), url).to.deep.equal(['body.url'])
+      }
     })
 
     it('publicUrlSchema should accept optional urls', () => {

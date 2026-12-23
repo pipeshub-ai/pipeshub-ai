@@ -24915,10 +24915,10 @@ components:
         url:
           type: string
           format: uri
-          pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
+          pattern: '^[Hh][Tt][Tt][Pp][Ss]?:'
           description: |
-            Public URL. An absolute URL: anything the WHATWG `URL` parser accepts, so it must
-            start with a scheme.
+            Public URL. An absolute web address that starts with `http://` or `https://`; any other
+            scheme is refused with `400` on `body.url`.
           example: "https://app.example.com"
 
     # Web Search Schemas
@@ -90839,7 +90839,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR`: `url` is missing, is not a string, or is not an absolute URL
-            (it needs a scheme). The handler's own `Invalid URL` checks run after the validator
+            that starts with `http://` or `https://`. The handler's own `Invalid URL` checks run after the validator
             and cannot be reached by a URL the validator accepts.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -91044,7 +91044,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR`: `url` is missing, is not a string, or is not an absolute URL
-            (it needs a scheme). The handler's own `Invalid URL` checks run after the validator
+            that starts with `http://` or `https://`. The handler's own `Invalid URL` checks run after the validator
             and cannot be reached by a URL the validator accepts.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").

@@ -22,6 +22,7 @@ import {
   guidCheck,
   integerCheck,
   urlCheck,
+  webUrlCheck,
 } from '../../../libs/utils/zod-formats';
 import {
   DATA_RETENTION_BOUNDS,
@@ -576,16 +577,19 @@ export const onedriveCredentialsSchema = microsoftConnectorCredentialsSchema;
 //     ),
 // });
 
+const WEB_ADDRESS_RULE =
+  'Enter a web address that starts with http:// or https://';
+
 export const urlSchema = z.object({
   body: z.object({
-    url: z.string().check(urlCheck()),
+    url: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)),
   }),
 });
 
 export const publicUrlSchema = z.object({
   body: z.object({
-    frontendUrl: z.string().check(urlCheck()).optional(),
-    connectorUrl: z.string().check(urlCheck()).optional(),
+    frontendUrl: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)).optional(),
+    connectorUrl: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)).optional(),
   }),
 });
 
