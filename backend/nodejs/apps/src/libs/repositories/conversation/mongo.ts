@@ -111,6 +111,8 @@ import type {
   ShareMarkRow,
   DeletedSessionCursor,
   DeletedSessionDto,
+  ExpiredTemporaryCursor,
+  ExpiredTemporaryDto,
   IdleRunSession,
   UndatedDeletedSession,
   AgentSessionInProject,
@@ -1960,19 +1962,39 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listExpiredTemporary(
     now: Date,
+    after: ExpiredTemporaryCursor | null,
     limit: number,
-  ): Promise<Array<{ id: string; orgId: string; userId: string }>> {
+  ): Promise<ExpiredTemporaryDto[]> {
+    if (limit <= 0 || (after !== null && !validIds(after.id))) return [];
+    const from = after === null ? null : new Date(after.expiresAt);
     const rows = await ChatSession.find({
       isTemporary: true,
+      isDeleted: { $ne: true },
       expiresAt: { $lte: now },
+      ...(after !== null && from !== null
+        ? {
+            $or: [
+              { expiresAt: { $gt: from } },
+              { expiresAt: from, _id: { $gt: oid(after.id) } },
+            ],
+          }
+        : {}),
     })
-      .select('_id orgId userId')
-      .sort({ expiresAt: 1 })
-      .limit(Math.max(1, limit))
-      .lean()
+      .select('_id orgId userId expiresAt')
+      .sort({ expiresAt: 1, _id: 1 })
+      .limit(limit)
+      .lean<
+        Array<{
+          _id: unknown;
+          orgId: unknown;
+          userId: unknown;
+          expiresAt: Date;
+        }>
+      >()
       .exec();
     return rows.map((r) => ({
       id: String(r._id),
+      expiresAt: r.expiresAt.getTime(),
       orgId: String(r.orgId),
       userId: String(r.userId),
     }));

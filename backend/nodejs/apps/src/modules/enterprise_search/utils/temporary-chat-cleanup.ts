@@ -1,14 +1,13 @@
 import { handleBackendError } from '../../../libs/errors/backend-error';
-import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { eraseConversationAttachments } from '../../agent-harness/application/conversation-attachments';
 import { deleteConversationArtifactsOwnedBy } from '../../artifacts/services/conversation-artifacts.service';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { ATTACHMENT_ERASE_PAGE } from '../../agent-harness/domain/session-erasure';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 
 const logger = Logger.getInstance({ service: 'Temporary Chat Cleanup' });
-const STAND_IN_TTL_SECONDS = 60;
 // The query service's erase route refuses a whole page for a longer id. A message may name one, but no upload has it.
 const MAX_UPLOAD_ID_LENGTH = 128;
 
@@ -28,17 +27,32 @@ export async function deleteTemporaryChatAttachments(
     await repo.listSessionAttachmentRefs(owner.orgId, conversationId)
   ).filter(({ recordId }) => recordId.length <= MAX_UPLOAD_ID_LENGTH);
   if (refs.length === 0) return;
+  const eraser = new HarnessArtifactEraser(() => appConfig);
+  let kept: string[] = [];
   try {
     const erased = await eraseConversationAttachments(
-      new HarnessArtifactEraser(() => appConfig),
+      eraser,
       owner.orgId,
       refs.map(({ recordId }) => ({ recordId, ownerId: owner.userId })),
       (ids) => repo.markAttachmentsRemoved(owner.orgId, conversationId, ids),
-      (ids) =>
-        repo.listCarriedAttachments(owner.orgId, ids, conversationId, {
-          liveOnly: true,
-        }),
+      async (ids) => {
+        kept = await repo.listCarriedAttachments(
+          owner.orgId,
+          ids,
+          conversationId,
+          { liveOnly: true },
+        );
+        return kept;
+      },
     );
+    // An upload still marked as waiting for a message would go with the conversation's unsent uploads.
+    for (let at = 0; at < kept.length; at += ATTACHMENT_ERASE_PAGE) {
+      await eraser.markSent(
+        owner.orgId,
+        conversationId,
+        kept.slice(at, at + ATTACHMENT_ERASE_PAGE),
+      );
+    }
     if (erased.attachmentsRefused !== undefined) {
       logger.warn(
         'Temporary chat attachments kept: not uploaded by its owner',
@@ -55,28 +69,10 @@ export async function deleteTemporaryChatAttachments(
   }
 }
 
-export function mintTemporaryChatCleanupAuthorization(
-  appConfig: AppConfig,
-  owner: { orgId: string; userId: string },
-): string {
-  const token = new AuthTokenService(
-    appConfig.jwtSecret,
-    appConfig.scopedJwtSecret,
-  ).generateToken(
-    {
-      userId: owner.userId,
-      orgId: owner.orgId,
-      role: 'member',
-    },
-    STAND_IN_TTL_SECONDS,
-  );
-  return `Bearer ${token}`;
-}
-
 /**
  * Chat attachments, then artifacts. Throws when either could not be deleted, so the caller keeps the chat for a retry.
- * Attachments go first: they need only the org's service token, while the artifact delete acts as the owner and is
- * refused once their account is removed.
+ * For the owner's own close: the artifact delete acts as them. The expiry sweep, which has no caller, erases with the
+ * org's service tokens instead.
  */
 export async function purgeTemporaryChatSideEffects(
   appConfig: AppConfig,

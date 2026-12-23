@@ -13,7 +13,10 @@ import {
 import * as temporaryChatCleanup from '../../../../src/modules/enterprise_search/utils/temporary-chat-cleanup'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
-import { createTemporaryChatSweepTask } from '../../../../src/modules/enterprise_search/lifecycle/temporary-chat-task'
+import {
+  TEMPORARY_CHAT_SWEEP_BATCH,
+  createTemporaryChatSweepTask,
+} from '../../../../src/modules/enterprise_search/lifecycle/temporary-chat-task'
 import { buildSessionFilter } from '../../../../src/libs/repositories/conversation/mongo'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { flows, startStream } from './streaming-flows'
@@ -323,7 +326,7 @@ describe('es_controller temporary chat', () => {
     })
 
     const repo = getConversationRepository()
-    const due = await repo.listExpiredTemporary(new Date(), 50)
+    const due = await repo.listExpiredTemporary(new Date(), null, 50)
     expect(due.map((r) => r.id)).to.deep.equal([String(expired._id)])
     expect(due[0]?.userId).to.equal(String(OWNER))
 
@@ -338,17 +341,26 @@ describe('es_controller temporary chat', () => {
   })
 
   describe('temporaryChatSweep janitor task', () => {
-    const task = () => createTemporaryChatSweepTask(appConfig)
-    const ctx = (dryRun = false) =>
+    let outputs: sinon.SinonStub
+    let folders: sinon.SinonStub
+    let files: sinon.SinonStub
+    beforeEach(() => {
+      outputs = sinon.stub().resolves({ remaining: false })
+      folders = sinon.stub().resolves()
+      files = sinon.stub(temporaryChatCleanup, 'deleteTemporaryChatAttachments').resolves()
+    })
+    const task = () =>
+      createTemporaryChatSweepTask(appConfig, { artifacts: { eraseConversation: outputs }, purgeFolders: folders })
+    const ctx = (dryRun = false, cursor: Record<string, unknown> = {}) =>
       ({
         now: new Date(),
         task: { enabled: true, dryRun },
         logger: { warn() {}, error() {}, info() {} },
         settings: {},
-        cursor: {},
+        cursor,
         attempts: {},
       }) as never
-    const expiredRow = { id: 's1', orgId: String(ORG), userId: String(OWNER) }
+    const expiredRow = { id: 's1', orgId: String(ORG), userId: String(OWNER), expiresAt: 1 }
 
     it('is on by default, leased, and not a dry run', () => {
       const t = task()
@@ -372,55 +384,89 @@ describe('es_controller temporary chat', () => {
       const repo = getConversationRepository()
       sinon.stub(repo, 'isConnected').returns(true)
       sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow])
-      const sideEffects = sinon
-        .stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects')
-        .resolves()
+      outputs.onFirstCall().resolves({ remaining: true })
       const del = sinon
         .stub(repo, 'hardDeleteTemporary')
         .resolves({ session: { _id: 's1' } } as never)
       const out = await task().runBatch(ctx())
       expect(out.deleted).to.equal(1)
       expect(out.failed).to.equal(0)
-      expect(sideEffects.firstCall.args[1]).to.equal('s1')
+      expect(files.firstCall.args[1]).to.equal('s1')
+      expect(outputs.args).to.deep.equal([[String(ORG), 's1'], [String(ORG), 's1']])
+      expect(folders.args).to.deep.equal([[String(ORG), String(OWNER), 's1']])
       expect(del.calledOnce).to.equal(true)
-      expect(sideEffects.calledBefore(del)).to.equal(true)
+      sinon.assert.callOrder(files, outputs, folders, del)
     })
 
     it('keeps the row for the next tick when file cleanup fails', async () => {
       const repo = getConversationRepository()
       sinon.stub(repo, 'isConnected').returns(true)
       sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow])
-      sinon
-        .stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects')
-        .rejects(new Error('connectors down'))
       const del = sinon.stub(repo, 'hardDeleteTemporary')
-      const out = await task().runBatch(ctx())
-      expect(out.failed).to.equal(1)
-      expect(out.deleted).to.equal(0)
+      const failures: Array<() => void> = [
+        () => files.rejects(new Error('query service down')),
+        () => { files.resolves(); outputs.rejects(new Error('query service down')) },
+        () => outputs.resolves({ remaining: true }),
+        () => { outputs.resolves({ remaining: false }); folders.rejects(new Error('storage down')) },
+      ]
+      for (const fail of failures) {
+        fail()
+        const out = await task().runBatch(ctx())
+        expect(out.failed).to.equal(1)
+        expect(out.deleted).to.equal(0)
+        expect(out.cursor).to.deep.equal({ after: null })
+      }
       expect(del.called).to.equal(false)
+    })
+
+    it('chats that keep failing do not hold back the later ones, and are tried again in the next round', async () => {
+      const repo = getConversationRepository()
+      sinon.stub(repo, 'isConnected').returns(true)
+      const rows = Array.from({ length: TEMPORARY_CHAT_SWEEP_BATCH + 1 }, (_, i) => ({
+        ...expiredRow, id: `s${String(i).padStart(4, '0')}`, expiresAt: i,
+      }))
+      const later = rows[TEMPORARY_CHAT_SWEEP_BATCH]!
+      const list = sinon.stub(repo, 'listExpiredTemporary').callsFake(async (_now, after, limit) =>
+        rows.filter((r) => after === null || r.expiresAt > after.expiresAt).slice(0, limit))
+      const del = sinon.stub(repo, 'hardDeleteTemporary').resolves({ session: {}, citationIds: [] } as never)
+      files.rejects(new Error('query service down'))
+      files.withArgs(sinon.match.any, later.id).resolves()
+
+      const first = await task().runBatch(ctx())
+      expect(first).to.include({ failed: TEMPORARY_CHAT_SWEEP_BATCH, more: true })
+      const second = await task().runBatch(ctx(false, first.cursor))
+      expect(second).to.include({ deleted: 1, failed: 0, more: false })
+      expect(del.args.map((a) => a[0])).to.deep.equal([later.id])
+
+      await task().runBatch(ctx(false, second.cursor))
+      expect(list.lastCall.args[1]).to.equal(null)
+    })
+
+    it('a batch of slow chats ends early and goes on after the last one it handled', async () => {
+      const repo = getConversationRepository()
+      sinon.stub(repo, 'isConnected').returns(true)
+      sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow, { ...expiredRow, id: 's2', expiresAt: 2 }])
+      const clock = sinon.useFakeTimers({ toFake: ['Date'] })
+      files.callsFake(async () => {
+        clock.tick(120_000)
+        throw new Error('timed out')
+      })
+      const out = await task().runBatch(ctx())
+      expect(out).to.include({ processed: 1, failed: 1, more: true })
+      expect(out.cursor).to.deep.equal({ after: { expiresAt: 1, id: 's1' } })
     })
 
     it('in a dry run only counts, and asks for another batch only when a full page was found', async () => {
       const repo = getConversationRepository()
       sinon.stub(repo, 'isConnected').returns(true)
       sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow])
-      const sideEffects = sinon.stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects')
       const del = sinon.stub(repo, 'hardDeleteTemporary')
       const out = await task().runBatch(ctx(true))
       expect(out.deleted).to.equal(1)
       expect(out.more).to.equal(false)
-      expect(sideEffects.called).to.equal(false)
+      expect([files.called, outputs.called, folders.called]).to.deep.equal([false, false, false])
       expect(del.called).to.equal(false)
     })
-  })
-
-  it('mintTemporaryChatCleanupAuthorization returns a Bearer token for the owner', () => {
-    const token = temporaryChatCleanup.mintTemporaryChatCleanupAuthorization(
-      appConfig,
-      { orgId: String(ORG), userId: String(OWNER) },
-    )
-    expect(token.startsWith('Bearer ')).to.equal(true)
-    expect(token.length).to.be.greaterThan('Bearer '.length)
   })
 
   describe('the files of a chat that ends', () => {
@@ -438,6 +484,8 @@ describe('es_controller temporary chat', () => {
       readonly files = new Map<string, { orgId: string; ownerId: string }>()
       /** Status the erase route answers instead of erasing. */
       failing: number | null = null
+      /** Uploads marked as carried by a message. */
+      readonly sent: string[] = []
       readonly erases: Array<{ claims: jwt.JwtPayload; ids: string[] }> = []
 
       constructor(readonly carried: Set<string>) {}
@@ -452,6 +500,10 @@ describe('es_controller temporary chat', () => {
             if (this.carried.has(id)) return json(409, { detail: 'The attachment is part of a sent message' })
             this.files.delete(id)
             return new Response(null, { status: 204 })
+          }
+          if (url.pathname.endsWith('/attachments/sent')) {
+            this.sent.push(...(JSON.parse(String(init.body)) as { recordIds: string[] }).recordIds)
+            return json(200, { marked: this.sent })
           }
           expect(url.pathname).to.equal('/api/v1/chat/attachments/erase')
           const bearer = new Headers(init.headers).get('authorization') ?? ''
@@ -486,7 +538,7 @@ describe('es_controller temporary chat', () => {
       sinon.stub(repo, 'findOwned').callsFake((async () =>
         rows.has(conversationId) ? { _id: conversationId, isTemporary: true } : null) as never)
       sinon.stub(repo, 'listExpiredTemporary').callsFake(async () =>
-        [...rows].map((id) => ({ id, ...actor })))
+        [...rows].map((id) => ({ id, expiresAt: 1, ...actor })))
       sinon.stub(repo, 'hardDeleteTemporary').callsFake((async (id: string) =>
         rows.delete(id) ? { session: { _id: id }, citationIds: [] } : null) as never)
       sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
@@ -509,8 +561,10 @@ describe('es_controller temporary chat', () => {
 
     const close = () =>
       call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, { params: { conversationId } })
+    /** The other outputs of a chat, gone with the org's service tokens; as the owner they are refused (`artifacts`). */
+    const outputs = { artifacts: { eraseConversation: async () => ({ remaining: false }) }, purgeFolders: async () => {} } as never
     const sweep = () =>
-      createTemporaryChatSweepTask(appConfig).runBatch({
+      createTemporaryChatSweepTask(appConfig, outputs).runBatch({
         now: new Date(),
         task: { enabled: true, dryRun: false },
         logger: { warn() {}, error() {}, info() {} },
@@ -564,13 +618,14 @@ describe('es_controller temporary chat', () => {
       expect(service.files.has('att-1')).to.equal(false)
     })
 
-    it('the files of a removed person go at expiry although the artifact delete, made as them, is refused', async () => {
+    it('the chat of a removed person goes at expiry, although a delete made as them is refused', async () => {
       const { rows, service, artifacts } = chatWith(['att-1'])
       artifacts.rejects(new Error('session ended'))
 
-      expect(await sweep()).to.include({ deleted: 0, failed: 1 })
+      expect(await sweep()).to.include({ deleted: 1, failed: 0 })
       expect(service.files.has('att-1')).to.equal(false)
-      expect(rows.size).to.equal(1)
+      expect(rows.size).to.equal(0)
+      expect(artifacts.called).to.equal(false)
     })
 
     it('a file another live chat carries stays', async () => {
@@ -581,6 +636,7 @@ describe('es_controller temporary chat', () => {
       expect(service.files.has('att-1')).to.equal(false)
       expect(service.files.has('shared')).to.equal(true)
       expect(service.erases.flatMap((e) => e.ids)).to.deep.equal(['att-1'])
+      expect(service.sent).to.deep.equal(['shared'])
       expect(marked.firstCall.args[2]).to.deep.equal(['att-1'])
     })
 
