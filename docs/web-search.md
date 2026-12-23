@@ -64,6 +64,9 @@ When every source fails, the reported `error_type` is the last one's, and `attem
 - Context.dev requests query-relevant Highlights and uses the description when none are returned.
   Context.dev is used only when selected by an agent or as the workspace default. It is not
   a fallback for other search providers, and Context.dev searches do not fall back to them.
+  Like other stored search providers, Context.dev can become the workspace default when the
+  current default is deleted and Context.dev is the first remaining search provider. If that
+  is not intended, set a different default before deleting the current one.
   Deploy support to all Python search runtimes and update Node and the frontend before saving it.
   Before rollback, keep its stored configuration and all runtimes and management backends on
   compatible versions. Reassign the workspace default and live agents, and have the work owners
