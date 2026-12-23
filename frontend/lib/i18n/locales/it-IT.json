@@ -8805,7 +8805,7 @@
       "emptyPrompt": "Cerca una funzione, un metodo o una classe qui sopra per vedere chi la chiama e cosa chiama.",
       "disclosure": "Mostra solo ciò a cui hai accesso.",
       "legendInferred": "Tratteggiato: collegamento dedotto",
-      "disabled": "Il grafo del codice non è attivo.",
+      "disabled": "Il grafo della conoscenza è disattivato. Un amministratore può attivarlo in Labs.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Scegli un repository",

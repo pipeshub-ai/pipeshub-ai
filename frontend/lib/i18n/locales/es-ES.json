@@ -8739,7 +8739,7 @@
       "emptyPrompt": "Busca arriba una función, método o clase para ver qué la llama y a qué llama.",
       "disclosure": "Solo muestra lo que puedes consultar.",
       "legendInferred": "Discontinua: enlace inferido",
-      "disabled": "El grafo de código no está habilitado.",
+      "disabled": "El grafo de conocimiento está desactivado. Un administrador puede activarlo en Labs.",
       "search": {
         "repo": "Repositorio",
         "repoPlaceholder": "Elige un repositorio",

@@ -8638,7 +8638,7 @@
       "emptyPrompt": "Suchen Sie oben nach einer Funktion, Methode oder Klasse, um zu sehen, was sie aufruft und von wem sie aufgerufen wird.",
       "disclosure": "Zeigt nur, worauf Sie Zugriff haben.",
       "legendInferred": "Gestrichelt: abgeleitete Verknüpfung",
-      "disabled": "Der Code-Graph ist nicht aktiviert.",
+      "disabled": "Der Wissensgraph ist deaktiviert. Ein Administrator kann ihn in Labs aktivieren.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Repository wählen",
