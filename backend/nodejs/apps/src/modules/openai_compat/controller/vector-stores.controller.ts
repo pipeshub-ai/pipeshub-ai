@@ -3,10 +3,12 @@ import { randomBytes } from 'crypto';
 
 import {
   Collection,
+  copyFilename,
   createCollection,
   deleteCollection,
   deleteFile,
   downloadFile,
+  DUPLICATE_NAME,
   FileInfo,
   getCollection,
   getFile,
@@ -67,23 +69,21 @@ async function storeObject(caller: ApiCaller, kb: Collection): Promise<Json> {
 
 interface StoreFile {
   file: FileInfo;
-  /** False when `file` may have been added under another file id. */
+  /** False when `file` may not be the copy made for the file id asked for. */
   certain: boolean;
 }
 
-/**
- * The file itself when it lives in this collection, else its copy. A copy is
- * kept in a folder named after the file id it was added with: a name, a size
- * or the content can be shared by two files, the id cannot.
- */
-function ownFile(recordId: string, inStore: FileInfo[]): StoreFile | null {
-  const direct = inStore.find((f) => f.recordId === recordId);
-  if (direct !== undefined) return { file: direct, certain: true };
-  const copies = inStore.filter((f) => f.folder === toFileId(recordId));
-  return copies[0] === undefined
-    ? null
-    : { file: copies[0], certain: copies.length === 1 };
-}
+const isCopyFolder = (folder: string | undefined): boolean =>
+  recordIdFromFileId(folder) !== null;
+
+/** The collection cleans a name as it stores it, and lower-cases the extension. */
+const storedName = (filename: string): string =>
+  copyFilename(filename)
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '')
+    .trim()
+    .normalize('NFC')
+    .toLowerCase();
 
 async function readBytes(caller: ApiCaller, recordId: string): Promise<Buffer> {
   return Buffer.from(
@@ -92,38 +92,59 @@ async function readBytes(caller: ApiCaller, recordId: string): Promise<Buffer> {
 }
 
 /**
- * The record that holds `recordId` in this collection. Copies made before they
- * had their own folder do not say which file they came from: one with the same
- * name and content is found, but never as certain.
+ * The copy of `source` in a collection. A copy is kept in a folder named after
+ * the file id it was added with, under the name of the source. Copies made by
+ * an earlier version have no such folder, and a person can rename a copy or put
+ * a file of their own beside it: those are found by their content, and are
+ * never certain.
  */
-async function resolveStoreFile(
+async function findCopy(
   caller: ApiCaller,
-  recordId: string,
+  source: FileInfo,
   inStore: FileInfo[],
 ): Promise<StoreFile | null> {
-  const own = ownFile(recordId, inStore);
-  if (own !== null) return own;
-  let source: FileInfo;
-  try {
-    source = await getFile(caller, recordId);
-  } catch (error) {
-    if (error instanceof ChatRunError && [403, 404].includes(error.status))
-      return null;
-    throw error;
-  }
+  const folder = toFileId(source.recordId);
+  const named = inStore.filter(
+    (f) =>
+      f.folder === folder &&
+      storedName(f.filename) === storedName(source.filename),
+  );
+  if (named[0] !== undefined)
+    return { file: named[0], certain: named.length === 1 };
   const alike = inStore.filter(
     (f) =>
-      f.filename === source.filename &&
       f.bytes === source.bytes &&
-      recordIdFromFileId(f.folder) === null,
+      (f.folder === folder ||
+        (f.filename === source.filename && !isCopyFolder(f.folder))),
   );
   if (alike.length === 0) return null;
-  const content = await readBytes(caller, recordId);
+  const content = await readBytes(caller, source.recordId);
   for (const file of alike) {
     if (content.equals(await readBytes(caller, file.recordId)))
       return { file, certain: false };
   }
   return null;
+}
+
+/** The record that holds `recordId` in this collection: the file itself when it lives there, else its copy. */
+async function resolveStoreFile(
+  caller: ApiCaller,
+  recordId: string,
+  inStore: FileInfo[],
+): Promise<StoreFile | null> {
+  const direct = inStore.find((f) => f.recordId === recordId);
+  if (direct !== undefined) return { file: direct, certain: true };
+  let source: FileInfo;
+  try {
+    source = await getFile(caller, recordId);
+  } catch (error) {
+    if (!(error instanceof ChatRunError && [403, 404].includes(error.status)))
+      throw error;
+    // With no source to compare with, only the folder speaks for the copy.
+    const file = inStore.find((f) => f.folder === toFileId(recordId));
+    return file === undefined ? null : { file, certain: false };
+  }
+  return findCopy(caller, source, inStore);
 }
 
 /**
@@ -136,23 +157,46 @@ async function addFile(
   recordId: string,
   files: FileInfo[],
 ): Promise<FileInfo> {
-  const existing = ownFile(recordId, files);
-  if (existing !== null) return existing.file;
+  const direct = files.find((f) => f.recordId === recordId);
+  if (direct !== undefined) return direct;
   const source = await getFile(caller, recordId);
+  const existing = await findCopy(caller, source, files);
+  if (existing !== null) return existing.file;
   const download = await downloadFile(caller, recordId);
   const bytes = new Uint8Array(await download.arrayBuffer());
-  const copyId = await uploadFile(
-    caller,
-    kbId,
-    source.filename,
-    bytes,
-    download.headers.get('content-type') ?? 'application/octet-stream',
-    toFileId(recordId),
-  );
-  const copy = {
-    ...(await getFile(caller, copyId)),
-    folder: toFileId(recordId),
-  };
+  let copy: FileInfo;
+  try {
+    const copyId = await uploadFile(
+      caller,
+      kbId,
+      source.filename,
+      bytes,
+      download.headers.get('content-type') ?? 'application/octet-stream',
+      toFileId(recordId),
+    );
+    copy = {
+      ...(await getFile(caller, copyId)),
+      filename: copyFilename(source.filename),
+      folder: toFileId(recordId),
+    };
+  } catch (error) {
+    if (!(error instanceof ChatRunError && error.code === DUPLICATE_NAME))
+      throw error;
+    // Another request added it after `files` was read. The listing can still be behind.
+    const added = await findCopy(
+      caller,
+      source,
+      await listCollectionFiles(caller, kbId),
+    );
+    if (added === null) {
+      throw new ChatRunError(
+        'This file is being added to the vector store by another request. Try again in a few seconds.',
+        409,
+        'conflict',
+      );
+    }
+    copy = added.file;
+  }
   files.unshift(copy);
   return copy;
 }

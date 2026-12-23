@@ -254,20 +254,22 @@ export async function getFile(
   };
 }
 
-/** Uploads one file into a collection's root, or a folder there, and returns its record id. */
+/** The code of the error for an upload whose place already holds a file of that name. */
+export const DUPLICATE_NAME = 'duplicate_name';
+
+/** Each "/" in an upload path makes a folder, so one in the name would move the file out of its folder. */
+export const copyFilename = (filename: string): string =>
+  filename.replace(/\//g, '_');
+
+/** Uploads one file into a folder of a collection, made when missing, and returns its record id. */
 export async function uploadFile(
   caller: ApiCaller,
   kbId: string,
   filename: string,
   bytes: Uint8Array,
   mimeType: string,
-  folder?: string,
+  folder: string,
 ): Promise<string> {
-  // Each "/" in the path makes a folder, so one in the name would move the file out of `folder`.
-  const path =
-    folder === undefined
-      ? filename
-      : `${folder}/${filename.replace(/\//g, '_')}`;
   const form = new FormData();
   form.append(
     'files',
@@ -276,7 +278,12 @@ export async function uploadFile(
   );
   form.append(
     'files_metadata',
-    JSON.stringify([{ file_path: path, last_modified: Date.now() }]),
+    JSON.stringify([
+      {
+        file_path: `${folder}/${copyFilename(filename)}`,
+        last_modified: Date.now(),
+      },
+    ]),
   );
   const response = await callApi(
     caller,
@@ -315,7 +322,9 @@ export async function uploadFile(
       throw new ChatRunError(
         message || 'The upload failed',
         400,
-        'invalid_request',
+        isJson(data) && data.reason === 'DUPLICATE_NAME'
+          ? DUPLICATE_NAME
+          : 'invalid_request',
       );
     }
   }
