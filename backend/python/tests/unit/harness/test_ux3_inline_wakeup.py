@@ -121,7 +121,14 @@ async def test_without_a_redis_server_an_inline_run_publishes_to_node(monkeypatc
         built.update(kwargs)
         return object()
 
+    assembled: dict[str, Any] = {}
+
+    def assembler(*_: object, **kwargs: Any) -> object:  # noqa: ANN401
+        assembled.update(kwargs)
+        return object()
+
     monkeypatch.setenv("REDIS_MODE", "postgres")
+    monkeypatch.setattr(inline_module, "PipesHubRuntimeAssembler", assembler)
     monkeypatch.setattr(inline_module, "NodeJournal", _Journal)
     monkeypatch.setattr(inline_module.RedisLiveBus, "create", staticmethod(create))
     monkeypatch.setattr(inline_module, "RunDriver", driver)
@@ -129,6 +136,8 @@ async def test_without_a_redis_server_an_inline_run_publishes_to_node(monkeypatc
     inline = inline_module.InlineClaimer(_Container())
     assert await inline.hint("org-1", "run-1") is False
     assert isinstance(built["live"], NodeLiveBus)
+    assert isinstance(assembled["activity"], NodeLiveBus)
+    assert assembled["activity"] is not built["live"]
     assert built["cancel_wakeup"] is _Live.wakeup
     inline._ready = None
     await inline.aclose()

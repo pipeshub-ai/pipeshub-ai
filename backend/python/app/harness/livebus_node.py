@@ -4,7 +4,7 @@ With ``REDIS_MODE=postgres`` or ``inprocess`` a stream written here stays in thi
 internal listener takes the frames instead (``POST /runs/{runId}/live``, with the attempt's own token) and holds them
 in memory for the streams it serves. A Node that does not name ``live_frames`` on the claim is sent none.
 
-``publish`` only queues: one task per run and channel posts what gathered, one request at a time, so frames arrive in
+``publish`` only queues: one task per attempt and channel posts what gathered, one request at a time, so frames arrive in
 order and neither the model's tokens nor a command's output ever wait for Node. Best effort, like ``RedisLiveBus``:
 a failed or slow post loses its frames, the bus then stays quiet for a backoff period, and the journal supplies the text.
 """
@@ -47,10 +47,9 @@ _NO_REDIS_SERVER = ("postgres", "inprocess")
 
 
 class _Lane:
-    """One run's frames on one channel, waiting for their post."""
+    """One attempt's frames on one channel, waiting for their post."""
 
-    def __init__(self, fence: int, route: AttemptRoute | None) -> None:
-        self.fence = fence
+    def __init__(self, route: AttemptRoute | None) -> None:
         self.route = route
         self.queue: deque[tuple[dict[str, str], int]] = deque()
         self.queued = 0
@@ -92,7 +91,7 @@ class NodeLiveBus:
         self._backoff_s = backoff_s
         self._interval_s = interval_s
         self.cap = cap or LiveRateCap()
-        self._lanes: OrderedDict[str, _Lane] = OrderedDict()
+        self._lanes: OrderedDict[tuple[str, int], _Lane] = OrderedDict()
         self._tasks: set[asyncio.Task[None]] = set()
         self._down_until = 0.0
         self._log = HarnessLog.named("app.harness.livebus", channel=channel)
@@ -122,12 +121,14 @@ class NodeLiveBus:
             lane.task.add_done_callback(self._tasks.discard)
 
     def _lane(self, frame: LiveFrame) -> _Lane:
-        lane = self._lanes.get(frame.run_id)
-        if lane is None or lane.fence != frame.fence:
-            lane = self._lanes[frame.run_id] = _Lane(frame.fence, self._journal.live_route(frame.run_id, frame.fence))
+        # Per attempt: a superseded attempt still in this process must not take turns with its successor over one lane.
+        key = (frame.run_id, frame.fence)
+        lane = self._lanes.get(key)
+        if lane is None:
+            lane = self._lanes[key] = _Lane(self._journal.live_route(frame.run_id, frame.fence))
             while len(self._lanes) > MAX_LANES:
                 _ = self._lanes.popitem(last=False)
-        self._lanes.move_to_end(frame.run_id)
+        self._lanes.move_to_end(key)
         return lane
 
     async def _post(self, run_id: str, lane: _Lane, route: AttemptRoute) -> None:

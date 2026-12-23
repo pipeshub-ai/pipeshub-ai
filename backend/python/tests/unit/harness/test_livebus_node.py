@@ -201,6 +201,22 @@ async def test_a_refused_attempt_stops_its_own_frames_and_no_other_runs() -> Non
     assert (node.numbers("run-1"), node.numbers("run-2")) == ([1], [1, 2])
 
 
+async def test_a_superseded_attempt_stays_refused_while_its_successor_publishes() -> None:
+    node = _Node()
+
+    async def refuse(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401)
+
+    node.answer = refuse
+    bus, _ = await _bus(node)
+    await bus.publish(frame(n=1))
+    await _sent(bus)
+    await bus.publish(frame(fence=frame().fence + 1, n=1))
+    with pytest.raises(ConnectionError):
+        await bus.publish(frame(n=2))
+    assert node.numbers() == [1]
+
+
 async def test_what_waits_is_bounded_and_a_frame_too_large_to_post_is_dropped() -> None:
     node = _Node()
     bus, _ = await _bus(node)
