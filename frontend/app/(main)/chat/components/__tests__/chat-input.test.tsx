@@ -17,7 +17,7 @@ const speech = vi.hoisted(() => ({
     isSupported: true,
     transcript: '',
     interimTranscript: '',
-    unavailableReason: null as null | 'stt-not-configured' | 'stt-loading',
+    unavailableReason: null as null | 'stt-not-configured' | 'stt-loading' | 'stt-check-failed',
   },
   toggle: vi.fn(),
   stop: vi.fn(),
@@ -29,7 +29,16 @@ const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
 const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null, switchedOff: false, orgOff: false }));
 const mentionField = vi.hoisted(() => ({
   latest: null as null | { onChange: (value: string) => void; onMentionsChange: (nodes: { id: string; name: string; nodeType: string; connector: string }[]) => void },
-  rendered: vi.fn<(mentionsOff: boolean | undefined, context?: { preferredSources?: readonly { id: string; name: string }[] | null }) => void>(),
+  rendered: vi.fn<
+    (
+      mentionsOff: boolean | undefined,
+      context?: {
+        preferredSources?: readonly { id: string; name: string }[] | null;
+        onlyUnder?: readonly { id: string; name: string; nodeType: string }[] | null;
+        projectFiles?: string | null;
+      },
+    ) => void
+  >(),
   setMentions: null as null | ((mentions: import('@/chat/utils/node-mentions').MentionNode[]) => void),
 }));
 
@@ -174,14 +183,17 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
     open,
     onOpenChange,
     onSelectionChange,
+    isProjectChat,
   }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onSelectionChange?: (next: { apps: string[]; kb: string[] }) => void;
+    isProjectChat?: boolean;
   }) =>
     open ? (
       <div role="dialog" aria-label="Query options">
         <p>Query options</p>
+        <p data-testid="sheet-project-chat">{String(Boolean(isProjectChat))}</p>
         <button type="button" onClick={() => onSelectionChange?.({ apps: [], kb: ['kb-handbook'] })}>
           Choose the handbook on the phone
         </button>
@@ -1826,6 +1838,21 @@ describe('ChatInput — agent checks before sending', () => {
     expect(router.push).toHaveBeenCalledWith('/agents/edit?agentKey=agent%2F1');
   });
 
+  it('sends to an agent with removed tools when Actions is off, since the turn uses none of them', () => {
+    useChatStore.setState({
+      agentDeprecatedToolNames: ['old_search'],
+      agentChatToolGroups: [{ label: 'Search', fullNames: ['search.find'], toolsetSlug: 'search' }],
+      scopedAgentCapabilities: { 'agent/1': { actions: false } },
+    });
+    const { onSend } = renderInput({ isAgentChat: true, agentId: 'agent/1' });
+    type('Hello agent');
+
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(onSend).toHaveBeenCalled();
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
   it('refuses a selection of more than 1024 tools', () => {
     useChatStore.setState({
       settings: { ...useChatStore.getState().settings, queryMode: 'agent' },
@@ -1894,6 +1921,61 @@ describe('ChatInput — agent checks before sending', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(toastTitles()[0]).toContain('(slack)');
   });
+
+  describe('in a project chat', () => {
+    const projectWith = (toolGroups: unknown[], mcpGroups: unknown[]) => {
+      useChatStore.setState({
+        settings: { ...useChatStore.getState().settings, queryMode: 'agent' },
+        projectScope: {
+          projectId: 'p1',
+          connectors: [],
+          knowledgeCollectionRows: [],
+          knowledgeDefaults: { apps: [], kb: [] },
+          linkedKnowledgeBaseId: null,
+          toolGroups,
+          mcpGroups,
+          toolCatalogFullNames: [],
+        } as never,
+      });
+    };
+    const mcp = (id: string, name: string) => ({
+      label: name,
+      toolsetSlug: 'mcp',
+      instanceId: id,
+      fullNames: [`${id}:mcp_${name}_search`],
+      isAuthenticated: true,
+    });
+
+    it('sends with two MCP servers and nothing deselected: different servers are not two instances of one type', () => {
+      projectWith([], [mcp('m1', 'learn'), mcp('m2', 'docs')]);
+      const { onSend } = renderInput();
+      type('Find the setup guide');
+
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(toastTitles()).toEqual([]);
+      expect(onSend).toHaveBeenCalledWith('Find the setup guide', undefined, undefined);
+    });
+
+    it('still refuses two instances of one action type', () => {
+      projectWith(
+        [
+          { label: 'Jira (team A)', fullNames: ['jira.search'], toolsetSlug: 'jira', instanceId: 'jira-a', isAuthenticated: true },
+          { label: 'Jira (team B)', fullNames: ['jira.search'], toolsetSlug: 'jira', instanceId: 'jira-b', isAuthenticated: true },
+        ],
+        [mcp('m1', 'learn'), mcp('m2', 'docs')],
+      );
+      const { onSend } = renderInput();
+      type('Find my tickets');
+
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(toastTitles()).toEqual([
+        'Multiple instances of the same action type (jira) cannot be used together. Open the Actions panel and select only one instance per type.',
+      ]);
+    });
+  });
 });
 
 describe('ChatInput — @ in agent and project chats', () => {
@@ -1908,18 +1990,61 @@ describe('ChatInput — @ in agent and project chats', () => {
     toolCatalogFullNames: [],
   });
 
-  // @ is off in both: their sources can't be searched in one request. The scope's sources are still worked out for a
-  // field that offers @ there.
-  it('offers no @ in a project chat; the project’s own sources come first where their names are known', () => {
+  it('offers @ in a project chat, limited to the project’s sources and its files', () => {
     useChatStore.setState({
-      projectScope: projectScope({ apps: ['app-1'], kb: ['kb-1'] }),
-      collectionNamesCache: { 'app-1': 'Jira' },
-      collectionMetaCache: { 'app-1': { name: 'Jira', nodeType: 'app', connector: 'JIRA' } },
+      projectScope: {
+        ...projectScope({ apps: ['app-1'], kb: ['kb-1'] }),
+        connectors: [{ id: 'app-1', label: 'Jira', connectorKind: 'JIRA' }],
+        knowledgeCollectionRows: [{ id: 'kb-1', name: 'Specs', sourceType: 'KB' }],
+      },
     });
     renderInput();
     const [off, context] = mentionField.rendered.mock.calls.at(-1) ?? [];
-    expect(off).toBe(true);
-    expect(context?.preferredSources).toEqual([expect.objectContaining({ id: 'app-1', name: 'Jira', nodeType: 'app' })]);
+    expect(off).toBe(false);
+    expect(context?.onlyUnder).toEqual([
+      expect.objectContaining({ id: 'app-1', name: 'Jira', nodeType: 'app' }),
+      expect.objectContaining({ id: 'kb-1', name: 'Specs', nodeType: 'app' }),
+    ]);
+    expect(context?.projectFiles).toBe('kb-uploads');
+    expect(context?.preferredSources).toBeNull();
+  });
+
+  it('names a chip from outside the project in the box and leaves it out of the send', () => {
+    const outside = { id: 'old-doc', name: 'Old doc', nodeType: 'record', connector: 'KB' };
+    const inside = { id: 'brief', name: 'Brief', nodeType: 'record', connector: 'KB' };
+    useChatStore.setState({
+      projectScope: { ...projectScope({ apps: ['app-1'], kb: [] }), connectors: [{ id: 'app-1', label: 'Jira', connectorKind: 'JIRA' }] },
+      collectionMetaCache: {
+        'old-doc': { name: 'Old doc', nodeType: 'record', connector: 'KB', ancestorIds: ['other-collection'] },
+        brief: { name: 'Brief', nodeType: 'record', connector: 'KB', ancestorIds: ['kb-uploads'] },
+      },
+    });
+    const { onSend } = renderInput();
+    const text = [outside, inside].reduce((acc, node) => insertMention(acc, acc.length, acc.length, node), '');
+    act(() => {
+      mentionField.latest?.onChange(`${text}what changed`);
+      mentionField.latest?.onMentionsChange([outside, inside]);
+    });
+    const note = screen.getByTestId('mention-outside-project');
+    expect(note.textContent).toContain('Not in this project');
+    expect(note.textContent).toContain('Old doc');
+    expect(note.textContent).not.toContain('Brief');
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'brief' })]);
+  });
+
+  it('names no chip outside a project chat, and sends every chip', () => {
+    const doc = { id: 'old-doc', name: 'Old doc', nodeType: 'record', connector: 'KB' };
+    useChatStore.setState({ collectionMetaCache: { 'old-doc': { name: 'Old doc', nodeType: 'record', connector: 'KB', ancestorIds: ['other-collection'] } } });
+    const { onSend } = renderInput();
+    act(() => {
+      mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+      mentionField.latest?.onMentionsChange([doc]);
+    });
+    expect(screen.queryByTestId('mention-outside-project')).toBeNull();
+    fireEvent.click(sendButton());
+    expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'old-doc' })]);
   });
 
   it('offers no @ in an agent chat; the agent’s knowledge comes first', () => {
@@ -1938,6 +2063,50 @@ describe('ChatInput — @ in agent and project chats', () => {
     const [off, context] = mentionField.rendered.mock.calls.at(-1) ?? [];
     expect(off).toBeFalsy();
     expect(context?.preferredSources).toBeNull();
+    expect(context?.onlyUnder).toBeNull();
+    expect(context?.projectFiles).toBeNull();
+  });
+
+  describe('the chips of project sources with no name, or that cannot be opened', () => {
+    const scoped = () => ({
+      ...projectScope({ apps: ['app-pend', 'app-revoked'], kb: ['kb-pend', 'kb-revoked', 'kb-refused', 'kb-ok'] }),
+      knowledgeDefaults: { apps: ['app-pend', 'app-revoked'], kb: ['kb-pend', 'kb-revoked', 'kb-refused', 'kb-ok'], recordGroups: ['rg-revoked'] },
+    });
+    const refused = (name: string, nodeType: string) => ({ name, nodeType, connector: 'KB', ancestorIds: [], unavailable: true });
+    const IDS = ['app-pend', 'app-revoked', 'kb-pend', 'kb-revoked', 'kb-refused', 'kb-ok', 'rg-revoked'];
+    /** What a person or a screen reader is given: the text, and every aria-label, title and alt. */
+    const shown = () =>
+      [
+        document.body.textContent ?? '',
+        ...[...document.querySelectorAll('[aria-label],[title],[alt]')].flatMap((el) => ['aria-label', 'title', 'alt'].map((a) => el.getAttribute(a) ?? '')),
+      ].join('\n');
+    const count = (text: string, part: string) => text.split(part).length - 1;
+
+    it('says each is loading or cannot be opened, one by one, and never shows an id or a name known before', () => {
+      useChatStore.setState({
+        projectScope: scoped(),
+        collectionMetaCache: {
+          'app-pend': { name: '', nodeType: 'app', connector: '' },
+          'app-revoked': refused('Old app name', 'app'),
+          'kb-pend': { name: '', nodeType: 'recordGroup', connector: 'KB' },
+          // Named while the person could open it; refused since.
+          'kb-revoked': refused('Secret plan', 'recordGroup'),
+          // Refused before any name was learnt, as the place lookup writes it: not "Loading…".
+          'kb-refused': refused('', 'recordGroup'),
+          'kb-ok': { name: 'Real OK name', nodeType: 'recordGroup', connector: 'KB', ancestorIds: ['root'] },
+          'rg-revoked': refused('Old group', 'recordGroup'),
+        },
+        collectionNamesCache: { 'app-revoked': 'Old app name', 'kb-revoked': 'Secret plan', 'kb-ok': 'Real OK name', 'rg-revoked': 'Old group' },
+      });
+      renderInput();
+      const text = document.body.textContent ?? '';
+      expect(count(text, "A source you can't open")).toBe(4);
+      expect(count(text, 'Loading…')).toBe(2);
+      expect(text).toContain('Real OK name');
+      const everything = shown();
+      for (const old of ['Old app name', 'Secret plan', 'Old group']) expect(everything, old).not.toContain(old);
+      for (const id of IDS) expect(everything, id).not.toContain(id);
+    });
   });
 });
 
@@ -2578,6 +2747,17 @@ describe('ChatInput — model, voice and search view', () => {
     expect(mic.disabled).toBe(true);
   });
 
+  it('says voice input could not be checked when the capabilities check failed, not to set up a model', () => {
+    speech.state = { ...speech.state, isSupported: false, unavailableReason: 'stt-check-failed' };
+    renderInput();
+
+    const mic = screen.getByRole('button', {
+      name: 'Voice input could not be checked right now. Try again in a moment.',
+    }) as HTMLButtonElement;
+    expect(mic.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /Configure a Speech-to-Text/ })).toBeNull();
+  });
+
   it('hides the composer filters in the search view, which has its own filter row', () => {
     const newChat = vi.fn();
     useCommandStore.getState().register('newChat', newChat);
@@ -2859,6 +3039,32 @@ describe('ChatInput — on a phone', () => {
     fireEvent.click(screen.getByText('more_horiz').closest('button') as HTMLButtonElement);
 
     expect(screen.getByText('Query options')).toBeTruthy();
+  });
+
+  it('tells the sheet it is in a project chat, so it shows the project’s sources and not the org-wide pickers', () => {
+    device.isMobile = true;
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [],
+        knowledgeCollectionRows: [{ id: 'kb-notes', name: 'Launch Notes', sourceType: 'KB' }],
+        knowledgeDefaults: { apps: [], kb: ['kb-notes'] },
+        linkedKnowledgeBaseId: 'kb-uploads',
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+    });
+    renderInput();
+    fireEvent.click(screen.getByText('more_horiz').closest('button') as HTMLButtonElement);
+    expect(screen.getByTestId('sheet-project-chat').textContent).toBe('true');
+  });
+
+  it('outside a project the sheet is not told it is one', () => {
+    device.isMobile = true;
+    renderInput();
+    fireEvent.click(screen.getByText('more_horiz').closest('button') as HTMLButtonElement);
+    expect(screen.getByTestId('sheet-project-chat').textContent).toBe('false');
   });
 
   it('in the Collections and All records dock, sources picked in the sheet scope its own question', () => {

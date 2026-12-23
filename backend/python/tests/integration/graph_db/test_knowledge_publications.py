@@ -147,6 +147,18 @@ async def _user(graph: IGraphDBProvider, org: str) -> tuple[str, str]:
     return key, user_id
 
 
+async def _connector_app(graph: IGraphDBProvider, org: str, connector: str, user_key: str) -> None:
+    """The connector as an App of ``org`` that ``user_key`` uses: a record is read by its own App's rules."""
+    app = {"id": connector, "orgId": org, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace", "scope": "team",
+           "isActive": True, "isConfigured": True, "createdAtTimestamp": 1}
+    assert await graph.batch_upsert_nodes([app], C.APPS.value) is not False
+    org_edge = {"from_id": org, "from_collection": C.ORGS.value, "to_id": connector, "to_collection": C.APPS.value, "createdAtTimestamp": 1}
+    assert await graph.batch_create_edges([org_edge], C.ORG_APP_RELATION.value)
+    use = {"from_id": user_key, "from_collection": C.USERS.value, "to_id": connector, "to_collection": C.APPS.value,
+           "syncState": "COMPLETED", "lastSyncUpdate": 1, "createdAtTimestamp": 1}
+    assert await graph.batch_create_edges([use], C.USER_APP_RELATION.value)
+
+
 async def _grant(graph: IGraphDBProvider, user_key: str, collection: str, key: str, role: str) -> None:
     edge = {
         "from_id": user_key, "from_collection": C.USERS.value, "to_id": key, "to_collection": collection,
@@ -202,9 +214,14 @@ async def test_rs10_published_records_resolve_alike_on_both_backends(provider: I
     kb_records = dict([await _record(provider, org, kb) for _ in range(3)])
     rg_records = dict([await _record(provider, org, connector, group=group) for _ in range(2)])
     _ = await _record(provider, org, connector)  # the same connector, outside the group: never published
+    _ = await _record(provider, org, connector, group=group)  # in the group, but its creator cannot read it: never published
     owner_key, owner = await _user(provider, org)
     await _grant(provider, owner_key, C.APPS.value, kb, "OWNER")
     await _grant(provider, owner_key, C.RECORD_GROUPS.value, group, "OWNER")
+    await _connector_app(provider, org, connector, owner_key)
+    # A publication shares only what its creator may read now: the creator reads these records.
+    for rid in (*kb_records.values(), *rg_records.values()):
+        await _grant(provider, owner_key, C.RECORDS.value, rid, "OWNER")
     _, alice = await _user(provider, org)
     _, bob = await _user(provider, org)
     service = _service(provider)
@@ -252,13 +269,37 @@ async def test_rt1_ownership_is_read_from_the_graph(provider: IGraphDBProvider) 
 
 async def test_rs9_a_publication_of_a_deleted_container_grants_nothing(provider: IGraphDBProvider) -> None:
     org, kb = await _org_with_kb(provider)
-    _ = await _record(provider, org, kb)
+    _, rid = await _record(provider, org, kb)
+    owner_key, owner = await _user(provider, org)
+    await _grant(provider, owner_key, C.APPS.value, kb, "OWNER")
+    await _grant(provider, owner_key, C.RECORDS.value, rid, "OWNER")
     _, alice = await _user(provider, org)
     service = _service(provider)
-    await service.directory.create(PublicationDraft(org, f"apps/{kb}", Audience(org=True), "full", "u-owner"), publication_id=_hex(), now_ms=NOW)
+    await service.directory.create(PublicationDraft(org, f"apps/{kb}", Audience(org=True), "full", owner), publication_id=_hex(), now_ms=NOW)
     principal = await service.principal(alice, org)
     assert principal is not None
     assert len(await service.published_map(principal)) == 1
     await provider.delete_nodes([kb], C.APPS.value)
     assert await service.published_map(principal) == {}
+
+
+@pytest.mark.parametrize("creator", ["unknown", "cannot_read", "other_org"])
+async def test_rs11_a_publication_shares_nothing_its_creator_cannot_read_now(provider: IGraphDBProvider, creator: str) -> None:
+    org, kb = await _org_with_kb(provider)
+    _, rid = await _record(provider, org, kb)
+    if creator == "unknown":
+        by = f"u-{_hex()}"  # no such user: a creator gone shares nothing
+    elif creator == "cannot_read":
+        _, by = await _user(provider, org)
+    else:
+        other, _ = await _org_with_kb(provider)
+        other_key, by = await _user(provider, other)
+        await _grant(provider, other_key, C.RECORDS.value, rid, "OWNER")  # a grant from another org's user reads nothing here
+    _, alice = await _user(provider, org)
+    service = _service(provider)
+    await service.directory.create(PublicationDraft(org, f"apps/{kb}", Audience(org=True), "full", by), publication_id=_hex(), now_ms=NOW)
+    principal = await service.principal(alice, org)
+    assert principal is not None
+    assert await service.published_map(principal) == {}
+    assert await service.read_decision(alice, org, rid, own=False) == "denied"
 

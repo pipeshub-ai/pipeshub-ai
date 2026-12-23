@@ -1708,7 +1708,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bool: True if connection successful
         """
         try:
-            self.logger.info("🚀 Connecting to ArangoDB via HTTP API...")
+            self.logger.info("Connecting to ArangoDB via HTTP API...")
 
             # Get ArangoDB configuration
             arangodb_config = await self.config_service.get_config(
@@ -1769,7 +1769,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if not await self.http_client.create_database(arango_db):
                     raise Exception(f"Failed to create database '{arango_db}'")
 
-            self.logger.info("✅ ArangoDB HTTP provider connected successfully")
+            self.logger.info("ArangoDB HTTP provider connected successfully")
 
 
             # Check if collections exist
@@ -1806,12 +1806,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bool: True if disconnection successful
         """
         try:
-            self.logger.info("🚀 Disconnecting from ArangoDB via HTTP API")
+            self.logger.info("Disconnecting from ArangoDB via HTTP API")
             await self._stop_schema_guards()
             if self.http_client:
                 await self.http_client.disconnect()
             self.http_client = None
-            self.logger.info("✅ Disconnected from ArangoDB via HTTP API")
+            self.logger.info("Disconnected from ArangoDB via HTTP API")
             return True
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="disconnect")
@@ -1866,7 +1866,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return False
 
         try:
-            self.logger.info("🚀 Ensuring ArangoDB schema (collections, graph, departments)...")
+            self.logger.info("Ensuring ArangoDB schema (collections, graph, departments)...")
 
             # Build a lookup: collection name → schema (None means no validation schema)
             schema_by_collection: dict[str, Any] = {}
@@ -1937,7 +1937,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             self.start_record_schema_poll()
             if required_schemas_applied:
-                self.logger.info("✅ ArangoDB schema ensured successfully")
+                self.logger.info("ArangoDB schema ensured successfully")
             return required_schemas_applied
 
         except Exception as e:
@@ -2659,12 +2659,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ]
 
             if new_departments:
-                self.logger.info(f"🚀 Inserting {len(new_departments)} department(s)")
+                self.logger.info(f"Inserting {len(new_departments)} department(s)")
                 await self.batch_upsert_nodes(
                     new_departments,
                     CollectionNames.DEPARTMENTS.value,
                 )
-                self.logger.info("✅ Departments seed completed")
+                self.logger.info("Departments seed completed")
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_ensure_departments_seed", step="departments_seed")
@@ -3929,7 +3929,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars,
             )
             if updated:
-                self.logger.debug("✅ Updated %s record(s) indexing status to %s", len(updated), status)
+                self.logger.debug("Updated %s record(s) indexing status to %s", len(updated), status)
         except Exception as e:
             if isinstance(e, RecordSchemaNarrowError) or fields:
                 raise        # with ``fields`` (a Force reindex's request) a lost write must not be read as a request that was made
@@ -4155,7 +4155,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             updated = await self.http_client.execute_aql(query, bind_vars, transaction)
             updated_keys = [k for k in (updated or []) if isinstance(k, str)]
             self.logger.debug(
-                "✅ %s/%s record(s) swapped %s -> %s",
+                "%s/%s record(s) swapped %s -> %s",
                 len(updated_keys), len(unique_ids), expected, new_status,
             )
             return updated_keys
@@ -5652,7 +5652,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 successful_updates = [r for r in result if r is not None]
                 if len(successful_updates) != len(arango_nodes):
                     self.logger.warning(
-                        f"⚠️ Batch update failed: {len(successful_updates)}/{len(arango_nodes)} nodes updated. "
+                        f"Batch update failed: {len(successful_updates)}/{len(arango_nodes)} nodes updated. "
                         f"{len(arango_nodes) - len(successful_updates)} nodes may not exist in the database."
                     )
                     return False  # Return False if not all updates succeeded
@@ -5709,7 +5709,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not edges:
                 return 0 if count_created else True
 
-            self.logger.debug(f"🚀 Batch creating edges: {collection}")
+            self.logger.debug(f"Batch creating edges: {collection}")
 
             # Translate edges from generic format to ArangoDB format
             arango_edges = self._keyed(collection, self._translate_edges_to_arango(edges))
@@ -5729,7 +5729,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     transaction,
                 )
                 made = _created_ends(results, collection) if report else results or []
-                self.logger.debug(f"✅ Successfully created {len(made)} edges in collection '{collection}'.")
+                self.logger.debug(f"Successfully created {len(made)} edges in collection '{collection}'.")
                 return len(made) if count_created else True
 
             # A link goes to recordLinks and is keyed on its type too, so a BLOCKS
@@ -5772,7 +5772,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     txn_id=transaction,
                 )
                 created += len(_created_ends(done, CollectionNames.RECORD_LINKS.value)) if report else 0
-            self.logger.debug(f"✅ Created {len(hierarchy)} hierarchy edge(s) and {len(links)} link(s).")
+            self.logger.debug(f"Created {len(hierarchy)} hierarchy edge(s) and {len(links)} link(s).")
             return created if count_created else True
 
         except Exception:
@@ -5934,7 +5934,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not edges:
                 return True
 
-            self.logger.debug("🚀 Batch creating entity relation edges")
+            self.logger.debug("Batch creating entity relation edges")
 
             # Translate edges from generic format to ArangoDB format
             arango_edges = self._translate_edges_to_arango(edges)
@@ -5946,7 +5946,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             results = await self._upsert_entity_relations(arango_edges, "UPDATE edge", transaction)
 
             self.logger.debug(
-                f"✅ Successfully created {len(results)} entity relation edges."
+                f"Successfully created {len(results)} entity relation edges."
             )
             return True
 
@@ -5981,7 +5981,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not edges:
                 return 0 if count_created else True
 
-            self.logger.debug("🚀 Batch upserting record relation edges")
+            self.logger.debug("Batch upserting record relation edges")
 
             arango_edges = self._translate_edges_to_arango(edges)
             batch_query = f"""
@@ -6004,7 +6004,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     )
                     upserted += len(_created_ends(results, target)) if report else len(results or [])
 
-            self.logger.debug(f"✅ Created {upserted} record relation edges.")
+            self.logger.debug(f"Created {upserted} record relation edges.")
             return upserted if count_created else True
 
         except Exception:
@@ -6282,7 +6282,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> int:
         """Delete all edges connected to a node (both incoming and outgoing)"""
         try:
-            self.logger.debug(f"🚀 Deleting all edges for node: {node_key} in collection: {collection}")
+            self.logger.debug(f"Deleting all edges for node: {node_key} in collection: {collection}")
 
             # Ensure node_key is in full ID format (collection/key)
             if "/" not in node_key:
@@ -6306,9 +6306,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 count += len(results) if results else 0
 
             if count > 0:
-                self.logger.debug(f"✅ Successfully deleted {count} edges for node: {node_key}")
+                self.logger.debug(f"Successfully deleted {count} edges for node: {node_key}")
             else:
-                self.logger.warning(f"⚠️ No edges found for node: {node_key}")
+                self.logger.warning(f"No edges found for node: {node_key}")
 
             return count
 
@@ -6358,7 +6358,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 total_deleted += deleted_count
 
                 if deleted_count > 0:
-                    self.logger.debug(f"🗑️ Deleted {deleted_count} edges from {edge_collection}")
+                    self.logger.debug(f"Deleted {deleted_count} edges from {edge_collection}")
 
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -6368,10 +6368,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         if failed_collections:
             self.logger.warning(
-                f"⚠️ Failed to delete edges from {len(failed_collections)} collections: {failed_collections}"
+                f"Failed to delete edges from {len(failed_collections)} collections: {failed_collections}"
             )
         else:
-            self.logger.debug(f"✅ Deleted {total_deleted} total edges across all collections")
+            self.logger.debug(f"Deleted {total_deleted} total edges across all collections")
 
         return (total_deleted, failed_collections)
 
@@ -7815,7 +7815,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if result and len(result) > 0:
                 path = result[0]
-                self.logger.debug(f"✅ Found path for {record_id}: {path}")
+                self.logger.debug(f"Found path for {record_id}: {path}")
                 return path
             return None
 
@@ -8621,7 +8621,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             chunk["after_key"] = results[-1]["record"]["_key"]
             chunk["limit"] = limit - len(typed_records)
 
-        self.logger.debug(f"✅ Successfully retrieved {len(typed_records)} typed records for connector {connector_id}")
+        self.logger.debug(f"Successfully retrieved {len(typed_records)} typed records for connector {connector_id}")
         return typed_records
 
     async def get_entity_index_candidate(
@@ -9507,7 +9507,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 typed_records.append(record)
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(typed_records)} typed records "
+                f"Successfully retrieved {len(typed_records)} typed records "
                 f"for record group {record_group_id}, connector {connector_id}"
             )
             return typed_records
@@ -9682,7 +9682,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 typed_records.append(record)
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(typed_records)} typed records "
+                f"Successfully retrieved {len(typed_records)} typed records "
                 f"for parent record {parent_record_id} with depth {depth}"
             )
             return typed_records
@@ -9878,7 +9878,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                "🚀 Retrieving record for Jira issue key %s %s", connector_id, issue_key
+                "Retrieving record for Jira issue key %s %s", connector_id, issue_key
             )
 
             # Joins the tickets collection for the type field (Epic detection).
@@ -9907,14 +9907,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 ticket_doc = result.get("ticket")
 
                 self.logger.debug(
-                    "✅ Successfully retrieved record for Jira issue key %s %s", connector_id, issue_key
+                    "Successfully retrieved record for Jira issue key %s %s", connector_id, issue_key
                 )
 
                 # Use the typed record factory to get a TicketRecord with the type field
                 return self._create_typed_record_from_arango(record_dict, ticket_doc)
             else:
                 self.logger.warning(
-                    "⚠️ No record found for Jira issue key %s %s", connector_id, issue_key
+                    "No record found for Jira issue key %s %s", connector_id, issue_key
                 )
                 return None
 
@@ -9942,7 +9942,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Optional[Record]: First non-LinkRecord found, None otherwise
         """
         try:
-            self.logger.debug("🚀 Retrieving record by weburl: %s", weburl)
+            self.logger.debug("Retrieving record by weburl: %s", weburl)
 
             # Get all records with this weburl (not just one)
             query = f"""
@@ -9970,14 +9970,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         continue
 
                     # Return first non-LinkRecord found
-                    self.logger.debug("✅ Successfully retrieved record by weburl: %s", weburl)
+                    self.logger.debug("Successfully retrieved record by weburl: %s", weburl)
                     return Record.from_arango_base_record(record_data)
 
                 # All records were LinkRecords
-                self.logger.debug("⚠️ Only LinkRecords found for weburl: %s", weburl)
+                self.logger.debug("Only LinkRecords found for weburl: %s", weburl)
                 return None
             else:
-                self.logger.warning("⚠️ No record found for weburl: %s", weburl)
+                self.logger.warning("No record found for weburl: %s", weburl)
                 return None
 
         except Exception as e:
@@ -10178,7 +10178,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                "🚀 Retrieving child records for parent %s %s (record_type: %s)",
+                "Retrieving child records for parent %s %s (record_type: %s)",
                 connector_id, parent_external_record_id, record_type or "all"
             )
 
@@ -10209,7 +10209,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ]
 
             self.logger.debug(
-                "✅ Successfully retrieved %d child record(s) for parent %s %s",
+                "Successfully retrieved %d child record(s) for parent %s %s",
                 len(records), connector_id, parent_external_record_id
             )
             return records
@@ -10443,7 +10443,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Retrieving user by source_id {source_user_id} for connector {connector_id}"
+                f"Retrieving user by source_id {source_user_id} for connector {connector_id}"
             )
 
             user_query = f"""
@@ -10476,11 +10476,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             if results:
-                self.logger.debug(f"✅ Successfully retrieved user by source_id {source_user_id}")
+                self.logger.debug(f"Successfully retrieved user by source_id {source_user_id}")
                 user_data = self._translate_node_from_arango(results[0])
                 return User.from_arango_user(user_data)
             else:
-                self.logger.warning(f"⚠️ No user found for source_id {source_user_id}")
+                self.logger.warning(f"No user found for source_id {source_user_id}")
                 return None
 
         except Exception as e:
@@ -10825,7 +10825,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of user documents with their details
         """
         try:
-            self.logger.debug("🚀 Fetching all users from database")
+            self.logger.debug("Fetching all users from database")
 
             query = f"""
                 FOR edge IN {CollectionNames.BELONGS_TO.value}
@@ -10843,7 +10843,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars={"org_id": org_id, "active": active}
             )
 
-            self.logger.debug(f"✅ Successfully fetched {len(results)} users")
+            self.logger.debug(f"Successfully fetched {len(results)} users")
             return results if results else []
 
         except Exception as e:
@@ -10935,7 +10935,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of user documents with their details and sourceUserId
         """
         try:
-            self.logger.debug(f"🚀 Fetching users connected to {connector_id} app")
+            self.logger.debug(f"Fetching users connected to {connector_id} app")
 
             query = f"""
                 // First find the app
@@ -10976,7 +10976,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 }
             )
 
-            self.logger.debug(f"✅ Successfully fetched {len(results)} users for {connector_id}")
+            self.logger.debug(f"Successfully fetched {len(results)} users for {connector_id}")
             return results if results else []
 
         except Exception as e:
@@ -11123,7 +11123,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Retrieving user groups for connector {connector_id} and org {org_id}"
+                f"Retrieving user groups for connector {connector_id} and org {org_id}"
             )
 
             query = f"""
@@ -11142,7 +11142,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             groups = [AppUserGroup.from_arango_base_user_group(self._translate_node_from_arango(group_data_item)) for group_data_item in groupData]
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(groups)} user groups for connector {connector_id}"
+                f"Successfully retrieved {len(groups)} user groups for connector {connector_id}"
             )
             return groups
 
@@ -11986,7 +11986,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 # Get the configuration for the current record type
                 record_type = record.record_type
                 if record_type not in record_type_config:
-                    self.logger.error(f"❌ Unsupported record type: {record_type}")
+                    self.logger.error(f"Unsupported record type: {record_type}")
                     continue
 
                 config = record_type_config[record_type]
@@ -12037,7 +12037,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             code_keys = [r.id for r in records if getattr(r.record_type, "value", r.record_type) == "CODE_FILE"]
             if code_keys:
                 await self._stamp_repo_keys_of(code_keys, transaction)
-            self.logger.debug("✅ Successfully upserted records")
+            self.logger.debug("Successfully upserted records")
             return True
 
         except Exception:
@@ -12202,7 +12202,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of all documents in the collection
         """
         try:
-            self.logger.debug(f"🚀 Getting all documents from collection: {collection}")
+            self.logger.debug(f"Getting all documents from collection: {collection}")
             query = """
             FOR doc IN @@collection
                 RETURN doc
@@ -12639,7 +12639,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             if not owner_check:
                 self.logger.warning(
-                    f"⚠️ Migrated KB {kb_key} has no OWNER permission edge (degenerate legacy data)"
+                    f"Migrated KB {kb_key} has no OWNER permission edge (degenerate legacy data)"
                 )
 
             await self.commit_transaction(txn_id)
@@ -12696,7 +12696,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             safety = safety_results[0] if safety_results else {}
             if safety.get("belongs_to_refs") or safety.get("permission_refs"):
                 self.logger.error(
-                    f"❌ Refusing to delete legacy KB hub app {hub_app_key}: still referenced by belongsTo/permission edges"
+                    f"Refusing to delete legacy KB hub app {hub_app_key}: still referenced by belongsTo/permission edges"
                 )
                 return False
 
@@ -12941,7 +12941,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🔍 Finding QUEUED duplicate records for record {record_id}"
+                f"Finding QUEUED duplicate records for record {record_id}"
             )
 
             # First get the record info for the reference record. Only a live one
@@ -13023,11 +13023,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             queued_records = list(results) if results else []
 
             if not queued_records:
-                self.logger.debug("✅ No QUEUED duplicate records found")
+                self.logger.debug("No QUEUED duplicate records found")
                 return 0
 
             self.logger.info(
-                f"✅ Found {len(queued_records)} QUEUED duplicate record(s) to update"
+                f"Found {len(queued_records)} QUEUED duplicate record(s) to update"
             )
 
             # Update all queued records
@@ -13089,7 +13089,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             promoted = await self._promote_queued_copies(updated_records, transaction, promoted_ids)
             self.logger.debug(
-                f"✅ Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
+                f"Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
             )
 
             return promoted
@@ -13798,7 +13798,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return
 
             users_sorted = sorted(users, key=lambda u: u.get("createdAtTimestamp", 0))
-            self.logger.debug(f"📊 Found {len(users_sorted)} active users for org {org_id}")
+            self.logger.debug(f"Found {len(users_sorted)} active users for org {org_id}")
 
             # 3. Get current team members to determine if team is empty
             team_with_users = await self.get_team_with_users(
@@ -13811,7 +13811,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             existing_member_count = len((team_with_users or {}).get("members", []))
             owner_assigned = existing_member_count > 0
 
-            self.logger.debug(f"📊 All team for org {org_id}: existing_member_count={existing_member_count}, owner_assigned={owner_assigned}")
+            self.logger.debug(f"All team for org {org_id}: existing_member_count={existing_member_count}, owner_assigned={owner_assigned}")
 
             # 4. Add each user without a PERMISSION edge
             for user in users_sorted:
@@ -13830,7 +13830,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     continue
 
                 role = "OWNER" if not owner_assigned else "READER"
-                self.logger.debug(f"📊 Assigning role {role} to user {user_key} (owner_assigned={owner_assigned})")
+                self.logger.debug(f"Assigning role {role} to user {user_key} (owner_assigned={owner_assigned})")
 
                 if not owner_assigned:
                     owner_assigned = True
@@ -13840,7 +13840,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             CollectionNames.TEAMS.value,
                             {"createdBy": user_key, "updatedAtTimestamp": ts},
                         )
-                        self.logger.debug(f"✅ Updated team createdBy to {user_key}")
+                        self.logger.debug(f"Updated team createdBy to {user_key}")
                     except Exception as e:
                         error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                                 op="ensure_all_team_with_users", step="team_created_by")
@@ -13858,7 +13858,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 await self.batch_create_edges(      # a team membership: under the org's lock
                     [permission_edge], CollectionNames.PERMISSION.value, lock_grants=[(e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]) for e in [permission_edge]]
                 )
-                self.logger.debug(f"✅ Added user {user_key} to All team with role {role}")
+                self.logger.debug(f"Added user {user_key} to All team with role {role}")
 
         except Exception:
             raise
@@ -14311,7 +14311,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return {}
 
         try:
-            self.logger.debug(f"🚀 Bulk getting Entity Keys for {len(emails)} emails")
+            self.logger.debug(f"Bulk getting Entity Keys for {len(emails)} emails")
 
             result_map = {}
 
@@ -14336,7 +14336,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         CollectionNames.USERS.value,
                         "USER"
                     )
-                self.logger.debug(f"✅ Found {len(users)} users")
+                self.logger.debug(f"Found {len(users)} users")
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                         op="bulk_get_entity_ids_by_email", step="users_lookup")
@@ -14361,7 +14361,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             CollectionNames.GROUPS.value,
                             "GROUP"
                         )
-                    self.logger.debug(f"✅ Found {len(groups)} groups")
+                    self.logger.debug(f"Found {len(groups)} groups")
                 except Exception as e:
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                             op="bulk_get_entity_ids_by_email", step="groups_lookup")
@@ -14386,13 +14386,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             CollectionNames.PEOPLE.value,
                             "USER"
                         )
-                    self.logger.debug(f"✅ Found {len(people)} people")
+                    self.logger.debug(f"Found {len(people)} people")
                 except Exception as e:
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                             op="bulk_get_entity_ids_by_email", step="people_lookup")
 
             self.logger.debug(
-                f"✅ Bulk lookup complete: found {len(result_map)}/{len(unique_emails)} entities"
+                f"Bulk lookup complete: found {len(result_map)}/{len(unique_emails)} entities"
             )
 
             return result_map
@@ -14412,7 +14412,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """Delete a node and its edges from all edge collections (Records, Files)."""
         try:
             self.logger.debug(
-                f"🚀 Deleting node {node_key} from collection Records, Files (hard_delete={hard_delete})"
+                f"Deleting node {node_key} from collection Records, Files (hard_delete={hard_delete})"
             )
 
             record = await self.http_client.get_document(
@@ -14422,7 +14422,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             if not record:
                 self.logger.warning(
-                    f"⚠️ Record {node_key} not found in Records collection"
+                    f"Record {node_key} not found in Records collection"
                 )
                 return False
 
@@ -14478,7 +14478,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result = await self.http_client.execute_aql(delete_query, bind_vars, txn_id=transaction)
 
             self.logger.debug(
-                f"✅ Node {node_key} and its edges {'hard' if hard_delete else 'soft'} deleted: {result}"
+                f"Node {node_key} and its edges {'hard' if hard_delete else 'soft'} deleted: {result}"
             )
             return True
 
@@ -14511,7 +14511,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Dict: Result with success status and reason
         """
         try:
-            self.logger.debug(f"🚀 Starting record deletion for {record_id} by user {user_id}")
+            self.logger.debug(f"Starting record deletion for {record_id} by user {user_id}")
 
             # Get record to determine connector type
             record = await self.http_client.get_document(
@@ -14583,7 +14583,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             The ``delete_record`` result, or None when there is no such record.
         """
         try:
-            self.logger.debug(f"🗂️ Deleting record {external_id} from {connector_id}")
+            self.logger.debug(f"Deleting record {external_id} from {connector_id}")
 
             # Get record
             record = await self.get_record_by_external_id(
@@ -14593,7 +14593,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 visibility=RecordVisibility.LIVE if soft_delete else RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found in {connector_id}")
+                self.logger.warning(f"Record {external_id} not found in {connector_id}")
                 return None
 
             # Delete record using the record's internal ID and user_id
@@ -14607,11 +14607,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             # Check if deletion was successful
             if deletion_result.get("success"):
-                self.logger.debug(f"✅ Record {external_id} deleted from {connector_id}")
+                self.logger.debug(f"Record {external_id} deleted from {connector_id}")
                 return deletion_result
             else:
                 error_reason = deletion_result.get("reason", "Unknown error")
-                self.logger.error(f"❌ Failed to delete record {external_id}: {error_reason}")
+                self.logger.error(f"Failed to delete record {external_id}: {error_reason}")
                 raise Exception(f"Deletion failed: {error_reason}")
 
         except Exception:
@@ -14635,7 +14635,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             transaction: Optional transaction ID
         """
         try:
-            self.logger.debug(f"🔄 Removing user access: {external_id} from {connector_id} for user {user_id}")
+            self.logger.debug(f"Removing user access: {external_id} from {connector_id} for user {user_id}")
 
             # Get record
             record = await self.get_record_by_external_id(
@@ -14645,7 +14645,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 visibility=RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found in {connector_id}")
+                self.logger.warning(f"Record {external_id} not found in {connector_id}")
                 return
 
             # Remove user's permission edges
@@ -14669,9 +14669,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             removed_permissions = result if result else []
 
             if removed_permissions:
-                self.logger.debug(f"✅ Removed {len(removed_permissions)} permission(s) for user {user_id} on record {record.id}")
+                self.logger.debug(f"Removed {len(removed_permissions)} permission(s) for user {user_id} on record {record.id}")
             else:
-                self.logger.debug(f"ℹ️ No permissions found for user {user_id} on record {record.id}")
+                self.logger.debug(f"No permissions found for user {user_id} on record {record.id}")
 
         except Exception:
             raise
@@ -14959,7 +14959,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         result["all_node_ids"].append(f"apps/{connector_id}")
 
         self.logger.debug(
-            f"📊 Collected entities for connector {connector_id}: "
+            f"Collected entities for connector {connector_id}: "
             f"records={len(result['record_keys'])}, "
             f"recordGroups={len(result['record_group_keys'])}, "
             f"roles={len(result['role_keys'])}, "
@@ -14992,7 +14992,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             c for listed in await self._with_added_edge_collections(GraphNames.KNOWLEDGE_GRAPH.value, edge_collections)
             for c in self._logical_edge_collections(listed)
         ))
-        self.logger.debug(f"📊 Found {len(edge_collections)} edge collections from graph")
+        self.logger.debug(f"Found {len(edge_collections)} edge collections from graph")
         return edge_collections
 
     async def _delete_edges_by_connector_id(
@@ -15116,7 +15116,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
                 total_deleted += collection_deleted
                 if collection_deleted > 0:
-                    self.logger.debug(f"🗑️ Deleted {collection_deleted} edges from {edge_collection}")
+                    self.logger.debug(f"Deleted {collection_deleted} edges from {edge_collection}")
 
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -15125,9 +15125,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 # Continue with other collections
 
         if failed_collections:
-            self.logger.warning(f"⚠️ Failed to delete edges from {len(failed_collections)} collections: {failed_collections}")
+            self.logger.warning(f"Failed to delete edges from {len(failed_collections)} collections: {failed_collections}")
         else:
-            self.logger.debug(f"✅ Deleted {total_deleted} total edges across all collections for connector {connector_id}")
+            self.logger.debug(f"Deleted {total_deleted} total edges across all collections for connector {connector_id}")
 
         return (total_deleted, failed_collections)
 
@@ -15225,7 +15225,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 txn_id=transaction
             )
             targets = results or []
-            self.logger.debug(f"📊 Collected {len(targets)} isOfType targets before edge deletion")
+            self.logger.debug(f"Collected {len(targets)} isOfType targets before edge deletion")
             return (targets, True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -15350,7 +15350,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             deleted += len(results or [])
         if deleted:
             self.logger.info(
-                f"🧹 Swept {deleted} orphan type document(s) for org {org_id}"
+                f"Swept {deleted} orphan type document(s) for org {org_id}"
             )
         return deleted
 
@@ -15452,7 +15452,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 f"Expected {total_expected} but deleted {total_deleted}. Transaction will be rolled back."
             )
 
-        self.logger.debug(f"✅ Deleted {total_deleted} isOfType target documents")
+        self.logger.debug(f"Deleted {total_deleted} isOfType target documents")
         return (total_deleted, [])
 
     async def _delete_nodes_by_keys(
@@ -15512,11 +15512,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         if failed_batches > 0:
             self.logger.warning(
-                f"⚠️ Failed to delete {failed_batches}/{total_batches} batches from {collection}. "
+                f"Failed to delete {failed_batches}/{total_batches} batches from {collection}. "
                 f"Deleted {total_deleted}/{len(keys)} documents."
             )
         elif total_deleted > 0:
-            self.logger.debug(f"🗑️ Deleted {total_deleted} documents from {collection}")
+            self.logger.debug(f"Deleted {total_deleted} documents from {collection}")
 
         return (total_deleted, failed_batches)
 
@@ -15545,7 +15545,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             deleted = len(results or [])
             if deleted > 0:
-                self.logger.debug(f"🗑️ Deleted {deleted} documents from {collection}")
+                self.logger.debug(f"Deleted {deleted} documents from {collection}")
             return (deleted, True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -15816,7 +15816,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         created_transaction = False
         destructive_started = False
         try:
-            self.logger.info(f"🗑️ Starting connector instance deletion for {connector_id}")
+            self.logger.info(f"Starting connector instance deletion for {connector_id}")
 
             # Step 1: Verify connector exists
             connector = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
@@ -15866,7 +15866,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # tried once more; if it still fails no node is deleted (the delete is partial and runs
             # again), so no edge outlives its node. An edge a straggling sync writes after this pass
             # is removed by the sweep after the node transaction commits.
-            self.logger.debug(f"🗑️ Deleting edges for connector {connector_id} (non-transactional)")
+            self.logger.debug(f"Deleting edges for connector {connector_id} (non-transactional)")
             # Even a caller's transaction cannot roll these edges back.
             destructive_started = True
             deleted_edges, failed_edge_collections = await self._delete_edges_by_connector_id(
@@ -16137,7 +16137,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                                     connector_id=connector_id)
 
                     self.logger.debug(
-                        f"✅ Connector instance {connector_id} deleted successfully. "
+                        f"Connector instance {connector_id} deleted successfully. "
                         f"Records: {deleted_records}/{len(collected['record_keys'])}, "
                         f"RecordGroups: {deleted_rg}/{len(collected['record_group_keys'])}, "
                         f"Roles: {deleted_roles}/{len(collected['role_keys'])}, "
@@ -16265,7 +16265,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete a Knowledge Base record - handles uploads and KB-specific logic."""
         try:
-            self.logger.debug(f"🗂️ Deleting Knowledge Base record {record_id}")
+            self.logger.debug(f"Deleting Knowledge Base record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -16351,7 +16351,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete a Google Drive record - handles Drive-specific permissions and logic."""
         try:
-            self.logger.debug(f"🔌 Deleting Google Drive record {record_id}")
+            self.logger.debug(f"Deleting Google Drive record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -16402,7 +16402,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete a Gmail record - handles Gmail-specific permissions and logic."""
         try:
-            self.logger.debug(f"📧 Deleting Gmail record {record_id}")
+            self.logger.debug(f"Deleting Gmail record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -16453,7 +16453,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete an Outlook record - handles email and its attachments."""
         try:
-            self.logger.debug(f"📧 Deleting Outlook record {record_id}")
+            self.logger.debug(f"Deleting Outlook record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -16520,7 +16520,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         aborted the whole sync (Neo4j applies no such gate to connector records).
         """
         try:
-            self.logger.debug(f"📁 Deleting Local FS record {record_id}")
+            self.logger.debug(f"Deleting Local FS record {record_id}")
 
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
@@ -16614,7 +16614,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Local FS record {record_id}")
+            self.logger.debug(f"Deleted Local FS record {record_id}")
 
             try:
                 payload = await self._create_deleted_record_event_payload(record, file_record)
@@ -16675,7 +16675,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Getting messageIdHeader for record {record_key} in collection {collection}"
+                f"Getting messageIdHeader for record {record_key} in collection {collection}"
             )
 
             query = f"""
@@ -16692,12 +16692,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if results and results[0] is not None:
                 self.logger.debug(
-                    f"✅ Found messageIdHeader for record {record_key}"
+                    f"Found messageIdHeader for record {record_key}"
                 )
                 return results[0]
             else:
                 self.logger.warning(
-                    f"⚠️ No messageIdHeader found for record {record_key}"
+                    f"No messageIdHeader found for record {record_key}"
                 )
                 return None
 
@@ -16743,7 +16743,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             int: Count of connector instances
         """
         try:
-            self.logger.debug(f"🚀 Counting connector instances for scope {scope}")
+            self.logger.debug(f"Counting connector instances for scope {scope}")
 
             query = f"""
             FOR doc IN {collection}
@@ -16768,7 +16768,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             count = results[0] if results else 0
-            self.logger.debug(f"✅ Found {count} connector instances for scope {scope}")
+            self.logger.debug(f"Found {count} connector instances for scope {scope}")
             return count
 
         except Exception as e:
@@ -16803,7 +16803,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Checking name uniqueness for '{instance_name}' with scope {scope}"
+                f"Checking name uniqueness for '{instance_name}' with scope {scope}"
             )
 
             normalized_name = instance_name.strip().lower()
@@ -16849,7 +16849,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             is_unique = len(existing) == 0
 
             self.logger.debug(
-                f"✅ Name uniqueness check: '{instance_name}' is {'unique' if is_unique else 'not unique'}"
+                f"Name uniqueness check: '{instance_name}' is {'unique' if is_unique else 'not unique'}"
             )
             return is_unique
 
@@ -16889,7 +16889,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Getting connector instances with filters: scope={scope}, search={search}, page={page}"
+                f"Getting connector instances with filters: scope={scope}, search={search}, page={page}"
             )
 
             # Build base query
@@ -16947,7 +16947,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             documents = list(results) if results else []
 
-            self.logger.debug(f"✅ Found {len(documents)} connector instances (total: {total_count})")
+            self.logger.debug(f"Found {len(documents)} connector instances (total: {total_count})")
             return documents, total_count
 
         except Exception as e:
@@ -16977,7 +16977,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of connector instance documents
         """
         try:
-            self.logger.debug(f"🚀 Getting connector instances for user {user_id}")
+            self.logger.debug(f"Getting connector instances for user {user_id}")
 
             query = f"""
             FOR doc IN {collection}
@@ -17002,7 +17002,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             documents = list(results) if results else []
-            self.logger.debug(f"✅ Found {len(documents)} connector instances")
+            self.logger.debug(f"Found {len(documents)} connector instances")
             return documents
 
         except Exception as e:
@@ -17165,7 +17165,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             if not drives:
-                self.logger.warning(f"⚠️ Drive not found: {drive_id}")
+                self.logger.warning(f"Drive not found: {drive_id}")
                 return
 
             drive_key = drives[0].get("_key")
@@ -17222,7 +17222,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 }
             )
 
-            self.logger.debug("✅ Page token stored successfully")
+            self.logger.debug("Page token stored successfully")
             return results[0] if results else None
 
         except Exception as e:
@@ -17253,7 +17253,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars["user_email"] = user_email
 
             if not filters:
-                self.logger.warning("⚠️ No filter params provided for page token query")
+                self.logger.warning("No filter params provided for page token query")
                 return None
 
             filter_clause = " OR ".join(filters)
@@ -17269,10 +17269,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             results = await self.http_client.execute_aql(query, bind_vars)
 
             if results:
-                self.logger.debug("✅ Found token for channel")
+                self.logger.debug("Found token for channel")
                 return results[0]
 
-            self.logger.warning("⚠️ No token found for channel")
+            self.logger.warning("No token found for channel")
             return None
 
         except Exception as e:
@@ -17396,7 +17396,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Construct ArangoDB-specific _from value
             from_key = f"{from_collection}/{from_id}"
 
-            self.logger.debug(f"🚀 Deleting edges from {from_key} to groups/roles collection in {collection}")
+            self.logger.debug(f"Deleting edges from {from_key} to groups/roles collection in {collection}")
 
             query = """
             FOR edge IN @@collection
@@ -17418,9 +17418,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             count = len(results) if results else 0
 
             if count > 0:
-                self.logger.debug(f"✅ Successfully deleted {count} edges from {from_key} to groups")
+                self.logger.debug(f"Successfully deleted {count} edges from {from_key} to groups")
             else:
-                self.logger.warning(f"⚠️ No edges found from {from_key} to groups in collection: {collection}")
+                self.logger.warning(f"No edges found from {from_key} to groups in collection: {collection}")
 
             return count
 
@@ -17455,7 +17455,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             from_key = f"{from_collection}/{from_id}"
 
             self.logger.debug(
-                f"🚀 Deleting edges from {from_key} to {to_collection} collection in {edge_collection}"
+                f"Deleting edges from {from_key} to {to_collection} collection in {edge_collection}"
             )
 
             query = """
@@ -17480,11 +17480,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if count > 0:
                 self.logger.debug(
-                    f"✅ Successfully deleted {count} edges from {from_key} to {to_collection}"
+                    f"Successfully deleted {count} edges from {from_key} to {to_collection}"
                 )
             else:
                 self.logger.warning(
-                    f"⚠️ No edges found from {from_key} to {to_collection} in collection: {edge_collection}"
+                    f"No edges found from {from_key} to {to_collection} in collection: {edge_collection}"
                 )
 
             return count
@@ -17593,7 +17593,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         deleting_records = collection == CollectionNames.RECORDS.value
         type_collections = self._record_type_collections() if deleting_records else []
         try:
-            self.logger.debug(f"🚀 Starting deletion of nodes {keys} from '{collection}' and their edges in graph '{graph_name}'.")
+            self.logger.debug(f"Starting deletion of nodes {keys} from '{collection}' and their edges in graph '{graph_name}'.")
 
             edge_collections = await self._edge_collections_of_graph(graph_name)
             # recordLinks is not always its own graph edge definition on a database
@@ -17622,7 +17622,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 txn_id=txn,
             )
 
-            self.logger.debug(f"🔥 Successfully ran edge cleanup for nodes: {keys}")
+            self.logger.debug(f"Successfully ran edge cleanup for nodes: {keys}")
 
             if deleting_records:
                 if isoftype_targets:
@@ -17638,7 +17638,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 await self.commit_transaction(txn)
                 txn = None
 
-            self.logger.debug(f"✅ Successfully deleted {len(keys)} nodes and their associated edges from '{collection}'")
+            self.logger.debug(f"Successfully deleted {len(keys)} nodes and their associated edges from '{collection}'")
 
         except Exception:
             if owns_transaction and txn is not None:
@@ -17797,7 +17797,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> str | None:
         """Check Google Drive specific permissions."""
         try:
-            self.logger.debug(f"🔍 Checking Drive permissions for record {record_id} and user {user_key}")
+            self.logger.debug(f"Checking Drive permissions for record {record_id} and user {user_key}")
 
             drive_permission_query = """
             LET user_from = CONCAT('users/', @user_key)
@@ -17867,7 +17867,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> str | None:
         """Check Gmail specific permissions."""
         try:
-            self.logger.debug(f"🔍 Checking Gmail permissions for record {record_id} and user {user_key}")
+            self.logger.debug(f"Checking Gmail permissions for record {record_id} and user {user_key}")
 
             gmail_permission_query = """
             LET user_from = CONCAT('users/', @user_key)
@@ -17948,7 +17948,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict | None:
         """Get KB context for a record."""
         try:
-            self.logger.debug(f"🔍 Finding KB context for record {record_id}")
+            self.logger.debug(f"Finding KB context for record {record_id}")
 
             kb_query = """
             LET record_from = CONCAT('records/', @record_id)
@@ -18000,7 +18000,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not org:
             return None
         try:
-            self.logger.debug(f"🔍 Checking permissions for user {user_id} on KB {kb_id}")
+            self.logger.debug(f"Checking permissions for user {user_id} on KB {kb_id}")
 
             role_priority = {
                 "OWNER": 4,
@@ -18092,7 +18092,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             role = read_role(result[0]) if result else None
             role = role if role in TEAM_GRANT_ROLES else None
             if role:
-                self.logger.debug(f"✅ Found permission: user {user_id} has role '{role}' on KB {kb_id}")
+                self.logger.debug(f"Found permission: user {user_id} has role '{role}' on KB {kb_id}")
             return role
 
         except Exception:
@@ -18459,7 +18459,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }
 
             self.logger.debug(
-                f"✅ Found {len(kbs)} knowledge bases out of {total_count} total (including team-based access)"
+                f"Found {len(kbs)} knowledge bases out of {total_count} total (including team-based access)"
             )
             return kbs, total_count, available_filters
 
@@ -18741,7 +18741,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return {"success": False, "reason": "Knowledge base not found", "code": 404}
 
             self.logger.debug(
-                f"✅ Retrieved KB children with folders_first pagination: "
+                f"Retrieved KB children with folders_first pagination: "
                 f"{result['counts']['totalItems']} items"
             )
             return result
@@ -19023,7 +19023,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return {"success": False, "reason": "Folder not found", "code": 404}
 
             self.logger.debug(
-                f"✅ Retrieved folder children with folders_first pagination: "
+                f"Retrieved folder children with folders_first pagination: "
                 f"{result['counts']['totalItems']} items"
             )
             return result
@@ -19206,10 +19206,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             result = results[0] if results else None
             if result and not user_role:
-                self.logger.warning(f"⚠️ User {user_id} has no access to KB {kb_id}")
+                self.logger.warning(f"User {user_id} has no access to KB {kb_id}")
                 return None
             if result:
-                self.logger.debug("✅ Knowledge base retrieved successfully")
+                self.logger.debug("Knowledge base retrieved successfully")
             return result
         except Exception:
             raise
@@ -19240,9 +19240,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             result = results[0] if results else None
             if result:
-                self.logger.debug("✅ Knowledge base updated successfully")
+                self.logger.debug("Knowledge base updated successfully")
                 return True
-            self.logger.warning("⚠️ Knowledge base not found")
+            self.logger.warning("Knowledge base not found")
             return False
         except Exception:
             raise
@@ -19375,18 +19375,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             user_key = user.get("_key") or user.get("id")
             if not user_key:
                 self.logger.error(
-                    f"❌ User record for {user_id} has no '_key' or 'id' field — "
+                    f"User record for {user_id} has no '_key' or 'id' field — "
                     f"keys present: {list(user.keys())}"
                 )
                 return {"valid": False, "success": False, "code": 500, "reason": "Internal error: user record is malformed"}
             if not await self.kb_exists(kb_id):
-                self.logger.warning(f"❌ kb_exists returned false during folder creation by user {user_id}")
+                self.logger.warning(f"kb_exists returned false during folder creation by user {user_id}")
                 return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
             user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=request_org())
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     self.logger.warning(
-                        f"❌ Permission check returned None for user {user_key} on KB {kb_id} "
+                        f"Permission check returned None for user {user_key} on KB {kb_id} "
                         f"(KB exists but no permission found or permission query failed)"
                     )
                     return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
@@ -19783,7 +19783,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if len(keys) < BLOCK_DELETE_BATCH_SIZE:
                     break
             if total:
-                self.logger.debug(f"🗑️ Deleted {total} block(s) from {blocks}")
+                self.logger.debug(f"Deleted {total} block(s) from {blocks}")
             return total
         except Exception:
             raise
@@ -19903,7 +19903,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result = await attempt()
             if result.get("success") or not self._is_write_conflict(result.get("reason")):
                 return result
-            self.logger.warning(f"⚠️ Write-write conflict while deleting records; retrying ({n + 1}/{attempts})")
+            self.logger.warning(f"Write-write conflict while deleting records; retrying ({n + 1}/{attempts})")
             await asyncio.sleep(0.2 * (n + 1))
         return result
 
@@ -21328,9 +21328,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
             results = await self.execute_query(query, bind_vars=bind_vars, transaction=transaction)
             if results:
-                self.logger.debug(f"✅ Removed {len(results)} permissions from KB {kb_id}")
+                self.logger.debug(f"Removed {len(results)} permissions from KB {kb_id}")
                 return True
-            self.logger.warning(f"⚠️ No permissions found to remove from KB {kb_id}")
+            self.logger.warning(f"No permissions found to remove from KB {kb_id}")
             return False
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="remove_kb_permission")
@@ -21392,7 +21392,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict | None:
         """Optimistically update permissions for users and teams on a knowledge base"""
         try:
-            self.logger.debug(f"🚀 Optimistic update: {len(user_ids or [])} users and {len(team_ids or [])} teams on KB {kb_id} to {new_role}")
+            self.logger.debug(f"Optimistic update: {len(user_ids or [])} users and {len(team_ids or [])} teams on KB {kb_id} to {new_role}")
 
             # Quick validation of inputs
             if not user_ids and not team_ids:
@@ -21479,7 +21479,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return {"success": False, "reason": "Query execution failed", "code": 500}
 
             # Log the raw result for debugging
-            self.logger.debug(f"🔍 Update query result: {result}")
+            self.logger.debug(f"Update query result: {result}")
 
             updated_permissions = result["updated_permissions"]
 
@@ -21497,7 +21497,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     }
                 # Teams don't have roles, so we don't update them
 
-            self.logger.debug(f"✅ Optimistically updated {len(updated_permissions)} permissions for KB {kb_id}")
+            self.logger.debug(f"Optimistically updated {len(updated_permissions)} permissions for KB {kb_id}")
 
             return {
                 "success": True,
@@ -22020,7 +22020,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Delete main record
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Outlook record {record_id} with {len(attachment_ids)} attachments")
+            self.logger.debug(f"Deleted Outlook record {record_id} with {len(attachment_ids)} attachments")
 
             connector_name = record.get("connectorName") or Connectors.OUTLOOK.value
             payload = await self._create_deleted_record_event_payload(record, mail_record)
@@ -22229,7 +22229,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Delete main record
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Gmail record {record_id} with {len(attachment_ids)} attachments")
+            self.logger.debug(f"Deleted Gmail record {record_id} with {len(attachment_ids)} attachments")
 
             # Create event payload for router to publish
             try:
@@ -22297,7 +22297,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Delete main record
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Drive record {record_id}")
+            self.logger.debug(f"Deleted Drive record {record_id}")
 
             # Create event payload for router to publish
             try:
@@ -26235,6 +26235,38 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return {str(r) for r in rows or [] if r}
 
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See :meth:`IGraphDBProvider.org_node_kinds`: each id looked up by key in each collection, in order. An app is the
+        org's by the shared app rule (``aql_app_in_org``), so one the orgId backfill left unstamped still counts; a
+        record or group with no orgId is the org's when its connector is."""
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids or not org_id:
+            return {}
+        apps = CollectionNames.APPS.value
+        owned = (f'(d.orgId == @org_id OR (NOT_NULL(d.orgId, "") == "" AND IS_STRING(d.connectorId) AND LENGTH('
+                 # DOCUMENT also resolves "apps/x/<key>" to <key>: the key must be the connectorId itself, as on the other stores.
+                 f'FOR kh_nc IN [DOCUMENT(CONCAT("{apps}/", d.connectorId))] FILTER kh_nc != null AND kh_nc._key == d.connectorId'
+                 f' AND {aql_app_in_org("kh_nc", "@org_id")} RETURN 1) > 0))')
+        rows = await self.execute_query(
+            f"""
+            FOR key IN @ids
+                LET kind = FIRST(
+                    FOR coll IN @colls
+                        LET d = DOCUMENT(CONCAT(coll, "/", key))
+                        FILTER d != null AND d._key == key AND {aql_live_record("d")}
+                        FILTER coll == "{apps}" ? {aql_app_in_org("d", "@org_id")} : {owned}
+                        RETURN coll
+                )
+                FILTER kind != null
+                RETURN {{id: key, kind: kind}}
+            """,
+            bind_vars={
+                "ids": ids, "org_id": org_id,
+                "colls": [CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value],
+            },
+        )
+        return {str(r["id"]): str(r["kind"]) for r in rows or [] if isinstance(r, dict)}
+
     async def get_vrid_copies(
         self,
         org_id: str,
@@ -28188,7 +28220,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Get available filter options (connector Apps) for a user.
         Returns connector apps the user has access to. Excludes the Collection app (type='KB').
         """
-        self.logger.debug(f"🔍 Getting filter options for user_key={user_key}, org_id={org_id}")
+        self.logger.debug(f"Getting filter options for user_key={user_key}, org_id={org_id}")
         start = time.perf_counter()
         try:
             apps_raw = await self.get_gated_apps(user_key, org_id, transaction)
@@ -28266,7 +28298,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Optional[Dict]: Record details with permissions if accessible, None otherwise
         """
         try:
-            self.logger.debug("🚀 Checking record access for user %s, record %s", user_id, shown_id(record_id))
+            self.logger.debug("Checking record access for user %s, record %s", user_id, shown_id(record_id))
 
             # The user node of this org: a person in two orgs has one node in each.
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -28283,7 +28315,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 record_id, CollectionNames.RECORDS.value, transaction, raise_on_error=True,
             )
             if not record:
-                self.logger.warning("⚠️ Record not found: %s", shown_id(record_id))
+                self.logger.warning("Record not found: %s", shown_id(record_id))
                 return None
             if not is_live_record(record):
                 self.logger.info("Record %s is in the trash; no access", record_id)
@@ -28777,7 +28809,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Optional[str]: Account type (e.g., "INDIVIDUAL", "ENTERPRISE") or None
         """
         try:
-            self.logger.debug(f"🚀 Getting account type for organization {org_id}")
+            self.logger.debug(f"Getting account type for organization {org_id}")
 
             if is_external:
                 external_filter = "FILTER org.isExternal == true"
@@ -28799,10 +28831,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if results:
                 account_type = results[0]
-                self.logger.debug(f"✅ Found account type: {account_type}")
+                self.logger.debug(f"Found account type: {account_type}")
                 return account_type
             else:
-                self.logger.warning(f"⚠️ Organization not found: {org_id}")
+                self.logger.warning(f"Organization not found: {org_id}")
                 return None
 
         except Exception as e:
@@ -28831,13 +28863,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         statuses = [s.value for s in ProgressStatus]
         try:
-            self.logger.debug(f"🚀 Getting connector stats for org {org_id}, connector {connector_id}")
+            self.logger.debug(f"Getting connector stats for org {org_id}, connector {connector_id}")
 
             # Detect whether this id is a KB collection (records link directly to the
             # App node) or an external connector (records link via a RecordGroup).
             app_doc = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
             is_kb = bool(app_doc) and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value
-            self.logger.debug(f"📊 Computing {'KB collection' if is_kb else 'external connector'} stats for {connector_id}")
+            self.logger.debug(f"Computing {'KB collection' if is_kb else 'external connector'} stats for {connector_id}")
 
             # Only records reached from the App count: a group cut off from it and
             # its records stay out. The walk passes record groups only (PRUNE sees
@@ -28895,7 +28927,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             origin = "COLLECTION" if is_kb else "CONNECTOR"
             result = build_connector_stats_response(rows, statuses, org_id, connector_id, origin=origin)
 
-            self.logger.debug(f"✅ Retrieved stats for connector {connector_id}")
+            self.logger.debug(f"Retrieved stats for connector {connector_id}")
             return {
                 "success": True,
                 "data": result,
@@ -29779,7 +29811,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🔍 Finding duplicate records with MD5: {md5_checksum}"
+                f"Finding duplicate records with MD5: {md5_checksum}"
             )
 
             # Build query with optional filters
@@ -29851,7 +29883,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🔍 Finding next QUEUED duplicate record for record {record_id}"
+                f"Finding next QUEUED duplicate record for record {record_id}"
             )
 
             # First get the record info for the reference record
@@ -29940,11 +29972,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if queued_record:
                 self.logger.debug(
-                    f"✅ Found QUEUED duplicate record: {queued_record.get('_key')}"
+                    f"Found QUEUED duplicate record: {queued_record.get('_key')}"
                 )
                 return dict(queued_record)
 
-            self.logger.debug("✅ No QUEUED duplicate record found")
+            self.logger.debug("No QUEUED duplicate record found")
             return None
 
         except Exception as e:
@@ -29994,7 +30026,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         try:
             if fence is not None:
                 return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
-            self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
+            self.logger.debug(f"Copying relationships from {source_key} to {target_key}")
 
             # mentionsEntity carries mention counts and spans. The timestamp-only
             # copy below would land a thin edge that the full-payload copy then
@@ -30051,10 +30083,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     await self.batch_create_edges(new_edges, collection, transaction=transaction)
 
                     self.logger.debug(
-                        f"✅ Copied {len(edges)} edges from {collection}"
+                        f"Copied {len(edges)} edges from {collection}"
                     )
 
-            self.logger.debug(f"✅ Successfully copied all relationships from {source_key} to {target_key}")
+            self.logger.debug(f"Successfully copied all relationships from {source_key} to {target_key}")
             return True
 
         except CopyFenceError:
@@ -31242,7 +31274,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if strict_scope and scope is None:
                 self.logger.info(
-                    "🔒 Strict scope with an empty effective apps/kb selection — "
+                    "Strict scope with an empty effective apps/kb selection — "
                     "returning no accessible records instead of the implicit "
                     "'search everything'"
                 )
@@ -31780,7 +31812,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                "🔍 Finding records with virtualRecordId: %s", virtual_record_id
+                "Finding records with virtualRecordId: %s", virtual_record_id
             )
 
             # Base query. Soft-deleted records are excluded: this answers
@@ -31813,7 +31845,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             record_keys = [result for result in results if result]
 
             self.logger.debug(
-                "✅ Found %d records with virtualRecordId %s",
+                "Found %d records with virtualRecordId %s",
                 len(record_keys),
                 virtual_record_id
             )

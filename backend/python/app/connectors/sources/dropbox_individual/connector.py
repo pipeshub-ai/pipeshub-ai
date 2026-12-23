@@ -992,8 +992,10 @@ class DropboxIndividualConnector(BaseConnector):
 
         The account's email may be another PipesHub user's (someone connects a Dropbox account under a colleague's
         address). Saving it as the connector's user would give that colleague the whole account, so it is saved
-        only when it is the creator's own; the creator is always linked, and any other user an earlier version
-        linked through the account's email is unlinked.
+        only when it is the creator's own. For the same reason it is not registered as the connector's source
+        account (``register_authenticated_source_user``), which gives an existing user with that address a relation
+        to the app; the records inherit the app, so the creator needs neither. A link an earlier version made that
+        way, and any other user it linked, are removed. With no creator email nobody keeps a relation.
         """
         await self._load_creator_email()
         creator = (self.creator_email or "").lower()
@@ -1001,13 +1003,8 @@ class DropboxIndividualConnector(BaseConnector):
         if creator and account_email == creator:
             await self.data_entities_processor.on_new_app_users([self._get_current_user_as_app_user(account_data)])
         await self.ensure_creator_user_app_relation()
-        await self.register_authenticated_source_user(account_data.email, account_data.account_id)
-        if creator:
-            stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
-            others = [u for u in stored if (u.email or "").lower() != creator]
-            if others:
-                self.logger.info(f"Unlinking {len(others)} user(s) who are not this personal connector's creator")
-                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, others)
+        await self.data_entities_processor.unlink_authenticator(self.connector_id)
+        await self.withdraw_app_users_except_creator()
 
     async def _create_personal_record_group(self, user_id: str, user_email: str, display_name: str) -> RecordGroup:
         """

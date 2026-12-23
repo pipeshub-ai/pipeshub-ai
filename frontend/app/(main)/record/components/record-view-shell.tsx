@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertDialog, Box, Flex, Text, IconButton, Button, Tooltip } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
@@ -25,7 +25,7 @@ import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport
 import { openPreviewRange } from '@/lib/record-content/open-preview-range';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
 import {
-  canShowReindexMenu,
+  getReindexMenuOptions,
   getReindexNodeFromHubItem,
   isRecordReindexBlocked,
   requiresForceReindexConfirmation,
@@ -38,6 +38,7 @@ import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { DeleteConfirmationDialog } from '@/app/(main)/knowledge-base/components/dialogs/delete-confirmation-dialog';
 import { ReindexBlockedDialog } from '@/app/(main)/knowledge-base/components/dialogs/reindex-blocked-dialog';
 import { RecordMetadataPanel } from './record-metadata-panel';
+import { useSharedCitation } from '../hooks/use-shared-citation';
 import { ZoomActionBar } from './zoom-action-bar';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { canGoBackInApp } from '@/lib/electron';
@@ -94,6 +95,9 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const { appearance } = useThemeAppearance();
   const previewHostRef = useRef<HTMLDivElement>(null);
+  const sharedCitation = useSharedCitation(recordId);
+  // One array per citation: a new one each render would send the PDF back to the cited page on every page turn or zoom.
+  const sharedCitations = useMemo(() => (sharedCitation ? [sharedCitation] : undefined), [sharedCitation]);
 
   const [recordDetails, setRecordDetails] = useState<RecordDetailsResponse | null>(null);
   const [fileName, setFileName] = useState('');
@@ -482,13 +486,15 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   };
 
   const reindexButtonLabel = getReindexButtonLabel(indexingStatus);
-  const showReindexButton = canShowReindexMenu(
-    getReindexNodeFromHubItem({
-      nodeType: 'record',
-      indexingStatus,
-      hasChildren: false,
-    }),
-  );
+  // Same rule as the file list's menu: no reindex for a file that cannot be indexed (an unsupported type or over the page limit).
+  const showReindexButton =
+    getReindexMenuOptions(
+      getReindexNodeFromHubItem({
+        nodeType: 'record',
+        indexingStatus,
+        hasChildren: false,
+      }),
+    ).length > 0;
 
   const isConnectorRecord = recordDetails?.record?.origin === 'CONNECTOR';
   const isAttachment = recordDetails?.record?.connectorName?.toUpperCase() === 'ATTACHMENTS';
@@ -756,6 +762,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   rangeSource={rangeSource}
                   webUrl={webUrl}
                   pagination={paginationControls}
+                  citations={sharedCitations}
+                  activeCitationId={sharedCitation?.id ?? null}
                 />
               </div>
             )}

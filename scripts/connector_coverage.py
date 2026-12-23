@@ -64,6 +64,7 @@ ALIASES = {
     "gmailworkspace": {"gmail", "gmail_workspace"},
     "notionpersonal": {"notion"},
     "dropboxpersonal": {"dropbox"},
+    "boxpersonal": {"box"},
     "gitlabpersonal": {"gitlab"},
     # Not "github": a test directory by that name would shadow the PyGithub package.
     "github": {"github_personal"},
