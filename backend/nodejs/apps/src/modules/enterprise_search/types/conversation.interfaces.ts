@@ -110,6 +110,8 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
+  /** Only when read back: the source was deleted since. */
+  deleted?: boolean;
 }
 
 /** The nodes a user selected for a turn, by the filter key each is sent under. */

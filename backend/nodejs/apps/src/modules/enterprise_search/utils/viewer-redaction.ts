@@ -919,7 +919,7 @@ export interface RedactOptions<M> {
   /**
    * Judge the viewer's own answer a service agent's run wrote as any other: with what the run read as the agent, and
    * the agent's own knowledge in its turn's question filters. The history sent to the model does, where such an answer
-   * goes by its label (`unemptiedServiceAnswers`).
+   * goes by its label (`unemptiedServiceAnswers`). A deleted source among the question's filters counts there too.
    */
   agentReadsCount?: boolean;
   /**
@@ -1369,6 +1369,23 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const namedDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
     { ids: [], urls: [], denied: false },
   ];
+  // The same as `turnDeps`, without the sources picked as a filter that were deleted since.
+  const ownDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
+    { ids: [], urls: [], denied: false },
+  ];
+  // A source its asker picked that no longer exists is no access they lost: it does not hide their own answer, which is
+  // still judged by every record it cites. For another reader, and for what a model is told, it counts as before.
+  const withoutDeleted = (filters: unknown): object =>
+    Object.fromEntries(
+      filterLists(filters as object | undefined).map(([k, l]) => [
+        k,
+        l.filter(
+          (e) =>
+            opts.agentReadsCount === true ||
+            refIds(e).every((id) => readable.deleted?.has(id) !== true),
+        ),
+      ]),
+    );
   let turn = 0;
   const addTo = (
     into: typeof turnDeps,
@@ -1385,14 +1402,19 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       turn += 1;
       turnDeps[turn] = { ids: [], urls: [], denied: false };
       namedDeps[turn] = { ids: [], urls: [], denied: false };
+      ownDeps[turn] = { ids: [], urls: [], denied: false };
     }
     if (m.messageType === 'user_query') {
       const all = usedBy(m);
       const named = usedBy({
         ...m,
-        appliedFilters: namedByAsker(m.appliedFilters),
+        appliedFilters: withoutDeleted(namedByAsker(m.appliedFilters)),
       });
       addTo(turnDeps, all);
+      addTo(
+        ownDeps,
+        usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
+      );
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
     }
     turnOf.push(turn);
@@ -1415,7 +1437,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const own = usedBy(m, agentRead);
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
-    const deps = (named ? namedDeps : turnDeps)[t];
+    const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
+    const deps = (named ? namedDeps : askerDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked.
