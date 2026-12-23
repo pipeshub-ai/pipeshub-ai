@@ -296,4 +296,48 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
     expect(sse).to.include('a connection has one endpoint')
     expect(sse).to.include('Add this model on its own')
   })
+  it('batch: the embedding that becomes active is checked and saved before the others, which then use its endpoint', async () => {
+    // Its check can rebuild the vector store, so no sibling may be saved first at an endpoint that gets it refused.
+    execute.callsFake(async function (this: { body: unknown }) {
+      const body = (typeof this.body === 'string' ? JSON.parse(this.body) : this.body) as Record<string, any>
+      const atV1 = String(body.configuration.endpoint).endsWith('/v1')
+      return {
+        statusCode: 200,
+        data: body.configuration.model === 'embed-active' && !atV1
+          ? { status: 'healthy', endpoint: `${BASE}/v1` }
+          : { status: 'healthy' },
+      } as any
+    })
+    const store = memoryStore({ llm: [], embedding: [], modelRoles: {} } as AIModelsConfig)
+    const res: any = {
+      headersSent: false, writableEnded: false, writableFinished: false,
+      setHeader: () => res, flushHeaders: () => undefined, on: () => res,
+      write: () => true,
+      end: () => ((res.writableEnded = true), (res.writableFinished = true), res),
+      status: () => res, json: () => res,
+    }
+
+    await batchAddAIModels(store as any, events, appConfig)(
+      {
+        headers: {},
+        body: {
+          modelType: 'embedding',
+          provider: 'openAICompatible',
+          configuration: { endpoint: BASE, apiKey: 'k' },
+          defaultModel: 'embed-active',
+          models: ['embed-a', 'embed-b', 'embed-active'].map((model) => ({ model, isMultimodal: false, isReasoning: false })),
+        },
+        on: () => undefined,
+      } as any,
+      res,
+      () => undefined,
+    )
+
+    const sent = sentBodies()
+    expect(sent[0]?.configuration.model).to.equal('embed-active')
+    expect(sent.slice(1).every((body) => body.configuration.endpoint === `${BASE}/v1`)).to.equal(true)
+    const saved = store.snapshot().embedding ?? []
+    expect(saved.map((entry) => entry.configuration.endpoint)).to.deep.equal([`${BASE}/v1`, `${BASE}/v1`, `${BASE}/v1`])
+    expect(saved.find((entry) => entry.isDefault)?.configuration.model).to.equal('embed-active')
+  })
 })

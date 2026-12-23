@@ -635,11 +635,20 @@ def _rejected_settings_message(
 
 
 def _provider_answer(e: Exception) -> str:
-    """The body the server answered, without the SDK's ``Error code: 404 -`` prefix, which would match a model named ``code``."""
+    """The text the server answered: its body's string values, without the SDK's ``Error code: 404 -`` prefix or the
+    body's JSON keys, either of which would match a model named ``code``."""
     body = getattr(e, "body", None)
     if body is None:
         return str(e)
-    return json.dumps(body) if isinstance(body, (dict, list)) else str(body)
+
+    def text(value: object) -> str:
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            return " ".join(text(item) for item in value)
+        return value if isinstance(value, str) else ""
+
+    return text(body)
 
 
 async def _model_setup_failed_response(
@@ -682,7 +691,8 @@ async def _model_setup_failed_response(
         )
         return _config_error(
             _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
-            model_config, model, error_code=code, reason=shown, **({_V1_ENDPOINT: v1} if v1 else {}),
+            model_config, model, error_code=code, reason=shown,
+            **({_V1_ENDPOINT: v1} if v1 else {}), **({"listed": False} if isinstance(e, ModelNotListedError) else {}),
         )
     # A model on this machine or network that never accepted the connection is unreachable, not slow:
     # "try again" cannot help, so it is answered below with what blocks a connection instead.
@@ -1213,7 +1223,11 @@ async def _with_v1_endpoint(
             f"{called} answered \"Not Found\", but the same server answers at {v1}: the endpoint is missing /v1. "
             f"Change it to {v1} in Workspace > AI Models, then try again."
         )
-    elif (_json_body(retried).get("details") or {}).get("error_code") == "model_not_found":
+    elif (
+        (_json_body(retried).get("details") or {}).get("error_code") == "model_not_found"
+        # A model list that answered but lacks the model is the /v1 route's own answer, kept below.
+        and (_json_body(retried).get("details") or {}).get("listed") is not False
+    ):
         message = (
             f"{provider} answered \"Not Found\" at {called}, and at {v1}{path} too. Check that the endpoint is the "
             f"server's OpenAI API base URL and that \"{model}\" is a model it serves, then try again."

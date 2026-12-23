@@ -314,8 +314,6 @@ export function batchAddAIModels(
         }
         if (health.endpoint) {
           modelConfiguration.endpoint = health.endpoint;
-          // The models still to be checked share it, so they skip the failing call.
-          shared.endpoint = health.endpoint;
         }
         if (!health.ok) {
           writeSse(res, 'progress', {
@@ -406,6 +404,10 @@ export function batchAddAIModels(
           return;
         }
         saved += 1;
+        if (health.endpoint) {
+          // Only a saved endpoint is the connection's: the models still to be checked use it and skip the failing call.
+          shared.endpoint = health.endpoint;
+        }
         writeSse(res, 'progress', {
           model: model.model,
           status: 'healthy',
@@ -414,14 +416,21 @@ export function batchAddAIModels(
         });
       };
 
-      const workers = Array.from({ length: Math.min(BATCH_CONCURRENCY, models.length) }, async () => {
+      // The active embedding's check can rebuild the vector store, so it runs before any other model can be
+      // saved at an endpoint that would get it refused after that rebuild.
+      const first = models.find((model) => model.model === embeddingActiveId);
+      if (first) {
+        await runOne(first);
+      }
+      const rest = first ? models.filter((model) => model !== first) : models;
+      const workers = Array.from({ length: Math.min(BATCH_CONCURRENCY, rest.length) }, async () => {
         while (!aborted) {
           const index = cursor;
           cursor += 1;
-          if (index >= models.length) {
+          if (index >= rest.length) {
             return;
           }
-          const model = models[index];
+          const model = rest[index];
           if (!model) {
             return;
           }

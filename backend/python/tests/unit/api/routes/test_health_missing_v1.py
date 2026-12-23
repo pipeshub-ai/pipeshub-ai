@@ -198,3 +198,34 @@ async def test_a_model_checked_by_listing_names_the_models_url(model_type: str, 
         assert f"{_BASE}/v1/models" in message
     assert "/images/" not in message
     assert "/audio/" not in message
+
+
+async def test_a_bare_404_whose_json_keys_spell_the_model_is_still_retried_with_v1() -> None:
+    """A model named ``code`` is not named by a body that only has a ``code`` key."""
+    config = _config()
+    config["configuration"]["model"] = "code"
+    server = _Server(without_v1=_status_error(openai.NotFoundError, 404, {"message": "Not Found", "code": None}))
+
+    status, body = await _route(server, config, correct=True)
+
+    assert status == 200 and body["endpoint"] == f"{_BASE}/v1"
+
+
+@pytest.mark.parametrize("model_type", ["imageGeneration", "tts", "stt"])
+async def test_a_v1_model_list_that_lacks_the_model_says_so_instead_of_not_found(model_type: str) -> None:
+    from fastapi.responses import JSONResponse
+
+    failed = JSONResponse(
+        status_code=400, content={"message": "x", "details": {"model": "gemma4", health._V1_ENDPOINT: f"{_BASE}/v1"}},
+    )
+    not_listed = "gemma4 is not one of the models this endpoint lists"
+    retried = JSONResponse(
+        status_code=400,
+        content={"message": not_listed, "details": {"error_code": "model_not_found", "listed": False}},
+    )
+
+    response = await health._with_v1_endpoint(model_type, _config(), failed, AsyncMock(return_value=retried))
+
+    message = json.loads(response.body)["message"]
+    assert f"With /v1 added ({_BASE}/v1), it answered: {not_listed}" in message
+    assert "too" not in message
