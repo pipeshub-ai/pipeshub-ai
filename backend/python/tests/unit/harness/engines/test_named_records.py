@@ -13,9 +13,12 @@ import pytest
 from app.agents.agent_loop.artifact_provenance import (
     adds_no_content,
     bind_session_records,
+    note_artifact_inputs,
     noted_inputs,
+    reads_chat_file,
     request_provenance,
 )
+from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.config.constants.arangodb import CollectionNames
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.harness.citations import EVENT as CITATIONS_EVENT
@@ -288,6 +291,46 @@ def test_a_connector_s_result_anywhere_in_the_session_is_not_named(run: str) -> 
 def test_code_that_ran_adds_nothing_the_session_does_not_name() -> None:
     assert _every(_ran_code) == READ
     assert _every(_ran_code, accounted=lambda _: False) is None
+
+
+async def _read_back(registry: ArtifactRegistryService, artifact_id: str) -> dict[str, Any]:
+    """What a call of `get_artifact_content` journals of the file it read."""
+    state: dict[str, Any] = {SKILL_LABELS_STATE: []}
+    await note_artifact_inputs(state, registry, OWNER, [{"artifact_id": artifact_id, "version": 1}], read_back=True)
+    return CitationJournal(SimpleNamespace(tool_state=state)).delta("inv-r") or {}
+
+
+@pytest.mark.parametrize("name", ["get_artifact_content", "artifacts__get_artifact_content"])
+@pytest.mark.parametrize("run", [EARLIER, ENGINE])
+async def test_a_file_made_after_one_was_read_back_names_what_that_one_was_made_from(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService], run: str, name: str,
+) -> None:
+    graph, registry = world
+    graph.add_record("rec-file", org_id=ORG, readers=("owner",))
+    store = RegistryArtifactStore(registry, OWNER)
+    known = await _read_back(registry, await _published(store, sources=frozenset({"rec-file"}), named=None))
+    unknown = await _read_back(registry, await _published(store, sources=None, named=None))
+
+    def every(*journaled: dict[str, Any] | None, tool_id: str = f"pipeshub@artifacts/{name}") -> frozenset[str] | None:
+        stream, fed = Stream(), PipesHubLedgerWorld()
+        ledger = SessionSourceLedger(tool_names=TOOL_NAMES)
+        _admit(stream, EARLIER, "p_alice")
+        fed.recorded(stream, EARLIER, "inv-e", ["rec-earlier"])
+        _admit(stream, ENGINE, "p_alice")
+        fed.recorded(stream, ENGINE, "inv-1", ["rec-1"])
+        for i, said in enumerate(journaled):
+            _intent(stream, run, f"inv-r{i}", tool_id)
+            _outcome(stream, run, f"inv-r{i}")
+            if said is not None:
+                _ = stream.add(CITATIONS_EVENT, {**said, "callId": f"inv-r{i}"}, run_id=run)
+        ledger.apply(stream.events)
+        return ledger.every_source(ENGINE, accounted=adds_no_content, reads_file=reads_chat_file)
+
+    assert every(known) == every(known, known) == READ | {"rec-file"}
+    assert every(unknown) is None
+    # A worker that did not look, or the read of somebody else's tool, says nothing.
+    assert every(None) is every(known, None) is None
+    assert every(known, tool_id="mcp-1@artifacts/get_artifact_content") is None
 
 
 def test_what_code_took_in_is_known_only_where_the_call_says_it() -> None:

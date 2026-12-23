@@ -81,6 +81,9 @@ HISTORY_LABELLED_EVENT = "x.pipeshub.history.labelled"
 INHERITED_LABEL_KEY = "inheritedLabel"
 INHERITED_GRANTS_KEY = "inheritedGrants"
 UNNAMED_READS_KEY = "unnamedReads"
+#: The name under which a call that read a file of the chat back says, among its ``skillLabels``, that what the file was
+#: made from was looked up. No skill can have it. A worker that did not look says nothing.
+FILE_READ_BACK: Final = "artifacts/get_artifact_content"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -234,6 +237,11 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
         label = label_from_wire(entry.get("label")) if isinstance(entry, dict) else None
         labels.append(label if label is not None else unknown_label())
     return labels
+
+
+def _files_looked_up(data: Mapping[str, JsonValue]) -> int:
+    entries = data.get("skillLabels")
+    return sum(isinstance(e, dict) and e.get("skill") == FILE_READ_BACK for e in entries) if isinstance(entries, list) else 0
 
 
 def unnamed_reads(label: object) -> bool:
@@ -930,10 +938,14 @@ class SessionSourceLedger:
             named.update(s.record_id for s in self._inherited.sources if s.record_id)
         return frozenset(named)
 
-    def every_source(self, run_id: str, *, accounted: Callable[[str], bool]) -> frozenset[str] | None:
+    def every_source(
+        self, run_id: str, *, accounted: Callable[[str], bool], reads_file: Callable[[str], bool] = lambda _: False,
+    ) -> frozenset[str] | None:
         """All the records that reached the session, in any run and attempt, whoever read them; ``None`` when something
         reached it that it can't name. ``accounted`` says of a tool id that its results add nothing to what the run held
-        before the call. A session that asked for a child run can't name it all (``unnamed_reads``).
+        before the call; ``reads_file``, that it reads a file of the chat back, whose sources are known where the run
+        says as often that it looked them up (``FILE_READ_BACK``). A session that asked for a child run can't name it
+        all (``unnamed_reads``).
         Read from the provenance record alone, which is fed when no rule reads the labels too; a session never fed
         names nothing."""
         runs = self.provenance.runs
@@ -947,9 +959,12 @@ class SessionSourceLedger:
                 return None
             named.update(s.record_id for s in self._inherited.sources)
         for run in runs:
+            unsaid = 0
             for fact in self.provenance.facts(run):
                 if fact.provenance.readers == "unknown" and not (fact.tool_id and accounted(fact.tool_id)):
-                    return None
+                    if not (fact.tool_id and reads_file(fact.tool_id)):
+                        return None
+                    unsaid += 1
                 if any(isinstance(s, ConnectorItem) for s in fact.provenance.sources):
                     return None
                 named.update(s.record_id for s in fact.provenance.sources if isinstance(s, RecordRef))
@@ -967,8 +982,11 @@ class SessionSourceLedger:
                     if not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
                         return None
                     named.update(s.record_id for s in label.sources)
+                    unsaid -= _files_looked_up(event.data)
                 elif event.type == HISTORY_LABELLED_EVENT and event.writer == "node":
                     named |= _wire_records(event.data.get("label"))
+            if unsaid > 0:
+                return None
         return frozenset(named)
 
     def _principal(self, run_id: str) -> str | None:
@@ -999,6 +1017,7 @@ __all__ = [
     "citation_sources",
     "described_sources",
     "classify_record",
+    "FILE_READ_BACK",
     "derived_output",
     "classified_source_id",
     "inherited_fields",
