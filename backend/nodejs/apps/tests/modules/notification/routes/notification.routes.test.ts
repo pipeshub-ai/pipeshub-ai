@@ -537,8 +537,8 @@ describe('notification/routes/notification.routes', () => {
     );
   });
   describe('chat notices and token scopes', () => {
-    const KB_ONLY = { isOAuth: true, oauthScopes: ['kb:read'] };
-    const CONVERSATION_READ = { isOAuth: true, oauthScopes: ['kb:read', 'conversation:read'] };
+    const KB_ONLY = { isOAuth: true, oauthScopes: ['kb:read', 'notification:read', 'notification:write'] };
+    const CONVERSATION_READ = { isOAuth: true, oauthScopes: ['notification:read', 'conversation:read'] };
     let rows: Record<string, unknown>[];
 
     beforeEach(() => {
@@ -619,6 +619,32 @@ describe('notification/routes/notification.routes', () => {
       });
       expect(res.status).to.equal(404);
       expect(update.calledOnce).to.equal(true);
+    });
+
+    it('refuses a token without the notification scope the route needs', async () => {
+      const id = String(rows[0]!._id);
+      const ask = async (port: number, method: string, path: string) =>
+        (await fetch(`http://127.0.0.1:${port}/api/v1/notifications${path}`, { method })).status;
+
+      token = { isOAuth: true, oauthScopes: ['kb:read', 'conversation:read'] };
+      let port = await listen();
+      expect(await ask(port, 'GET', '/')).to.equal(403);
+      expect(await ask(port, 'GET', '/stats')).to.equal(403);
+
+      server?.close();
+      server = undefined;
+      token = { isOAuth: true, oauthScopes: ['notification:read'] };
+      port = await listen();
+      for (const [method, path] of [
+        ['PATCH', '/read-all'],
+        ['PATCH', `/${id}/read`],
+        ['PATCH', `/${id}/unread`],
+        ['PATCH', `/${id}/archive`],
+        ['PATCH', `/${id}/unarchive`],
+        ['DELETE', `/${id}`],
+      ] as const) {
+        expect(await ask(port, method, path), `${method} ${path}`).to.equal(403);
+      }
     });
 
     it('mark all read leaves chat notices alone for a token without conversation:read', async () => {

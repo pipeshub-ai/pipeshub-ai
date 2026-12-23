@@ -1769,6 +1769,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"Nextcloud user-app edges migration failed: {error_text(e)}", exc_info=True)
 
+    # Earlier returns of a restored user's collections left the heir able to read them.
+    try:
+        from app.migrations.returned_kb_members_migration import (
+            run_returned_kb_members_migration,
+        )
+
+        await run_returned_kb_members_migration(graph_provider, app_container.config_service(), logger)
+    except Exception as e:
+        logger.error(f"Returned collection members migration failed: {e}", exc_info=True)
+
     # Before syncs resume: earlier syncs linked the creator of a Gmail/Drive Workspace or Dropbox team connector to the admin account its credentials act as.
     try:
         from app.migrations.workspace_admin_link_migration import (

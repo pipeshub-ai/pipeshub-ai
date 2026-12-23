@@ -31,6 +31,7 @@ DAY_MS = 86_400_000
         (True, SyncRunOutcome.FAILED, 1),
         (-4, SyncRunOutcome.FAILED, 1),
         (7, SyncRunOutcome.SUCCEEDED, 0),
+        (7, SyncRunOutcome.PARTIAL, 0),
         (7, SyncRunOutcome.STOPPED, None),
         (7, SyncRunOutcome.SKIPPED, None),
     ],
