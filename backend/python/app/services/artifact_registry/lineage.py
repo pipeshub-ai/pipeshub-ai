@@ -172,7 +172,7 @@ class LineageTracker:
     async def _given_sources(self, artifact_id: str, org_id: str, provenance: ArtifactProvenance) -> frozenset[str]:
         """What reached the run without it reading a record: the sources of the artifact versions it took in, over
         every step they were made in, and those of the chat's earlier answers. Of these only the ones the artifact's
-        owner can open now: any other is no access they had to lose, unless they could open it when the run started
+        owner can open now, or that are published to them: any other is no access they had to lose, unless they could open it when the run started
         (`opened_record_ids`) and the record is still there. Of what a service agent's run took in, only what the owner
         of each artifact had to be able to open."""
         as_agent = provenance.read_as_agent
@@ -192,11 +192,29 @@ class LineageTracker:
                 return frozenset(given)
             check = await self._graph_provider.check_access(owner, org_id, node_ids=sorted(given))
             opened = frozenset(check.node_ids) & given
+            opened |= await self._published_to(owner, org_id, given - opened)
             return opened | await self._live_records(org_id, could_open - opened)
         except Exception:
             # The rest of the entry is still written: without it the version would say nothing of what it read.
             logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
             return frozenset(given)
+
+    async def _published_to(self, owner: str, org_id: str, ids: frozenset[str] | set[str]) -> frozenset[str]:
+        """Those of `ids` published to the user whose graph key is `owner`. I/O errors propagate."""
+        if not ids:
+            return frozenset()
+        user: dict[str, object] = await self._graph_provider.get_document(
+            owner, CollectionNames.USERS.value, raise_on_error=True,
+        ) or {}
+        user_id = user.get("userId")
+        if not isinstance(user_id, str) or not user_id:
+            return frozenset()
+        from app.services.record_content.authorizer import TieredRecordAuthorizer
+
+        from .models import Actor
+
+        actor = Actor(org_id=org_id, user_id=user_id)
+        return frozenset(await TieredRecordAuthorizer(self._graph_provider).published_sources(actor, ids))
 
     async def _live_records(self, org_id: str, ids: frozenset[str]) -> frozenset[str]:
         """Those of `ids` that are records of the org and not deleted. I/O errors propagate."""

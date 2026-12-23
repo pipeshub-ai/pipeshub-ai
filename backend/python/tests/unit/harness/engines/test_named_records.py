@@ -108,7 +108,8 @@ def test_only_node_s_own_word_for_the_person_s_own_run_counts() -> None:
     assert named_records(_imported(writer="worker"), ENGINE) == frozenset()
     assert named_records(_imported(person="p_bob"), ENGINE) == frozenset()
     odd = [{"kind": "live", "connector": "DRIVE", "externalRecordId": "f"}, {"kind": "indexed", "recordId": "r", "publicationId": "p"}, 7]
-    assert named_records(_imported(sources=odd), ENGINE) == frozenset()
+    # What was published to the person is named too: what they make of it closes when the publication ends.
+    assert named_records(_imported(sources=odd), ENGINE) == {"r"}
 
 
 async def test_a_file_made_after_the_chat_moved_closes_with_what_the_earlier_answers_used(

@@ -604,6 +604,15 @@ async def test_a_copy_of_another_person_s_file_takes_the_right_to_open_its_sourc
     assert await world.opens(str(own.copy_id), MAKER)
 
 
+async def test_a_published_source_of_an_earlier_answer_is_named(world: World, published: KnowledgePublications) -> None:
+    world.graph.nodes[CollectionNames.USERS.value]["maker"] = {"_key": "maker", "userId": "maker"}
+    report = await world.make([], given_record_ids=["src"])
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert entry.named_record_ids == ["src"]
+    await published.directory.revoke(ORG, "p1", by="owner", now_ms=NOW)
+    assert not await world.opens(report)
+
+
 async def test_publications_that_cannot_be_read_are_no_answer(world: World, published: KnowledgePublications) -> None:
     report = await world.make(["src"])
     published.principal = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]

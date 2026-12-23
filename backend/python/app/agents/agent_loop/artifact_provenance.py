@@ -271,7 +271,7 @@ def _earlier_turns_named(state: Mapping[str, Any]) -> bool:
 def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of an entry that say what the artifact's owner must still be able to open."""
     label = label_from_wire(state.get("history_label"))
-    given = {s.record_id for s in label.sources if s.record_id and not s.publication_id} if label is not None else set()
+    given = {s.record_id for s in label.sources if s.record_id} if label is not None else set()
     used, may_lack = _answers_used(state), _answers_used(state, "mayLack")
     given |= used & may_lack
     session = state.get(_SESSION_KEY)

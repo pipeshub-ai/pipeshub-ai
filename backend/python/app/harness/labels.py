@@ -186,10 +186,10 @@ def citation_sources(data: Mapping[str, JsonValue]) -> TurnLabel:
 
 
 def own_record_ids(data: Mapping[str, JsonValue]) -> frozenset[str]:
-    """The records one ``x.pipeshub.citations.recorded`` names that the reader was given on their own access, whatever
-    else it holds that names nothing: not a live item, nor one a publication disclosed."""
+    """The records one ``x.pipeshub.citations.recorded`` names that the reader was given on their own access or
+    through a publication, whatever else it holds that names nothing: not a live item."""
     found, _ = _found_sources(data)
-    return frozenset(s.record_id for s in _published_wins(found) if s.record_id and not s.publication_id)
+    return frozenset(s.record_id for s in found if s.record_id)
 
 
 def _found_sources(data: Mapping[str, JsonValue]) -> tuple[set[LabelSource], bool]:
@@ -702,10 +702,10 @@ def _pins_history(spec: object) -> bool:
 
 
 def _wire_records(label: object) -> frozenset[str]:
-    """The records a label's wire form names, not through a publication, whether or not it is complete."""
+    """The records a label's wire form names, whether or not it is complete."""
     listed = label.get("sources") if isinstance(label, dict) else None
     sources = [LabelSource.from_wire(s) for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
-    return frozenset(s.record_id for s in sources if s is not None and s.record_id and not s.publication_id)
+    return frozenset(s.record_id for s in sources if s is not None and s.record_id)
 
 
 def spec_pins_history(spec: RunSpec) -> bool:
@@ -862,7 +862,7 @@ class SessionSourceLedger:
         return frozenset(s.record_id for s in label.sources)
 
     def named_records(self, run_id: str) -> frozenset[str]:
-        """``NamesRecords``: the records this run's person read on their own access, in every run of theirs in the
+        """``NamesRecords``: the records this run's person read with their own rights, in every run of theirs in the
         session, those of the earlier answers Node says those runs were given, and those of the label a child
         inherited. A run given turns of its own counts those and its own reads alone: it is given them because its
         person has lost a source of the chat, which it holds nothing of. Known even when the context is not: an unknown
@@ -872,9 +872,7 @@ class SessionSourceLedger:
         for run in self.provenance.runs:
             if run != run_id and (principal is None or self._principal(run) != principal):
                 continue
-            named.update(
-                s.record_id for s in self.provenance.sources(run) if isinstance(s, RecordRef) and not s.publication_id
-            )
+            named.update(s.record_id for s in self.provenance.sources(run) if isinstance(s, RecordRef))
             for event in self.provenance.events_of(run):
                 if event.type == CITATIONS_EVENT:
                     named |= own_record_ids(event.data)
@@ -882,7 +880,7 @@ class SessionSourceLedger:
                     # Read as sent: `label_from_wire` keeps no source of an unknown label.
                     named |= _wire_records(event.data.get("label"))
         if self._inherited is not None:
-            named.update(s.record_id for s in self._inherited.sources if s.record_id and not s.publication_id)
+            named.update(s.record_id for s in self._inherited.sources if s.record_id)
         return frozenset(named)
 
     def names_every_source(self, run_id: str, *, accounted: Callable[[str], bool]) -> bool:
