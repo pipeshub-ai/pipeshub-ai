@@ -64,6 +64,19 @@ async def walk(p, org: str, limit: int, **kw) -> tuple[list[str], list[int], dic
     raise AssertionError("did not end")
 
 
+@pytest.mark.parametrize("sort_field", ["nodeType", "origin"])
+@pytest.mark.parametrize("flatten", [True, False], ids=["flat", "browse"])
+async def test_a_sort_by_type_or_origin_lists_every_row_by_name(pg_db, sort_field, flatten) -> None:
+    """The API offers both sorts: a page of one was refused, and an older link that names one opened an error."""
+    p, org = prov(pg_db), new_org()
+    kids = [f"c{i:04d}" for i in range(7)]
+    await seed_folder(p, pg_db, org, 7, readable_kids=kids)
+    kw = {"granted_ids": ["fold", *kids], "flatten": flatten, "sort_dir": "DESC", **({} if flatten else {"start_id": "fold", "start_type": "folder"})}
+    by_name, _, _ = await walk(p, org, 3, **kw)
+    assert [i for i in by_name if i in kids] == kids[::-1]
+    assert (await walk(p, org, 3, sort_field=sort_field, **kw))[0] == by_name
+
+
 async def test_a_connector_listed_while_kg_does_not_serve_it_lists_the_same_rows(pg_db) -> None:
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 12, readable=7)

@@ -141,13 +141,15 @@ export const isReaderWritten = (text: string | undefined): boolean => {
  * What a reader is told when something failed on PipesHub's side. The failure's
  * own words describe the machine that broke, so they go to the log and this
  * goes to the person. ``operation`` finishes "tried to ..." — "create the
- * organisation", "send the sign-in code".
+ * organisation", "send the sign-in code" — or "was ..." when it says what was
+ * going on ("Getting records").
  */
 export const serverFailureMessage = (operation: string): string => {
   const what = /^[A-Z][a-z]/.test(operation)
     ? operation.charAt(0).toLowerCase() + operation.slice(1)
     : operation;
-  return `Something went wrong while PipesHub tried to ${what}. Please try again in a moment; if it keeps happening, ask your admin to check the services page.`;
+  const doing = /^[a-z]+ing\b/.test(what) ? `was ${what}` : `tried to ${what}`;
+  return `Something went wrong while PipesHub ${doing}. Please try again in a moment; if it keeps happening, ask your admin to check the services page.`;
 };
 
 /**

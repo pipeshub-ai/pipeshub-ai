@@ -41,8 +41,8 @@ const knowledgeHubPeopleIds = (name: string): z.ZodOptional<z.ZodString> =>
     );
 
 /**
- * The Knowledge listing's query. Only `authorIds` and `modifierIds` are checked here: the other
- * parameters pass through to the connectors service, which validates them.
+ * The Knowledge listing's query. Only `authorIds`, `modifierIds` and `kbIds` are checked here: the
+ * other parameters pass through to the connectors service, which validates them.
  * The message never repeats the ids sent.
  */
 export const knowledgeHubNodesSchema = z.object({
@@ -50,6 +50,13 @@ export const knowledgeHubNodesSchema = z.object({
     .object({
       authorIds: knowledgeHubPeopleIds('authorIds'),
       modifierIds: knowledgeHubPeopleIds('modifierIds'),
+      // No listing ever filtered by it: ignored, it answered with everything the caller can see.
+      kbIds: z
+        .never({
+          error:
+            'kbIds is not a filter here. Send the collection ids in connectorIds.',
+        })
+        .optional(),
     })
     .loose(),
 });
