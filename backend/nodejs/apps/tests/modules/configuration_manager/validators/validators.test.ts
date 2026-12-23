@@ -169,6 +169,18 @@ describe('CM Validators', () => {
       expect(result.success).to.be.true
     })
 
+    it('takes a port a mail server can have and a sender with an address', () => {
+      const refusedOn = (change: object) =>
+        smtpConfigSchema
+          .safeParse({ body: { host: 'smtp.example.com', port: 587, fromEmail: 'x@y.com', ...change } })
+          .error?.issues.map((i) => i.path.join('.'))
+      for (const port of [0, 65536, 25.5]) expect(refusedOn({ port }), String(port)).to.deep.equal(['body.port'])
+      for (const fromEmail of ['', ' ', 'x', 'x@', 'PipesHub', 'a@b.com, c@d.com'])
+        expect(refusedOn({ fromEmail }), fromEmail).to.deep.equal(['body.fromEmail'])
+      for (const fromEmail of ['root@mailhost', 'PipesHub <noreply@example.com>', CONFIG_SECRET_PLACEHOLDER])
+        expect(refusedOn({ port: 65535, fromEmail }), fromEmail).to.equal(undefined)
+    })
+
     it('should reject missing host', () => {
       const result = smtpConfigSchema.safeParse({
         body: { port: 587, fromEmail: 'x@y.com' },
