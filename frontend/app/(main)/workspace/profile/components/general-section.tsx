@@ -73,6 +73,7 @@ export function GeneralSection({
           <SettingsRowTextField
             placeholder={t('workspace.profile.general.fullNamePlaceholder')}
             value={fullName}
+            maxLength={100}
             onChange={(e) => onFullNameChange(e.target.value)}
             color={fullNameError ? 'red' : undefined}
           />

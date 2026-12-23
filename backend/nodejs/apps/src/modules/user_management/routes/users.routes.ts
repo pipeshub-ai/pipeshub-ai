@@ -110,8 +110,21 @@ const createUserBody = z.object({
   password: z.string().optional(),
 });
 
+// As long as a service account's name may be.
+const PERSON_NAME_MAX = 100;
+const personName = (field: string): z.ZodString =>
+  z
+    .string()
+    .trim()
+    .max(
+      PERSON_NAME_MAX,
+      `${field} can have at most ${String(PERSON_NAME_MAX)} characters`,
+    );
+
 const updateUserBody = z.object({
-  fullName: z.string().optional(),
+  fullName: personName('fullName')
+    .min(1, 'fullName must have at least one character')
+    .optional(),
   email: z.string().check(emailCheck('Invalid email')).optional(),
   mobile: z
     .string()
@@ -120,9 +133,9 @@ const updateUserBody = z.object({
       message: 'Invalid mobile number',
     }),
   designation: z.string().optional(),
-  firstName: z.string().optional(),
-  lastName: z.string().optional(),
-  middleName: z.string().optional(),
+  firstName: personName('firstName').optional(),
+  lastName: personName('lastName').optional(),
+  middleName: personName('middleName').optional(),
   address: z
     .object({
       addressLine1: z.string().optional(),
@@ -169,15 +182,18 @@ const bulkInviteValidationSchema = z.object({
 });
 
 const updateFullNameBody = z.object({
-  fullName: z.string().min(1, 'fullName must have at least one character'),
+  fullName: personName('fullName').min(
+    1,
+    'fullName must have at least one character',
+  ),
 });
 
 const updateFirstNameBody = z.object({
-  firstName: z.string().min(1, 'firstName is required'),
+  firstName: personName('firstName').min(1, 'firstName is required'),
 });
 
 const updateLastNameBody = z.object({
-  lastName: z.string().min(1, 'lastName is required'),
+  lastName: personName('lastName').min(1, 'lastName is required'),
 });
 
 const updateEmailBody = z.object({
