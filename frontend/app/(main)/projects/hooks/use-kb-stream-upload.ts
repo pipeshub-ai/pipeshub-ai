@@ -7,6 +7,7 @@ import { KnowledgeBaseApi } from '@/knowledge-base/api';
 import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
 import { SETUP_REQUIRED } from '@/lib/api/setup-required';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { checkUploadReady } from '@/lib/api/upload-readiness';
 
 interface StreamedFileEventData {
   filePath?: string;
@@ -56,6 +57,9 @@ export function useKbStreamUpload({ getKbId, onUploaded, projectId }: UseKbStrea
       // FormData append order the backend sees).
       const uniqueByName = new Map(files.map((f) => [f.name, f]));
       files = Array.from(uniqueByName.values());
+
+      // Setup that is missing is asked for before a byte is sent, not after it.
+      if (!(await checkUploadReady('files', files.map((f) => f.name)))) return true;
 
       let kbId: string;
       try {

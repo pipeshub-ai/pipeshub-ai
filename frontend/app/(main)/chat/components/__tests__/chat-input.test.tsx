@@ -5,6 +5,7 @@ import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { PromptLibraryApi } from '@/chat/components/prompt-library/api';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const streaming = vi.hoisted(() => ({
@@ -1141,6 +1142,20 @@ describe('ChatInput — attachments', () => {
     expect(onUploadFile).toHaveBeenCalledTimes(1);
     expect(screen.getByText('dropped.pdf')).toBeTruthy();
     expect(screen.queryByText('Drop files here')).toBeNull();
+  });
+
+  it('takes no file while the upload still needs setup, so nothing is sent for a card to refuse', async () => {
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(false);
+    vi.mocked(checkUploadReady).mockResolvedValueOnce(false);
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+
+    fireEvent.drop(composer(), { dataTransfer: { types: ['Files'], files: [pdf('dropped.pdf')] } });
+    await act(async () => {});
+
+    expect(checkUploadReady).toHaveBeenCalledWith('attachment');
+    expect(onUploadFile).not.toHaveBeenCalled();
+    expect(screen.queryByText('dropped.pdf')).toBeNull();
   });
 
   it('opens the upload area from the + menu and shows the attachment limits', () => {

@@ -12226,7 +12226,8 @@
       "createCollectionFirst": "Legen Sie zuerst über + eine Sammlung an und laden Sie dann Dateien hinein.",
       "createSchedule": "Klicken Sie auf Neuer Zeitplan, um einen anzulegen.",
       "runSchedule": "Klicken Sie auf Jetzt ausführen, um diesen Zeitplan zu testen.",
-      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an."
+      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an.",
+      "connectorPanel": "Füllen Sie die Felder aus und gehen Sie mit dieser Schaltfläche weiter."
     },
     "back": "Zurück",
     "goals": {

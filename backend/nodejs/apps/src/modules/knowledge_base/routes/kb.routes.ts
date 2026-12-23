@@ -3,6 +3,14 @@ import {
   requireChatModelForFiles,
   requireFileSetup,
 } from '../../enterprise_search/utils/default-chat-model';
+import {
+  requireConfirmedStorage,
+  setupRequired,
+} from '../../configuration_manager/utils/require-confirmed-storage';
+import {
+  SetupRequiredError,
+  SetupKind,
+} from '../../../libs/errors/setup-required.error';
 import { Container } from 'inversify';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import {
@@ -367,6 +375,60 @@ export function createKnowledgeBaseRouter(
     requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexRecordGroupSchema),
     reindexRecordGroup(appConfig),
+  );
+
+  // What an upload needs set up, asked before the person picks a file, so a setup card never costs them an upload.
+  // `kind=attachment` is a chat attachment (storage only); `name` lists the files already chosen.
+  router.get(
+    '/upload-readiness',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.KB_READ),
+    async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+      try {
+        const { kind, name } = req.query;
+        const names = [name]
+          .flat()
+          .filter((n): n is string => typeof n === 'string')
+          .slice(0, KB_UPLOAD_LIMITS.maxFilesPerRequest);
+        // The gates read the files from the body, as an upload's parser leaves them.
+        // No names means the button was pressed before a file was picked: it may be an image or a sheet, so ask for the model now.
+        const asked = names.length || kind === 'attachment' ? names : ['file.png'];
+        req.body = { fileBuffers: asked.map((originalname) => ({ originalname })) };
+        // A chat attachment's own route asks for storage alone; the model is asked for when the question is sent.
+        const gates =
+          kind === 'attachment'
+            ? [requireConfirmedStorage(keyValueStoreService)]
+            : [
+                requireFileSetup(keyValueStoreService),
+                requireChatModelForFiles(keyValueStoreService),
+              ];
+        const refusals = await Promise.all(
+          gates.map(
+            (gate) =>
+              new Promise<unknown>((resolve) => {
+                void gate(req, res, resolve);
+              }),
+          ),
+        );
+        const refused = refusals.filter((r) => r !== undefined);
+        if (refused.length === 0) {
+          res.status(200).json({ ready: true }).end();
+          return;
+        }
+        if (!refused.every((r) => r instanceof SetupRequiredError)) {
+          next(refused.find((r) => !(r instanceof SetupRequiredError)));
+          return;
+        }
+        // One card for everything this upload lacks, not one card per refusal.
+        const missing = new Set<SetupKind>();
+        for (const r of refused as SetupRequiredError[]) {
+          for (const k of (r.publicDetails?.missing ?? []) as SetupKind[]) missing.add(k);
+        }
+        next(await setupRequired(req, [...missing]));
+      } catch (error: unknown) {
+        next(error);
+      }
+    },
   );
 
   // Limits endpoint for clients to discover constraints

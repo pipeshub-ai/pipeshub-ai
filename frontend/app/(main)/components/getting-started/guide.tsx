@@ -1,9 +1,10 @@
 'use client';
 
+import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, IconButton, Text, Theme } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore } from '@/lib/store/user-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -11,7 +12,10 @@ import { gettingStartedExtraSteps } from '@/config';
 import { COMPOSER, GUIDES, pageOf, type GuideSpec, type Target } from './steps';
 import { useGettingStartedStore } from './store';
 
-const WIDTH = 260;
+/** Above the workspace drawer (9201) and below the dialogs it can open (9401). */
+const DRAWER_BUBBLE_Z = 9300;
+
+const WIDTH = 220;
 const GAP = 18;
 
 const specOf = (guide: string): GuideSpec | undefined =>
@@ -32,6 +36,8 @@ export function GettingStartedGuide() {
   const [target, setTarget] = useState<Target | null>(null);
   // A dialog takes the pointer from the rest of the page: a close button outside it cannot be pressed. Escape still ends it.
   const [inDialog, setInDialog] = useState(false);
+  // A workspace drawer sits above the page's own layer, so a bubble for something in it must too.
+  const [inDrawer, setInDrawer] = useState(false);
   const [typed, setTyped] = useState(0);
   const text = guide ? t(`gettingStarted.guides.${target?.text ?? guide}`) : '';
   const onComposer = target?.on === COMPOSER;
@@ -64,6 +70,7 @@ export function GettingStartedGuide() {
       setTarget(found ?? null);
       const next = found ? (document.querySelector(found.on)?.getBoundingClientRect() ?? null) : null;
       setInDialog(!!found && !!dialog);
+      setInDrawer(!!found && !!document.querySelector(found.on)?.closest('[data-ph-workspace-drawer-panel]'));
       setRect((prev) =>
         prev &&
         next &&
@@ -132,8 +139,9 @@ export function GettingStartedGuide() {
   const spec = guide ? specOf(guide) : undefined;
   if (!guide || !rect || !spec || !pathname.startsWith(pageOf(spec.route(false)))) return null;
 
-  const above = onComposer;
   const side = target?.side;
+  // Under a target near the bottom edge there is no room: go over it, the stem pointing down.
+  const above = onComposer || (!side && rect.bottom + GAP + 110 > window.innerHeight);
   const wanted =
     side === 'left'
       ? rect.left - WIDTH - GAP
@@ -141,13 +149,13 @@ export function GettingStartedGuide() {
         ? rect.right + GAP
         : rect.left + rect.width / 2 - WIDTH / 2;
   const left = Math.max(8, Math.min(wanted, window.innerWidth - WIDTH - 8));
-  return (
+  const bubble = (
     // The page's strongest gray, so it stands out from the page in light and dark alike.
     <Box
       role="status"
       style={{
         position: 'fixed',
-        zIndex: 150,
+        zIndex: inDrawer ? DRAWER_BUBBLE_Z : 150,
         width: WIDTH,
         left,
         // A tall target leaves no room under it: stay on screen.
@@ -156,7 +164,7 @@ export function GettingStartedGuide() {
           : above
             ? { bottom: window.innerHeight - rect.top + GAP }
             : { top: Math.min(rect.bottom + GAP, window.innerHeight - 120) }),
-        padding: 'var(--space-3)',
+        padding: 'var(--space-2) var(--space-3)',
         borderRadius: 'var(--radius-2)',
         background: 'var(--gray-12)',
         boxShadow: 'var(--shadow-5)',
@@ -166,7 +174,7 @@ export function GettingStartedGuide() {
         <img src="/logo/pipes-hub.svg" alt="" width={18} height={18} />
         <Text
           as="p"
-          size="2"
+          size="1"
           style={{
             flex: 1,
             margin: 0,
@@ -227,4 +235,6 @@ export function GettingStartedGuide() {
       />
     </Box>
   );
+  // A drawer is portaled out of the page's stacking context, which no z-index inside the page can rise above.
+  return inDrawer ? createPortal(<Theme appearance="inherit" hasBackground={false}>{bubble}</Theme>, document.body) : bubble;
 }

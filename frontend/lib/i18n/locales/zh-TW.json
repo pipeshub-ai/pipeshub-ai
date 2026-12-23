@@ -12110,7 +12110,8 @@
       "createCollectionFirst": "先用「+」建立一個集合，再把檔案上傳到其中。",
       "createSchedule": "點選「新增排程」來建立。",
       "runSchedule": "點選「立即執行」來試試這個排程。",
-      "createScheduleFirst": "先用「新增排程」建立一個排程。"
+      "createScheduleFirst": "先用「新增排程」建立一個排程。",
+      "connectorPanel": "填寫所需內容，然後點擊此按鈕繼續。"
     },
     "back": "返回",
     "goals": {

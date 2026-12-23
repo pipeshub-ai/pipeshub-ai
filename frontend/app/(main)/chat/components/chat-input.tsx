@@ -78,6 +78,7 @@ import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { isToastActive, toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { slotWaitingCount } from '@/chat/interactions';
 import { composerCommandState, useCommandCatalog, type MenuEntry } from '@/chat/commands';
@@ -2223,7 +2224,7 @@ export function ChatInput({
       });
   }, [onUploadFile, t]);
 
-  const processFiles = useCallback((
+  const acceptFiles = useCallback((
     files: FileList | File[],
     options?: {
       source?: UploadedFileSource;
@@ -2321,6 +2322,37 @@ export function ChatInput({
 
     setShowUploadArea(false);
   }, [t, startUpload, uploadedFiles]);
+
+  // Asks the setup question before the file is taken, so a card never costs a finished upload.
+  // The list is copied first: the input empties its own once the event is over.
+  const processFiles = useCallback(
+    (files: FileList | File[], options?: Parameters<typeof acceptFiles>[1]) => {
+      const list = Array.from(files);
+      if (uploadKnownReady('attachment')) {
+        acceptFiles(list, options);
+        return;
+      }
+      void checkUploadReady('attachment').then((ready) => {
+        if (ready) acceptFiles(list, options);
+      });
+    },
+    [acceptFiles],
+  );
+
+  const openFilePicker = () => {
+    if (uploadKnownReady('attachment')) {
+      fileInputRef.current?.click();
+      return;
+    }
+    void checkUploadReady('attachment').then((ready) => {
+      if (ready) fileInputRef.current?.click();
+    });
+  };
+
+  // The answer is ready by the time the person clicks the upload box.
+  useEffect(() => {
+    if (showUploadArea) void checkUploadReady('attachment');
+  }, [showUploadArea]);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -3201,7 +3233,7 @@ export function ChatInput({
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            {...pressable(() => fileInputRef.current?.click())}
+            {...pressable(openFilePicker)}
           >
             <Flex direction="column" align="center" gap="2">
               <MaterialIcon

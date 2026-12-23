@@ -33,6 +33,7 @@ import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeLi
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
 import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
 import { SETUP_REQUIRED, missingSetupOf } from '@/lib/api/setup-required';
+import { checkUploadReady } from '@/lib/api/upload-readiness';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
@@ -1897,7 +1898,10 @@ function KnowledgeBasePageContent() {
   // Handle upload - opens the upload sidebar
   const handleUpload = useCallback(() => {
     if (!canEditCollection) return;
-    setIsUploadSidebarOpen(true);
+    // Setup that is missing is asked for here, before any file is picked.
+    void checkUploadReady('files').then((ready) => {
+      if (ready) setIsUploadSidebarOpen(true);
+    });
   }, [canEditCollection]);
 
   // Files dropped on the page go to the upload panel where the person may upload; anywhere else, only keep the browser from opening them.
@@ -2306,13 +2310,18 @@ function KnowledgeBasePageContent() {
   // Returns false so the upload panel keeps the picked files when there is
   // nowhere to put them, instead of clearing them with nothing uploaded.
   const handleUploadSubmit = useCallback(
-    (items: UploadFileItem[]) => {
+    async (items: UploadFileItem[]) => {
       if (!selectedKbId) {
         toast.error(t('sidebar.noCollectionSelected'), {
           description: t('sidebar.selectCollectionOrCreate'),
         });
         return false;
       }
+      // A spreadsheet or an image also needs a chat model: ask before a byte is sent, and the picked files stay.
+      const names = items.flatMap((item) =>
+        item.type === 'folder' ? (item.filesWithPaths ?? []).map((f) => f.file.name) : item.file ? [item.file.name] : [],
+      );
+      if (!(await checkUploadReady('files', names))) return false;
       void handleUploadSave(items);
       return true;
     },

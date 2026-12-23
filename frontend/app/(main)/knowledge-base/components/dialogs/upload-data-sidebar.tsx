@@ -760,7 +760,7 @@ export interface UploadDataSidebarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Return false to keep the picked files in the panel (nothing was uploaded). */
-  onSave: (items: UploadFileItem[]) => boolean | void;
+  onSave: (items: UploadFileItem[]) => boolean | void | Promise<boolean | void>;
   isSaving?: boolean;
   /** Folder levels that can still be added under the upload target. */
   remainingFolderLevels?: number;
@@ -837,13 +837,22 @@ export function UploadDataSidebar({
     );
   }, []);
 
+  // A second press while the first is being asked about must not send the files twice.
+  const saving = useRef(false);
   const handleSave = useCallback(() => {
     const allItems = [...fileItems, ...folderItems];
-    if (allItems.length > 0) {
-      if (onSave(allItems) === false) return;
-      setFileItems([]);
-      setFolderItems([]);
-    }
+    if (allItems.length === 0 || saving.current) return;
+    saving.current = true;
+    // A throw from onSave must still release the lock, so it is run inside the promise.
+    void new Promise<boolean | void>((resolve) => resolve(onSave(allItems)))
+      .then((result) => {
+        if (result === false) return;
+        setFileItems([]);
+        setFolderItems([]);
+      })
+      .finally(() => {
+        saving.current = false;
+      });
   }, [fileItems, folderItems, onSave]);
 
   const handleOpenChange = useCallback(
