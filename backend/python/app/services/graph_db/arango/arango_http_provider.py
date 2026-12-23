@@ -11695,7 +11695,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 txn = None
 
             mode = PersonMigrationMode.SPLIT if is_crm else PersonMigrationMode.MIGRATED
-            self.logger.info(
+            self.logger.debug(
                 "Person %s -> user %s: %s (%d edge(s) moved)",
                 person.id, user_key, mode, moved,
             )

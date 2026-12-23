@@ -53,6 +53,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import logged_line
 
 # ===========================================================================
 # Helpers
@@ -1868,8 +1869,10 @@ class TestProcessSingleEmailWithFolder:
         assert result.record.record_name == "Test Subject"
 
     @pytest.mark.asyncio
-    async def test_existing_email_content_changed(self):
+    async def test_existing_email_content_changed(self, caplog) -> None:
         connector = _make_connector()
+        connector.logger = logging.getLogger("test.outlook.mail_lines")
+        caplog.set_level(logging.DEBUG, logger="test.outlook.mail_lines")
         connector.external_outlook_client = MagicMock()
         connector.indexing_filters = MagicMock()
         connector.indexing_filters.is_enabled = MagicMock(return_value=True)
@@ -1907,6 +1910,8 @@ class TestProcessSingleEmailWithFolder:
         assert result is not None
         assert result.is_updated is True
         assert result.content_changed is True
+        logged_line(caplog.records, logging.DEBUG, "Email m2 content changed")
+        assert not [r for r in caplog.records if r.levelno == logging.INFO and "m2" in r.getMessage()]
 
     @pytest.mark.asyncio
     async def test_existing_email_moved_to_different_folder(self):

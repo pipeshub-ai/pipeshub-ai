@@ -2608,7 +2608,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 deferred_threads.append(DeferredThread(msg=msg, ctx=ctx, rg_id=rg_id))
 
         if deferred_threads:
-            self.logger.info(
+            self.logger.debug(
                 f"[BurstThread] Found {len(deferred_threads)} thread parent(s) "
                 f"in burst, channel={ctx.channel_id} (deferred)"
             )
@@ -4239,7 +4239,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # No checkpoint, or checkpoint exists but RG node missing/lookup
         # failed (orphan sync_point) ⇒ full path that rebuilds the RG.
         if not last_reply_ts or not thread_rg_id or lost_messages:
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadGrowth] Fresh sync for thread ts={ts}, channel={channel_id}, "
                 f"reply_count={md.get('reply_count')}, channel_rg_id={rg_id}"
             )

@@ -1153,7 +1153,7 @@ class GCSConnector(BaseConnector):
 
                     objects_data = response.data
                     if not objects_data or "Contents" not in objects_data:
-                        self.logger.info(f"No objects found in bucket {bucket_name}")
+                        self.logger.debug(f"No objects found in bucket {bucket_name}")
                         has_more = False
                         continue
 
@@ -1432,7 +1432,7 @@ class GCSConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from GCS
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_key} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1451,14 +1451,14 @@ class GCSConnector(BaseConnector):
                 if existing_record and (
                     existing_record.id in self._moved_record_ids or await self._still_in_bucket(existing_record)
                 ):
-                    self.logger.info(
+                    self.logger.debug(
                         f"New document: {normalized_key} is a copy of {existing_record.external_record_id}, not a move"
                     )
                     existing_record = None
 
                 if existing_record:
                     self._moved_record_ids[existing_record.id] = existing_record.external_record_id
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_key} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:

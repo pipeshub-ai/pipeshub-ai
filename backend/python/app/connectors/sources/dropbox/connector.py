@@ -1572,7 +1572,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
         async def flush() -> None:
             if batch:
-                self.logger.info(f"[{sync_log_name}] Processing batch of {len(batch)} records.")
+                self.logger.debug(f"[{sync_log_name}] Processing batch of {len(batch)} records.")
                 await self.data_entities_processor.on_new_records(list(batch))
                 batch.clear()
 
@@ -2125,6 +2125,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         self.logger.error(f"Error fetching team folder event log: {error_kind(response.error)}")
                         if is_cursor_reset(response.error):
                             await self._initialize_event_cursor(sync_point_key, EventCategory.team_folders)
+                            self.logger.info("Read the team folder changes", extra={"events": events_read, "cursor_reset": True})
                             return
                         self._health.skipped("team folder changes", error_kind(response.error))
                         break
@@ -2544,7 +2545,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             # Check if deleted
             if isinstance(entry, DeletedMetadata):
-                self.logger.info(f"Record {record.id} has been deleted at source")
+                self.logger.debug(f"Record {record.id} has been deleted at source")
                 return None
 
             # Written even when name, revision and place are unchanged: its members may have changed alone.
@@ -2558,7 +2559,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             if not record_update or not record_update.record:
                 return None
-            self.logger.info(f"Record {external_id} has changed at source. Updating.")
+            self.logger.debug(f"Record {external_id} has changed at source. Updating.")
             record_update.record.id = record.id
             return record_update
 

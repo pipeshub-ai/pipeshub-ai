@@ -22294,7 +22294,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return None
 
             row = results[0]
-            self.logger.info(
+            self.logger.debug(
                 "Person -> user %s: %s (%s permission, %s app-relation edges moved)",
                 user_key,
                 row.get("mode"),

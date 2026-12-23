@@ -651,7 +651,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         """
         if page_number is None:
             page_number = page.page_number
-        self.logger.info(f"Processing page {page_number} with VLM OCR")
+        self.logger.debug(f"Processing page {page_number} with VLM OCR")
 
         image_base64 = self._page_images.get(page_number)
         if image_base64 is None:

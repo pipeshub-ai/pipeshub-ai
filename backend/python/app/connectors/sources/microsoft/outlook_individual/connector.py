@@ -1686,14 +1686,14 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 if existing_record.external_revision_id != current_revision:
                     content_changed = True
                     is_updated = True
-                    self.logger.info(f"Email {message_id} content changed")
+                    self.logger.debug(f"Email {message_id} content changed")
 
                 current_folder_id = folder_id
                 existing_folder_id = existing_record.external_record_group_id
                 if existing_folder_id and current_folder_id != existing_folder_id:
                     metadata_changed = True
                     is_updated = True
-                    self.logger.info(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
+                    self.logger.debug(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
@@ -1812,7 +1812,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
         kind = unsynced_attachment_kind(attachment)
         if kind:
-            self.logger.info(f"Skipping attachment '{attachment.name}' (id: {attachment_id}) of mail {message_id}: {kind} has no file to index")
+            self.logger.debug(f"Skipping attachment '{attachment.name}' (id: {attachment_id}) of mail {message_id}: {kind} has no file to index")
             return None
 
         # Check if content_type is available, skip attachment if not

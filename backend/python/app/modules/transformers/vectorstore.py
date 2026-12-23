@@ -3378,7 +3378,7 @@ class VectorStore(Transformer):
             )
             async with _fenced("a delete of replaced blocks"):
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
-            self.logger.info(
+            self.logger.debug(
                 f"Deleted {len(block_ids)} blocks from vector store "
                 f"for virtual_record_id {virtual_record_id}"
             )

@@ -240,7 +240,7 @@ def _downscale_base64_image(
         img.save(buf, format=pil_fmt, **save_kwargs)
         new_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
-        logger.info("📐 Resized image from %dx%d to %dx%d for LLM", w, h, new_w, new_h)
+        logger.debug("📐 Resized image from %dx%d to %dx%d for LLM", w, h, new_w, new_h)
         return f"data:{mime};base64,{new_b64}"
     except Exception as exc:
         logger.warning("Failed to downscale base64 image: %s", exc)

@@ -588,7 +588,7 @@ class ConfluenceCloudPermissionsMixin:
     async def _save_with_access(self, records_with_permissions: list[tuple[Record, list[Permission]]]) -> None:
         """Save records whose access was read again, and pass it to their stored files and comments."""
         await self.data_entities_processor.on_new_records(records_with_permissions)
-        self.logger.info(f"Updated permissions for {len(records_with_permissions)} content items")
+        self.logger.debug(f"Updated permissions for {len(records_with_permissions)} content items")
         await self._drop_legacy_comment_records(self._saved_as_blocks(r for r, _ in records_with_permissions))
         # Their stored files and comments would otherwise keep the page's old access.
         for record, permissions in records_with_permissions:

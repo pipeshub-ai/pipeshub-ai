@@ -4495,14 +4495,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     return
                 await self._delete_record_tree(existing_record)
             elif record_update.is_new:
-                self.logger.info(f"New record detected: {record_update.record.record_name}")
+                self.logger.debug(f"New record detected: {record_update.record.record_name}")
             elif record_update.is_updated:
                 if record_update.metadata_changed:
-                    self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_metadata_update(record_update.record)
 
                 if record_update.permissions_changed:
-                    self.logger.info(f"Permissions changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_updated_record_permissions(
                         record_update.record,
                         record_update.new_permissions
@@ -4510,7 +4510,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     _note_grants(record_update.new_permissions or [])
 
                 if record_update.content_changed:
-                    self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
@@ -4968,8 +4968,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
         page_token = sync_point.get("pageToken") if sync_point else None
 
-        self.logger.info(f"Sync point key: {sync_point_key}")
-        self.logger.info(f"Page token: {page_token[:20] if page_token else 'None'}...")
+        self.logger.debug(f"Sync point key: {sync_point_key}")
+        self.logger.debug(f"Page token: {page_token[:20] if page_token else 'None'}...")
 
         batch_records = []
         batch_count = 0
@@ -6403,7 +6403,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
         if not self.drive_client:
             raise connector_not_ready(self.display_name)
-        self.logger.info("Using service account drive client")
+        self.logger.debug("Using service account drive client")
         return self.drive_client.get_client()
 
     async def _group_member_candidates(self, record: Record) -> list[User]:
@@ -6853,7 +6853,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # not queued again, so a reindex of unchanged files did nothing. Sharing or a rename is applied
             # here, and the record is then re-queued like any unchanged one.
             if record_update.content_changed:
-                self.logger.info(f"Record {file_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {file_id} has changed at source. Updating.")
                 return (record_update.record, record_update.new_permissions)
             if record_update.is_updated:
                 await self._handle_record_updates(record_update)

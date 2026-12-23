@@ -704,7 +704,7 @@ class CSVParser:
 
         else:
             # Scenario 3: No headers - generate them using smart sampling
-            logger.info("No headers detected, generating with smart sampling")
+            logger.debug("No headers detected, generating with smart sampling")
 
             if len(raw_rows) > MAX_HEADER_GENERATION_ROWS:
                 sample_rows = self._select_representative_sample_rows(raw_rows)
@@ -785,7 +785,7 @@ class CSVParser:
 
             rows_text = "\n".join(rows_text_lines)
 
-            logger.info("Calling LLM for CSV header detection using Excel prompt")
+            logger.debug("Calling LLM for CSV header detection using Excel prompt")
             messages = self.excel_header_detection_prompt.format_messages(
                 rows_text=rows_text
             )

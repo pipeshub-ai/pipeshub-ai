@@ -34,7 +34,7 @@ import re
 import tempfile
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
@@ -1283,6 +1283,7 @@ class GitSync:
         oversize_bytes = 0
         call_blobs: set[str] = set()
         deferred_any = False
+        deferred: Counter[str] = Counter()
         steps = content_steps(
             self.content, key, index.held(), measure=lambda: self._measure(sample=True),
             blob_cap=chunk_floor(None, all_measured=False), oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run,
@@ -1296,6 +1297,7 @@ class GitSync:
                 logger.debug("github.git_sync.chunk kind=%s reason=%s failure=%s blobs=%d", step.kind.value, step.reason, step.failure, len(step.shas))
                 if step.kind is StepKind.DEFERRED:
                     self.stats.deferred += len(step.shas)
+                    deferred[f"{step.reason}/{step.failure}" if step.failure else step.reason] += len(step.shas)
                     complete = False
                     deferred_any = True
                     continue
@@ -1321,6 +1323,11 @@ class GitSync:
                     if not await r._process_records(records):
                         complete = False
                     self.stats.persisted += len(part)
+        if deferred:
+            logger.info(
+                "github.git_sync.deferred blobs=%d reasons=%s", sum(deferred.values()),
+                ",".join(f"{reason}:{n}" for reason, n in sorted(deferred.items())),
+            )
         elapsed = max(time.monotonic() - started, 1e-3)
         self.rates.observe("sync_s", elapsed)
         if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far

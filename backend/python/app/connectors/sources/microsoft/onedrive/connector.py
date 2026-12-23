@@ -809,7 +809,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             # Before the filters: OneDrive for Business sends deleted items without a
             # name or dates, which the filters would read as "doesn't match" and skip.
             if hasattr(item, 'deleted') and item.deleted is not None:
-                self.logger.info(f"Item {item.id} has been deleted")
+                self.logger.debug(f"Item {item.id} has been deleted")
                 return RecordUpdate(
                     record=None,
                     external_record_id=item.id,
@@ -1239,23 +1239,23 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             elif record_update.is_new:
                 # Handle new record - this will be done through the normal flow
-                self.logger.info(f"New record detected: {record_update.record.record_name}")
+                self.logger.debug(f"New record detected: {record_update.record.record_name}")
 
             elif record_update.is_updated:
                 # Handle updates based on what changed
                 if record_update.metadata_changed:
-                    self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_metadata_update(record_update.record)
 
                 if record_update.permissions_changed:
-                    self.logger.info(f"Permissions changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_updated_record_permissions(
                         record_update.record,
                         record_update.new_permissions
                     )
 
                 if record_update.content_changed:
-                    self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
@@ -2487,7 +2487,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {item_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {item_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)

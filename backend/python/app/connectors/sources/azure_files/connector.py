@@ -1612,7 +1612,7 @@ class AzureFilesConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from Azure Files
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_path} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1646,7 +1646,7 @@ class AzureFilesConnector(BaseConnector):
 
                 if existing_record:
                     is_move = True
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_path} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:

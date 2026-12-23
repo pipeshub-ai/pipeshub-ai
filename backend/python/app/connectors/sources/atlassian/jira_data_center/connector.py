@@ -1677,7 +1677,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     async def _handle_deleted_issue(self, issue_key: str) -> None:
         """Delete local records for one issue confirmed gone in Jira (flat)."""
         try:
-            self.logger.info(f"🗑️ Handling deletion of issue {issue_key}")
+            self.logger.debug(f"🗑️ Handling deletion of issue {issue_key}")
 
             try:
                 datasource = await self._get_fresh_datasource()
@@ -1705,7 +1705,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
                 return
 
-            self.logger.info(
+            self.logger.debug(
                 "✅ Found issue %s internal=%s external=%s",
                 issue_key, issue_record.id, issue_record.external_record_id,
             )
@@ -1721,7 +1721,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 # Raised so the audit checkpoint is kept and the next sync retries it.
                 raise RuntimeError(f"delete failed: {(result or {}).get('reason')}")
 
-            self.logger.info(
+            self.logger.debug(
                 "🗑️ %s issue %s (%s direct attachments and comment records)",
                 "Moved to the trash" if result.get("softDeleted") else "Deleted",
                 issue_key, max(len(result.get("deleted_records") or []) - 1, 0),
@@ -3182,7 +3182,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     if not isinstance(result, dict) or not result.get("success", False):
                         raise RuntimeError(f"could not delete the comment records of issue {ids[0]}: {result}") from e
                 self._comment_retry.discard(ids[0])
-                self.logger.info("Issue %s is no longer in Jira for this account; its comment records are removed", ids[0])
+                self.logger.debug("Issue %s is no longer in Jira for this account; its comment records are removed", ids[0])
 
         try:
             for start in range(0, len(stored), CHILD_REREAD_CHUNK):
@@ -5055,7 +5055,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     )
                     self._issues_not_written.add(str(issue_id))
 
-            self.logger.info(f"📎 Returning {len(attachment_records)} attachment records for issue {issue_key}")
+            self.logger.debug(f"📎 Returning {len(attachment_records)} attachment records for issue {issue_key}")
             return attachment_records
 
         except Exception as e:

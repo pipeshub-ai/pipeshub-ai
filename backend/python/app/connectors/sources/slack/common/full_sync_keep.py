@@ -416,7 +416,7 @@ class SlackFullSyncKeepMixin:
                 (m for m in resp.data.get("messages", []) if m.get("ts") == ts), None
             )
             if not parent or not parent.get("reply_count"):
-                self.logger.info(
+                self.logger.debug(
                     f"Thread ts={ts} in {channel_id} has no replies left to read; no longer retried"
                 )
                 return True

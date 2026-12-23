@@ -848,7 +848,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
             self.logger.warning("box_personal.item.remove_failed", extra={"item_id": item_id})
             self._note("Some items deleted in Box could not be removed; the next sync tries again")
             return False
-        self.logger.info("box_personal.item.removed", extra={"item_id": item_id})
+        self.logger.debug("box_personal.item.removed", extra={"item_id": item_id})
         return True
 
     async def _may_remove_refused(self, record: Record) -> bool:

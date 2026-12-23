@@ -2951,7 +2951,7 @@ class ReposSync:
         if list_records_new:
             ok = await self._write_page(list_records_new, moved_from, deferred, claimed)
             if files_skipped:
-                self.logger.info("Processed %s code file records; %s skipped (non-indexable/missing metadata)", len(list_records_new), files_skipped)
+                self.logger.debug("Processed %s code file records; %s skipped (non-indexable/missing metadata)", len(list_records_new), files_skipped)
             return ok
         return True
 

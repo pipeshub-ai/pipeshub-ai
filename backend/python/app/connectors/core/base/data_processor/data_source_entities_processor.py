@@ -1248,7 +1248,7 @@ class DataSourceEntitiesProcessor:
             return
         if not actual or actual in (old_path, new_path):
             return
-        self.logger.info(
+        self.logger.debug(
             "Nothing at %s for vrid %s; moving it from where it is stored: %s -> %s",
             old_path, vrid, actual, new_path,
         )
@@ -5698,7 +5698,7 @@ class DataSourceEntitiesProcessor:
             if updated is False:
                 raise RuntimeError(f"Could not detach {len(live)} live records from trashed parent {parent_id}")
             await self._reparent_orphans(tx_store, orphans)
-        self.logger.info(
+        self.logger.debug(
             "Detached %d live record(s) from trashed parent %s so it can be purged", len(live), parent_id,
         )
         return len(live), connector_id, doc.get("orgId") or self.org_id

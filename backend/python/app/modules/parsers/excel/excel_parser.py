@@ -907,7 +907,7 @@ class ExcelParser:
         before (the cloud's chat attachments).
         """
         try:
-            self.logger.info(f"Processing sheet: {sheet.title}")
+            self.logger.debug(f"Processing sheet: {sheet.title}")
             sheet_data: dict[str, Any] = {"headers": [], "data": [], "caption": "", "key_value": False}
 
             # The table starts at the first row with a value: empty rows above it are layout, not its header. Its
@@ -924,7 +924,7 @@ class ExcelParser:
             sheet_data["headers"] = list(layout.headers) if head else []
             sheet_data["caption"] = layout.caption
             sheet_data["key_value"] = layout.key_value
-            self.logger.info(
+            self.logger.debug(
                 "Extracted %d headers from row %d", len(sheet_data["headers"]),
                 head[layout.header_start][0] if head else 1,
             )
@@ -1009,7 +1009,7 @@ class ExcelParser:
                 sheet_data["data"].append(row_data)
 
             sheet_data["rows_indexed"], sheet_data["rows_total"] = kept, kept + past_cap
-            self.logger.info(f"Processed {len(sheet_data['data'])} data rows from sheet: {sheet.title}")
+            self.logger.debug(f"Processed {len(sheet_data['data'])} data rows from sheet: {sheet.title}")
             return sheet_data
 
         except Exception as e:
@@ -1076,7 +1076,7 @@ class ExcelParser:
 
             async def get_table(start_row: int, start_col: int) -> dict[str, Any]:
                 """Extract a table starting from (start_row, start_col) with intelligent header detection."""
-                self.logger.info(f"Extracting table starting at row={start_row}, col={start_col}")
+                self.logger.debug(f"Extracting table starting at row={start_row}, col={start_col}")
                 # Step 1: Find table boundaries (max_row, max_col)
                 max_col = start_col
                 for col in range(start_col, effective_max_col + 1):
@@ -1202,7 +1202,7 @@ class ExcelParser:
 
                     # Pad if too short
                     if len(headers) < column_count:
-                        self.logger.info(f"Padding headers from {len(headers)} to {column_count}")
+                        self.logger.debug(f"Padding headers from {len(headers)} to {column_count}")
                         for i in range(len(headers) + 1, column_count + 1):
                             headers.append(f"Column_{i}")
 
@@ -1213,7 +1213,7 @@ class ExcelParser:
 
                     # Each row is keyed by its headers: a repeated one (Name, Name) would keep only the last value.
                     headers = deduplicate_headers(headers)
-                    self.logger.info(f"Normalized headers ({len(headers)} total): {headers}")
+                    self.logger.debug(f"Normalized headers ({len(headers)} total): {headers}")
 
                 # Handle empty headers case
                 if not headers or all(h is None for h in headers):
@@ -1732,7 +1732,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
     async def get_table_summary(self, table: dict[str, Any]) -> str:
         """Get a natural language summary of a specific table"""
-        self.logger.info(f"Getting summary for table with {len(table['headers'])} columns and {len(table['data'])} rows")
+        self.logger.debug(f"Getting summary for table with {len(table['headers'])} columns and {len(table['data'])} rows")
         try:
             # Prepare sample data
             sample_data = [
@@ -1774,7 +1774,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                 cacheable=lambda text: bool(text.strip()) and not truncated,
                 config_service=self.config_service,
             )
-            self.logger.info("Table summary generated")
+            self.logger.debug("Table summary generated")
             return summary or ""
 
         except NonRetryableError:
@@ -1882,7 +1882,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             sheet_name: Name of the sheet to process
             cumulative_row_count: List with single element [count] to track cumulative rows across all tables
         """
-        self.logger.info(f"Processing sheet with summaries: {sheet_name}")
+        self.logger.debug(f"Processing sheet with summaries: {sheet_name}")
         self.llm = llm
 
         if not self.workbook:
@@ -1895,7 +1895,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         # Get threshold from environment variable (default: 1000)
         threshold = max_table_rows_for_llm()
-        self.logger.info(f"Using LLM threshold for row processing: {threshold} (cumulative count: {cumulative_row_count[0]})")
+        self.logger.debug(f"Using LLM threshold for row processing: {threshold} (cumulative count: {cumulative_row_count[0]})")
 
         # Get tables in the sheet
         tables = await self.get_tables_in_sheet(sheet_name, llm)
@@ -2062,7 +2062,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         self._output.release_cells(table_cells)
         self._output.release(table_structures)
-        self.logger.info(f"Completed processing sheet {sheet_name} with {len(processed_tables)} tables")
+        self.logger.debug(f"Completed processing sheet {sheet_name} with {len(processed_tables)} tables")
         return {"sheet_name": sheet_name, "tables": processed_tables}
 
     async def get_blocks_from_workbook(self, llm: BaseChatModel) -> BlocksContainer:

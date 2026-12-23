@@ -472,7 +472,7 @@ class DropboxPermissionsMixin:
                     external_group_id=group_id,
                     connector_id=self.connector_id
                 )
-                self.logger.debug(f"Deleted group {group_id}, which an earlier run could not delete")
+                self.logger.info(f"Deleted group {group_id}, which an earlier run could not delete")
             except Exception as e:
                 log_unexpected(self.logger, f"Deleted group {group_id} still could not be removed, so its members keep "
                     f"its access; will try again next run: {type(e).__name__}", e)
@@ -898,6 +898,8 @@ class DropboxPermissionsMixin:
         latest_cursor_to_save = cursor
 
         restarted = False
+        sharing_events = 0
+        complete = True
         while has_more:
             try:
                 response = await self.data_source.team_log_get_events_continue(cursor)
@@ -912,6 +914,7 @@ class DropboxPermissionsMixin:
                     if restart is None:
                         self._health.skipped("sharing changes", "the activity log cursor was reset")
                         await self._initialize_event_cursor(sync_point_key, EventCategory.sharing)
+                        self.logger.info("Read the sharing changes", extra={"events": sharing_events, "complete": False})
                         return
                     from dropbox.team_common import TimeRange
 
@@ -922,6 +925,7 @@ class DropboxPermissionsMixin:
                 if not response.success:
                     self.logger.error(f"Error fetching sharing event log: {error_kind(response.error)}")
                     self._health.skipped("sharing changes", error_kind(response.error))
+                    complete = False
                     break
 
                 for event in response.data.events:
@@ -931,6 +935,7 @@ class DropboxPermissionsMixin:
                         # 1. Check for the correct, specific event types
                         if event_type in SHARING_CHANGE_EVENTS:
                             self.logger.debug(f"Processing permission change event: {event_type}")
+                            sharing_events += 1
 
                             member = self._sharing_event_member(event)
                             if member is None:
@@ -979,7 +984,9 @@ class DropboxPermissionsMixin:
             except Exception as e:
                 log_unexpected(self.logger, f"Fatal error in sharing sync loop: {type(e).__name__}", e)
                 has_more = False
+                complete = False
 
+        self.logger.info("Read the sharing changes", extra={"events": sharing_events, "complete": complete})
         # 6. Save the final cursor
         self.logger.info(f"Storing latest sharing sync cursor for key {sync_point_key}")
         await self.dropbox_cursor_sync_point.update_sync_point(
@@ -1014,7 +1021,7 @@ class DropboxPermissionsMixin:
         ns_id: Optional[str] = None
     ) -> None:
         """Re-read one file after a sharing event on it and apply what changed."""
-        self.logger.info(f"Re-syncing file due to a permission event: {external_id}")
+        self.logger.debug(f"Re-syncing file due to a permission event: {external_id}")
         try:
             metadata_result = await self.data_source.files_get_metadata(
                 path=external_id,
@@ -1043,10 +1050,10 @@ class DropboxPermissionsMixin:
             )
 
             if record_update and record_update.record:
-                self.logger.info(f"Permissions updated for {record_update.record.record_name}")
+                self.logger.debug(f"Permissions updated for {record_update.record.record_name}")
                 await self._handle_record_updates(record_update)
             else:
-                self.logger.info(f"Re-sync for {external_id} did not result in an update.")
+                self.logger.debug(f"Re-sync for {external_id} did not result in an update.")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during single record re-sync for {external_id}: {type(e).__name__}", e)

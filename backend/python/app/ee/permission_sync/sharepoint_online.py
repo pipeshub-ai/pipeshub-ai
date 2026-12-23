@@ -491,7 +491,7 @@ class SharePointPermissionsMixin:
             group_id = match.group(1)
             if is_m365_owners_claim(login_name):
                 return await self._m365_owner_permissions(group_id, role)
-            self.logger.info(f"      Found M365 Group: {principal.get('Title', 'M365 Group')} (ID: {group_id})")
+            self.logger.debug(f"      Found M365 Group: {principal.get('Title', 'M365 Group')} (ID: {group_id})")
             return [Permission(external_id=group_id, email=None, type=role, entity_type=EntityType.GROUP)]
 
         claim_group = everyone_group_for_claim(login_name)
@@ -499,7 +499,7 @@ class SharePointPermissionsMixin:
             return [self._everyone_permission(claim_group, role)]
 
         if principal_type == SP_PRINCIPAL_SECURITY_GROUP:
-            self.logger.info(f"Found Security Group: {principal.get('Title', 'Security Group')} (principal {principal.get('Id')})")
+            self.logger.debug(f"Found Security Group: {principal.get('Title', 'Security Group')} (principal {principal.get('Id')})")
             return await self._tenant_claim_permissions(login_name, role)
 
         if principal_type == SP_PRINCIPAL_SHAREPOINT_GROUP:
@@ -1194,7 +1194,7 @@ class SharePointPermissionsMixin:
             True if group deletion was successful, False otherwise.
         """
         try:
-            self.logger.info(f"Handling group deletion for: {group_id}")
+            self.logger.debug(f"Handling group deletion for: {group_id}")
 
             # Call the data entities processor to handle the deletion logic
             success = await self.data_entities_processor.on_user_group_deleted(

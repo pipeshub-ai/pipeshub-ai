@@ -397,7 +397,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                 else:
                     watermarks[group_id] = max(watermarks.get(group_id, 0), last_sync_time)
 
-        self.logger.info("Processed %s records", len(batch_records))
+        self.logger.debug("Processed %s records", len(batch_records))
         return True
 
     # ------------------------------------------------------------------

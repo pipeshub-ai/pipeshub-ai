@@ -2113,7 +2113,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     topic, message_id, stable_message_id, parsed_message
                 ):
                     return False
-                self.logger.info(
+                self.logger.debug(
                     "Recovering %spending message: stream=%s, id=%s",
                     prefix,
                     topic,

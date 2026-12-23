@@ -820,7 +820,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                         f"Received delete for untracked external id {record_update.external_record_id}; nothing to delete"
                     )
                     return
-                self.logger.info("Deleting record: %s", existing_record.record_name)
+                self.logger.debug("Deleting record: %s", existing_record.record_name)
                 if existing_record.mime_type in FOLDER_MIME_TYPES:
                     # Drive may report only the folder; what is stored under it goes too, unless
                     # this account can still open it through its own share.
@@ -831,21 +831,21 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 else:
                     await self.data_entities_processor.on_record_deleted(record_id=existing_record.id)
             elif record_update.is_new:
-                self.logger.info(f"New record detected: {record_update.record.record_name}")
+                self.logger.debug(f"New record detected: {record_update.record.record_name}")
             elif record_update.is_updated:
                 if record_update.metadata_changed:
-                    self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_metadata_update(record_update.record)
 
                 if record_update.permissions_changed:
-                    self.logger.info(f"Permissions changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_updated_record_permissions(
                         record_update.record,
                         record_update.new_permissions
                     )
 
                 if record_update.content_changed:
-                    self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
@@ -1298,7 +1298,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                         total_files += 1
 
                         if len(batch_records) >= batch_size:
-                            self.logger.info(f"💾 Processing batch of {len(batch_records)} records")
+                            self.logger.debug(f"💾 Processing batch of {len(batch_records)} records")
                             await self.data_entities_processor.on_new_records(batch_records)
                             batch_records = []
                             await asyncio.sleep(0)
@@ -1571,11 +1571,11 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 }
 
                 # Fetch changes
-                self.logger.info(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
+                self.logger.debug(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
                 await self._get_fresh_datasource()
                 changes_response = await self.drive_data_source.changes_list(**changes_params)
 
-                self.logger.info(f"changes_response keys: {changes_response.keys()}")
+                self.logger.debug(f"changes_response keys: {changes_response.keys()}")
 
                 changes = changes_response.get("changes", [])
 
@@ -1610,9 +1610,9 @@ class GoogleDriveIndividualConnector(BaseConnector):
                         file_id = change.get("fileId") or (file_metadata or {}).get("id")
                         if file_id:
                             if is_trashed and not is_removed:
-                                self.logger.info("🗑️ Item (%s) is trashed", file_name if file_name else file_id)
+                                self.logger.debug("🗑️ Item (%s) is trashed", file_name if file_name else file_id)
                             if is_removed:
-                                self.logger.info("🗑️ Item (%s) is deleted", file_id)
+                                self.logger.debug("🗑️ Item (%s) is deleted", file_id)
                             deleted_update = RecordUpdate(
                                 record=None,
                                 is_new=False,
@@ -1651,7 +1651,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                             await self._handle_record_updates(update)
                             continue
                         elif update.is_updated:
-                            self.logger.info(f"📝 Record updated: {record.record_name}")
+                            self.logger.debug(f"📝 Record updated: {record.record_name}")
                             await self._handle_record_updates(update)
                             continue
                         else:
@@ -1660,7 +1660,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
 
                             # Process in batches
                             if len(batch_records) >= batch_size:
-                                self.logger.info(f"💾 Processing batch of {len(batch_records)} records")
+                                self.logger.debug(f"💾 Processing batch of {len(batch_records)} records")
                                 await self.data_entities_processor.on_new_records(batch_records)
                                 batch_records = []
                                 await asyncio.sleep(0)
@@ -1672,7 +1672,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 if next_page_token:
                     # More pages to fetch
                     current_page_token = next_page_token
-                    self.logger.info(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
+                    self.logger.debug(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
                 elif new_start_page_token:
                     # Sync complete, save the new start token for next sync
                     current_page_token = new_start_page_token
@@ -2670,7 +2670,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             # already-indexed record written that way is not queued again, so a rename is applied here
             # and the record is re-queued like any unchanged one.
             if record_update.content_changed:
-                self.logger.info(f"Record {file_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {file_id} has changed at source. Updating.")
                 return (record_update.record, record_update.new_permissions)
             if record_update.is_updated:
                 await self._handle_record_updates(record_update)

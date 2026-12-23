@@ -1615,7 +1615,7 @@ class AzureBlobConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from Azure Blob
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_name} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1639,10 +1639,10 @@ class AzureBlobConnector(BaseConnector):
                         else:
                             self._moved_record_ids.add(existing_record.id)
                 if taken_by:
-                    self.logger.info(f"New document: {normalized_name} is a copy of {taken_by}, not a move")
+                    self.logger.debug(f"New document: {normalized_name} is a copy of {taken_by}, not a move")
 
                 if existing_record:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_name} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:

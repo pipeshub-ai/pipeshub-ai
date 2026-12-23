@@ -1528,7 +1528,7 @@ class S3CompatibleBaseConnector(BaseConnector):
 
                 # Content changed or missing - sync properly from S3
                 if composite_revision and stored_revision and composite_revision != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_key} - externalRevisionId changed from {stored_revision} to {composite_revision}"
                     )
                 elif not composite_revision or not stored_revision:
@@ -1547,7 +1547,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 if existing_record and (
                     existing_record.id in self._moved_record_ids.get(bucket_name, {}) or await self._still_in_bucket(existing_record)
                 ):
-                    self.logger.info(
+                    self.logger.debug(
                         f"New document: {normalized_key} is a copy of {existing_record.external_record_id}, not a move"
                     )
                     existing_record = None
@@ -1556,7 +1556,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     # Same composite can only match same key; if path differs it's a move/rename (key changed, etag same)
                     if existing_record.external_record_id != external_record_id:
                         self._moved_record_ids.setdefault(bucket_name, {})[existing_record.id] = existing_record.external_record_id
-                        self.logger.info(
+                        self.logger.debug(
                             f"Move/rename detected: {normalized_key} - file moved from {existing_record.external_record_id} to {external_record_id}"
                         )
                 else:

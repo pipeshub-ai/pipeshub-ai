@@ -1201,7 +1201,7 @@ class DropboxIndividualConnector(BaseConnector):
 
             # Check if deleted
             if isinstance(entry, DeletedMetadata):
-                self.logger.info(f"Record {record.id} has been deleted at source")
+                self.logger.debug(f"Record {record.id} has been deleted at source")
                 return None
 
             # Unchanged content and place: only a re-index is wanted.
@@ -1221,7 +1221,7 @@ class DropboxIndividualConnector(BaseConnector):
             if not record_update or record_update.is_deleted:
                 return None
 
-            self.logger.info(f"Record {external_id} has changed at source. Updating.")
+            self.logger.debug(f"Record {external_id} has changed at source. Updating.")
             record_update.record.id = record.id
             return (record_update.record, record_update.new_permissions or [])
 

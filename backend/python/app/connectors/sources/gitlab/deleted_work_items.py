@@ -530,7 +530,7 @@ class DeletedWorkItems:
         c = self.c
         record_id = node.get("id") or node.get("_key")
         external_id = node.get("externalRecordId")
-        self.logger.info("Removing %s %s: deleted on GitLab", self.kind.label, external_id)
+        self.logger.debug("Removing %s %s: deleted on GitLab", self.kind.label, external_id)
         if external_id:
             for child in await c.data_entities_processor.get_records_by_parent(c.connector_id, external_id):
                 if child.record_type == RecordType.FILE.value or child.record_type == RecordType.FILE:

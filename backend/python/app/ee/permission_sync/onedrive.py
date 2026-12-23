@@ -665,12 +665,14 @@ class OneDrivePermissionsMixin:
             url = "https://graph.microsoft.com/v1.0/groups/delta"
 
         self.logger.info("Starting incremental delta sync...")
+        group_changes = 0
 
         while True:
             result = await self.msgraph_client.get_groups_delta_response(url)
             groups = result.get('groups', [])
 
             self.logger.debug(f"Fetched delta page with {len(groups)} group changes")
+            group_changes += len(groups)
 
             unapplied: list[str] = []
             failed_deletes: list[str] = []
@@ -756,7 +758,7 @@ class OneDrivePermissionsMixin:
                     sync_point_key,
                     {"nextLink": None, "deltaLink": result.get('delta_link'), "heldPage": None, "heldPageAttempts": 0}
                 )
-                self.logger.info("Delta sync completed, delta link saved for next run")
+                self.logger.info("Delta sync completed, delta link saved for next run", extra={"group_changes": group_changes})
                 break
             else:
                 self.logger.warning("Received response with neither next_link nor delta_link")
@@ -787,7 +789,7 @@ class OneDrivePermissionsMixin:
             self.logger.error(f"Could not look up member {user_id} to remove from group {group_id}")
             return False
 
-        self.logger.info(f"    -> [DELTA] REMOVING member {user_id} from group {group_id}")
+        self.logger.debug(f"    -> [DELTA] REMOVING member {user_id} from group {group_id}")
         try:
             success = await self.data_entities_processor.on_user_group_member_removed(
                 external_group_id=group_id,
@@ -847,7 +849,7 @@ class OneDrivePermissionsMixin:
             GraphReadFailedError: if the nested group's members can't be read
         """
         nested_group_name = getattr(nested_group, 'display_name', nested_group.id)
-        self.logger.info(f"Processing nested group member: {nested_group_name}")
+        self.logger.debug(f"Processing nested group member: {nested_group_name}")
 
         try:
             nested_members = await self.msgraph_client.get_group_members(nested_group.id, raise_on_error=True)
@@ -904,7 +906,7 @@ class OneDrivePermissionsMixin:
             True if group deletion was successful, False otherwise.
         """
         try:
-            self.logger.info(f"Handling group deletion for: {group_id}")
+            self.logger.debug(f"Handling group deletion for: {group_id}")
 
             # Call the data entities processor to handle the deletion logic
             success = await self.data_entities_processor.on_user_group_deleted(

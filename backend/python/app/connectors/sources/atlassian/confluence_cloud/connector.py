@@ -3466,7 +3466,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         ]
         if not gone:
             return
-        self.logger.info(f"Removing {len(gone)} attachments page {page_id} no longer has")
+        self.logger.debug(f"Removing {len(gone)} attachments page {page_id} no longer has")
         if not await self._delete_content_records(gone):
             self._note_problem(
                 f"Space {space_key}: couldn't remove some deleted attachments; the next sync tries again", unread=False
@@ -6143,6 +6143,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             org_id = self.data_entities_processor.org_id
             updated_records = []
             non_updated_records = []
+            gone = 0
             for record in records:
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
@@ -6154,10 +6155,16 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 except GoneAtSource:
                     # Re-indexing it would only fail; the next sync's removal scan deletes it.
                     self.logger.debug(f"Not re-indexing {record.external_record_id}: it is gone from Confluence")
+                    gone += 1
                     continue
                 except Exception as e:
                     self.logger.error(f"Error checking record {record.id} at source: {e}")
                     continue
+            if gone:
+                self.logger.info(
+                    "Not re-indexing records Confluence no longer has; the next sync removes them",
+                    extra={"records_gone": gone},
+                )
 
             # Update DB and publish updateRecord events for records that changed at source
             if updated_records:

@@ -4276,7 +4276,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     raise RuntimeError(f"deleting record {db_record.id} failed: {(result or {}).get('reason')}")
         elif record_update.is_updated:
             if record_update.metadata_changed:
-                self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
+                self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                 await self.data_entities_processor.on_record_metadata_update(record_update.record)
             if record_update.permissions_changed:
                 await self.data_entities_processor.on_updated_record_permissions(
@@ -4284,7 +4284,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     record_update.new_permissions
                 )
             if record_update.content_changed:
-                self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
                 await self.data_entities_processor.on_record_content_update(record_update.record)
 
     async def _reinitialize_credential_if_needed(self) -> None:
@@ -4705,7 +4705,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # 3. Fetch Page Content
             api_url = f"{site_url}/_api/web/GetFileById('{page_id}')/ListItemAllFields"
 
-            self.logger.info(f"Fetching page content from: {api_url}")
+            self.logger.debug(f"Fetching page content from: {api_url}")
 
             params = {"$select": "CanvasContent1,Title"}
 

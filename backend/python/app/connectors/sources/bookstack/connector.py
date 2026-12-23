@@ -1440,7 +1440,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             self.logger.warning(f"Could not confirm page {page_id} was deleted; keeping its record.")
             return False
         if page is not None:
-            self.logger.info(f"Page {page_id} was restored after its delete; keeping its record.")
+            self.logger.debug(f"Page {page_id} was restored after its delete; keeping its record.")
             return True
 
         try:
@@ -1472,7 +1472,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             self.logger.warning(f"Could not confirm {content_type} {item_id} was deleted; keeping its record group.")
             return False
         if exists:
-            self.logger.info(f"{content_type.capitalize()} {item_id} was restored after its delete; keeping its record group.")
+            self.logger.debug(f"{content_type.capitalize()} {item_id} was restored after its delete; keeping its record group.")
             return True
         external_id = f"{content_type}/{item_id}"
         try:

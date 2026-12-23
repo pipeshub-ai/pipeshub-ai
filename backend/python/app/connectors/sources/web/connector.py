@@ -3644,7 +3644,7 @@ class WebConnector(BaseConnector):
         if external_id not in self._gone_last_sync:
             self._gone_this_sync.add(external_id)
             return
-        self.logger.info("Removing %s: gone, or moved to another stored page, on two syncs in a row", url)
+        self.logger.debug("Removing %s: gone, or moved to another stored page, on two syncs in a row", url)
         await self._remove_record(record, url)
 
     async def _remove_failed_placeholder(self, url: str) -> None:

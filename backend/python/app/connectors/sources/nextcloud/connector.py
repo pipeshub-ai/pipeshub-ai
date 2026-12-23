@@ -989,7 +989,7 @@ class NextcloudConnector(BaseConnector):
             if existing_record and old_parent_id != parent_external_record_id:
                 metadata_changed = True
                 is_updated = True
-                self.logger.info(
+                self.logger.debug(
                     f"📦 Parent changed for {display_name}: "
                     f"{old_parent_id or 'root'} -> {parent_external_record_id or 'root'}"
                 )
@@ -1222,7 +1222,7 @@ class NextcloudConnector(BaseConnector):
                 nonlocal batch_records
                 if batch_records:
                     # New or unchanged records only: neither has a parent link to clear.
-                    self.logger.info(f"Processing batch of {len(batch_records)} records")
+                    self.logger.debug(f"Processing batch of {len(batch_records)} records")
                     await self.data_entities_processor.on_new_records(batch_records)
                     batch_records = []
 
@@ -1918,7 +1918,7 @@ class NextcloudConnector(BaseConnector):
         """
         user_id = self.current_user_id
         user_email = self.current_user_email or user_id
-        self.logger.info(f"📋 [Incremental Sync] Found {len(activities)} new activities to process")
+        self.logger.debug(f"📋 [Incremental Sync] Found {len(activities)} new activities to process")
 
         # Extract unique file paths that were modified
         modified_paths = set()
@@ -2000,7 +2000,7 @@ class NextcloudConnector(BaseConnector):
 
         # Process deletions
         if deleted_file_ids:
-            self.logger.info(f"🗑️  [Incremental Sync] Processing {len(deleted_file_ids)} deletions")
+            self.logger.debug(f"🗑️  [Incremental Sync] Processing {len(deleted_file_ids)} deletions")
             failed_deletes = await self._process_deletions(deleted_file_ids)
             for file_id, reason in failed_deletes.items():
                 failures[f"deletion of {deleted_paths.get(file_id) or 'file'} (ID {file_id})"] = reason
@@ -2008,7 +2008,7 @@ class NextcloudConnector(BaseConnector):
         # Process modifications and new files
         failed_paths: dict[str, str] = {}
         if modified_paths:
-            self.logger.info(f"📝 [Incremental Sync] Processing {len(modified_paths)} modified/new files")
+            self.logger.debug(f"📝 [Incremental Sync] Processing {len(modified_paths)} modified/new files")
             failed_paths = await self._process_modified_files(
                 list(modified_paths),
                 user_id,
@@ -2110,7 +2110,7 @@ class NextcloudConnector(BaseConnector):
             elif gone:
                 confirmed.add(file_id)
             else:
-                self.logger.debug(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
+                self.logger.info(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
         if confirmed:
             still_owed.update(await self._process_deletions(confirmed))
         remaining = sorted(still_owed)
@@ -2482,7 +2482,7 @@ class NextcloudConnector(BaseConnector):
         """A stored file that no longer passes the sync filters (renamed to an excluded type, say) leaves the index."""
         stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, str(entry['file_id']))
         if stored is not None:
-            self.logger.info(f"Removing {stored.record_name}: it no longer passes the sync filters or its download was disabled")
+            self.logger.debug(f"Removing {stored.record_name}: it no longer passes the sync filters or its download was disabled")
             await self.data_entities_processor.on_record_deleted(record_id=stored.id)
 
     async def _save_folder_contents(
