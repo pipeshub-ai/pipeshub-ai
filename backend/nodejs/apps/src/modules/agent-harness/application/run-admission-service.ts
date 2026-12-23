@@ -4,6 +4,7 @@ import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
 import { quotaCapsOfPin } from '../domain/admission-quotas';
 import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
+import type { RunInputSnapshot } from '../domain/execution';
 import type { RunPlacement } from '../ports/run-placement';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
