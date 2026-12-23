@@ -1243,6 +1243,12 @@ export async function createCompareBranch(
 ): Promise<CompareBranchResult> {
   const unit = tx ?? undefined;
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId);
+  // As "continue privately", which judges the whole thread at once too. Counted before anything is read or written.
+  const threadLength = await repo.countMessages(source._id, orgId, {
+    maxSeq: question.seq - 1,
+  });
+  if (threadLength > SESSION_FORK_MAX_MESSAGES)
+    throw new ConflictError('This conversation is too long to copy');
   const conversation = await repo.createSession(
     {
       orgId,
@@ -1276,9 +1282,6 @@ export async function createCompareBranch(
       repo,
     )) {
       thread.push(...batch);
-      // As "continue privately": the whole thread is judged at once.
-      if (thread.length > SESSION_FORK_MAX_MESSAGES)
-        throw new ConflictError('This conversation is too long to copy');
     }
     const copied = (
       await compareRowsFor(source, thread, ownerId, { userId, orgId }, identity)
