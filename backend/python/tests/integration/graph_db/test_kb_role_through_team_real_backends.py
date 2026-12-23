@@ -234,6 +234,12 @@ async def check_hidden_kb_opened_through_a_team(
             assert (await service.delete_knowledge_base(kb, member.user_id, org_id))["success"] is True
             deleted.assert_awaited_once()
 
+        # Only the project takes the team off: a direct call is refused and the member still opens it, with no grant of their own.
+        refused = await service.remove_kb_permission(kb, owner_id, [], [team])
+        assert (refused["success"], refused["code"]) == (False, 403), refused
+        assert (await graph.get_kb_permissions(kb, user_ids=[member.key], team_ids=[team])) == {"users": {}, "teams": {team: None}}
+        assert (await service.get_knowledge_base(kb, member.user_id))["userRole"] == "READER"
+
         assert (await service.remove_kb_permission(kb, owner_id, [], [team], by_project=True))["success"] is True
         read = await service.get_knowledge_base(kb, member.user_id)
         # No files: the check of the caller's role comes before any of them.
