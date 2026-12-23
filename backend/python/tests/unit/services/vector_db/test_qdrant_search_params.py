@@ -1,5 +1,7 @@
 """Qdrant dense-leg search params, tie-stable ordering, and the build-time ef_construct default."""
 
+import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -17,6 +19,8 @@ from app.services.vector_db.qdrant import qdrant as qdrant_module
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
 from app.services.vector_db.qdrant.utils import (
+    ACORN_MAX_SELECTIVITY,
+    ACORN_MIN_SERVER,
     DEFAULT_HNSW_EF,
     DEFAULT_OVERSAMPLING,
     QDRANT_HNSW_EF_ENV,
@@ -25,6 +29,7 @@ from app.services.vector_db.qdrant.utils import (
     QdrantUtils,
     dense_search_params,
 )
+from tests.support.log_capture import logged_line
 
 pytestmark = pytest.mark.skipif(
     isinstance(__import__("sys").modules.get("qdrant_client"), MagicMock),
@@ -273,3 +278,162 @@ async def test_ef_construct_bad_values_fall_back(monkeypatch, bad) -> None:
     svc.client = AsyncMock()
     await svc.create_collection("c", CollectionConfig())
     assert svc.client.create_collection.call_args.kwargs["hnsw_config"].ef_construct == 256
+
+
+def test_acorn_params_when_the_server_takes_them(monkeypatch) -> None:
+    for name in (QDRANT_HNSW_EF_ENV, QDRANT_OVERSAMPLING_ENV):
+        monkeypatch.delenv(name, raising=False)
+    p = dense_search_params(acorn=True)
+    assert p.acorn is not None and p.acorn.enable is True and p.acorn.max_selectivity == ACORN_MAX_SELECTIVITY == 0.7
+    assert (p.hnsw_ef, p.quantization.oversampling) == (DEFAULT_HNSW_EF, DEFAULT_OVERSAMPLING)
+    assert dense_search_params().acorn is None
+
+
+def _versioned(version: str | None, legs: int = 1) -> QdrantService:
+    svc = _service(*([_point("a", 0.9)] for _ in range(legs)))
+    if version is None:
+        svc.client.info.side_effect = ConnectionError("down")
+    else:
+        svc.client.info.return_value = MagicMock(version=version)
+    return svc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version,sent",
+    [("1.15.9", False), ("v1.15.0", False), ("1.16.0", True), ("1.16.3", True), ("1.20.2", True), (None, False)],
+)
+async def test_acorn_rides_on_the_dense_leg_only_from_1_16(version, sent) -> None:
+    assert ACORN_MIN_SERVER == (1, 16, 0)
+    svc = _versioned(version, legs=2)
+    request = HybridSearchRequest(dense_query=[0.1], sparse_query=SparseVector(indices=[1], values=[1.0]), limit=1)
+    await svc.query_nearest_points("c", [request])
+    dense, sparse = svc.client.query_batch_points.call_args.kwargs["requests"]
+    assert (dense.params.acorn is not None) is sent and sparse.params is None
+    if sent:
+        assert dense.params.acorn.enable is True and dense.params.acorn.max_selectivity == ACORN_MAX_SELECTIVITY
+
+
+@pytest.mark.asyncio
+async def test_the_server_version_is_read_once_not_per_search() -> None:
+    svc = _versioned("1.20.2")
+    request = HybridSearchRequest(dense_query=[0.1], limit=1)
+    for _ in range(5):
+        await svc.query_nearest_points("c", [request])
+    assert svc.client.info.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version,shown", [("1.15.2", "1.15.2"), (None, "unknown")])
+async def test_a_server_without_acorn_is_logged_once(caplog, version, shown) -> None:
+    svc = _versioned(version)
+    request = HybridSearchRequest(dense_query=[0.1], limit=1)
+    with caplog.at_level(logging.INFO, logger="qdrant_service"):
+        for _ in range(3):
+            await svc.query_nearest_points("c", [request])
+    line = logged_line(caplog.records, logging.WARNING, "vector_db.qdrant.acorn_off")
+    assert line.server_version == shown and line.min_server_version == "1.16.0"
+
+
+@pytest.mark.asyncio
+async def test_connect_reads_the_version_so_the_old_server_is_logged_at_startup(monkeypatch, caplog) -> None:
+    client = AsyncMock()
+    client.info.return_value = MagicMock(version="1.15.0")
+    monkeypatch.setattr(qdrant_module, "AsyncQdrantClient", MagicMock(return_value=client))
+    svc = QdrantService(QdrantConfig(host="localhost", port=6333, api_key="k"))
+    with caplog.at_level(logging.INFO, logger="qdrant_service"):
+        await svc.connect()
+    assert logged_line(caplog.records, logging.WARNING, "vector_db.qdrant.acorn_off").server_version == "1.15.0"
+    assert client.info.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [None, "garbage", ""])
+async def test_an_unreadable_version_is_not_read_again_on_every_search(version) -> None:
+    svc = _versioned(version)
+    request = HybridSearchRequest(dense_query=[0.1], limit=1)
+    for _ in range(5):
+        await svc.query_nearest_points("c", [request])
+    assert svc.client.info.await_count == 1
+    (dense,) = svc.client.query_batch_points.call_args.kwargs["requests"]
+    assert dense.params.acorn is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_version_is_read_again_after_the_backoff(monkeypatch) -> None:
+    svc = _versioned(None)
+    request = HybridSearchRequest(dense_query=[0.1], limit=1)
+    await svc.query_nearest_points("c", [request])
+    svc.client.info.side_effect = None
+    svc.client.info.return_value = MagicMock(version="1.20.2")
+    now = qdrant_module.time.monotonic()
+    monkeypatch.setattr(qdrant_module.time, "monotonic", lambda: now + qdrant_module._SERVER_VERSION_RETRY_SECONDS + 1)
+    await svc.query_nearest_points("c", [request])
+    (dense,) = svc.client.query_batch_points.call_args.kwargs["requests"]
+    assert dense.params.acorn is not None and svc.client.info.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_acorn_turning_on_after_an_unknown_version_is_logged_once(monkeypatch, caplog) -> None:
+    svc = _versioned(None)
+    request = HybridSearchRequest(dense_query=[0.1], limit=1)
+    with caplog.at_level(logging.INFO, logger="qdrant_service"):
+        await svc.query_nearest_points("c", [request])
+        svc.client.info.side_effect = None
+        svc.client.info.return_value = MagicMock(version="1.20.2")
+        svc._version_expires_at = 0.0
+        for _ in range(3):
+            await svc.query_nearest_points("c", [request])
+    line = logged_line(caplog.records, logging.INFO, "vector_db.qdrant.acorn_on")
+    assert line.server_version == "1.20.2"
+
+
+def _hanging_info(svc_or_client) -> list[int]:
+    """Make ``info()`` hang until cancelled; returns a counter of calls."""
+    calls = [0]
+
+    async def info() -> None:
+        calls[0] += 1
+        await asyncio.sleep(3600)
+
+    svc_or_client.info.side_effect = info
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_version_read_does_not_hold_the_search(monkeypatch) -> None:
+    monkeypatch.setattr(qdrant_module, "_SERVER_VERSION_READ_TIMEOUT_SECONDS", 0.05)
+    svc = _service([_point("a", 0.9)])
+    calls = _hanging_info(svc.client)
+    request = HybridSearchRequest(dense_query=[0.1], limit=1)
+    await asyncio.wait_for(svc.query_nearest_points("c", [request]), timeout=2)
+    (dense,) = svc.client.query_batch_points.call_args.kwargs["requests"]
+    assert dense.params.acorn is None
+    # The timed-out read backs off like a failed one: the next search does not wait on it again.
+    await asyncio.wait_for(svc.query_nearest_points("c", [request]), timeout=2)
+    assert calls[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_version_read_cancelled_by_the_callers_deadline_still_backs_off() -> None:
+    svc = _service([_point("a", 0.9)])
+    calls = _hanging_info(svc.client)
+    request = HybridSearchRequest(dense_query=[0.1], limit=1)
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(svc.query_nearest_points("c", [request]), timeout=0.05)
+    await asyncio.wait_for(svc.query_nearest_points("c", [request]), timeout=2)
+    assert calls[0] == 1
+    (dense,) = svc.client.query_batch_points.call_args.kwargs["requests"]
+    assert dense.params.acorn is None
+
+
+@pytest.mark.asyncio
+async def test_connect_is_not_held_by_a_hanging_version_read(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(qdrant_module, "_SERVER_VERSION_READ_TIMEOUT_SECONDS", 0.05)
+    client = AsyncMock()
+    _hanging_info(client)
+    monkeypatch.setattr(qdrant_module, "AsyncQdrantClient", MagicMock(return_value=client))
+    svc = QdrantService(QdrantConfig(host="localhost", port=6333, api_key="k"))
+    with caplog.at_level(logging.INFO, logger="qdrant_service"):
+        await asyncio.wait_for(svc.connect(), timeout=2)
+    assert logged_line(caplog.records, logging.WARNING, "vector_db.qdrant.acorn_off").server_version == "unknown"
