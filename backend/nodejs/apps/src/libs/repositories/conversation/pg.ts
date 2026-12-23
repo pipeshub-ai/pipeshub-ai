@@ -57,6 +57,7 @@ import {
   storedModelInfo,
 } from './pg-rows';
 import { storedCitationMetadata } from './stored-shapes';
+import { cleanCitation, logDroppedCitationFields } from './citation-fields';
 import type {
   AgentArchiveGroup,
   ArchivedSearchResult,
@@ -605,6 +606,8 @@ export async function insertCitation(
 ): Promise<CitationDto> {
   const c = stripNul(raw, 'conversation', 'citation');
   const metadata = storedCitationMetadata(c);
+  const { content, dropped } = cleanCitation(c.content, c.metadata);
+  logDroppedCitationFields(dropped, 'postgres');
   const named = c.id !== undefined ? oidOf(c.id) : undefined;
   if (c.id !== undefined && named === undefined) {
     throw new BadRequestError('Invalid citation id');
@@ -620,7 +623,7 @@ export async function insertCitation(
     [
       k.orgId,
       named ?? newObjectId(),
-      c.content,
+      content,
       c.chunkIndex,
       c.citationType,
       recordId,
@@ -4646,6 +4649,7 @@ export class PgConversationRepository
           FROM conversation.citations c
           WHERE c.org_id = $1 AND ($2::text IS NULL OR c.record_id > $2::text)
             AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb
+            AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb
           ORDER BY c.record_id LIMIT $3`,
         [k.orgId, after, limit],
       );

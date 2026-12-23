@@ -2,6 +2,7 @@ import type { Tx } from '../../uow';
 import {
   addCounts,
   assertErasureAdvance,
+  finishedErasureStatus,
   ERASURE_STEPS,
   ErasureCounts,
   ErasureJob,
@@ -191,7 +192,10 @@ export class PgErasureJobStore implements ErasureJobStore<Tx> {
         const now = await this.time.now(k);
         const patch = {
           step: next,
-          status: next === null ? 'completed' : 'pending',
+          status:
+            next === null
+              ? finishedErasureStatus(addCounts(job.counts, counts))
+              : 'pending',
           counts: addCounts(job.counts, counts),
           failures: 0,
           lastErrorType: null,

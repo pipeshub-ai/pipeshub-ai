@@ -9587,6 +9587,7 @@
       "title": "Pamatovat si věci o mně",
       "description": "Zapnuto: agenti ve vašich chatech používají vaše vzpomínky a ukládají nové. Vypnuto: nedělají ani jedno. Vzpomínky níže zůstanou, dokud je nesmažete.",
       "unavailable": "Vaše nastavení paměti teď nelze načíst. Zkuste to za chvíli znovu.",
+      "unknownState": "Teď nelze ověřit",
       "failed": "Vaše nastavení paměti se neuložilo. Zkuste to za chvíli znovu."
     },
     "filterLabel": "Zobrazit",
@@ -10127,6 +10128,7 @@
       "credentialMissingMcp": "{{item}} není pro váš účet připojen, takže ho tato odpověď nemohla použít. Připojte ho v části MCP servery a zeptejte se znovu.",
       "connectItem": "Připojit {{item}}",
       "signinUnavailable": "Váš účet Claude zatím na tomto serveru nelze použít, proto tato úloha běžela na účtu vaší organizace.",
+      "memoryUnavailable": "Na začátku této odpovědi se nepodařilo ověřit vaši paměť, takže mohla vynechat, co jste jí dříve řekli.",
       "resumed": "Tato úloha byla přerušena (restartoval se server) a pokračovala tam, kde skončila.",
       "dryRun": "Šlo o zkušební běh: nic v této odpovědi nebylo skutečně změněno, odesláno ani smazáno.",
       "verified": "Zkontrolováno: tato odpověď prošla kontrolami.",
@@ -12654,7 +12656,8 @@
       "createCollectionFirst": "Nejdřív přes + vytvořte kolekci, pak do ní nahrajte soubory.",
       "createSchedule": "Klikněte na Nový plán a nastavte ho.",
       "runSchedule": "Klikněte na Spustit nyní a plán vyzkoušejte.",
-      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán."
+      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán.",
+      "connectorPanel": "Vyplňte, co se žádá, a pokračujte tímto tlačítkem."
     },
     "back": "Zpět",
     "goals": {
