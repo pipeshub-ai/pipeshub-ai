@@ -102,4 +102,24 @@ describe('processMarkdownContent — a backslash-n the answer means literally', 
   it('still reads a code block whose own line breaks arrived escaped', () => {
     expect(processMarkdownContent('```js\\nlet a;\\n```')).toBe('```js\nlet a;\n```');
   });
+
+  it('reads such a block whatever its code holds, and the text after it', () => {
+    expect(processMarkdownContent('Run:\\n```sh\\necho $$ `date\\n```\\nDone')).toBe(
+      'Run:\n```sh\necho $$ `date\n```\nDone',
+    );
+  });
+
+  it('ends a code block only at a line that is just the fence', () => {
+    const text = '```text\nx\n```not-closing\na\\nb\n```';
+    expect(processMarkdownContent(text)).toBe(text);
+  });
+
+  it('keeps it in a code span with a longer delimiter or over two lines', () => {
+    expect(processMarkdownContent('Use ``` b\\nc ``` then\\nnext')).toBe('Use ``` b\\nc ``` then\nnext');
+    expect(processMarkdownContent('`a\nb\\nc`\\nNext')).toBe('`a\nb\\nc`\nNext');
+  });
+
+  it('does not take an escaped backtick for the start of code', () => {
+    expect(processMarkdownContent('Use \\` literally.\\nNext')).toBe('Use \\` literally.\nNext');
+  });
 });
