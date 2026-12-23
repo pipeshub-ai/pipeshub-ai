@@ -19,7 +19,6 @@ import {
   removeProjectMember,
   ensureProjectKnowledgeBase,
 } from '../../../../src/modules/projects/controller/project.controller'
-import { getProjectRepository } from '../../../../src/libs/repositories/project'
 import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
@@ -299,7 +298,7 @@ describe('project.controller', () => {
         let stored = shared
         const teams = new Set([allOrg])
         sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: shared })
-        sinon.stub(getProjectRepository(), 'getLive').callsFake(async () => stored)
+        ;(MongoProjectRepository.prototype.getLive as sinon.SinonStub).callsFake(async () => stored)
         sinon.stub(ProjectService, 'update').callsFake(async () => {
           stored = { ...shared, visibility: 'private' }
           // The owner's other device gave the access again after it was taken away.
@@ -329,7 +328,7 @@ describe('project.controller', () => {
 
         expect(teams.has(allOrg)).to.equal(syncFails)
         expect(connector.getCalls().some((call) => call.args[1] === HttpMethod.POST), 'gives nothing').to.be.false
-        expect(next.firstCall.args[0].message).to.match(/^The sharing change could not be completed\. /)
+        expect(next.firstCall.args[0].message).to.match(/^The sharing change could not be completed\. Your organization may not be able to open /)
       })
     }
   })
@@ -552,7 +551,7 @@ describe('project.controller', () => {
         expect(error).to.have.property('statusCode', status)
         expect(error.message).to.equal(
           message
-            ? `${message} Your organization can't open the project's files for now. To open them again, limit the project to the people it's shared with, then share it with your organization again.`
+            ? `${message} Your organization may not be able to open the project's files now. To set this right, limit the project to the people it's shared with, then share it with your organization again if they should open it.`
             : failure.message,
         )
         expect(revokeStub.calledOnce).to.be.true

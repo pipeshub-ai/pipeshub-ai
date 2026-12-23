@@ -63007,8 +63007,8 @@ paths:
             to date ("The project was saved, but ..."); send the same `visibility` again.
             Also when a save of `visibility: private` could not be completed after the organization's access
             to the project's files was taken away ("The sharing change could not be completed. ..."). The save
-            may be stored or not: read the project before you send it again. The access stays closed; to give
-            it back, send `visibility: private` and then `visibility: org`.
+            may be stored or not: read the project before you send it again. The access is not given back by this
+            request; send `visibility: private`, and `visibility: org` after it if the organization should have it.
           content:
             application/json:
               schema:

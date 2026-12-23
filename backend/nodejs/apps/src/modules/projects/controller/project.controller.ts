@@ -293,6 +293,7 @@ export const getProjectById =
 /**
  * The save to private failed after the organization's access to the files was taken away. It is not given back here:
  * another save may have made the project private meanwhile, and a grant that lands after that one would open its files.
+ * Another save may have given it back as well: the message says what may be, and what sets it right either way.
  */
 function closedToOrg(error: unknown): unknown {
   // Deleted meanwhile, or the caller owns it no more: nothing here is theirs to share again.
@@ -300,14 +301,16 @@ function closedToOrg(error: unknown): unknown {
     return error;
   }
   const files =
-    "Your organization can't open the project's files for now. To open them again, limit the project to the people it's shared with, then share it with your organization again.";
+    "Your organization may not be able to open the project's files now. To set this right, limit the project to the people it's shared with, then share it with your organization again if they should open it.";
   if (error instanceof BaseError && error.statusCode < 500) {
     error.message = `${error.message} ${files}`;
     return error;
   }
   return withCause(
     markClientSafe(
-      new ServiceUnavailableError(`The sharing change could not be completed. ${files}`),
+      new ServiceUnavailableError(
+        `The sharing change could not be completed. ${files}`,
+      ),
     ),
     error,
   );
