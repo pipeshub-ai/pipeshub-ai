@@ -95,8 +95,12 @@ vi.mock('@/config', async (importOriginal) => ({
 
 const fetchConversations = vi.fn();
 const fetchConversation = vi.fn();
+const cancelStream = vi.fn();
+const purgeTemporaryConversation = vi.fn();
 vi.mock('@/chat/api', () => ({
   ChatApi: {
+    cancelStream: (...args: unknown[]) => cancelStream(...args),
+    purgeTemporaryConversation: (...args: unknown[]) => purgeTemporaryConversation(...args),
     fetchConversations: (...args: unknown[]) => fetchConversations(...args),
     fetchConversation: (...args: unknown[]) => fetchConversation(...args),
   },
@@ -1373,6 +1377,43 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
     dialog.unmount();
     ctrl('k');
     expect(screen.getByRole('dialog', { name: 'Search chats' })).toBeTruthy();
+  });
+
+  describe('leaving a temporary chat', () => {
+    const open = (regenerateMessageId: string | null) => {
+      cancelStream.mockResolvedValue({ cancelled: true });
+      purgeTemporaryConversation.mockResolvedValue(undefined);
+      const store = useChatStore.getState();
+      const id = store.createSlot('conv-temp');
+      store.updateSlot(id, { isTemporaryChat: true, isStreaming: true, runId: 'run-1', regenerateMessageId });
+      store.setActiveSlot(id);
+    };
+    const newChat = () => useCommandStore.getState().dispatch('newChat');
+
+    it('stops an answer that is being regenerated, then deletes the chat', () => {
+      renderPage();
+      act(() => open('answer-1'));
+      act(newChat);
+      expect(cancelStream).toHaveBeenCalledWith('conv-temp', 'run-1', undefined);
+      expect(purgeTemporaryConversation).toHaveBeenCalledWith('conv-temp');
+      expect(cancelStream.mock.invocationCallOrder[0]).toBeLessThan(purgeTemporaryConversation.mock.invocationCallOrder[0]);
+    });
+
+    it('stops it too when the address moves to another chat', () => {
+      fetchConversation.mockReturnValue(new Promise(() => undefined));
+      act(() => open('answer-1'));
+      renderPage('conversationId=conv-other');
+      expect(cancelStream).toHaveBeenCalledWith('conv-temp', 'run-1', undefined);
+      expect(purgeTemporaryConversation).toHaveBeenCalledWith('conv-temp');
+    });
+
+    it('leaves stopping the answer to the last question to the delete', () => {
+      renderPage();
+      act(() => open(null));
+      act(newChat);
+      expect(purgeTemporaryConversation).toHaveBeenCalledTimes(1);
+      expect(cancelStream).not.toHaveBeenCalled();
+    });
   });
 
   it('opens the chat search when another part of the app asks for it', () => {

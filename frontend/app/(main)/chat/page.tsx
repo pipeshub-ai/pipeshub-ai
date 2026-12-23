@@ -25,7 +25,7 @@ import { appliedFiltersFromNodes, opensTurn, replayComposerFilters, restoreAppli
 import { mentionMeta } from '@/chat/utils/node-mentions';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
-import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
+import { cancelStreamForSlot, resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
   clearTemporaryChatPurgePending,
@@ -429,6 +429,8 @@ function ChatContent() {
       if (leaving?.isTemporaryChat && leaving.convId) {
         clearTemporaryChatSession();
         clearTemporaryChatPurgePending(leaving.convId);
+        // The delete stops the answer to the last question; a regenerate's run is stored nowhere, so only this tab can.
+        if (store.activeSlotId && leaving.regenerateMessageId) cancelStreamForSlot(store.activeSlotId);
         void ChatApi.purgeTemporaryConversation(leaving.convId).catch(() => undefined);
         toast.info(i18n.t('chat.temporaryChatDeleted'));
       } else if (leaving?.isTemporaryChat) {
@@ -694,6 +696,7 @@ function ChatContent() {
     if (leavingTempId) {
       clearTemporaryChatSession();
       clearTemporaryChatPurgePending(leavingTempId);
+      if (store.activeSlotId && leaving?.regenerateMessageId) cancelStreamForSlot(store.activeSlotId);
       void ChatApi.purgeTemporaryConversation(leavingTempId).catch(() => undefined);
       toast.info(i18n.t('chat.temporaryChatDeleted'));
     }

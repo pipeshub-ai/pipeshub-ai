@@ -19,7 +19,9 @@ import {
 } from '../../../../src/modules/enterprise_search/lifecycle/temporary-chat-task'
 import { buildSessionFilter } from '../../../../src/libs/repositories/conversation/mongo'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import * as streaming from './streaming-flows'
 import { flows, startStream } from './streaming-flows'
+import { ConflictError } from '../../../../src/libs/errors/http.errors'
 import { behind, behindGuard, realGuards } from '../helpers/guarded-chat'
 import { enterpriseSearchStreamCreateSchema } from '../../../../src/modules/enterprise_search/validators/es_validators'
 
@@ -297,6 +299,116 @@ describe('es_controller temporary chat', () => {
     })
     expect(refused.error?.statusCode).to.equal(400)
     expect(store.session(kept._id)?.title).to.equal('kept')
+  })
+
+  describe('closing a chat whose answer is still being written', () => {
+    const RUN_ID = '3f2b8a52-7c1e-4d0a-9f57-1b1f5f0c9a11'
+    const CANCEL = /\/api\/v1\/chat\/cancel/
+
+    beforeEach(() => registerUpstreams({ query: ['http://ai.test'] }))
+    afterEach(() => registerUpstreams({}))
+
+    /** The owner's temporary chat, its first answer part-way; `onCancel` is what the AI service does when asked to stop. */
+    const answering = async (onCancel: (ai: streaming.Run['ai']) => { status: number; body: unknown }) => {
+      const flow = flows.find((f) => f.name === 'streamChat')!
+      const run = await startStream(
+        { ...flow, prepare: () => ({ params: {}, body: { query: 'hi', temporary: true, runId: RUN_ID } }) },
+        undefined,
+        (ai) => ai.replyWith(CANCEL, () => onCancel(ai)),
+      )
+      run.ai.send('TEXT_MESSAGE_CONTENT', streaming.delta('Half an ans'))
+      await settle()
+      const conversationId = String(run.conversation()._id)
+      expect(run.conversation().isTemporary).to.equal(true)
+      const close = (user = { userId: streaming.OWNER, orgId: streaming.ORG }) =>
+        streaming.asOwnerRequest(() =>
+          call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, { params: { conversationId }, user }))
+      const cancels = () => run.ai.calls.filter((c) => CANCEL.test(c.url))
+      return { run, conversationId, close, cancels }
+    }
+
+    /** As the AI service ends a stopped run: its partial answer, then the end of the stream. */
+    const stops = (ai: streaming.Run['ai']) => {
+      ai.send('RUN_FINISHED', {
+        runId: streaming.RUN,
+        result: { answer: 'Half an ans', citations: [], status: 'stopped' },
+      })
+      ai.finish()
+      return { status: 200, body: { cancelled: true } }
+    }
+
+    it('stops the run, and deletes the files and the chat once it has ended', async () => {
+      const { run, conversationId, close, cancels } = await answering(stops)
+      let answerAtCleanup: unknown
+      const files = sinon.stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects').callsFake(async () => {
+        answerAtCleanup = run.answer()?.content
+      })
+
+      const out = await close()
+
+      expect(out.error).to.equal(undefined)
+      expect(out.status).to.equal(204)
+      expect(cancels().map((c) => c.body)).to.deep.equal([{ runId: RUN_ID, conversationId }])
+      expect(files.calledOnce).to.equal(true)
+      expect(answerAtCleanup).to.equal('Half an ans')
+      expect(run.store.session(conversationId)).to.equal(undefined)
+      expect(run.res.body).to.not.contain('save_error')
+    })
+
+    it("another person's or organization's close is a 404 and stops nothing", async () => {
+      const { run, conversationId, close, cancels } = await answering(stops)
+      const files = sinon.stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects').resolves()
+
+      for (const user of [
+        { userId: OTHER, orgId: streaming.ORG },
+        { userId: streaming.OWNER, orgId: oid() },
+      ]) {
+        const out = await close(user)
+        expect(out.error?.statusCode).to.equal(404)
+        expect(out.error?.message).to.equal('Conversation not found')
+      }
+
+      expect(cancels()).to.deep.equal([])
+      expect(files.called).to.equal(false)
+      expect(run.store.session(conversationId)?.status).to.equal('Inprogress')
+      run.ai.finish()
+      await settle()
+    })
+
+    it('a run that cannot be stopped is asked again, and does not keep the chat', async () => {
+      const { run, conversationId, close, cancels } = await answering(() => ({ status: 403, body: { detail: 'no' } }))
+      sinon.stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects').resolves()
+      const waits = sinon.stub(getConversationRepository(), 'reserveRun').rejects(new ConflictError('busy'))
+
+      expect((await close()).status).to.equal(204)
+
+      expect(waits.callCount).to.equal(3)
+      expect(cancels()).to.have.length(3)
+      expect(run.store.session(conversationId)).to.equal(undefined)
+      run.ai.finish()
+      await settle()
+    })
+
+    it('a chat kept because its files could not be deleted does not read as still answering', async () => {
+      const { run, conversationId, close } = await answering(stops)
+      sinon.stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects').rejects(new Error('storage down'))
+
+      expect((await close()).error?.message).to.equal('storage down')
+
+      expect(run.store.session(conversationId)).to.not.equal(undefined)
+      expect(run.store.session(conversationId)?.status).to.not.equal('Inprogress')
+    })
+
+    it('a chat that is not answering is deleted without asking for a stop', async () => {
+      const { run, close, cancels } = await answering(stops)
+      sinon.stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects').resolves()
+      run.ai.send('RUN_FINISHED', streaming.finalAnswer('Done.'))
+      run.ai.finish()
+      await settle()
+
+      expect((await close()).status).to.equal(204)
+      expect(cancels()).to.deep.equal([])
+    })
   })
 
   it('the sweep deletes only expired temporary rows', async () => {
