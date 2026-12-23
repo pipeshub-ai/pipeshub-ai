@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from collections import Counter
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Final, Literal, cast
@@ -82,9 +83,12 @@ HISTORY_LABELLED_EVENT = "x.pipeshub.history.labelled"
 INHERITED_LABEL_KEY = "inheritedLabel"
 INHERITED_GRANTS_KEY = "inheritedGrants"
 UNNAMED_READS_KEY = "unnamedReads"
-#: The name under which a call that read a file of the chat back says, among its ``skillLabels``, that what the file was
-#: made from was looked up. No skill can have it. A worker that did not look says nothing.
-FILE_READ_BACK: Final = "artifacts/get_artifact_content"
+#: The sub-agents that work inside their caller's run, on its state: their calls are on no stream of their own. Any other
+#: kind has a run of its own (``child.spawned``) or is a tool nobody declared, and what it read is not known.
+SUB_AGENTS: Final = frozenset({"web_agent", "coding_agent", "internal_exploration_agent"})
+#: The name under which such a call, or one that read a file of the chat back, says among its ``skillLabels`` whether all
+#: it brought is named (``<name>/<call id>``). No skill can have it. A worker that did not look says nothing.
+CALL_READ: Final = "harness/call_read"
 #: The name under which an attempt says, among its first ``skillLabels``, that it marks whatever it hands the model that
 #: no id names. A worker from before it did says nothing.
 MARKS_UNNAMED: Final = "harness/marks_unnamed"
@@ -243,15 +247,42 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
     return labels
 
 
-def _files_looked_up(data: Mapping[str, JsonValue]) -> int:
-    entries = data.get("skillLabels")
-    return sum(isinstance(e, dict) and e.get("skill") == FILE_READ_BACK for e in entries) if isinstance(entries, list) else 0
-
-
 def marks_unnamed(attempt_id: str) -> dict[str, JsonValue]:
     """The entry of an attempt's ``skillLabels`` that says it (``MARKS_UNNAMED``). It names the attempt: what another
     one journaled never stands for it."""
     return {"skill": f"{MARKS_UNNAMED}/{attempt_id}", "label": {"complete": True, "sources": [], UNNAMED_READS_KEY: False}}
+
+
+def call_said(call_id: str, *, named: bool) -> dict[str, JsonValue]:
+    """The entry of a call's ``skillLabels`` that says whether all it brought the run is named (``CALL_READ``)."""
+    label: dict[str, JsonValue] = {"complete": True, "sources": [], UNNAMED_READS_KEY: not named}
+    return {"skill": f"{CALL_READ}/{call_id}", "label": label}
+
+
+def _is_sub_agent(tool_id: str) -> bool:
+    source, _, name = tool_id.partition("@agents/")
+    return source == "pipeshub" and name in SUB_AGENTS
+
+
+def _calls_said(events: Sequence[JournalEvent], run_id: str, invocations: Iterable[str | None]) -> bool:
+    """Whether each of ``invocations`` said it itself (``CALL_READ``): what one says never stands for another, also
+    where a provider gives two calls one id. One the run's fold does not know (an engine's) has not said it; one refused
+    or cancelled brought nothing."""
+    try:
+        known = fold_run(events, run_id=run_id).invocations
+    except FoldIncompatible:
+        return False
+    calls = [known.get(invocation or "") for invocation in invocations]
+    if None in calls:
+        return False
+    asked = Counter(
+        f"{CALL_READ}/{call.call_id}" for call in calls if call and call.status != "cancelled" and not call.denied_rule
+    )
+    said: Counter[str] = Counter()
+    for event in events:
+        entries = event.data.get("skillLabels") if event.type == CITATIONS_EVENT else None
+        said.update(str(e.get("skill")) for e in (entries if isinstance(entries, list) else ()) if isinstance(e, dict))
+    return asked <= said
 
 
 def _took_in(event: JournalEvent) -> bool:
@@ -429,6 +460,13 @@ def tool_kind(name: str) -> ToolKind:
     return "opaque"
 
 
+def toolset_key(group: str) -> str:
+    """The registry's key (``ToolsetRegistry._normalize_toolset_name``) for the toolset whose tools' ids say ``group``.
+    An id has the group of the tool's path, which is the toolset's name but for the Artifact Manager's."""
+    key = group.lower().replace(" ", "").replace("_", "")
+    return "artifactmanager" if key == "artifacts" else key
+
+
 @cache
 def derived_output(tool_id: str) -> bool:
     """Whether ``tool_id`` is a platform tool (``pipeshub@<toolset>/<tool>``) whose registration in the release's
@@ -449,8 +487,7 @@ def derived_output(tool_id: str) -> bool:
         registry.auto_discover_toolsets()
         toolsets = registry.get_all_toolsets()
     declared = {"key": TAG_OUTPUT_DERIVED.key, "value": TAG_OUTPUT_DERIVED.value}
-    # The registry's key for a toolset (``ToolsetRegistry._normalize_toolset_name``).
-    tools = (toolsets.get(toolset.lower().replace(" ", "").replace("_", "")) or {}).get("tools") or []
+    tools = (toolsets.get(toolset_key(toolset)) or {}).get("tools") or []
     return any(t.get("name") == method and declared in (t.get("tags") or []) for t in tools)
 
 
@@ -990,8 +1027,8 @@ class SessionSourceLedger:
     ) -> frozenset[str] | None:
         """All the records that reached the session, in any run and attempt, whoever read them; ``None`` when something
         reached it that it can't name. ``accounted`` says of a tool id that its results add nothing to what the run held
-        before the call; ``reads_file``, that it reads a file of the chat back, whose sources are known where the run
-        says as often that it looked them up (``FILE_READ_BACK``). A session that asked for a child run can't name it all (``unnamed_reads``).
+        before the call; ``reads_file``, that it reads a file of the chat back. Such a call, and a sub-agent's, says
+        itself whether all it brought is named (``CALL_READ``). A session that asked for a child run can't name it all (``unnamed_reads``).
         Read from the provenance record alone, which is fed when no rule reads the labels too; a session never fed
         names nothing."""
         runs = self.provenance.runs
@@ -1005,12 +1042,14 @@ class SessionSourceLedger:
                 return None
             named.update(s.record_id for s in self._inherited.sources)
         for run in runs:
-            unsaid = 0
+            asked: list[str | None] = []
             for fact in self.provenance.facts(run):
-                if fact.provenance.readers == "unknown" and not (fact.tool_id and accounted(fact.tool_id)):
-                    if not (fact.tool_id and reads_file(fact.tool_id)):
-                        return None
-                    unsaid += 1
+                unknown = fact.provenance.readers == "unknown" and not (fact.tool_id and accounted(fact.tool_id))
+                # One that failed answers with its own words, of a work nobody saw the end of.
+                if _is_sub_agent(fact.tool_id) or (unknown and fact.tool_id and reads_file(fact.tool_id)):
+                    asked.append(fact.invocation_id)
+                elif unknown:
+                    return None
                 if any(isinstance(s, ConnectorItem) for s in fact.provenance.sources):
                     return None
                 named.update(s.record_id for s in fact.provenance.sources if isinstance(s, RecordRef))
@@ -1028,10 +1067,9 @@ class SessionSourceLedger:
                     if not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
                         return None
                     named.update(s.record_id for s in label.sources)
-                    unsaid -= _files_looked_up(event.data)
                 elif event.type == HISTORY_LABELLED_EVENT and event.writer == "node":
                     named |= _wire_records(event.data.get("label"))
-            if unsaid > 0:
+            if asked and not _calls_said(self.provenance.events_of(run), run, asked):
                 return None
         return frozenset(named)
 
@@ -1063,7 +1101,7 @@ __all__ = [
     "citation_sources",
     "described_sources",
     "classify_record",
-    "FILE_READ_BACK",
+    "SUB_AGENTS",
     "derived_output",
     "classified_source_id",
     "inherited_fields",
@@ -1074,6 +1112,7 @@ __all__ = [
     "known_tools",
     "label_from_wire",
     "label_wire",
+    "call_said",
     "marks_unnamed",
     "PipeshubReplay",
     "call_provenance",

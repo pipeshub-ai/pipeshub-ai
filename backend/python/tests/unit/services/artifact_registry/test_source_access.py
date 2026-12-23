@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from app.agents.actions.artifacts.artifacts import ArtifactManager
-from app.agents.agent_loop.artifact_provenance import note_listed_files
+from app.agents.agent_loop.artifact_provenance import note_listed_files, request_sources
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -672,6 +672,33 @@ async def test_an_edited_image_was_made_from_what_the_first_one_was_made_from(wo
     # The answer that made it says what it took in.
     read = sources_read_of_state(state)
     assert read is not None and read["recordIds"] == ["src"]
+
+
+async def test_an_image_edited_from_one_whose_sources_are_not_known_stays_with_its_maker(world: World) -> None:
+    from app.agents.actions.image_generator import image_generator as images
+
+    picture = await world.make(None, name="chart.png")
+    await world.give(picture)
+    state = {
+        "org_id": ORG, "user_id": "maker", "conversation_id": "conv-2", "all_tool_results": [],
+        "graph_provider": world.graph, "blob_store": world.blob, "config_service": MagicMock(),
+    }
+    model = SimpleNamespace(provider="p", model="m", edit=AsyncMock(return_value=[b"edited"]))
+    uploads: list[Awaitable[Any]] = []
+    with (
+        patch.object(images, "get_image_generation_config", AsyncMock(return_value={"provider": "p"})),
+        patch("app.utils.llm.build_image_generation_model", AsyncMock(return_value=model)),
+        patch.object(images, "register_task", lambda _chat, task: uploads.append(task)),
+    ):
+        ok, _ = await images.ImageGenerator(state).generate_image("add a title", file_name="chart", record_id=picture)
+        assert ok
+        for upload in uploads:
+            await upload
+
+    assert await world.content(picture, MAKER, 2) == b"edited"
+    assert not await world.opens(picture, READER, 2)
+    # What the run makes next can have been drawn from it too.
+    assert request_sources(state) is None
 
 
 async def test_an_image_edited_twice_at_once_has_the_sources_both_times(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

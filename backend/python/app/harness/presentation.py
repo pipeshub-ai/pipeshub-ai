@@ -38,7 +38,7 @@ from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.citations import TELEMETRY_EVENT, citations_event
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.grounding import GROUNDING_CARD_KEY
-from app.harness.labels import label_wire, own_work
+from app.harness.labels import SUB_AGENTS, call_said, label_wire, own_work
 from app.harness.memories import (
     RECALLED_EVENT,
     memory_unavailable_notice,
@@ -363,9 +363,27 @@ class PipesHubPresenter:
             events.extend(await self._artifacts(call))
         except Exception as exc:
             self._stage_failed("artifacts", exc)
+        self._call_said(call, result)
         events.extend(self._stage("citations", lambda: [self._citation_sources(call.id)]))
         events.extend(telemetry)
         return tuple(e for e in events if e is not None)
+
+    def _call_said(self, call: ToolCall, result: ToolResult) -> None:
+        """What a sub-agent that works inside this run read is on no journal of its own, and what a file read back was
+        made from is known to this process: whether all of it is named goes with the call's result, in the same event as
+        what it cited. A sub-agent that failed says that it is not; a file read that failed brought nothing."""
+        labels = self._context.tool_state.get("skill_labels")
+        name = unwrapped(call).name
+        from app.agents.agent_loop.artifact_provenance import (
+            READ_ARTIFACT,
+            names_own_reads,
+        )
+
+        if not isinstance(labels, list) or name not in SUB_AGENTS | READ_ARTIFACT:
+            return
+        named = result.denied or (not result.is_error and names_own_reads(self._context.tool_state))
+        if named or name in SUB_AGENTS:
+            labels.append(call_said(call.id, named=named))
 
     def _telemetry(self) -> list[NewEvent | None]:
         """The opt-in measurement frames (``includeRetrievalContext``) legacy code wrote to the sink, journaled
