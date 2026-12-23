@@ -650,6 +650,43 @@ async def test_sources_of_a_file_taken_in_that_cannot_be_read_are_not_known(worl
     assert not await world.opens(report, READER)
 
 
+@pytest.mark.parametrize("read", ["get_document", "get_nodes_by_field_in", "get_edges_to_node"])
+async def test_one_read_that_fails_while_the_sources_are_stored_is_made_again(
+    world: World, monkeypatch: pytest.MonkeyPatch, read: str,
+) -> None:
+    first = await world.make(["src"], name="first.md")
+    report = await world.make(["other"], recorded=False)
+    real, failed = getattr(world.graph, read), []
+
+    async def once(*args: Any, **asked: Any) -> Any:  # noqa: ANN401
+        if not failed:
+            failed.append(read)
+            raise ConnectionError("graph down")
+        return await real(*args, **asked)
+
+    monkeypatch.setattr(world.graph, read, once)
+    await world.record(report, 1, ["other"], input_artifacts=[ArtifactVersionPin(artifact_id=first, version=1)])
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert failed == [read]
+    assert (entry.source_record_ids, entry.named_record_ids) == (["other"], ["other", "src"])
+
+
+async def test_the_sources_of_a_file_are_no_answer_while_the_store_is_down(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = await world.make(["src"])
+    assert await world.registry.lineage.sources_of(ORG, [report]) == {report: frozenset({"src"})}
+
+    async def down(*_: Any, raise_on_error: bool = False, **__: Any) -> dict | None:  # noqa: ANN401
+        if raise_on_error:
+            raise ConnectionError("graph down")
+        return None
+
+    monkeypatch.setattr(world.graph, "get_document", down)
+    with pytest.raises(ConnectionError):
+        _ = await world.registry.lineage.sources_of(ORG, [report])
+
+
 @pytest.mark.parametrize("who", [MAKER, READER], ids=["maker", "reader"])
 async def test_a_permission_that_cannot_be_read_is_not_a_missing_one(world: World, who: Actor) -> None:
     report = await world.make(["src"])

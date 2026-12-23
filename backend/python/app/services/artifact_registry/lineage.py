@@ -39,7 +39,7 @@ from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES, union_sources
 from .models import ArtifactLineage, ArtifactProvenance
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
     from .models import Actor
 
@@ -52,6 +52,7 @@ _ARTIFACTS = CollectionNames.ARTIFACTS.value
 _RELATIONS = CollectionNames.NODE_RELATIONS.value
 # Bounds the document reads one `sources_of` call keeps in flight.
 _SOURCES_CONCURRENCY = 8
+_READ_AGAIN_S = 0.2
 
 
 def _endpoint(edge: dict, side: str) -> str:
@@ -61,6 +62,16 @@ def _endpoint(edge: dict, side: str) -> str:
     if key:
         return str(key)
     return str(edge.get(f"_{side}") or "").split("/", 1)[-1]
+
+
+async def _read[T](read: Callable[[], Awaitable[T]]) -> T:
+    """`read`, once more after a failure: what a file was made from is stored once, so a lost read would stay lost."""
+    try:
+        return await read()
+    except Exception:
+        logger.info("artifacts.provenance_read_again", exc_info=True)
+        await asyncio.sleep(_READ_AGAIN_S)
+        return await read()
 
 
 class LineageTracker:
@@ -125,8 +136,8 @@ class LineageTracker:
         Read-modify-write: a lost concurrent update leaves that version without
         an entry, which reads as unknown (hidden from everyone but its owner)."""
         # A failed read raises: taken for an empty field, it would write over what every other version was made from.
-        doc: dict[str, object] = await self._graph_provider.get_document(
-            artifact_id, _ARTIFACTS, raise_on_error=True,
+        doc: dict[str, object] = await _read(
+            lambda: self._graph_provider.get_document(artifact_id, _ARTIFACTS, raise_on_error=True),
         ) or {}
         entries = {entry.version: entry for entry in parse_provenance(artifact_id, doc.get("provenance"))}
         sources = _bounded(provenance.source_record_ids)
@@ -189,21 +200,23 @@ class LineageTracker:
         pins = {(pin.artifact_id, pin.version) for pin in provenance.input_artifacts}
         all_read = not pins
         try:
-            for entry, agent_made in await self._entries_of(org_id, pins):
+            for entry, agent_made in await _read(lambda: self._entries_of(org_id, pins)):
                 given |= owner_sources(entry, agent_made=agent_made) if as_agent else every_source(entry)
             all_read = True
             if not given:
                 return frozenset(), True
-            edges = await self._graph_provider.get_edges_to_node(
+            edges = await _read(lambda: self._graph_provider.get_edges_to_node(
                 f"{_RECORDS}/{artifact_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
-            )
+            ))
             owner = next((_endpoint(e, "from") for e in edges if e.get("role") == "OWNER"), None)
             if owner is None:
                 return frozenset(given), True
-            check = await self._graph_provider.check_access(owner, org_id, node_ids=sorted(given))
+            check = await _read(lambda: self._graph_provider.check_access(owner, org_id, node_ids=sorted(given)))
             opened = frozenset(check.node_ids) & given
-            opened |= await self._published_to(owner, org_id, given - opened)
-            return opened | await self._live_records(org_id, could_open - opened), True
+            closed = given - opened
+            opened |= await _read(lambda: self._published_to(owner, org_id, closed))
+            unread = could_open - opened
+            return opened | await _read(lambda: self._live_records(org_id, unread)), True
         except Exception:
             # The rest of the entry is still written: without it the version would say nothing of what it read.
             logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
@@ -282,10 +295,12 @@ class LineageTracker:
 
         async def one(artifact_id: str) -> frozenset[str] | None:
             async with gate:
-                record = await self._graph_provider.get_document(artifact_id, _RECORDS)
+                record = await self._graph_provider.get_document(artifact_id, _RECORDS, raise_on_error=True)
                 if not record or org_of(record) != org_id or record.get("isDeleted"):
                     return None
-                doc: dict[str, object] = await self._graph_provider.get_document(artifact_id, _ARTIFACTS) or {}
+                doc: dict[str, object] = await self._graph_provider.get_document(
+                    artifact_id, _ARTIFACTS, raise_on_error=True,
+                ) or {}
             entries = {e.version: e for e in parse_provenance(artifact_id, doc.get("provenance"))}
             current = int(record.get("version") or 1)
             per_version = [entries.get(v) for v in range(1, current + 1)]
