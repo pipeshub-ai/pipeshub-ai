@@ -49,3 +49,5 @@ export const UNSENT_ATTACHMENT_PAGES = 10;
 export const RETENTION_SWEEP_BATCH = 200;
 /** Pages of erasure records one pass reads for sessions whose runs still keep text (`eraseRunText`). */
 export const RUN_TEXT_PAGES = 25;
+/** How often the erasure records are walked for runs that still keep text. */
+export const RUN_TEXT_WALK_MS = 24 * 60 * 60_000;

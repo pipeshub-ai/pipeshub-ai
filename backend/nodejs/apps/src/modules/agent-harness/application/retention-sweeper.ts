@@ -19,6 +19,7 @@ import {
   RECEIPT_TTL_MS,
   RETENTION_SWEEP_BATCH,
   RUN_TEXT_PAGES,
+  RUN_TEXT_WALK_MS,
   RETENTION_SWEEP_INTERVAL_MS,
   RETENTION_SWEEP_LEASE_MS,
   RETENTION_SWEEP_LEASE_NAME,
@@ -166,12 +167,10 @@ export class RetentionSweeper<Tx> {
   private running = false;
   /** Where the lost-enqueue pass continues; per process, so a restart rescans once. */
   private requeueAfter: ErasureRequestCursor | null = null;
-  /** Where the pass over earlier erasures continues; `done` until a restart walks them once more. */
-  private runTextPass:
-    { after: ErasedSession | null; failed: boolean } | 'done' = {
-    after: null,
-    failed: false,
-  };
+  /** Where the walk over earlier erasures continues. */
+  private runTextAfter: ErasedSession | null = null;
+  /** When the next walk may start; 0 while one is under way. */
+  private runTextDueAt = 0;
   /** When this process next asks for waiting uploads; a restart asks at once. */
   private unsentAttachmentsDueAt = 0;
   private readonly logger: HarnessLogger;
@@ -258,7 +257,7 @@ export class RetentionSweeper<Tx> {
           () => this.deps.costLedger?.sweep(now) ?? Promise.resolve(0),
         ),
         erasedRunText: await this.part('erased_run_text', () =>
-          this.eraseKeptRunText(),
+          this.eraseKeptRunText(now),
         ),
       };
       if (Object.values(report).some((count) => count > 0)) {
@@ -302,21 +301,20 @@ export class RetentionSweeper<Tx> {
   /**
    * The runs of sessions erased before the `journal` step called
    * `eraseRunText`, a bounded part of the erasure records per tick. Each is
-   * marked once cleared, so a later walk only reads past it; one that failed
-   * is met again by the next walk, and holds back none of the others.
+   * marked once cleared, so a later walk only reads past it. A walk a day
+   * also meets one that failed, and an erasure that an instance of the earlier
+   * release had begun and that was completed after the walk had passed it.
    */
-  private async eraseKeptRunText(): Promise<number> {
+  private async eraseKeptRunText(now: number): Promise<number> {
     const kept = this.deps.erasedRunText;
-    if (!kept) return 0;
+    if (!kept || now < this.runTextDueAt) return 0;
     let erased = 0;
     for (let page = 0; page < RUN_TEXT_PAGES; page += 1) {
-      const pass = this.runTextPass;
-      if (pass === 'done' || erased >= RETENTION_SWEEP_BATCH) break;
+      if (erased >= RETENTION_SWEEP_BATCH) break;
       const { sessions, next } = await kept.erasures.keepingRunText(
-        pass.after,
+        this.runTextAfter,
         RETENTION_SWEEP_BATCH,
       );
-      let failed = pass.failed;
       for (const { orgId, sessionId } of sessions) {
         try {
           await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
@@ -325,7 +323,6 @@ export class RetentionSweeper<Tx> {
           });
           erased += 1;
         } catch (error) {
-          failed = true;
           this.logger.warn(
             'retention.erased_run_text_failed',
             harnessLogMeta('retention.erased_run_text_failed', {
@@ -336,12 +333,11 @@ export class RetentionSweeper<Tx> {
           );
         }
       }
-      if (next !== null) {
-        this.runTextPass = { after: next, failed };
-        continue;
+      this.runTextAfter = next;
+      if (next === null) {
+        this.runTextDueAt = now + RUN_TEXT_WALK_MS;
+        break;
       }
-      this.runTextPass = failed ? { after: null, failed: false } : 'done';
-      break;
     }
     return erased;
   }

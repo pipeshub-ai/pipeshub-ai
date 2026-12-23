@@ -61,6 +61,7 @@ function sweeperOn(options: {
   leader?: boolean;
   release?: (name: string, holder: string) => Promise<void>;
   erasedRunText?: RetentionSweeperDependencies<unknown>['erasedRunText'];
+  clock?: () => number;
 }) {
   const now = 100 * DAY_MS;
   const calls: Calls = { payloads: [], receipts: [], admissions: [], drafts: [] };
@@ -69,7 +70,7 @@ function sweeperOn(options: {
   const settings = settingsOn();
   const sweeper = new RetentionSweeper<unknown>({
     store: {
-      now: () => Promise.resolve(now),
+      now: () => Promise.resolve(options.clock?.() ?? now),
       collectPayloads: (before) => {
         calls.payloads.push(before);
         return options.failPayloads ? Promise.reject(new Error('down')) : Promise.resolve(3);
@@ -196,13 +197,16 @@ describe('T5 retention sweeper (RTN-2, GC)', () => {
     expect((await fixture.sweeper.tick())?.requeued).to.equal(0);
   });
 
-  it('clears the runs of sessions erased before, once each, and tries one that failed again on the next walk', async () => {
+  it('clears the runs of sessions erased before, once each, and meets one that failed or was completed late on the next day’s walk', async () => {
     const all = Array.from({ length: 450 }, (_, i) => ({ orgId: i % 2 === 0 ? 'org-1' : 'org-2', sessionId: `s-${String(i)}` }));
     const done = new Set<string>();
     const cleared: string[] = [];
     const reads: number[] = [];
     let broken = true;
+    let late = false;
+    let clock = 100 * DAY_MS;
     const { sweeper } = sweeperOn({
+      clock: () => clock,
       erasedRunText: {
         erasures: {
           keepingRunText: async (after, limit) => {
@@ -210,7 +214,7 @@ describe('T5 retention sweeper (RTN-2, GC)', () => {
             const page = all.slice(from, from + limit);
             reads.push(page.length);
             return {
-              sessions: page.filter((s) => !done.has(s.sessionId)),
+              sessions: page.filter((s) => !done.has(s.sessionId) && (late || s.sessionId !== 's-7')),
               next: page.length < limit ? null : page.at(-1)!,
             };
           },
@@ -227,16 +231,22 @@ describe('T5 retention sweeper (RTN-2, GC)', () => {
       },
     });
     const counts: number[] = [];
-    // 199, then two pages (200 reaches the batch), then the rest; the walk had a failure, so it starts over.
+    // 199, then two pages (200 reaches the batch), then the rest; s-3 failed and s-7 is not completed yet.
     for (let tick = 0; tick < 3; tick += 1) counts.push((await sweeper.tick())!.erasedRunText);
-    expect(counts.reduce((a, b) => a + b, 0)).to.equal(449);
+    expect(counts.reduce((a, b) => a + b, 0)).to.equal(448);
     broken = false;
+    late = true;
+    const walked = reads.length;
+    clock += DAY_MS - 1;
+    expect((await sweeper.tick())!.erasedRunText).to.equal(0);
+    expect(reads.length, 'one walk a day').to.equal(walked);
+    clock += 1;
     for (let tick = 0; tick < 3; tick += 1) await sweeper.tick();
     expect(cleared).to.have.length(450);
     expect(new Set(cleared).size).to.equal(450);
     const settled = reads.length;
     expect((await sweeper.tick())!.erasedRunText).to.equal(0);
-    expect(reads.length, 'a finished walk reads no more').to.equal(settled);
+    expect(reads.length, 'a finished walk reads no more that day').to.equal(settled);
   });
 
   it('a failing part does not hold back the others', async () => {
