@@ -103,6 +103,7 @@ describe('sourcesRead: what a durable run read', () => {
       extra: JournalEventInput[],
       failed?: JournalEventInput[],
       errorType = 'kernel_error',
+      recorded = 'agent_quick_tool_call',
     ): Promise<RunTranscript> {
       const clock = contractClock();
       const backend = inMemoryBackend(clock);
@@ -124,7 +125,7 @@ describe('sourcesRead: what a durable run read', () => {
         journals: new JournalService(backend.payloads, testCipher()),
         capabilities: DURABLE_CAPABILITIES,
       });
-      const scenario = readJournal('agent_quick_tool_call');
+      const scenario = readJournal(recorded);
       const admitted = await h.admit(
         { input: { query: scenario.query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } },
         RUN_ID,
@@ -205,7 +206,9 @@ describe('sourcesRead: what a durable run read', () => {
         const kept = async (event: JournalEventInput): Promise<unknown[]> => {
           const transcript = await ending([event], upTo('input.consumed'), 'deadline_exceeded');
           if (transcript.kind !== 'answer') throw new Error('expected the deadline answer');
-          return transcript.completion.parts.filter((part) => part['keptAnswer'] === true);
+          const { parts } = transcript.completion;
+          if (!Array.isArray(parts)) throw new Error('expected parts on the deadline answer');
+          return parts.filter((part: Record<string, unknown>) => part['keptAnswer'] === true);
         };
         expect(await kept(read)).to.have.length(1);
         expect(await kept({ ...read, data: { callId: 'call-search', finalResults: [{ content: 'text' }] } })).to.deep.equal([]);
@@ -216,6 +219,20 @@ describe('sourcesRead: what a durable run read', () => {
         expect(transcript.kind).to.equal('failure');
         expect(transcript).to.not.have.property('sourcesRead');
       });
+    });
+
+    it('a question asked before the run, which has no parts, carries it too', async () => {
+      const files: JournalEventInput = {
+        type: 'x.pipeshub.citations.recorded',
+        schemaVersion: 1,
+        critical: false,
+        visibility: 'owner',
+        data: { records: { v1: { id: PRIVATE, record_name: 'plan.md' } } },
+      };
+      const transcript = await ending([files], undefined, undefined, 'agent_pre_run_clarification');
+      if (transcript.kind !== 'answer') throw new Error('expected an answer');
+      expect(transcript.completion).to.not.have.property('parts');
+      expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
     });
 
     it('a run that recorded no record carries none', async () => {

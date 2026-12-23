@@ -1682,13 +1682,13 @@ export class ExecutionService {
         sourcesRead: read,
         label,
       };
+    // A question asked before the run has no parts.
+    const { parts } = transcript.completion;
     return {
       ...transcript,
       completion: {
         ...transcript.completion,
-        parts: (
-          transcript.completion.parts as Array<Record<string, unknown>>
-        ).filter(storable),
+        ...(Array.isArray(parts) ? { parts: parts.filter(storable) } : {}),
         sourcesRead: read,
       },
       label,
