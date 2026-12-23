@@ -1485,7 +1485,7 @@ class _Builder:
     def _class_body_name(self, block_id: str, name: str, fact: dict) -> str | None:
         """A bare name in a Python class body (a field's value, a decorator of a method) reads the class namespace
         first, top-down: the class's own definition of *name* above the use. A method body never sees it."""
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         if row is None or not row.parent_block_id or row.parent_block_id not in self.index.type_blocks \
                 or (row.kind in CALLABLE_KINDS and fact.get("context") != DECORATOR) or fact.get("nestedScope"):
             return None
@@ -1493,7 +1493,7 @@ class _Builder:
         indirect = fact.get("relation") == _INDIRECT
         # Every definition of *name*, a later-rebound one too (`C.f#2`): the use sees the one above it.
         rows = self.index.rows
-        above = [(rows[cid].start_line or 0, cid) for cid in self.index.blocks_by_record.get(row.record_id, ())
+        above = [(rows[cid].start_line or 0, cid) for cid in self.index.blocks_by_record[row.record_id] or ()
                  if rows[cid].name == name and cid != block_id and rows[cid].parent_block_id == row.parent_block_id
                  and (cid in self.index.callable_blocks or not indirect and cid in self.index.type_blocks)
                  and (rows[cid].start_line or 0) < line]
@@ -1514,8 +1514,8 @@ class _Builder:
             return self._property_cache[owner, name]
         rows = self.index.rows
         getter = setter = None
-        if owner not in seen and owner in rows:
-            defs = sorted((rows[b].start_line or 0, b) for b in self.index.blocks_by_record.get(rows[owner].record_id, ())
+        if owner not in seen and (owner_row := rows[owner]) is not None:
+            defs = sorted((rows[b].start_line or 0, b) for b in self.index.blocks_by_record[owner_row.record_id] or ()
                           if rows[b].parent_block_id == owner and rows[b].name == name)
             for _, block_id in defs:
                 mods = rows[block_id].modifiers
@@ -1537,7 +1537,7 @@ class _Builder:
         base's."""
         bases = [base for base, _ in self._type_chain(owner) if base != owner]
         last = donor.rpartition(".")[2]
-        named = [base for base in bases if (row := self.index.rows.get(base)) and row.name == last]
+        named = [base for base in bases if (row := self.index.rows[base]) is not None and row.name == last]
         found = next((found for base in (*named, *bases)
                       if (found := self._resolve_self_method(base, name, prefer_body=False))), None)
         parent = self.index.rows[found].parent_block_id if found else None
