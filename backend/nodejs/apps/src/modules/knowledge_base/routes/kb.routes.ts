@@ -397,7 +397,7 @@ export function createKnowledgeBaseRouter(
         // The gates read the files from the body, as an upload's parser leaves them.
         // No names means the button was pressed before a file was picked: it may be an image or a sheet, so ask for the model now.
         const asked =
-          names.length || kind === 'attachment' ? names : ['file.png'];
+          names.length > 0 || kind === 'attachment' ? names : ['file.png'];
         req.body = {
           fileBuffers: asked.map((originalname) => ({ originalname })),
         };
@@ -428,7 +428,7 @@ export function createKnowledgeBaseRouter(
         }
         // One card for everything this upload lacks, not one card per refusal.
         const missing = new Set<SetupKind>();
-        for (const r of refused as SetupRequiredError[]) {
+        for (const r of refused) {
           const kinds = r.publicDetails?.missing;
           if (!Array.isArray(kinds)) continue;
           for (const k of kinds) missing.add(k as SetupKind);

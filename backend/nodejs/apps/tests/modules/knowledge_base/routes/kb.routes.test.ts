@@ -426,7 +426,13 @@ describe('Knowledge Base Routes', () => {
     const ask = async (query: Record<string, unknown>) => {
       const res = mockRes();
       const next = sinon.stub();
-      await findHandler('/upload-readiness', 'get')({ query }, res, next);
+      // Plain stand-ins for the request and response, which the handler's types call classes.
+      const handle = findHandler('/upload-readiness', 'get') as unknown as (
+        req: unknown,
+        res: unknown,
+        next: unknown,
+      ) => Promise<void>;
+      await handle({ query }, res, next);
       return { res, next };
     };
 
