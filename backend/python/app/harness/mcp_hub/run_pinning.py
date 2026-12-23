@@ -98,17 +98,32 @@ class LiveMcpPinning:
 
 
 LIVE_MCP_PINNING = LiveMcpPinning()
+# In place of the picked names when a client picked more than a request line holds: each server is asked.
+ANY_MCP_SERVER = "true"
 
 
 async def name_first_use_servers(
-    servers: list[dict[str, Any]], base: ToolDescriptorSource, listing: McpListing
+    servers: list[dict[str, Any]],
+    base: ToolDescriptorSource,
+    picks: Sequence[str],
+    list_servers: Callable[[list[dict[str, Any]]], Awaitable[McpListing]],
 ) -> list[dict[str, Any]]:
-    """The servers granted whole with the tools ``listing`` names, so a client's pick can be matched to a tool of one
-    server; nothing here pins them. One it cannot name is no longer granted whole, and says why."""
+    """The servers granted whole that one of ``picks`` is named after, with the tools ``list_servers`` names of them, so
+    a client's pick can be matched to a tool of one server; nothing here pins them. One it cannot name is no longer
+    granted whole, and says why. A server no pick is named after is not asked, and names nothing."""
+    from app.agents.mcp.naming import may_name_tool_of
+    from app.agents.mcp.service import server_namespace
     from app.agents.run_definition import assistant_mcp_servers
     from app.harness.assembly.descriptor_pins import LiveMcpDescriptors
 
-    whole = [server for server in servers if server.get("atFirstUse")]
+    whole = [
+        server for server in servers
+        if server.get("atFirstUse")
+        and (ANY_MCP_SERVER in picks or any(may_name_tool_of(name, server_namespace(server)) for name in picks))
+    ]
+    if not whole:
+        return servers
+    listing = await list_servers(whole)
     named = await assistant_mcp_servers(whole, LiveMcpDescriptors(base, listing.live), failures=listing.failures)
     by_instance = {
         server["instanceId"]: server if server["tools"] else {**server, "atFirstUse": False} for server in named
@@ -126,4 +141,4 @@ async def mcp_run_pinning(org_id: str, config_service: ManifestConfig, *, hub: b
     return await mcp_tool_admission().run_pinning(org_id, config_service)
 
 
-__all__ = ["LIVE_MCP_PINNING", "LiveMcpPinning", "McpListing", "McpRunPinning", "mcp_run_pinning", "name_first_use_servers"]
+__all__ = ["ANY_MCP_SERVER", "LIVE_MCP_PINNING", "LiveMcpPinning", "McpListing", "McpRunPinning", "mcp_run_pinning", "name_first_use_servers"]

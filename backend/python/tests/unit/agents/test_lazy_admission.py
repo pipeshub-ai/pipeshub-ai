@@ -122,7 +122,7 @@ async def test_la5_the_default_chat_for_an_older_worker_is_named_by_its_listing(
 
 async def _picked(
     *, stored: dict[str, list[str]], live: dict[str, dict[str, str]] | None = None,
-    failures: tuple[dict[str, Any], ...] = (), servers: list[dict[str, Any]] | None = None,
+    failures: tuple[dict[str, Any], ...] = (), servers: list[dict[str, Any]] | None = None, picks: str = "true",
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The default chat's definition for a turn that picks MCP tools, and the servers that were listed."""
     from app.api.routes.agent import get_agent_run_definition
@@ -145,11 +145,11 @@ async def _picked(
                return_value=True), \
          patch("app.agents.mcp.service.is_mcp_enabled", new_callable=AsyncMock, return_value=True), \
          patch("app.api.routes.agent._resolve_mcp_server_configs",
-               AsyncMock(return_value=(configs, attached, [], []))), \
+               AsyncMock(side_effect=lambda _config, asked, **_: (configs, asked, [], []))), \
          patch("app.agents.agent_loop.mcp_known.stored_tool_names", AsyncMock(return_value=stored)), \
          patch("app.agents.agent_loop.mcp_tool_loader.MCPToolProvider.live_listing", live_listing):
         response = await get_agent_run_definition(
-            assist._request(assist._SESSION), ASSISTANT_AGENT_KEY, first_use=True, mcp_names=True
+            assist._request(assist._SESSION), ASSISTANT_AGENT_KEY, first_use=True, mcp_names=picks
         )
     return json.loads(response.body)["definition"]["mcpServers"], asked
 
@@ -189,3 +189,41 @@ async def test_la8_a_server_a_pick_cannot_be_named_on_is_not_granted_whole_and_s
     [server], _ = await _picked(stored={}, failures=({"instanceId": "mcp-1", "reason": "unauthorized"},))
     assert server["tools"] == [] and "atFirstUse" not in server
     assert server["unavailable"]["reason"] == "sign_in"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la9_a_server_no_pick_is_named_after_is_not_listed_and_nothing_is_said_of_it() -> None:
+    [first] = assist._ASSISTANT["mcpServers"]
+    notes = {**first, "typeId": None, "name": "Notes", "namespace": "notes"}
+    docs = {**notes, "instanceId": "mcp-2", "name": "Docs", "namespace": "docs"}
+    servers, asked = await _picked(
+        stored={}, live={"mcp-1": {"find": "sha256:" + "a" * 64}}, servers=[notes, docs], picks="mcp_notes_find",
+    )
+    assert asked == ["mcp-1"], "a server that does not answer must not hold up a turn that did not pick it"
+    assert [t["fullName"] for t in servers[0]["tools"]] == ["mcp_notes_find"]
+    assert servers[1]["tools"] == [] and servers[1]["atFirstUse"] is True
+    assert servers[1].get("unavailable") is None
+    _, asked = await _picked(stored={}, servers=[notes, docs], picks="mcp_gone_find")
+    assert asked == [], "a pick of no server here asks none"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la10_every_server_a_pick_may_be_named_after_is_listed() -> None:
+    [first] = assist._ASSISTANT["mcpServers"]
+    names = {"mcp-1": "a", "mcp-2": "a_b", "mcp-3": "a_b_77ab", "mcp-4": "b"}
+    servers = [{**first, "instanceId": key, "name": name, "namespace": name} for key, name in names.items()]
+    _, asked = await _picked(stored={}, servers=servers, picks="jira.search,mcp_a_b_find")
+    assert asked == ["mcp-1", "mcp-2"], "both may have it, and then the pick names neither"
+    _, asked = await _picked(stored={}, servers=servers, picks="mcp_a_b_77ab_find")
+    assert asked == ["mcp-1", "mcp-2", "mcp-3"]
+
+
+@pytest.mark.parametrize("namespace", ["notes", "Team Docs", "my-host/v2", "x" * 24, "customer relations tracker 2", "k" * 60, "é"])
+@pytest.mark.parametrize("tool", ["find", "a.b/c", "t" * 80])
+def test_la11_a_tools_full_name_is_always_named_after_its_server(namespace: str, tool: str) -> None:
+    from app.agents.mcp.naming import build_namespaced_tool_name, may_name_tool_of
+
+    assert may_name_tool_of(build_namespaced_tool_name(namespace, tool), namespace)
+    assert not may_name_tool_of(build_namespaced_tool_name("other", tool), namespace)

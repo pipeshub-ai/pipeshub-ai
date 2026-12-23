@@ -36,6 +36,7 @@ import {
   OPAQUE_ID,
   namedAfterMcpServer,
   pickedMcpTools,
+  sharedMcpNames,
 } from '../../domain/run-spec';
 import { OUTPUT_LOCALE_FEATURE } from '../../domain/output-locale';
 import { KEYWORD_SEARCH_BUDGET_FEATURE } from '../../domain/worker-input';
@@ -115,7 +116,7 @@ export const definitionKeyFor = (
     ? ASSISTANT_AGENT_DEFINITION_KEY
     : undefined);
 
-/** The MCP tools the turn picked that no server that answered has; undefined: the turn picked none by name. */
+/** The MCP tools the turn picked that the run does not get; undefined: the turn picked none by name. */
 const missedMcpPicks = (
   definition: AgentRunDefinition,
   requested: readonly string[] | undefined,
@@ -126,44 +127,55 @@ const missedMcpPicks = (
       server.tools.map((tool) => tool.fullName),
     ),
   );
-  return pickedMcpTools(requested).filter((name) => !named.has(name));
+  const shared = sharedMcpNames(definition);
+  return [...new Set(pickedMcpTools(requested))].filter(
+    (name) => !named.has(name) || shared.has(name),
+  );
 };
 
 /**
  * MCP servers the system definition names with no tool: the run gets none of them, and the person reads each one, why,
  * and which server to sign in to (a sign-in only they can redo, here) or an admin approves (`not_approved`)
  * (MCPNOTE-1). An older authority sends no reason: the server is still named. A turn that picked its tools is told
- * only of a server one of its unanswered picks is named after: a server it did not pick is not missing.
+ * only of a server one of its unanswered picks is named after: a server it did not pick is not missing. A pick the run
+ * did not get for another reason (its server no longer has the tool, or two servers share its name) is told by its name.
  */
 export const unlistedMcpNotices = (
   definition: AgentRunDefinition,
   requested?: readonly string[],
 ): McpUnavailableNotice[] => {
+  if (definition.agentKey !== ASSISTANT_AGENT_DEFINITION_KEY) return [];
   const missed = missedMcpPicks(definition, requested);
-  return definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY
-    ? definition.mcpServers
-        // A server granted whole names its tools at the run's first use of it (D-LAZY-2): nothing to tell yet.
-        .filter(
-          (server) =>
-            server.tools.length === 0 &&
-            server.atFirstUse !== true &&
-            (missed === undefined ||
-              missed.some((name) => namedAfterMcpServer(name, server))),
-        )
-        .map((server) => {
-          const why = server.unavailable;
-          return {
-            code: 'mcp_unavailable' as const,
-            item: noticeText(server.name),
-            ...(why === undefined ? {} : { reason: why.reason }),
-            ...(((why?.reason === 'sign_in' && why.signInHere === true) ||
-              why?.reason === 'not_approved') &&
-            OPAQUE_ID.test(server.instanceId)
-              ? { instance: server.instanceId }
-              : {}),
-          };
-        })
-    : [];
+  // A server granted whole names its tools at the run's first use of it (D-LAZY-2): nothing to tell yet.
+  const unlisted = definition.mcpServers.filter(
+    (server) =>
+      server.tools.length === 0 &&
+      server.atFirstUse !== true &&
+      (missed === undefined ||
+        missed.some((name) => namedAfterMcpServer(name, server))),
+  );
+  const unmatched = (missed ?? []).filter(
+    (name) => !unlisted.some((server) => namedAfterMcpServer(name, server)),
+  );
+  return [
+    ...unlisted.map((server) => {
+      const why = server.unavailable;
+      return {
+        code: 'mcp_unavailable' as const,
+        item: noticeText(server.name),
+        ...(why === undefined ? {} : { reason: why.reason }),
+        ...(((why?.reason === 'sign_in' && why.signInHere === true) ||
+          why?.reason === 'not_approved') &&
+        OPAQUE_ID.test(server.instanceId)
+          ? { instance: server.instanceId }
+          : {}),
+      };
+    }),
+    ...unmatched.slice(0, MAX_HELD_NAMED).map((name) => ({
+      code: 'mcp_unavailable' as const,
+      item: noticeText(name),
+    })),
+  ];
 };
 
 const NOTICE_ITEM_MAX = 200;
@@ -382,6 +394,7 @@ export class AgentAuthorizer implements PolicyStep {
       );
     }
     if (!request.authorization) throw new HarnessForbiddenError();
+    const picked = pickedMcpTools(request.input.tools);
     let definition: AgentRunDefinition | null;
     try {
       definition = await this.agentAccess.authorizeRun({
@@ -396,8 +409,8 @@ export class AgentAuthorizer implements PolicyStep {
         // Only the assistant's servers are granted whole; a saved agent's always name their tools.
         ...(mcpFirstUse &&
         agentKey === ASSISTANT_AGENT_DEFINITION_KEY &&
-        pickedMcpTools(request.input.tools).length > 0
-          ? { mcpNames: true }
+        picked.length > 0
+          ? { mcpNames: picked }
           : {}),
       });
     } catch {

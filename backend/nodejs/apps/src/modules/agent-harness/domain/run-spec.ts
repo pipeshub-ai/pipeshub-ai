@@ -541,7 +541,7 @@ export const namedAfterMcpServer = (
 };
 
 /** The full names two servers granted whole both have: a pick of one does not say which server was meant. */
-const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
+export const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
   const seen = new Set<string>();
   const shared = new Set<string>();
   for (const server of definition.mcpServers) {

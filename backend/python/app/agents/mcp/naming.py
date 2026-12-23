@@ -21,6 +21,7 @@ __all__ = [
     "assign_namespaces",
     "build_namespaced_tool_name",
     "instance_tag",
+    "may_name_tool_of",
     "namespace_key",
     "unique_keys",
 ]
@@ -80,6 +81,13 @@ def assign_namespaces(instances: Iterable[dict[str, Any]]) -> dict[str, str]:
         id_of=lambda i: i["_id"],
         created_of=lambda i: i.get("createdAt"),
     )
+
+
+def may_name_tool_of(full_name: str, namespace: str) -> bool:
+    """Whether `full_name` starts with the server part `build_namespaced_tool_name` gives a tool of `namespace`. It may
+    be true of two servers whose names start alike: it says whom to ask for the tool, never whose it is."""
+    key = _INVALID_KEY_CHARS.sub("_", _legacy_key(namespace)) or "server"
+    return full_name.startswith((f"{_PREFIX}{key}_", f"{_PREFIX}{key[:_MAX_KEY_LENGTH]}_"))
 
 
 def build_namespaced_tool_name(namespace: str, tool_name: str, *, prefix: str = _PREFIX) -> str:

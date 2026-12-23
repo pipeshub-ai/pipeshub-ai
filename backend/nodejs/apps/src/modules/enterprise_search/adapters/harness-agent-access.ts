@@ -12,6 +12,17 @@ import {
 const DENIED = new Set([401, 403, 404]);
 const ACCESS_CHECK_TIMEOUT_MS = 10_000;
 
+/** What a request line has room for beside the rest; a client's list of picks may be longer. */
+const MCP_NAMES_MAX_CHARS = 6_000;
+
+/** The picked names, comma-separated; `true` when they are too many to send: the authority then asks every server. */
+const mcpNamesQuery = (names: readonly string[]): string => {
+  const joined = [...new Set(names)].join(',');
+  return encodeURIComponent(joined).length > MCP_NAMES_MAX_CHARS
+    ? 'true'
+    : joined;
+};
+
 /**
  * Asks the agent authority (Python `GET /api/v1/agent/{key}/run-definition`,
  * `agent:execute`-scoped for a named agent, `conversation:chat` enough for the
@@ -29,7 +40,8 @@ export class HarnessAgentAccessPolicy implements AgentAccessPolicy {
       query.set('version', String(request.agentVersion));
     }
     if (request.mcpFirstUse === true) query.set('mcpFirstUse', 'true');
-    if (request.mcpNames === true) query.set('mcpNames', 'true');
+    if (request.mcpNames !== undefined)
+      query.set('mcpNames', mcpNamesQuery(request.mcpNames));
     const pinned = query.size > 0 ? `?${query.toString()}` : '';
     const response = await new AIServiceCommand({
       uri: `${this.aiBackend()}/api/v1/agent/${encodeURIComponent(request.agentKey)}/run-definition${pinned}`,

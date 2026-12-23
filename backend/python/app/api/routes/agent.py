@@ -2360,7 +2360,7 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
 async def get_agent_run_definition(
     request: Request, agent_id: str, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
     *, first_use: Annotated[bool, Query(alias="mcpFirstUse")] = False,
-    mcp_names: Annotated[bool, Query(alias="mcpNames")] = False,
+    mcp_names: Annotated[str, Query(alias="mcpNames")] = "",
 ) -> JSONResponse:
     """What this agent grants a run by the caller, for Node's durable-run admission.
 
@@ -2374,8 +2374,9 @@ async def get_agent_run_definition(
     servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
 
-    ``mcpNames`` (with ``mcpFirstUse``): the turn picked MCP tools by name, so each server granted whole also names its
-    tools, from this sign-in's stored catalog; only a server with nothing stored is listed.
+    ``mcpNames`` (with ``mcpFirstUse``): the MCP tools the turn picked, by full name, comma-separated (``true``: too many
+    to send). Each server granted whole that one is named after also names its tools, from this sign-in's stored
+    catalog; only such a server with nothing stored is listed.
 
     Execute-scoped: an ``agent:execute``-only token may run an agent without
     being able to read its full definition (prompts, sharing). Access is the
@@ -2404,7 +2405,8 @@ async def get_agent_run_definition(
 
         if agent_id == ASSISTANT_AGENT_KEY:
             definition = await _assistant_run_definition(
-                request, services, user_context, first_use=first_use, mcp_names=mcp_names
+                request, services, user_context, first_use=first_use,
+                mcp_names=[name for name in mcp_names.split(",") if name],
             )
             return JSONResponse(
                 status_code=200,
@@ -2486,7 +2488,7 @@ async def get_agent_run_definition(
 
 async def _assistant_run_definition(
     request: Request, services: dict[str, Any], user_context: dict[str, Any], *, first_use: bool = False,
-    mcp_names: bool = False,
+    mcp_names: list[str] | None = None,
 ) -> AgentRunDefinition:
     """The system assistant definition (ASSIST1): what Universal Agent Mode gives this caller now, from the same
     source (``get_assistant_agent``) and through the same projection as a saved agent's. The route's scope rule is the
@@ -2525,11 +2527,11 @@ async def _assistant_run_definition(
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)
 
-    async def list_servers() -> McpListing:
+    async def list_servers(named: list[dict[str, Any]] | None = None) -> McpListing:
         failures: list[dict[str, Any]] = []
         live, answered = await _live_mcp_listing(
-            listed, config_service, user_context, user_doc, logger, failures=failures,
-            stored_first=first_use and mcp_names,
+            listed if named is None else named, config_service, user_context, user_doc, logger, failures=failures,
+            stored_first=named is not None,
         )
         return McpListing(live, answered, failures)
 
@@ -2540,8 +2542,8 @@ async def _assistant_run_definition(
         first_use=first_use,
         list_servers=list_servers if servers and mcp_enabled else None,
     )
-    if first_use and mcp_names and mcp_enabled and any(server.get("atFirstUse") for server in servers):
-        servers = await name_first_use_servers(servers, descriptors, await list_servers())
+    if first_use and mcp_names and mcp_enabled:
+        servers = await name_first_use_servers(servers, descriptors, mcp_names, list_servers)
     web_search = await resolve_web_search(config_service, logger)
     definition = build_run_definition(
         {**assistant, "mcpServers": servers},

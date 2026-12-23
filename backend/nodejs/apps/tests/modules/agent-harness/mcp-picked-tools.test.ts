@@ -128,23 +128,28 @@ describe('a turn that picks MCP tools runs with exactly those', () => {
   };
 
   it('the authority names the tools only for an assistant turn that picks one, on a worker that lists at first use', async () => {
-    expect((await authorize(['mcp_notes_find'])).asked['mcpNames']).to.equal(true);
+    expect((await authorize(['mcp_notes_find', 'jira.search'])).asked['mcpNames']).to.deep.equal(['mcp_notes_find']);
     expect((await authorize(undefined)).asked).to.not.have.property('mcpNames');
     expect((await authorize(['jira.search'])).asked).to.not.have.property('mcpNames');
     expect((await authorize(['mcp_notes_find'], { live: false })).asked).to.not.have.property('mcpNames');
     expect((await authorize(['mcp_notes_find'], { agentKey: 'agent-1' })).asked).to.not.have.property('mcpNames');
   });
 
-  it('the adapter asks the authority for the names', async () => {
+  it('the adapter sends the picked names, or that they are too many to send', async () => {
     const execute = sinon
       .stub(AIServiceCommand.prototype, 'execute')
       .resolves({ statusCode: 200, data: { definition: agentDefinition({ agentKey: 'agent-1' }) }, msg: '' } as never);
-    await new HarnessAgentAccessPolicy(() => 'http://q').authorizeRun({
-      orgId: 'org-1', actorId: 'user-1', agentKey: 'agent-1', authorization: 'Bearer t', mcpFirstUse: true, mcpNames: true,
-    });
-    expect((execute.firstCall.thisValue as unknown as { uri: string }).uri).to.equal(
-      'http://q/api/v1/agent/agent-1/run-definition?mcpFirstUse=true&mcpNames=true',
-    );
+    const query = async (mcpNames: string[]) => {
+      await new HarnessAgentAccessPolicy(() => 'http://q').authorizeRun({
+        orgId: 'org-1', actorId: 'user-1', agentKey: 'agent-1', authorization: 'Bearer t', mcpFirstUse: true, mcpNames,
+      });
+      const { uri } = execute.lastCall.thisValue as unknown as { uri: string };
+      expect(uri).to.match(/^http:\/\/q\/api\/v1\/agent\/agent-1\/run-definition\?mcpFirstUse=true&mcpNames=/u);
+      expect(uri.length).to.be.below(7_000);
+      return new URL(uri).searchParams.get('mcpNames');
+    };
+    expect(await query(['mcp_notes_find', 'mcp_docs_find', 'mcp_notes_find'])).to.equal('mcp_notes_find,mcp_docs_find');
+    expect(await query(Array.from({ length: 1000 }, (_, i) => `mcp_notes_tool_${String(i)}`))).to.equal('true');
   });
 
   it('a server that could not be named is told only when a picked tool is named after it', async () => {
@@ -167,6 +172,21 @@ describe('a turn that picks MCP tools runs with exactly those', () => {
     expect(await told(['mcp_team_docs_find'])).to.deep.equal(['srv-docs']);
     expect(await told(['mcp_github_find', 'mcp_notes_find'])).to.deep.equal(['srv-code']);
     expect(await told(['mcp_customer_relations_track_find_abc123'])).to.deep.equal(['srv-long']);
-    expect(await told(['mcp_gone_find'])).to.deep.equal([]);
+  });
+
+  it('a picked tool the run does not get is told by its name when no server explains it', async () => {
+    const told = async (tools: string[] | undefined, definition: AgentRunDefinition) =>
+      (await authorize(tools, { definition })).notices;
+    const missing = (item: string) => ({ code: 'mcp_unavailable', item });
+    expect(await told(['mcp_notes_delete', 'mcp_notes_find', 'mcp_notes_delete'], both), 'a tool its server no longer has')
+      .to.deep.equal([missing('mcp_notes_delete')]);
+    expect(await told(['mcp_gone_find'], both), 'a server that is gone').to.deep.equal([missing('mcp_gone_find')]);
+    const shared = assistant(server('srv-a', 'a', ['b_find', 'read']), server('srv-ab', 'a_b', ['find']));
+    expect(await told(['mcp_a_b_find', 'mcp_a_read'], shared), 'a name two servers share')
+      .to.deep.equal([missing('mcp_a_b_find')]);
+    // An older authority names no tool of a server granted whole: the run has none of the picks, and says so.
+    expect(await told(['mcp_notes_find'], assistant(server('srv-notes', 'notes', [])))).to.deep.equal([missing('mcp_notes_find')]);
+    expect(await told(undefined, both)).to.deep.equal([]);
+    expect(await told(['jira.search'], both)).to.deep.equal([]);
   });
 });
