@@ -6118,6 +6118,23 @@ upgrade_qdrant_storage_locked() {
 
   info "Qdrant ${from} (${from_src}) -> ${target}: Qdrant upgrades one minor release at a time, so ${volume} is"
   info "opened by each release in between first. This takes a few minutes per release on a large collection."
+  local -a walk=()
+  for step in "${QDRANT_UPGRADE_STEPS[@]}"; do
+    (( $(qdrant_minor "$step") > from_minor && $(qdrant_minor "$step") < target_minor )) && walk+=("$step")
+  done
+  # Every image the walk runs is on this host before anything stops: a docker run that cannot get one halfway would leave
+  # the app and Qdrant down. (The pinned one has run already, to read the records; bash 3.2: an empty array is unbound.)
+  local missing="" do_pull
+  do_pull="$(should_pull_image false "$FLAG_NO_PULL" "${PIPESHUB_NO_PULL:-}")"
+  for step in "$from" ${walk[@]+"${walk[@]}"}; do
+    docker image inspect "qdrant/qdrant:v${step}" >/dev/null 2>&1 && continue
+    if [[ "$do_pull" == true ]]; then
+      info "Pulling qdrant/qdrant:v${step}..."
+      docker pull -q "qdrant/qdrant:v${step}" >/dev/null && continue
+    fi
+    missing+=" qdrant/qdrant:v${step}"
+  done
+  [[ -z "$missing" ]] || die "The Qdrant upgrade needs images this host does not have$([[ "$do_pull" == true ]] && echo " and could not pull" || echo " (--no-pull)"):${missing}. docker pull them, or docker load them on an air-gapped host, and run install.sh again. Nothing was stopped or changed."
   # Sized and asked before anything is stopped: an operator who declines here leaves PipesHub running as it was.
   # (Sizing a running volume read-only is only an estimate of the copy, which is taken once it is stopped.)
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
@@ -6216,10 +6233,6 @@ upgrade_qdrant_storage_locked() {
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
   fi
   stop_qdrant_probe
-  local -a walk=()
-  for step in "${QDRANT_UPGRADE_STEPS[@]}"; do
-    (( $(qdrant_minor "$step") > from_minor && $(qdrant_minor "$step") < target_minor )) && walk+=("$step")
-  done
   # bash 3.2 under set -u calls an empty array unbound.
   for step in ${walk[@]+"${walk[@]}"} "$target"; do
     if [[ "$step" == "$target" ]]; then
