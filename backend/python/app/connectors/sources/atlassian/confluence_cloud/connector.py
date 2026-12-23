@@ -119,6 +119,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
 )
@@ -1223,7 +1224,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # unreconciled (metadata + permissions only; they remain non-indexed stubs).
             await self._sweep_placeholder_records(org_id)
 
-            self.logger.info("✅ Confluence sync completed successfully")
+            log_sync_finished(self.logger, "✅ Confluence", items_to_retry=sum(self._skipped_items.values()))
             self._sync_finished = True
             # A token whose rejections were counted works again: the next rejection starts a new count.
             note_token_accepted(self)
@@ -1239,6 +1240,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.logger.warning(f"⚠️ Confluence sync stopped: {e}")
             self._sync_read_incomplete = True
             self._quota_hit_in_run = True
+            note_unread_parts()
         except Exception as e:
             if isinstance(e, ReconnectRequiredError):
                 # One notice: the reconnect one replaces the list of steps it stopped.
@@ -1280,6 +1282,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         if problem not in self._sync_problems:
             self._sync_problems.append(problem)
+            if unread:
+                note_unread_parts()
         if persistent:
             self._persistent_problems.add(problem)
         if unread:

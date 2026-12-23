@@ -68,6 +68,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.sources.atlassian.core.apps import ConfluenceDataCenterPersonalApp
 from app.connectors.sources.atlassian.core.confluence_access import (
     content_id as listed_item_id,
@@ -529,10 +530,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             self.logger.info(f"Syncing blogposts for space: {space.name} ({space_key})")
             await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST, space=space)
 
-        self.logger.info(
-            "✅ Confluence DC Personal connector %s sync completed",
-            self.connector_id,
-        )
+        log_sync_finished(self.logger, f"✅ Confluence DC Personal connector {self.connector_id}")
 
     async def _sync_spaces(self) -> list[RecordGroup]:
         """
@@ -679,6 +677,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             self.logger.info(f"✅ Space sync complete. Spaces: {total_spaces_synced}")
             if not self._space_listing_complete:
                 self._sync_read_incomplete = True
+                note_unread_parts()
 
             return record_groups
 
@@ -1227,6 +1226,8 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             # never-stored item that failed does not count: the reconcile marks only stored items at risk.
             if not listing_complete or last_sync_time:
                 self._sync_read_incomplete = True
+            if not listing_complete:
+                note_unread_parts()
             if not listing_complete:
                 self.logger.warning(
                     f"Keeping the {content_type}s checkpoint for space {space_key}: not everything in "

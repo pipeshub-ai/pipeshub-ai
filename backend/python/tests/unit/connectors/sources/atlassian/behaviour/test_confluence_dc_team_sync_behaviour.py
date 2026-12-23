@@ -38,6 +38,11 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     ConfluenceDataCenterConnector,
 )
@@ -1091,6 +1096,27 @@ class TestFullSyncCoverage:
         await connector.run_sync()
 
         assert connector.full_sync_coverage().complete is False
+
+    async def test_only_a_run_that_left_something_unread_ends_in_part(self, atlassian_api, db, store, search, caplog) -> None:
+        """Each incremental run reads from a checkpoint, which alone must not make it partial."""
+        caplog.set_level(logging.INFO)
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1")]))
+        for _ in range(2):
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+            assert unread_parts() == 0
+        assert caplog.messages.count("✅ Confluence sync completed successfully") == 2
+
+        search.add("page", 0, json_response({"message": "boom"}, status=500))
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+        assert unread_parts() == 1 and "✅ Confluence sync finished in part: parts not read 1" in caplog.messages
+
+        atlassian_api.on("GET", f"{API}/space", json_response({"message": "busy"}, status=503))
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+        assert unread_parts() == 1, "the space list"
 
     async def test_a_page_listing_that_failed_halfway_makes_the_sync_incomplete(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)

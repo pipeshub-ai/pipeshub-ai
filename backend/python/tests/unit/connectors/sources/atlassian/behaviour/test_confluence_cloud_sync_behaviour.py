@@ -48,6 +48,11 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
@@ -1938,7 +1943,9 @@ class TestRetriesAndRateLimit:
 
         connector._sync_spaces = quota_runs_out
 
+        bind_run_stats(SyncRunStats())
         await connector.run_sync()  # not raised: the next sync resumes
+        assert unread_parts(), "the run stopped early, so it does not end as a success"
 
         (note,) = connector._notification_service.sent
         assert "quota used up" in note["title"]
@@ -1971,6 +1978,20 @@ class TestSyncProblemsNotice:
         assert [r.value for r in note["recipient_roles"]] == ["admin"]
         assert "finished with problems" in note["title"]
         assert connector.full_sync_coverage().complete is False, "a full sync unlinks nothing it did not see"
+
+    async def test_a_run_that_could_not_list_the_spaces_is_not_logged_as_a_success(self, api, db, checkpoints, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        api.on("GET", f"{V2}/spaces", json_response({"message": "busy"}, status=503))
+        connector, _ = await ready_connector(db, checkpoints)
+
+        bind_run_stats(SyncRunStats())
+        await self._run(connector)
+        assert unread_parts() == 1 and "✅ Confluence sync finished in part: parts not read 1" in caplog.messages
+
+        api.on("GET", f"{V2}/spaces", {"results": [], "_links": {"base": WIKI}})
+        bind_run_stats(SyncRunStats())
+        await self._run(connector)
+        assert unread_parts() == 0 and "✅ Confluence sync completed successfully" in caplog.messages
 
     async def test_the_same_failure_is_reported_on_every_run(self, api, db, checkpoints) -> None:
         api.on("GET", f"{V2}/spaces", json_response({"message": "busy"}, status=503))
