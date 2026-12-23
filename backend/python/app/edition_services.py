@@ -78,6 +78,18 @@ async def row_ancestors(
     return {}
 
 
+async def record_indexed(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    record_id: str,
+    virtual_record_id: str | None,
+) -> None:
+    """Called once a record is searchable: its indexing wrote COMPLETED, or it became a copy of an indexed twin. A
+    build that derives data from a record can bring it up to date here. Must not raise: the record is already
+    indexed. Best effort: a failure, a timeout (a few seconds) or a shutdown can skip a call, so a build that must
+    see every record also needs its own repair. Nothing here."""
+
+
 async def knowledge_hub_listing(
     params: "Mapping[str, str]",
     user_id: str,
@@ -97,6 +109,12 @@ async def knowledge_hub_listing(
 
 def sa_forces_org_sharing() -> bool:
     """Service-account agents are always shared with the whole org."""
+    return True
+
+
+def skill_internet_import_default() -> bool:
+    """Whether skills may be fetched from npm, GitHub, the skill catalog or a URL when SKILL_IMPORT_FROM_INTERNET is
+    unset. OSS: yes."""
     return True
 
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
@@ -206,11 +224,13 @@ def skill_store(graph_provider: "IGraphDBProvider", org_id: str, user_id: str, *
     return GraphSkillStore(graph_provider, org_id, user_id, **options)
 
 
-def skill_visible_to(doc: "Mapping[str, Any]", viewer: str | None, account_id: str | None = None) -> bool:
-    """Who may see a skill, the rule of the store `skill_store` opens."""
+def skill_visible_to(
+    doc: "Mapping[str, Any]", viewer: str | None, account_id: str | None = None, teams: "Iterable[str]" = (),
+) -> bool:
+    """Who may see a skill, the rule of the store `skill_store` opens (`teams`: the viewer's, for team shares)."""
     from app.agents.agent_loop.skills.graph_store import skill_visible_to as rule
 
-    return rule(doc, viewer, account_id)
+    return rule(doc, viewer, account_id, teams)
 
 
 async def skills_shown_with_an_agent(
@@ -229,7 +249,7 @@ def get_data_entities_processor_cls():
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from fastapi import FastAPI, Request
     from langchain_core.embeddings import Embeddings
@@ -256,6 +276,7 @@ if TYPE_CHECKING:
     from app.services.model_identity.groups import GroupMembershipResolver
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
     from app.services.skills.binary_resources import SkillBinaryResourcePolicy
+    from app.utils.sql_table_guard import SqlTableGuard
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -296,18 +317,23 @@ async def shared_connector_instances(graph_provider: "IGraphDBProvider", user_id
 
 async def skill_offer_store(
     graph: "IGraphDBProvider", org_id: str, viewers: tuple[str | None, ...], assigned: frozenset[str],
-    agent_key: str | None,
+    agent_key: str | None, *, teams: "Iterable[str]" = (),
 ) -> "GraphSkillStore":
     """The store a run's skill offer reads (``skills.offer.offered_skills``): what a run of the agent ``agent_key``,
-    which assigns ``assigned``, by the person stamped under ``viewers`` may be offered. OSS: the person's own skills
-    and every skill the agent assigns."""
+    which assigns ``assigned``, by the person stamped under ``viewers``, in ``teams``, may be offered. OSS: the
+    person's own skills, those shared with them and every skill the agent assigns while the agent's owner can
+    still see it."""
     from app.agents.agent_loop.skills.graph_store import (
         GraphSkillStore,
         SkillVisibility,
     )
+    from app.agents.agent_loop.skills.manager_factory import agent_grant
     from app.agents.agent_loop.skills.offer import OFFER_READER_IDENTITY
 
-    return GraphSkillStore(graph, org_id, OFFER_READER_IDENTITY, visibility=SkillVisibility.of(viewers, shared=assigned))
+    return GraphSkillStore(
+        graph, org_id, OFFER_READER_IDENTITY, visibility=SkillVisibility.of(viewers, shared=assigned, teams=teams),
+        **(await agent_grant(graph, org_id, agent_key) if assigned else {}),
+    )
 
 
 def configure_app(app: "FastAPI", service: str) -> None:
@@ -407,6 +433,21 @@ def get_web_access_gate() -> "WebAccessGate":
     from app.web.gate import DefaultWebAccessGate
 
     return DefaultWebAccessGate()
+
+
+def sql_statement_run(query: str, source_type: str) -> str:
+    """The text a live SQL query runs, which is what the table check reads. OSS: the PostgreSQL path runs only the
+    final statement of the text."""
+    from app.utils.execute_query import _last_sql_statement
+
+    return _last_sql_statement(query) if source_type == "postgres" else query
+
+
+def sql_table_guard() -> "SqlTableGuard":
+    """The check a live SQL query passes before it runs, and which tables a person is shown. OSS: every table."""
+    from app.utils.sql_table_guard import default_sql_table_guard
+
+    return default_sql_table_guard()
 
 
 

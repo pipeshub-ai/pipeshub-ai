@@ -139,6 +139,10 @@ class InMemoryGraph:
         return [(a, k) for m, a, k in self.calls if m == method]
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict[str, Any]]:
+        # Nobody here is in a team. Not recorded: the recorded call lists are of the agent's own reads and writes.
+        return []
+
     async def get_user_by_user_id(
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
         **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
@@ -201,6 +205,15 @@ class InMemoryGraph:
             if doc.get("orgId") == org_id and (not active_only or doc.get("isActive"))
             and (app_type is None or doc.get("type") == app_type)
             and (app_ids is None or doc["_key"] in app_ids)
+        ]
+
+    async def get_user_apps(self, user_id: str, transaction: str | None = None) -> list[dict]:
+        """The apps the user (by graph key) holds a grant on."""
+        self._enter("get_user_apps", user_id)
+        granted = {e["_to"] for e in self.edges_from(PERMISSION, f"{USERS_COLL}/{user_id}")}
+        return [
+            {**copy.deepcopy(doc), "id": key} for key, doc in self.nodes.get("apps", {}).items()
+            if f"apps/{key}" in granted
         ]
 
     async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:

@@ -156,6 +156,25 @@ export const ATTACHMENT_COUNT_FEATURE = 'attachment_count';
  */
 export const APPROVAL_NOT_APPROVABLE_FEATURE = 'approval_not_approvable';
 
+/**
+ * `x.pipeshub.citations.recorded` carrying `asAgent`: its records were read as a service agent's own identity
+ * (`SourcesRead.asAgent`). Without it the worker sends the event as before, and the asker's answer is judged by what
+ * the asker can open.
+ */
+export const AGENT_READS_FEATURE = 'agent_reads';
+
+/**
+ * MEM-V2 V1.5: `context.noted`, a resolved note journaled as its key, references and hash. Never in
+ * `NODE_CAPABILITIES`: a claim names it only while every live worker can fold it (`ExecutionService.resolvedNotesSafe`).
+ */
+export const RESOLVED_NOTES_NODE_FEATURE = 'resolved_notes';
+
+/**
+ * `x.pipeshub.run.notice` `memory_unavailable` from a worker: memory could not be checked once the run had started.
+ * Without it the worker leaves the notice out (this Node's schema would refuse the code); the model still gets the note.
+ */
+export const MEMORY_UNAVAILABLE_NOTICE_FEATURE = 'memory_unavailable_notice';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [
@@ -193,6 +212,8 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     ATTACHMENT_COUNT_FEATURE,
     CAPABILITY_ANNOUNCEMENTS_FEATURE,
     APPROVAL_NOT_APPROVABLE_FEATURE,
+    AGENT_READS_FEATURE,
+    MEMORY_UNAVAILABLE_NOTICE_FEATURE,
   ],
 });
 
@@ -215,3 +236,15 @@ export function advertisedNodeCapabilities(
     ],
   });
 }
+
+/** What one claim names: this Node's capabilities, and `resolved_notes` while the whole fleet can fold the event. */
+export const claimCapabilities = (
+  capabilities: Readonly<NodeCapabilities>,
+  resolvedNotes: boolean,
+): Readonly<NodeCapabilities> =>
+  resolvedNotes && !capabilities.features.includes(RESOLVED_NOTES_NODE_FEATURE)
+    ? Object.freeze({
+        harnessMajor: capabilities.harnessMajor,
+        features: [...capabilities.features, RESOLVED_NOTES_NODE_FEATURE],
+      })
+    : capabilities;

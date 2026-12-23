@@ -1,8 +1,28 @@
 replicaCount: 2
+# Which preset this release layers over values.yaml: default (none), local, cloud or eks. Each preset file sets it;
+# the chart renders nothing from it, so an overlay or a tool can tell the presets apart.
+preset: default
+# Set both only when something outside the app Deployment sets its pod count (a controller you run):
+# the fewest and the most pods it may run. replicaCount is then unused. A helm upgrade renders the pod count the
+# Deployment has in the cluster, so it does not reset the count that controller chose; a render that cannot read the
+# cluster (a first install, helm template, GitOps tools) leaves spec.replicas unset, so it does not reset it either
+# (a first install starts one pod, and the controller scales it into the range). After a client-side kubectl apply
+# that set spec.replicas, delete replicas from the last-applied configuration before the first sync without it, or
+# that sync resets the count to one (README, "App pod count"). The chart sizes what depends on the
+# pod count from this range: the disruption budget from min; the ReadWriteMany check, the code sandbox's share of an
+# external Docker daemon and PIPESHUB_APP_MAX_REPLICAS from max. Empty (the default): replicaCount pods, fixed.
+replicaRange:
+  min: ""
+  max: ""
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
-terminationGracePeriodSeconds: 300
+# Time for the app's own drain (about 280 s: shutdownTaskTimeout 240 + the stop sequence) plus preStopSleepSeconds, which runs first
+# and counts in this period. Keep it at least 280 + preStopSleepSeconds.
+terminationGracePeriodSeconds: 330
+# Seconds the app pod keeps serving after it is told to stop, before SIGTERM, so the Service and the load balancer stop sending
+# to it first, cut to what terminationGracePeriodSeconds leaves after the drain (a pod removed by a node drain or an eviction would otherwise refuse the requests still routed to it). 0 turns it off.
+preStopSleepSeconds: 20
 
 # The security profile (ADR-OPS-07; PIPESHUB_HARDENED in the app). false (the default) keeps what a release of the
 # chart before the security programme rendered, so `helm upgrade` of an existing release changes no network policy,
@@ -78,8 +98,12 @@ secretManagement:
 image:
   repository: pipeshubai/pipeshub-ai
   pullPolicy: IfNotPresent
-  # Empty runs the chart's appVersion; never a moving tag such as latest.
+  # Empty runs the chart's appVersion (with `variant` below); never a moving tag such as latest.
   tag: ""
+  # Which build of that release runs when tag is empty: "slim" (the default) is <appVersion>-slim, the image without
+  # the pre-baked embedding model, which downloads it on first use (about 1.3 GB smaller, so a node pulls and starts it
+  # sooner); "" is <appVersion>, the full image, for nodes that cannot reach the model hub. A set tag is used as given.
+  variant: slim
   # sha256:<64 hex>, from the release notes (image-digests.txt). Set it in
   # production: a digest cannot be re-pointed, a tag can (SEC-D-04).
   digest: ""
@@ -149,7 +173,7 @@ metrics:
   port: 9091
   bind: podIP
   # Node's process metrics (event-loop utilization) on `node.port` at /metrics (the container port named
-  # `node-metrics`): the per-process signal autoscaling.eventLoopUtilization reads. The pod's prometheus.io
+  # `node-metrics`): how busy each pod's one Node thread is, for a scraper. The pod's prometheus.io
   # annotations name this port.
   node:
     port: 9090
@@ -195,12 +219,23 @@ telemetry:
   collection:
     enabled: ""
 
+# Update check (UPDATE_CHECK): once a day, when an admin opens the app, asks GitHub for the latest
+# release and tells admins when a newer one is out. It sends no data about the install. Empty keeps
+# it on; "off" turns it off (air-gapped clusters).
+updateCheck:
+  enabled: ""
+
 # Data explorer (DATA_EXPLORER_ENABLED): an org admin's read-only, time-boxed view of
 # the org's raw stored data at /data-explorer. Off by default; see docs/data-explorer.md.
 dataExplorer:
   enabled: false
   # Longest explorer session in minutes (DATA_EXPLORER_SESSION_MAX_MINUTES, at most 480).
   sessionMaxMinutes: 120
+
+# Collection file downloads straight from S3 or Azure Blob through a short-lived signed link
+# (KB_DIRECT_DOWNLOAD_ENABLED). Off by default: files stream through PipesHub.
+kbDirectDownload:
+  enabled: false
 
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
@@ -211,7 +246,7 @@ trustProxy: ""
 
 # Per-account limit for login, OTP and password endpoints (per client IP and
 # email, or per signed-in user). One client IP may send six times this in total.
-# Each replica counts on its own, so N replicas allow up to N times this.
+# All replicas count together (shared through Redis; per replica when Redis does not answer).
 maxAuthRequestsPerMinute: 10
 
 # Limit on password-reset, sign-in-code and email-change requests about one email
@@ -372,6 +407,19 @@ networkPolicy:
   extraEgress: []
   # Extra egress for every store pod (e.g. Neo4j downloading a plugin at start).
   storeExtraEgress: []
+  # More peers that may open a store's client ports, keyed by store (mongodb,
+  # redis, etcd, kafka, zookeeper, qdrant, neo4j, arango), for a workload of
+  # your own such as a metrics exporter. Another key fails the render; a store
+  # this release does not run is skipped. This opens the store's side only: the
+  # workload is still default-denied, so it also needs a NetworkPolicy of its
+  # own allowing egress to DNS and the store's port. Strings are rendered as
+  # templates, so a peer can name the release:
+  #   mongodb:
+  #     - podSelector:
+  #         matchLabels:
+  #           app.kubernetes.io/name: mongodb-exporter
+  #           app.kubernetes.io/instance: '{{ .Release.Name }}'
+  storeExtraIngress: {}
   # The sandbox broker pod: the privileged DinD sidecar pulls images through it
   # and legacy open-egress sandboxes leave through it.
   sandboxBroker:
@@ -427,55 +475,6 @@ healthCheck:
     timeoutSeconds: 5
     failureThreshold: 3
 
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 6  # Scale up to 6 pods based on load
-  # Each pod runs ONE Node process, and Node serves the whole API on one thread: a
-  # saturated Node is one busy core, a quarter of the 4-CPU request, so "70 % of the
-  # request" (the old default) could never fire while Node queued requests (PERF-E).
-  # The CPU target is therefore absolute and calibrated to one core: scale when the
-  # pod averages more than 0.7 of a core (70 % of the one core Node can use). The
-  # pod's Python services count towards it too, so it errs towards more pods.
-  targetCPUAverageValue: 700m
-  # Legacy percentage of resources.requests.cpu; when set it replaces
-  # targetCPUAverageValue. Leave empty unless your request is about one core.
-  targetCPUUtilizationPercentage: ""
-  targetMemoryUtilizationPercentage: 80  # Scale when Memory > 80%
-  # The direct signal: Node's event-loop utilization (0 to 1, the share of time
-  # its one thread was busy), which Node serves on metrics.node.port at /metrics as
-  # pipeshub_nodejs_event_loop_utilization. Needs metrics.enabled, Prometheus
-  # scraping the pods' node-metrics port and a custom-metrics adapter
-  # (e.g. prometheus-adapter) serving it on custom.metrics.k8s.io; without the
-  # adapter the HPA cannot read it, so it is off by default. The CPU target above
-  # stays as the fallback: the HPA follows whichever metric asks for more pods.
-  eventLoopUtilization:
-    enabled: false
-    metricName: pipeshub_nodejs_event_loop_utilization
-    targetAverageValue: 600m  # scale when Node's loop is busy 60 % of the time
-  # ⚠️  CRITICAL: Metrics Server is REQUIRED for autoscaling!
-  #     Without it, HPA will NOT work. Install it first:
-  #     ./deployment/helm/local-install-metrics-server.sh
-  #
-  #     Verify: kubectl get deployment metrics-server -n kube-system
-  #
-  # behavior:  # Optional: Control scale-up/down speed
-  #   scaleDown:
-  #     stabilizationWindowSeconds: 300  # Wait 5 min before scaling down
-  #     policies:
-  #       - type: Percent
-  #         value: 50  # Scale down max 50% of current pods
-  #         periodSeconds: 60
-  #   scaleUp:
-  #     stabilizationWindowSeconds: 0  # Scale up immediately
-  #     policies:
-  #       - type: Percent
-  #         value: 100  # Scale up max 100% of current pods
-  #         periodSeconds: 60
-  #       - type: Pods
-  #         value: 2  # Or add max 2 pods at a time
-  #         periodSeconds: 60
-
 # Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
 # With persistence off they live in the pod's emptyDir and are lost on restart.
 persistence:
@@ -484,6 +483,18 @@ persistence:
   accessModes:
     - ReadWriteOnce
   size: 10Gi
+
+# The code graph's scratch tables, for a repository too large to build in the memory the host has free: an ephemeral volume
+# of its own (an emptyDir with a size limit), never the shared data volume, so the build's disk is accounted and a full one
+# defers the build (`deferred_disk`) instead of filling the claim that holds uploads.
+codeGraph:
+  scratch:
+    # Blocks of the largest repository whose code graph is built here (the Chromium tree has 4.5M): the limit is
+    # blocks x 3,250 bytes (the build's own estimate, 2,600 + 25 % headroom) rounded up to Gi: 500000 -> 2Gi, 4500000 -> 14Gi.
+    # 0 (the default) adds no volume: upgrading changes nothing.
+    maxBlocks: 0
+    # Or a size of your own, any Kubernetes quantity (20Gi, 500Mi, 1Ti, 10G). It wins over maxBlocks.
+    size: ""
 
 # Node logs to stdout; the kubelet keeps it and a log collector ships it.
 # enabled also writes Node's error.log and combined.log to an emptyDir at
@@ -682,8 +693,8 @@ config:
   codeEdgeFullRebuildIntervalSeconds: ""  # (604800)
   codeEdgeBuildMaxConcurrent: ""  # (2)
   codeEdgeBuildMaxPerOrg: ""  # (1)
-  codeEdgeBuildMaxBlocks: ""  # (3000000)
   codeEdgeBuildChunkFiles: ""  # (2000)
+  codeGraphScratchDir: ""  # (a folder under the service data directory)
   codeEdgeBuildMaxFailures: ""  # (6)
   codeGraphEnabled: "true"  # false: code indexed for search, no blocks or edges
   codeGraphBackfill: "false"  # true: re-index repos of an older code-graph version on start
@@ -693,7 +704,15 @@ config:
   governorIndexLightWorkingSetGb: ""  # (0.02) RAM assumed per in-flight light record
   governorHeavyParseWorkingSetGb: ""  # (1.5) RAM assumed per in-flight heavy parse
   governorBaselineMemoryMb: ""        # process baseline excluded from pressure
-  parsePoolWorkers: ""  # (derived from the CPU limit) worker processes for large text, code and CSV parses
+  # Worker processes for PDF page layout, Excel, text, code, markdown and CSV
+  # parses; a PDF worker needs ~1.25GiB plus the file size. Empty: half the
+  # heavy-parse ceiling, at most 4. PARSE_LANES=on sizes it from the lane plan
+  # instead. A set value, 0 included, is honored up to the ceiling. PARSE_ADMISSION=classes
+  # ignores this value only when PIPESHUB_CAPACITY_PROFILE=auto has built a capacity
+  # plan; the plan's width is used then. 0 starts no pool: plain text (.log, .cfg)
+  # is parsed inline, PDF layout, CSV, code and markdown in a thread, and each
+  # Excel load in its own process.
+  parsePoolWorkers: ""
   indexingSpoolDir: ""  # (a folder in the data directory) where a large download is written while it arrives; a local disk, not nfs/cifs/tmpfs
   indexingSpoolThresholdBytes: ""  # (16777216) bodies at or above this size are spooled to disk
   indexingSpoolBudgetBytes: ""  # (smaller of 25 % of free space and 8 GiB) most spool bytes held at once
@@ -708,7 +727,8 @@ config:
   embeddingServerMaxConcurrency: ""  # (derived) bundled embedding server encode slots
   embeddingServerQueryReservedSlots: ""  # (1) encode slots kept for search queries
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
-  maxConcurrentIndexingLlmCalls: ""  # (24) LLM calls in flight per LLM-calling service
+  indexingLlmMaxConcurrency: ""  # (4) indexing LLM calls in flight per LLM-calling service; leaves rate room for chat
+  maxConcurrentIndexingLlmCalls: ""  # older name of indexingLlmMaxConcurrency, read when that one is empty
   cpuBudget: ""  # CPUs the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   memoryBudget: ""  # bytes the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   capacityProfile: ""  # (legacy) legacy or auto: auto sizes every cap from the pod's CPU and memory
@@ -725,7 +745,7 @@ config:
   indexingConcurrencyRedisMaxConnections: 32
   # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (up to 20 s more), so
   # keep max(40, shutdownTaskTimeout + 20) + 20, plus a margin for the rest of shutdown, within
-  # terminationGracePeriodSeconds (240: 280 of 300).
+  # terminationGracePeriodSeconds (240: 280 of the 330, less preStopSleepSeconds).
   shutdownTaskTimeout: 240
   staleIndexingRecoveryStartupGraceSeconds: 330
   staleIndexingRecoveryIntervalSeconds: 60
@@ -749,6 +769,10 @@ config:
   # is left to the proxy. Set the proxy variables, and for a TLS-inspecting proxy SSL_CERT_FILE
   # (a bundle with the public CAs and the proxy's), on the pod, and set WEB_FETCH_RENDER_JS=off.
   webFetchViaProxy: ""
+  # "false" refuses skill import from npm, GitHub, the skill catalog or a URL before any request is
+  # made; uploading a skill as a .zip or .tar.gz still works. Set "false" on a network with no route
+  # to the internet. "true" allows them; empty (not rendered) uses the default.
+  skillImportFromInternet: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
   # check; in a Private mode every model call stays on models marked local. Off by default; a mode
@@ -765,11 +789,24 @@ config:
   # Empty is deny, whatever `hardened` says.
   # A request is internal only from a loopback peer (or one in internalRoutesTrustedCidrs) with no
   # forwarded header. The chart runs its services in one pod, so they call over loopback and need
-  # nothing; set the list before "deny" if services call across a network. A proxy or sidecar
+  # nothing; set the list if services call across a network (parsing pods do: parsing.enabled needs parsing.podCidrs or this,
+  # or "log": see internalRoutesTrustedPaths and parsing.nodeEndpoint). A proxy or sidecar
   # that reaches the API over loopback must set X-Forwarded-For.
   internalRoutesPublicAccess: ""
   # Comma-separated CIDRs of peers treated as internal, e.g. "10.20.0.0/16,fd00::/8". Empty by default.
   internalRoutesTrustedCidrs: ""
+  # Comma-separated /internal/ paths that a peer in internalRoutesTrustedCidrs may reach: an entry ending in "/"
+  # is a prefix, any other is that exact path; every other internal route stays loopback-only. Each entry needs an
+  # /internal/ segment and no "..", "%", backslash or "//". Empty (the default): with parsing.enabled, the one family
+  # the parsing pods call (/api/v1/document/internal/paid-results/); without it, nothing is set and a peer in
+  # internalRoutesTrustedCidrs reaches every internal route, as before (the API warns about that at start).
+  internalRoutesTrustedPaths: ""
+  # With parsing.enabled, deny (empty or "deny") and trusted CIDRs (these or parsing.podCidrs), networkPolicy.enabled must be on: the CIDR (the pod network) admits every
+  # pod, node and load-balancer address in it, and only a NetworkPolicy narrows that to the sources the app's policy admits
+  # on 3001 (the app and parsing pods, networkPolicy.ingressControllers, networkPolicy.ingress). A networkPolicy.ingress
+  # rule with no `from` on 3001 admits every source, so the chart refuses it with a trusted pod network. The cluster's CNI
+  # must enforce NetworkPolicy (kindnet and flannel on their own do not; Calico, Cilium, the EKS and GKE policy engines
+  # do). On a cluster that does not, keep "log".
 
   # SAML SP Entity ID (Issuer) — must match the Audience URI configured in your IdP.
   # Enter this value in your IdP (e.g. Okta → "Audience URI (SP Entity ID)").
@@ -931,7 +968,7 @@ sandbox:
   # per run, cpuFactor (0.75) x its CPU limit / 0.5 CPU per run, and 25% of
   # the process limit / 256, at least minTotal (2). The defaults give 3.
   # With config.dockerHost, each pod sizes itself from that daemon; when more
-  # than one pod can run (replicaCount, or autoscaling.maxReplicas) and
+  # than one pod can run (replicaCount, or replicaRange.max when set) and
   # maxTotal is empty, each pod takes 1/<pods> of it, but never below minTotal,
   # so many pods on a small daemon together can admit more runs than it fits.
   # Set maxTotal to cap each pod exactly.
@@ -1153,10 +1190,40 @@ redis:
     tolerations: []
     topologySpreadConstraints: []
   architecture: replication  # 1 master + 1 replica for minimal read failover
+  # Redis is the message broker by default (messageBroker.type), so it holds queued work, not a cache: it must
+  # refuse writes when full (noeviction) rather than drop entries, and stop below its container limit. Without a
+  # maxmemory a backlog grew past the limit, the pod was OOM-killed, and replaying its append-only file at start
+  # filled it again. maxmemory leaves half the limit for the append-only file rewrite (a fork). The subchart's
+  # module and persistence lines are kept; raise maxmemory and the limits together.
+  commonConfiguration: |-
+    loadmodule /opt/bitnami/redis/lib/redis/modules/redisearch.so
+    loadmodule /opt/bitnami/redis/lib/redis/modules/rejson.so
+    appendonly yes
+    save ""
+    maxmemory 768mb
+    maxmemory-policy noeviction
   master:
     count: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+        ephemeral-storage: 50Mi
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+        ephemeral-storage: 2Gi
   replica:
     replicaCount: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+        ephemeral-storage: 50Mi
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+        ephemeral-storage: 2Gi
   # Sentinel is disabled by default because the app client is not Sentinel-aware
   # and connects to <release>-redis-master directly. Enabling Sentinel without
   # a Sentinel-aware client will cause stale connections after a failover.
@@ -1291,6 +1358,9 @@ etcd:
 # an existing release to Redis Streams is not supported yet): keep Kafka with --set messageBroker.type=kafka.
 messageBroker:
   type: redis
+  # "redis", "kafka" or "postgres". An upgrade of a release that runs Kafka is refused while its Kafka StatefulSet exists and this
+  # is not "kafka": events still queued in Kafka would never be read, and moving an existing release to Redis Streams
+  # is not supported yet. Keep Kafka with --set messageBroker.type=kafka.
   # Caps streams that have no consumer group yet. With redisStreamsRetentionMode "maxlen" (legacy) it caps
   # every stream and drops unconsumed events; the default retention trims other streams only behind their consumers.
   redisStreamsMaxLen: "500000"
@@ -1350,6 +1420,8 @@ vectorDb:
   indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
+  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS
+  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
@@ -1425,7 +1497,7 @@ kafka:
     defaultReplicationFactor: "2"
     minInsyncReplicas: "1"
     groupInitialRebalanceDelayMs: "0"
-    logRetentionHours: "24"
+    logRetentionHours: "168"
     numNetworkThreads: "3"
     numIoThreads: "8"
   resources:
@@ -1642,6 +1714,22 @@ parsing:
   enabled: false
   replicas: 1
   port: 8092
+  # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
+  # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
+  # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in
+  # networkPolicy.extraEgress. It must be an http(s) origin: no userinfo, path, query or link-local address.
+  # That app's own guard decides whether the parsing pods are admitted: on that release set
+  # config.internalRoutesTrustedCidrs to the pod network and config.internalRoutesTrustedPaths to cover the
+  # paid-result prefix (an empty path list there admits the trusted network on every /internal/ route), and
+  # restrict its ingress on 3001 (see the README).
+  nodeEndpoint: ""
+  # Comma-separated CIDRs of the pod network the parsing pods call the app from (the cluster's pod CIDR, not the
+  # Service CIDR), e.g. "10.244.0.0/16". With parsing.enabled they are added to config.internalRoutesTrustedCidrs, so
+  # the API's /internal/ guard admits the parsing pods' paid-result calls in deny mode; without parsing they are not
+  # rendered. Deny mode with a trusted pod network also needs network policy on (networkPolicy.enabled or `hardened`)
+  # on a CNI that enforces it, and no networkPolicy.ingress rule open to every source on 3001. values-local.yaml sets it;
+  # the EKS presets do not (their 3001 rule admits every source, for the ALB).
+  podCidrs: ""
   # With network policy on (networkPolicy.enabled, or `hardened`) the parsing pods get a policy of their own:
   # ingress on `port` only from the application pods; egress to DNS, the key-value store they read their
   # configuration from, networkPolicy.appExternalEgress (an OCR provider's API) and networkPolicy.egress /
@@ -1658,6 +1746,13 @@ parsing:
   clientConcurrency: ""
   # Parse pods are CPU-bound (Docling layout analysis). The CPU request must
   # stay set: the pod's CPU use is measured against it.
+  # Memory: a parse pod holds the parsing service, the Docling service with its models and a parse-pool worker in one
+  # cgroup, 1.1 to 1.6 GiB at rest and up to 2.5 GiB while a PDF over 30 pages is parsed beside Docling's residue. The
+  # pod refuses a PDF it cannot hold now (429, retried) and answers a terminal 422 only when an idle pod could never
+  # hold the file. The limit must be at least the highest reading of any measured parse plus the headroom: 3 GiB for
+  # the measured corpus (docs/parse-memory-estimate.md, "Parse pod"); add about 1.1 to 1.7 GiB for every further PDF in
+  # flight. A parse that falls back from Docling to the pool is priced when the fallback starts (940 MiB plus 6.3 MiB per MiB of file, one measurement) and runs anyway when it is the only parse, or is answered 429 when another parse is running, if the pod cannot hold it.
+  # The request is the working set a warm pod holds.
   resources:
     requests:
       cpu: "1"

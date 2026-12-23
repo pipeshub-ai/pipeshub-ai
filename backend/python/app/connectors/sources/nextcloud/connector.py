@@ -22,22 +22,17 @@ from fastapi.responses import StreamingResponse
 # Base connector and service imports
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
-    PermissionModel,
     Connectors,
     MimeTypes,
     OriginTypes,
+    PermissionModel,
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.constants import IconPaths
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
-)
-from app.connectors.core.base.error.stream_errors import (
-    connector_not_ready,
-    map_source_status,
-    to_stream_error,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -45,10 +40,16 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
 )
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    map_source_status,
+    to_stream_error,
+)
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
 )
+from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -91,6 +92,8 @@ from app.sources.client.nextcloud.nextcloud import (
     NextcloudRESTClientViaUsernamePassword,
 )
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
@@ -399,16 +402,15 @@ def parse_webdav_propfind_response(xml_response: bytes) -> List[Dict]:
             redact_urls_in_text(xml_response[:500].decode('utf-8', errors='replace')) if xml_response else 'empty'
         )
         logger = logging.getLogger(__name__)
-        logger.error(
-            f"Failed to parse WebDAV XML response: {e}. "
-            f"Response preview: {error_context}...",
-            exc_info=True
+        log_skipped_part(
+            logger, e, f"Failed to parse WebDAV XML response: {e}. "
+            f"Response preview: {error_context}..."
         )
         # Return empty list to allow sync to continue for other files
         return []
     except Exception as e:
         logger = logging.getLogger(__name__)
-        logger.error(f"Unexpected error parsing WebDAV response: {e}", exc_info=True)
+        log_skipped_part(logger, e, f"Unexpected error parsing WebDAV response: {e}")
         return []
 
     return entries
@@ -685,7 +687,11 @@ class NextcloudConnector(BaseConnector):
             self.batch_size = sync_batch_size(config.get("sync"))
             try:
                 client = NextcloudRESTClientViaUsernamePassword(
-                    base_url, username, password, resilience=self.resilience
+                    base_url,
+                    username,
+                    password,
+                    resilience=self.resilience,
+                    public_only=public_only_for_scope(self.scope),
                 )
             except ValueError as e:
                 # The reason (https, '?', a blocked address) is what the person must fix.
@@ -699,6 +705,8 @@ class NextcloudConnector(BaseConnector):
             self.logger.info(f"Nextcloud client initialized for user: {self.current_user_id}")
             return True
         except ConnectorInitError:
+            raise
+        except SecretUnavailable:
             raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Nextcloud client: {e}", exc_info=True)
@@ -752,7 +760,7 @@ class NextcloudConnector(BaseConnector):
         raise NextcloudAppPasswordRejectedError(APP_PASSWORD_REJECTED_MESSAGE)
 
     async def _raise_no_filesystem_access(self) -> NoReturn:
-        self.logger.error("❌ Nextcloud answered file id -1 for the home folder: the app password has no filesystem access")
+        self.logger.debug("❌ Nextcloud answered file id -1 for the home folder: the app password has no filesystem access")
         await self.notify(
             type=NotificationType.CONNECTOR_AUTH_ERROR,
             severity=NotificationSeverity.ERROR,
@@ -1123,7 +1131,7 @@ class NextcloudConnector(BaseConnector):
                 await self.data_entities_processor.on_new_records(records_batch)
 
         except Exception as e:
-            self.logger.error(f"Error handling record update: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error handling record update: {e}")
             return False
         return True
 
@@ -1166,7 +1174,7 @@ class NextcloudConnector(BaseConnector):
             except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError, NextcloudSyncError):
                 raise
             except Exception as e:
-                self.logger.error(f"❌ Could not list the drive of {user_email}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Could not list the drive of {user_email}: {e}")
                 return False
 
             # 1. Capture the Root Path, e.g. /remote.php/dav/files/NC_Admin
@@ -1286,7 +1294,7 @@ class NextcloudConnector(BaseConnector):
                 f"Sync complete for {user_email}: {new_count} new, {updated_count} updated"
             )
             if failed_entries:
-                self.logger.error(
+                self.logger.warning(
                     f"❌ {len(failed_entries)} item(s) could not be processed: {', '.join(failed_entries[:20])}"
                 )
                 return False
@@ -1295,7 +1303,7 @@ class NextcloudConnector(BaseConnector):
         except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError):
             raise
         except Exception as e:
-            self.logger.error(f"Error syncing files for {user_email}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error syncing files for {user_email}: {e}")
             return False
 
     async def _list_folder(self, user_id: str, path: str) -> list[dict] | None:
@@ -1471,7 +1479,7 @@ class NextcloudConnector(BaseConnector):
                     break
                 after_key = page[-1].id
         except Exception as e:
-            self.logger.error(f"❌ [Full Sync] Could not read the synced records, so none are removed: {e}")
+            log_skipped_part(self.logger, e, f"❌ [Full Sync] Could not read the synced records, so none are removed: {e}")
             return False
 
         if returned is not None and stale:
@@ -1591,15 +1599,8 @@ class NextcloudConnector(BaseConnector):
 
             # 1. Check if we have an existing activity cursor
             sync_point_key = "activity_cursor"
-            try:
-                cursor_data = await self.activity_sync_point.read_sync_point(sync_point_key)
-            except Exception:
-                # A full sync in its place can't see deletions and would move the cursor past them.
-                self.logger.error(
-                    "❌ [Smart Sync] Could not read the saved activity cursor. This sync stops here "
-                    "and the next one will try again."
-                )
-                raise
+            # A failed read raises: a full sync in its place can't see deletions and would move the cursor past them.
+            cursor_data = await self.activity_sync_point.read_sync_point(sync_point_key)
 
             # 2. DECISION LOGIC: Incremental vs Full
             if cursor_data and cursor_data.get('cursor') and not full_sync_due(cursor_data):
@@ -1612,7 +1613,6 @@ class NextcloudConnector(BaseConnector):
             await self._run_full_sync_internal()
 
         except Exception as ex:
-            self.logger.error(f"Error in Nextcloud Smart Sync: {ex}", exc_info=True)
             if self.app_password_rejected and not isinstance(ex, ALREADY_NOTIFIED_ERRORS):
                 # A preview or indexing fetch met the 401 while this sync ran. Nextcloud then throttles
                 # the address (429), so the sync's own requests never see a 401 to report.
@@ -1700,96 +1700,91 @@ class NextcloudConnector(BaseConnector):
         Raises when any of that could not be done in full, so the runner unlinks nothing
         and the next sync lists the drive again.
         """
-        try:
-            if not self.current_user_id:
-                raise NextcloudSyncError("The Nextcloud user is not known")
+        if not self.current_user_id:
+            raise NextcloudSyncError("The Nextcloud user is not known")
 
-            await self._link_creator_to_app()
+        await self._link_creator_to_app()
 
-            # Create a record group for the personal drive
-            record_group = RecordGroup(
-                name=f"{self.current_user_id}'s Files",
-                org_id=self.data_entities_processor.org_id,
-                description="Personal Nextcloud Folder",
-                external_group_id=self.current_user_id,
-                connector_name=Connectors.NEXTCLOUD,
-                connector_id=self.connector_id,
-                group_type=RecordGroupType.DRIVE,
-                inherit_permissions=True,
+        # Create a record group for the personal drive
+        record_group = RecordGroup(
+            name=f"{self.current_user_id}'s Files",
+            org_id=self.data_entities_processor.org_id,
+            description="Personal Nextcloud Folder",
+            external_group_id=self.current_user_id,
+            connector_name=Connectors.NEXTCLOUD,
+            connector_id=self.connector_id,
+            group_type=RecordGroupType.DRIVE,
+            inherit_permissions=True,
+        )
+
+        await self.data_entities_processor.on_new_record_groups([(record_group, [])])
+
+        sync_point_key = "activity_cursor"
+        checkpoint = await self.activity_sync_point.read_sync_point(sync_point_key) or {}
+        stored_resave = checkpoint.get("full_sync_resave")
+        before = sorted(str(i) for i in stored_resave) if isinstance(stored_resave, list) else []
+        resave = set(before)
+        listed: set[str] = set()
+        # Only until one full listing finishes after the sync points were cleared (first sync,
+        # a full sync from the UI or a filter change, an upgrade): it writes every record again.
+        rewrite_unchanged = not checkpoint.get("last_full_sync_ms")
+        started_ms = get_epoch_timestamp_in_ms()
+
+        # Read before the listing: what changes while it runs comes after this id, so the
+        # incremental sync replays it rather than skipping it.
+        anchor = await self._newest_activity_id()
+
+        # Sync files for the current user only
+        self.logger.info(f"Syncing files for user: {self.current_user_email}")
+        unread: dict[str, str] = {}
+        returned: set[str] = set()
+        complete = await self._sync_user_files(
+            self.current_user_id,
+            self.current_user_email or self.current_user_id,
+            self.current_user_id,
+            resave,
+            listed,
+            rewrite_unchanged=rewrite_unchanged,
+            unread=unread,
+            returned=returned,
+        )
+        if sorted(resave) != before:
+            await self.activity_sync_point.update_sync_point(
+                sync_point_key, {"full_sync_resave": sorted(resave)}
+            )
+        if not complete:
+            # The cursor only covers changes made after it, so saving one now would
+            # leave whatever this run missed unsynced until it next changes.
+            raise NextcloudSyncError(
+                "The drive could not be read or saved in full. The activity cursor was not saved, "
+                "so the next sync runs a full sync again."
             )
 
-            await self.data_entities_processor.on_new_record_groups([(record_group, [])])
-
-            sync_point_key = "activity_cursor"
-            checkpoint = await self.activity_sync_point.read_sync_point(sync_point_key) or {}
-            stored_resave = checkpoint.get("full_sync_resave")
-            before = sorted(str(i) for i in stored_resave) if isinstance(stored_resave, list) else []
-            resave = set(before)
-            listed: set[str] = set()
-            # Only until one full listing finishes after the sync points were cleared (first sync,
-            # a full sync from the UI or a filter change, an upgrade): it writes every record again.
-            rewrite_unchanged = not checkpoint.get("last_full_sync_ms")
-            started_ms = get_epoch_timestamp_in_ms()
-
-            # Read before the listing: what changes while it runs comes after this id, so the
-            # incremental sync replays it rather than skipping it.
-            anchor = await self._newest_activity_id()
-
-            # Sync files for the current user only
-            self.logger.info(f"Syncing files for user: {self.current_user_email}")
-            unread: dict[str, str] = {}
-            returned: set[str] = set()
-            complete = await self._sync_user_files(
-                self.current_user_id,
-                self.current_user_email or self.current_user_id,
-                self.current_user_id,
-                resave,
-                listed,
-                rewrite_unchanged=rewrite_unchanged,
-                unread=unread,
-                returned=returned,
+        if not await self._remove_records_not_listed(listed, returned, unread):
+            # A filtered-out file is still in Nextcloud, so no later activity would
+            # bring it back; without a cursor the next sync is full and finishes this.
+            raise NextcloudSyncError(
+                "Some records Nextcloud no longer lists could not be removed. The activity cursor "
+                "was not saved, so the next sync runs a full sync again."
             )
-            if sorted(resave) != before:
-                await self.activity_sync_point.update_sync_point(
-                    sync_point_key, {"full_sync_resave": sorted(resave)}
-                )
-            if not complete:
-                # The cursor only covers changes made after it, so saving one now would
-                # leave whatever this run missed unsynced until it next changes.
-                raise NextcloudSyncError(
-                    "The drive could not be read or saved in full. The activity cursor was not saved, "
-                    "so the next sync runs a full sync again."
-                )
 
-            if not await self._remove_records_not_listed(listed, returned, unread):
-                # A filtered-out file is still in Nextcloud, so no later activity would
-                # bring it back; without a cursor the next sync is full and finishes this.
-                raise NextcloudSyncError(
-                    "Some records Nextcloud no longer lists could not be removed. The activity cursor "
-                    "was not saved, so the next sync runs a full sync again."
-                )
+        # The store merges writes, so a count left from an earlier cursor is reset here.
+        done: dict[str, object] = {"last_full_sync_ms": started_ms, "held_attempts": 0}
+        if anchor is not None:
+            done["cursor"] = anchor
+            self.logger.info(f"⚓ [Full Sync] Anchored activity cursor to: {anchor}")
+        else:
+            self.logger.warning("⚠️ [Full Sync] No activity cursor; the next sync lists the drive again")
+        await self.activity_sync_point.update_sync_point(sync_point_key, done)
 
-            # The store merges writes, so a count left from an earlier cursor is reset here.
-            done: dict[str, object] = {"last_full_sync_ms": started_ms, "held_attempts": 0}
-            if anchor is not None:
-                done["cursor"] = anchor
-                self.logger.info(f"⚓ [Full Sync] Anchored activity cursor to: {anchor}")
-            else:
-                self.logger.warning("⚠️ [Full Sync] No activity cursor; the next sync lists the drive again")
-            await self.activity_sync_point.update_sync_point(sync_point_key, done)
-
-            if unread:
-                await self.notify(
-                    type=NotificationType.CONNECTOR_SYNC_ERROR,
-                    severity=NotificationSeverity.WARNING,
-                    title=f"{self.display_name}: some Nextcloud folders could not be read",
-                    message=f"{self.display_name}: {FOLDERS_UNREADABLE_MESSAGE}{describe_failures(unread)}",
-                )
-            self.logger.info("✅ [Full Sync] Nextcloud full sync completed successfully.")
-
-        except Exception as ex:
-            self.logger.error(f"❌ [Full Sync] Error in full sync: {ex}", exc_info=True)
-            raise
+        if unread:
+            await self.notify(
+                type=NotificationType.CONNECTOR_SYNC_ERROR,
+                severity=NotificationSeverity.WARNING,
+                title=f"{self.display_name}: some Nextcloud folders could not be read",
+                message=f"{self.display_name}: {FOLDERS_UNREADABLE_MESSAGE}{describe_failures(unread)}",
+            )
+        self.logger.info("✅ [Full Sync] Nextcloud full sync completed successfully.")
 
     async def _run_incremental_sync_internal(self) -> None:
         """
@@ -1799,95 +1794,89 @@ class NextcloudConnector(BaseConnector):
         spent), moving the cursor after each page that applied. Raises when a page could
         not be read or some of its changes are held for a retry.
         """
-        try:
-            self.logger.info("🔄 [Incremental Sync] Starting incremental sync using Activity API...")
+        self.logger.info("🔄 [Incremental Sync] Starting incremental sync using Activity API...")
 
-            if not self.data_source or not self.current_user_id:
-                raise NextcloudSyncError("The Nextcloud client or user is not initialized")
+        if not self.data_source or not self.current_user_id:
+            raise NextcloudSyncError("The Nextcloud client or user is not initialized")
 
-            # Get existing record group
-            existing_group = await self.data_entities_processor.get_record_group_by_external_id(
-                self.connector_id, self.current_user_id
+        # Get existing record group
+        existing_group = await self.data_entities_processor.get_record_group_by_external_id(
+            self.connector_id, self.current_user_id
+        )
+
+        if not existing_group:
+            self.logger.warning("⚠️ [Incremental Sync] Record group not found. Falling back to full sync.")
+            await self._run_full_sync_internal()
+            return
+
+        # Get last activity cursor from sync point
+        sync_point_key = "activity_cursor"
+        sync_point_data = await self.activity_sync_point.read_sync_point(sync_point_key) or {}
+        last_activity_id = sync_point_data.get('cursor')
+
+        if not last_activity_id:
+            self.logger.warning("⚠️ [Incremental Sync] No cursor found. Falling back to full sync.")
+            await self._run_full_sync_internal()
+            return
+
+        queued, pending_paths = read_pending_deletes(sync_point_data)
+        pending_deletes = await self._retry_pending_deletes(sync_point_key, queued, pending_paths)
+        await self._retry_pending_changes(sync_point_key, sync_point_data, existing_group.external_group_id)
+
+        deadline = time.monotonic() + INCREMENTAL_TIME_BUDGET_SECONDS
+        while True:
+            self.logger.info(f"📋 [Incremental Sync] Fetching activities since ID: {last_activity_id}")
+            response = await self.data_source.get_activities(
+                activity_filter=ACTIVITY_STREAM,
+                since=int(last_activity_id),
+                limit=ACTIVITY_PAGE_SIZE,
+                sort="asc"  # Ascending order to process oldest first
             )
 
-            if not existing_group:
-                self.logger.warning("⚠️ [Incremental Sync] Record group not found. Falling back to full sync.")
+            # HTTP 304 Not Modified (or 204) means no new activities
+            status_code = response.status
+            if status_code in (HTTP_NOT_MODIFIED, HttpStatusCode.NO_CONTENT.value):
+                self.logger.info("✅ [Incremental Sync] No new activities. Database is up to date.")
+                return
+
+            await self._raise_if_app_password_rejected(response)
+
+            if status_code == HttpStatusCode.NOT_FOUND.value:
+                # Without the Activity app nothing tells us what changed: list the drive instead.
+                await self._note_activity_app_missing()
                 await self._run_full_sync_internal()
                 return
 
-            # Get last activity cursor from sync point
-            sync_point_key = "activity_cursor"
+            if not is_response_successful(response):
+                # A full sync in its place can't see deletions and would move the cursor past them.
+                raise NextcloudSyncError(
+                    f"Failed to fetch Nextcloud activities: {get_response_error(response)}. The cursor "
+                    "is kept, so the next sync reads the same changes again."
+                )
+
+            activities = self._parse_activity_response(response)
+            if not activities:
+                self.logger.info("✅ [Incremental Sync] No new activities found. Database is up to date.")
+                return
+
+            # Nextcloud groups related rows into one activity, so neither the count nor the
+            # ids returned tell where the page ended or whether more follow; its headers do.
+            raw_headers = getattr(response, "headers", None)
+            headers = {str(k).lower(): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
             sync_point_data = await self.activity_sync_point.read_sync_point(sync_point_key) or {}
-            last_activity_id = sync_point_data.get('cursor')
-
-            if not last_activity_id:
-                self.logger.warning("⚠️ [Incremental Sync] No cursor found. Falling back to full sync.")
-                await self._run_full_sync_internal()
+            last_activity_id = await self._apply_activity_page(
+                activities, last_activity_id, sync_point_key, sync_point_data,
+                pending_deletes, pending_paths, existing_group.external_group_id,
+                page_end=headers.get("x-activity-last-given"),
+            )
+            pending_deletes, pending_paths = read_pending_deletes(
+                await self.activity_sync_point.read_sync_point(sync_point_key) or {}
+            )
+            if 'rel="next"' not in headers.get("link", ""):
                 return
-
-            queued, pending_paths = read_pending_deletes(sync_point_data)
-            pending_deletes = await self._retry_pending_deletes(sync_point_key, queued, pending_paths)
-            await self._retry_pending_changes(sync_point_key, sync_point_data, existing_group.external_group_id)
-
-            deadline = time.monotonic() + INCREMENTAL_TIME_BUDGET_SECONDS
-            while True:
-                self.logger.info(f"📋 [Incremental Sync] Fetching activities since ID: {last_activity_id}")
-                response = await self.data_source.get_activities(
-                    activity_filter=ACTIVITY_STREAM,
-                    since=int(last_activity_id),
-                    limit=ACTIVITY_PAGE_SIZE,
-                    sort="asc"  # Ascending order to process oldest first
-                )
-
-                # HTTP 304 Not Modified (or 204) means no new activities
-                status_code = response.status
-                if status_code in (HTTP_NOT_MODIFIED, HttpStatusCode.NO_CONTENT.value):
-                    self.logger.info("✅ [Incremental Sync] No new activities. Database is up to date.")
-                    return
-
-                await self._raise_if_app_password_rejected(response)
-
-                if status_code == HttpStatusCode.NOT_FOUND.value:
-                    # Without the Activity app nothing tells us what changed: list the drive instead.
-                    await self._note_activity_app_missing()
-                    await self._run_full_sync_internal()
-                    return
-
-                if not is_response_successful(response):
-                    # A full sync in its place can't see deletions and would move the cursor past them.
-                    raise NextcloudSyncError(
-                        f"Failed to fetch Nextcloud activities: {get_response_error(response)}. The cursor "
-                        "is kept, so the next sync reads the same changes again."
-                    )
-
-                activities = self._parse_activity_response(response)
-                if not activities:
-                    self.logger.info("✅ [Incremental Sync] No new activities found. Database is up to date.")
-                    return
-
-                # Nextcloud groups related rows into one activity, so neither the count nor the
-                # ids returned tell where the page ended or whether more follow; its headers do.
-                raw_headers = getattr(response, "headers", None)
-                headers = {str(k).lower(): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
-                sync_point_data = await self.activity_sync_point.read_sync_point(sync_point_key) or {}
-                last_activity_id = await self._apply_activity_page(
-                    activities, last_activity_id, sync_point_key, sync_point_data,
-                    pending_deletes, pending_paths, existing_group.external_group_id,
-                    page_end=headers.get("x-activity-last-given"),
-                )
-                pending_deletes, pending_paths = read_pending_deletes(
-                    await self.activity_sync_point.read_sync_point(sync_point_key) or {}
-                )
-                if 'rel="next"' not in headers.get("link", ""):
-                    return
-                if time.monotonic() > deadline:
-                    self.logger.info("[Incremental Sync] Time budget spent; the next sync reads on from here")
-                    return
-
-        except Exception as ex:
-            self.logger.error(f"❌ [Incremental Sync] Error: {ex}", exc_info=True)
-            # Don't fall back to full sync on every error - let the scheduler retry
-            raise
+            if time.monotonic() > deadline:
+                self.logger.info("[Incremental Sync] Time budget spent; the next sync reads on from here")
+                return
 
     async def _apply_activity_page(
         self,
@@ -2269,9 +2258,9 @@ class NextcloudConnector(BaseConnector):
                         activities.append(activity)
 
         except json.JSONDecodeError as e:
-            self.logger.error(f"Failed to parse activity response: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Failed to parse activity response: {e}")
         except Exception as e:
-            self.logger.error(f"Unexpected error parsing activity response: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Unexpected error parsing activity response: {e}")
 
         return activities
 
@@ -2316,7 +2305,7 @@ class NextcloudConnector(BaseConnector):
                     # The graph reports a failed cascade in the result rather than raising.
                     if not result or not result.get("success") or result.get("failed_count"):
                         reason = (result or {}).get('reason') or str(result)
-                        self.logger.error(
+                        self.logger.warning(
                             f"❌ Could not remove deleted folder {file_id} and everything in it: {reason}"
                         )
                         failed[str(file_id)] = f"folder delete failed: {reason}"
@@ -2324,11 +2313,11 @@ class NextcloudConnector(BaseConnector):
                     self.logger.info(f"🗑️ Removed folder {file_id} and everything in it")
 
                 except Exception as e:
-                    self.logger.error(f"Error deleting record {file_id}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error deleting record {file_id}: {e}")
                     failed[str(file_id)] = str(e) or type(e).__name__
 
         except Exception as e:
-            self.logger.error(f"Error processing deletions: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing deletions: {e}")
             return dict.fromkeys(map(str, file_ids), str(e) or type(e).__name__)
         return failed
 
@@ -2458,13 +2447,13 @@ class NextcloudConnector(BaseConnector):
                             failed[path] = reason
 
                 except Exception as e:
-                    self.logger.error(f"Error processing modified file {path}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error processing modified file {path}: {e}")
                     failed[path] = str(e) or type(e).__name__
 
             return failed
 
         except Exception as e:
-            self.logger.error(f"Error processing modified files: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing modified files: {e}")
             return dict.fromkeys(file_paths, str(e) or type(e).__name__)
 
     def _filtered_out(self, entry: dict) -> bool:
@@ -2943,6 +2932,9 @@ class NextcloudConnector(BaseConnector):
                 )
 
                 if record_update and record_update.record:
+                    if record_update.record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                        # Manual indexing only stops the sync from indexing; this file was asked for.
+                        record_update.record.indexing_status = ProgressStatus.QUEUED.value
                     await self.data_entities_processor.on_record_content_update(
                         record_update.record
                     )
@@ -2953,9 +2945,8 @@ class NextcloudConnector(BaseConnector):
                 await asyncio.sleep(0.1)
 
             except Exception as e:
-                self.logger.error(
-                    f"Error reindexing record {record.id} ({record.record_name}): {e}",
-                    exc_info=True
+                log_skipped_part(
+                    self.logger, e, f"Error reindexing record {record.id} ({record.record_name}): {e}"
                 )
                 failed_count += 1
 

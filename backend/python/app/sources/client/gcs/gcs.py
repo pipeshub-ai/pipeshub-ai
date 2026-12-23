@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 
 try:
+    import requests
+    from google.auth.transport.requests import AuthorizedSession, Request  # type: ignore
     from google.cloud import storage  # type: ignore
     from google.oauth2 import service_account  # type: ignore
 except ImportError:
@@ -21,8 +23,9 @@ except ImportError:
     )
 
 from app.config.configuration_service import ConfigurationService
-from app.sources.client.http.address_guard import check_url_allowed
+from app.sources.client.http.address_guard import AddressGuardAdapter, check_url_allowed
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 @dataclass
@@ -53,14 +56,19 @@ class GCSRESTClientViaServiceAccount:
         service_account_info: The service account JSON key as a dictionary
         project_id: The GCP project ID (optional, derived from service account if not provided)
         bucket_name: The GCS bucket name (optional, can be set per operation)
+        public_only: Send requests to public addresses only. Strict by default; a team
+            connector passes ``public_only_for_scope(scope)`` (``app.connectors.core.address_policy``)
     """
 
     def __init__(
         self,
         service_account_info: Dict[str, Any],
         project_id: Optional[str] = None,
-        bucket_name: Optional[str] = None
+        bucket_name: Optional[str] = None,
+        *,
+        public_only: bool = True,
     ) -> None:
+        self.public_only = public_only
         self.service_account_info = service_account_info
         self.project_id = project_id or service_account_info.get("project_id")
         self.bucket_name = bucket_name
@@ -75,11 +83,23 @@ class GCSRESTClientViaServiceAccount:
                 if self._credentials is None:
                     # google-auth sends the signed token request to the key file's own token_uri.
                     if self.service_account_info.get("token_uri"):
-                        check_url_allowed(str(self.service_account_info["token_uri"]))
+                        check_url_allowed(str(self.service_account_info["token_uri"]), allow_private=self._allow_private())
+                    # Scoped here: storage.Client scopes only its own copy, not the session it is given.
                     self._credentials = service_account.Credentials.from_service_account_info(
-                        self.service_account_info
+                        self.service_account_info, scopes=storage.Client.SCOPE,
                     )
         return self._credentials
+
+    def _allow_private(self) -> Optional[bool]:
+        # None: the deployment's rule (``check_url_allowed``, ``AddressGuardAdapter``).
+        return False if self.public_only else None
+
+    def _guarded_session(self, session: requests.Session) -> requests.Session:
+        """``session`` with every request it sends, redirects included, checked and pinned."""
+        adapter = AddressGuardAdapter(allow_private=self._allow_private())
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        return session
 
     def get_client(self) -> storage.Client:
         """Get or create the GCS storage client."""
@@ -87,9 +107,15 @@ class GCSRESTClientViaServiceAccount:
             with self._lock:
                 if self._client is None:
                     credentials = self._get_credentials()
+                    # The key file names the token endpoint (token_uri) and the API's domain
+                    # (universe_domain), so the token refresh and the API calls both go
+                    # through the guard, not only the first check of token_uri.
                     self._client = storage.Client(
                         project=self.project_id,
-                        credentials=credentials
+                        credentials=credentials,
+                        _http=self._guarded_session(AuthorizedSession(
+                            credentials, auth_request=Request(self._guarded_session(requests.Session())),
+                        )),
                     )
         return self._client
 
@@ -125,11 +151,12 @@ class GCSServiceAccountConfig:
     project_id: Optional[str] = None
     bucket_name: Optional[str] = None
 
-    def create_client(self) -> GCSRESTClientViaServiceAccount:
+    def create_client(self, *, public_only: bool = True) -> GCSRESTClientViaServiceAccount:
         return GCSRESTClientViaServiceAccount(
             self.service_account_info,
             self.project_id,
-            self.bucket_name
+            self.bucket_name,
+            public_only=public_only,
         )
 
     def to_dict(self) -> dict:
@@ -173,7 +200,7 @@ class GCSClient(IClient):
         return self.client.get_credentials_info()
 
     @classmethod
-    def build_with_config(cls, config: GCSServiceAccountConfig) -> "GCSClient":
+    def build_with_config(cls, config: GCSServiceAccountConfig, *, public_only: bool = True) -> "GCSClient":
         """Build GCSClient with configuration
 
         Args:
@@ -181,7 +208,7 @@ class GCSClient(IClient):
         Returns:
             GCSClient instance
         """
-        return cls(config.create_client())
+        return cls(config.create_client(public_only=public_only))
 
     @classmethod
     async def build_from_services(
@@ -189,6 +216,8 @@ class GCSClient(IClient):
         logger: logging.Logger,
         config_service: ConfigurationService,
         connector_instance_id: Optional[str] = None,
+        *,
+        public_only: bool = True,
     ) -> "GCSClient":
         """Build GCSClient using configuration service
 
@@ -196,6 +225,7 @@ class GCSClient(IClient):
             logger: Logger instance
             config_service: Configuration service instance
             connector_instance_id: Connector instance ID
+            public_only: Send requests to public addresses only (strict by default)
         Returns:
             GCSClient instance
         """
@@ -248,13 +278,14 @@ class GCSClient(IClient):
             client = GCSRESTClientViaServiceAccount(
                 service_account_info=service_account_info,
                 project_id=project_id,
-                bucket_name=bucket_name
+                bucket_name=bucket_name,
+                public_only=public_only,
             )
 
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build GCS client from services: {str(e)}")
+            logger.error(f"Failed to build GCS client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -275,7 +306,7 @@ class GCSClient(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get GCS connector config: {e}")
+            logger.error(f"Failed to get GCS connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get GCS connector configuration for instance "
                 f"{connector_instance_id}"

@@ -115,19 +115,21 @@ def auth_config(server: FakeNextcloud, **overrides: str) -> dict[str, Any]:
 
 
 def build(server: FakeNextcloud, db: FakeRecordsDb, store: FakeStore,
-          config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None) -> NextcloudConnector:
+          config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None,
+          scope: str = "personal") -> NextcloudConnector:
     config = auth_config(server) if config is None else config
     if filters is not None:
         config = {**config, "filters": {"sync": {"values": filters}}}
     return NextcloudConnector(
         logging.getLogger("test.nextcloud"), db, store, FakeConfigService(CONNECTOR_ID, config),
-        CONNECTOR_ID, "personal", "creator-user-1",
+        CONNECTOR_ID, scope, "creator-user-1",
     )
 
 
 async def make_connector(server: FakeNextcloud, db: FakeRecordsDb, store: FakeStore,
-                         config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None) -> NextcloudConnector:
-    connector = build(server, db, store, config=config, filters=filters)
+                         config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None,
+                         scope: str = "personal") -> NextcloudConnector:
+    connector = build(server, db, store, config=config, filters=filters, scope=scope)
     assert await connector.init() is True
     return connector
 
@@ -1859,19 +1861,32 @@ class TestReviewFixes:
 
         assert server.requests == []
 
-    async def test_a_private_server_works_unless_the_deployment_blocks_private_addresses(
+    async def test_a_private_team_server_works_unless_the_deployment_blocks_private_addresses(
         self, server, db, store, monkeypatch
     ) -> None:
         monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
         server.dns["cloud.example.com"] = "10.20.30.40"
         seed_drive(server)
-        assert await sync(await make_connector(server, db, store))
-        assert "q1.pdf" in db.names()
+        connector = await make_connector(server, db, store, scope="team")
+        assert connector.current_user_id == server.user
+        assert server.requests
 
         monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
         server.requests.clear()
-        connector = build(server, db, store)
+        connector = build(server, db, store, scope="team")
         await connector.init()
+        assert connector.current_user_id is None
+        assert server.requests == []
+
+    async def test_a_private_server_is_refused_for_a_personal_connector_whatever_the_deployment_says(
+        self, server, db, store, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
+        server.dns["cloud.example.com"] = "10.20.30.40"
+        seed_drive(server)
+        connector = build(server, db, store, scope="personal")
+        await connector.init()
+        assert connector.current_user_id is None
         assert not await sync(connector)
         assert server.requests == []
 
@@ -2632,6 +2647,20 @@ class TestChecklistAudit:
         files = [r for r in db.records.values() if r.is_file]
         assert files and {r.indexing_status for r in files} == {ProgressStatus.AUTO_INDEX_OFF.value}
         assert all(r.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value for r in db.records.values() if not r.is_file)
+
+    async def test_with_manual_indexing_on_a_file_someone_asks_for_is_queued(self, server, db, store) -> None:
+        seed_drive(server)
+        manual = {"indexing": {"values": {"enable_manual_sync": {"operator": "is", "type": "boolean", "value": True}}}}
+        connector = await make_connector(server, db, store, config={**auth_config(server), "filters": manual})
+        assert await sync(connector)
+        server.change("readme.txt", b"v2")
+
+        await connector.reindex_records([db.by_name("readme.txt"), db.by_name("notes.txt")])
+
+        assert [(r.record_name, r.indexing_status) for r in db.content_updates] == [
+            ("readme.txt", ProgressStatus.QUEUED.value), ("notes.txt", ProgressStatus.QUEUED.value),
+        ], "changed or not, the publish is not skipped"
+        assert db.by_name("cat.png").indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
 
     def test_the_manual_indexing_switch_is_declared(self) -> None:
         fields = NextcloudConnector._connector_metadata["config"]["filters"]["indexing"]["schema"]["fields"]

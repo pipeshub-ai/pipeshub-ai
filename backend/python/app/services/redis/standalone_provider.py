@@ -28,6 +28,7 @@ from app.services.redis.config import (
     RedisConnectionConfig,
 )
 from app.services.redis.connection_provider import IRedisConnectionProvider
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.store_tls import TLS_MIN_VERSION
 
@@ -97,7 +98,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
             "port": self._config.port,
             "db": self._config.db,
             "decode_responses": options.decode_responses,
-            "protocol": RESP_PROTOCOL,
+            "protocol": options.protocol or RESP_PROTOCOL,
             "socket_timeout": options.socket_timeout_seconds,
             "socket_connect_timeout": options.socket_connect_timeout_seconds,
             "health_check_interval": options.health_check_interval_seconds,
@@ -208,7 +209,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
         try:
             return bool(await self.get_client().ping())
         except Exception as exc:
-            logger.debug("Redis ping failed: %s", exc)
+            logger.debug("Redis ping failed: %s", error_text(exc))
             return False
 
     async def close(self) -> None:
@@ -221,7 +222,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
             try:
                 await client.aclose()
             except Exception as exc:
-                logger.debug("Error closing Redis client: %s", exc)
+                logger.debug("Error closing Redis client: %s", error_text(exc))
 
     @property
     def is_cluster(self) -> bool:

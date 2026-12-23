@@ -14,9 +14,9 @@ CHART_DIR="${SCRIPT_DIR}/pipeshub-ai"
 source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 
 # Customization knobs (all overridable from the environment):
-#   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:latest.
-#                  Use pipeshubai/pipeshub-ai:slim for the ~1.3 GB smaller image
-#                  (models download on first use).
+#   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:slim, the
+#                  ~1.3 GB smaller image (models download on first use). Use
+#                  pipeshubai/pipeshub-ai:latest for the image with the model built in.
 #   VALUES_FILE    Helm values file to layer on top of the chart defaults.
 #                  Defaults to the bundled values-local.yaml preset. Set to an
 #                  empty string to skip and supply all overrides via --set.
@@ -26,7 +26,7 @@ source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 #                  queued Kafka events would be lost): keep Kafka with EXTRA_HELM_ARGS="--set messageBroker.type=kafka".
 #   FORCE_FRESH      Set to 1 to delete the namespace (and PVCs) before install.
 #                  Use when you need a clean slate; omit on re-runs to keep data.
-APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:latest}"
+APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:slim}"
 FORCE_FRESH="${FORCE_FRESH:-0}"
 VALUES_FILE="${VALUES_FILE:-${CHART_DIR}/values-local.yaml}"
 EXTRA_HELM_ARGS="${EXTRA_HELM_ARGS:-}"
@@ -93,7 +93,7 @@ fi
 echo "Docker: running"
 echo ""
 
-if kind get clusters | grep -q "^${CLUSTER_NAME}$"; then
+if kind get clusters | grep "^${CLUSTER_NAME}$" >/dev/null; then
   echo "Cluster '${CLUSTER_NAME}' already exists, reusing it."
 else
   echo "Creating Kubernetes cluster..."
@@ -122,32 +122,20 @@ kubectl wait --for=condition=Ready nodes --all --timeout=180s
 kubectl get nodes
 echo ""
 
-echo "Ensuring Metrics Server is installed..."
-if ! kubectl get deployment metrics-server -n kube-system >/dev/null 2>&1; then
-  kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-fi
-
-if ! kubectl get deployment metrics-server -n kube-system -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -q -- "--kubelet-insecure-tls"; then
-  kubectl patch deployment metrics-server -n kube-system --type='json' -p='[
-    {
-      "op": "add",
-      "path": "/spec/template/spec/containers/0/args/-",
-      "value": "--kubelet-insecure-tls"
-    }
-  ]'
-fi
-
-kubectl wait --for=condition=available --timeout=180s deployment/metrics-server -n kube-system
-echo "Metrics Server ready."
-echo ""
-
 generate_hex() {
-  local length="$1"
+  local length="$1" hex
   if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex "$((length / 2))"
+    hex="$(openssl rand -hex "$((length / 2))")" || hex=""
   else
-    tr -dc 'a-f0-9' </dev/urandom | head -c "${length}"
+    # tr never ends: head stops it, and under pipefail its SIGPIPE status would end this set -e script.
+    hex="$( set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "${length}" )" || hex=""
   fi
+  # Without pipefail a tr that failed part-way looks like success, and Helm would store the short credential for good.
+  if [[ "${#hex}" -ne "${length}" || "${hex}" == *[!0-9a-f]* ]]; then
+    echo "Error: could not generate a ${length}-character random credential (got ${#hex} characters)." >&2
+    return 1
+  fi
+  printf '%s\n' "${hex}"
 }
 
 read_k8s_secret() {
@@ -163,7 +151,7 @@ read_k8s_secret() {
 
 namespace_has_stateful_pvcs() {
   kubectl get pvc -n "${NAMESPACE}" -o name 2>/dev/null \
-    | grep -qE 'mongodb|neo4j|redis'
+    | grep -E 'mongodb|neo4j|redis' >/dev/null
 }
 
 reset_namespace_for_fresh_install() {

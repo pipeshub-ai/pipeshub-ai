@@ -11,6 +11,7 @@ import {
 } from './connectionConfig';
 import { IRedisConnectionProvider } from './connectionProvider.interface';
 import { Logger } from '../logger.service';
+import { oncePerOutage } from '../../utils/outage-level';
 import { readTlsCaCertificate } from './tlsCa';
 import { STORE_TLS_MIN_VERSION } from '../../config/store-tls';
 
@@ -26,6 +27,10 @@ export class StandaloneRedisProvider implements IRedisConnectionProvider {
   private readonly createdClients = new Set<Redis>();
   private readonly caCertificate: Buffer | undefined;
   private loggedStartup = false;
+  /** On every client: ioredis prints each failed reconnect of a client that has no `error` listener. */
+  private readonly onClientError = oncePerOutage((level, error) => {
+    logger[level]('Redis connection error', { error });
+  });
 
   constructor(config: RedisConnectionConfig) {
     this.config = config;
@@ -106,6 +111,7 @@ export class StandaloneRedisProvider implements IRedisConnectionProvider {
   }
 
   private track(client: Redis): Redis {
+    client.on('error', this.onClientError);
     this.createdClients.add(client);
     return client;
   }

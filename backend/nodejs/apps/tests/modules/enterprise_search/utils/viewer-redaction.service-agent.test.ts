@@ -14,7 +14,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -131,6 +131,32 @@ describe("the per-record view of a service agent's answer, read by its asker", (
     expect(hiddenOf(shown)).to.equal(undefined)
   })
 
+  describe('whose `sourcesRead` says the run read as the agent, with no label', () => {
+    const read = (over: Record<string, unknown> = {}) =>
+      answer({
+        provenance: undefined,
+        citations: citing(AGENT_READ),
+        sourcesRead: { recordIds: [AGENT_READ], complete: true, asAgent: true },
+        ...over,
+      })
+
+    it('shows it to its asker only', async () => {
+      const plain = question({ appliedFilters: undefined })
+
+      expect(hiddenOf(await asker([plain, read()]))).to.equal(undefined)
+      expect(hiddenOf(await asker([plain, read()], knownFor(), OTHER))).to.deep.equal(LOST)
+    })
+
+    it('hides it when the asker attached that file or named it with @, or it cites a record the run did not read so', async () => {
+      const filed = question({ appliedFilters: undefined, attachments: [{ recordId: AGENT_READ, recordName: 'plan.pdf' }] })
+      const named = question({ appliedFilters: { records: [{ id: AGENT_READ, name: 'Plan', nodeType: 'record', mentioned: true }] } })
+
+      expect(hiddenOf(await asker([filed, read()]))).to.deep.equal(LOST)
+      expect(hiddenOf(await asker([named, read()]))).to.deep.equal(LOST)
+      expect(hiddenOf(await asker([question({ appliedFilters: undefined }), read({ citations: citing(NOT_LABELLED) })]))).to.deep.equal(LOST)
+    })
+  })
+
   it('hides it when it cites a record its label does not say the agent read, and the asker cannot open', async () => {
     const out = await asker([question(), answer({ citations: citing(NOT_LABELLED), provenance: label(SERVICE, [AGENT_READ]) })])
 
@@ -195,7 +221,7 @@ describe("a service agent's answer in its asker's conversation (redactConversati
 
   beforeEach(() => {
     configureVisibility({ switchAt: async () => undefined, labelRule: async () => true, closures: undefined })
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     registerAppUpstreams(ai.appConfig)
   })
   afterEach(() => {
@@ -205,7 +231,7 @@ describe("a service agent's answer in its asker's conversation (redactConversati
   })
 
   /** The live case: the agent's knowledge in the question's filters, no citation, a label only its asker may rely on. */
-  const read = async (agents: Array<{ key: string; kind: string }>) => {
+  const read = async (agents: Array<{ key: string; kind: string }>, chat: Record<string, unknown> = { sessionType: 'agent', agentKey: SVC }) => {
     const store = new InMemoryChatStore()
     store.install()
     const backend = new FakeAIBackend()
@@ -215,7 +241,7 @@ describe("a service agent's answer in its asker's conversation (redactConversati
       status: 200,
       body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] },
     }))
-    const session = store.addSession({ orgId: ORG_ID, userId: ASKER_ID, initiator: ASKER_ID, sessionType: 'agent', agentKey: SVC, isShared: false, sharedWith: [], aclVersion: 0 })
+    const session = store.addSession({ orgId: ORG_ID, userId: ASKER_ID, initiator: ASKER_ID, ...chat, isShared: false, sharedWith: [], aclVersion: 0 })
     store.addMessage(session, { messageType: 'user_query', content: 'What changed in the launch plan?', authorUserId: ASKER_ID, appliedFilters: AGENT_FILTERS })
     const labelVer = new Types.ObjectId().toHexString()
     const written = store.addMessage(session, {
@@ -238,6 +264,17 @@ describe("a service agent's answer in its asker's conversation (redactConversati
 
     expect(shown).to.not.have.property('answerHidden')
     expect(shown?.content).to.equal(TEXT)
+  })
+
+  it('shows a project member their own answer when the project has a source they cannot open', async () => {
+    const shown = await read([], { projectId: new Types.ObjectId().toHexString() })
+
+    expect(shown).to.not.have.property('answerHidden')
+    expect(shown?.content).to.equal(TEXT)
+  })
+
+  it('hides it in a chat of neither an agent nor a project: the asker picked those sources', async () => {
+    expect(await read([], {})).to.have.property('answerHidden')
   })
 
   it('shows the asker an ordinary agent’s answer too: in an agent’s chat its filters are the agent’s knowledge', async () => {

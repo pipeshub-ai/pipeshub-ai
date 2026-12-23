@@ -273,7 +273,7 @@ if [[ "$1" == compose ]]; then
       svc="$1"; shift
       # The readiness check: the app image's python (this host's) in the fake image tree, its CLI played by STATE's node.
       if [[ "${1:-}" == python3 && "$*" == *pxh-doctor* ]]; then
-        awk -v s="$svc" '$1 == s' "$STATE/running" | grep -q . || { echo "service \"$svc\" is not running" >&2; exit 1; }
+        awk -v s="$svc" '$1 == s' "$STATE/running" | grep . >/dev/null || { echo "service \"$svc\" is not running" >&2; exit 1; }
         [[ -z "${DOCTOR_EXEC_FAILS:-}" ]] || { echo "exec failed" >&2; exit "$DOCTOR_EXEC_FAILS"; }
         shift; pargs=()
         for a in "$@"; do if [[ "$a" == /app/* ]]; then pargs+=("${APP_IMAGE_FS}${a}"); else pargs+=("$a"); fi; done
@@ -1237,6 +1237,15 @@ eq "exits 0" "$RC" "0"
 lacks "the previous pin is neither read nor launched" "$(cat "$DOCKER_LOG")" "sha256:0ld"
 contains "the allowlist comes from the image the new pin names" "$(cat "$DOCKER_LOG")" \
   "docker run --rm -i --pull=never --network none --entrypoint python $APP_IMAGE"
+# A pin saved as `export KEY=` is the pin: the launch replaces it instead of writing a second line beside it.
+new_install pin-exported repo
+upgrade_ready
+echo "export PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.3.0@sha256:0ld" >>"$WORK/.env"
+run_install --upgrade --no-pull
+eq "an --upgrade over an exported pin exits 0" "$RC" "0"
+eq "and leaves one pin line, not the old one" \
+  "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$WORK/.env"):$(grep -c 'sha256:0ld' "$WORK/.env")" "1:0"
+eq "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo ok' _ "$WORK/.env" 2>/dev/null)" "ok"
 
 echo "== EN-29 a stopped data store is guarded too =="
 new_install stopped-store repo

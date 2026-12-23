@@ -59,7 +59,7 @@ interface ShareSidebarProps {
   adapter: ShareAdapter;
   /** Called after a successful share/unshare so the parent can re-fetch */
   onShareSuccess?: () => void;
-  /** Optional content rendered above the members list (e.g. org-wide toggle). */
+  /** Optional settings drawn above the people search (e.g. an org-wide toggle). */
   headerContent?: React.ReactNode;
   /** Typed into the people search each time the sidebar opens. */
   initialSearch?: string;
@@ -133,10 +133,18 @@ export function ShareSidebar({
   // the state-loaded user list from the open-fetch effect below.
   const allUsers = isPaginatedMode ? paginated.items : nonPaginatedUsers;
   const searchQueryInput = isPaginatedMode ? paginated.search : searchQuery;
+  // A share clears the search once it finishes, and the reader may have typed while it ran: compare with the search
+  // as it is then, not as it was when the share started.
+  const liveSearch = useRef(paginated.search);
+  useEffect(() => {
+    liveSearch.current = paginated.search;
+  }, [paginated.search]);
   const updateSearchQuery = useCallback(
     (value: string) => {
-      if (isPaginatedMode) paginated.setSearch(value);
-      else setSearchQuery(value);
+      if (!isPaginatedMode) setSearchQuery(value);
+      // Picking someone clears the search. When it is already empty, searching again would replace the loaded
+      // pages with page 1, and the suggestions would go blank until the next pages loaded, after every pick.
+      else if (value !== liveSearch.current) paginated.setSearch(value);
     },
     [isPaginatedMode, paginated]
   );
@@ -307,6 +315,25 @@ export function ShareSidebar({
     }
   }, [isPaginatedMode, filteredMembers.length, paginated]);
 
+  // When people who already have access fill whole pages of users, no suggestions show and the next page loaded only
+  // once the reader scrolled past everyone with access. Load the next page on its own until the suggestions are full
+  // or the users run out. A page that added nobody (it failed, or came back empty) stops this, rather than walking
+  // every page.
+  const autoLoadedAt = useRef<number | null>(null);
+  const { isLoading: usersLoading, isLoadingMore: usersLoadingMore, hasMore: moreUsers, loadMore: loadMoreUsers, items: loadedUsers } = paginated;
+  useEffect(() => {
+    if (!isPaginatedMode || !canAdd) return;
+    if (usersLoading) {
+      autoLoadedAt.current = null;
+      return;
+    }
+    if (usersLoadingMore || !moreUsers) return;
+    if (filteredMembers.length >= SUGGESTED_MEMBERS_SHOWN) return;
+    if (autoLoadedAt.current === loadedUsers.length) return;
+    autoLoadedAt.current = loadedUsers.length;
+    loadMoreUsers();
+  }, [isPaginatedMode, canAdd, usersLoading, usersLoadingMore, moreUsers, filteredMembers.length, loadedUsers.length, loadMoreUsers]);
+
   // Handle raw email typed by user
   const handleEmailSubmit = useCallback(
     (email: string) => {
@@ -374,7 +401,9 @@ export function ShareSidebar({
       }
 
       const names = selectedItems.map((s) => s.name).join(', ');
-      toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
+      const sharedWith = t('shareSidebar.sharedWith', { names });
+      if (adapter.sharedHint) toast.success(sharedWith, { description: adapter.sharedHint });
+      else toast.success(t('shareSidebar.accessShared'), { description: sharedWith });
 
       setSelectedItems([]);
       updateSearchQuery('');
@@ -649,6 +678,10 @@ export function ShareSidebar({
               </IconButton>
             </Flex>
 
+            {/* The caller's settings (who can find it, what new chats share) come first, as General access does in the
+                chat Share panel: what the whole group gets is read before adding anyone by name. */}
+            {headerContent && <Box style={{ padding: '16px 16px 0' }}>{headerContent}</Box>}
+
             {/* Search input */}
             <Box style={{ padding: '16px 16px 8px' }}>
               {canAdd && (
@@ -736,8 +769,6 @@ export function ShareSidebar({
                 padding: '0 16px 16px',
               }}
             >
-              {headerContent}
-
               {loadingPeople.visible ? (
                 <ListSkeleton
                   variant="two-line"

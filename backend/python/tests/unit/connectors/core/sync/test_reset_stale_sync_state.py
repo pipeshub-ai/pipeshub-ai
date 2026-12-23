@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.core import org_context
 from tests.support.org_partitioned_graph import ArangoLikeGraph, FakeGraph, PgLikeGraph
 
@@ -38,9 +39,10 @@ def _graph(stuck=(), locked=()) -> AsyncMock:
     return gp
 
 
-def _manager(*, live=(), reports_liveness=True, peek_raises=False) -> MagicMock:
+def _manager(*, live=(), reports_liveness=True, peek_raises=False, running_here=()) -> MagicMock:
     m = MagicMock()
     m.reports_liveness = reports_liveness
+    m.is_running_here = MagicMock(side_effect=lambda cid: cid in running_here)  # a run alive in this process (its lease or task)
     m.peek_many = AsyncMock(
         side_effect=RuntimeError("redis down") if peek_raises else None,
         return_value=set(live),
@@ -229,11 +231,11 @@ class TestOrgByOrg:
     async def test_one_orgs_failure_is_an_error_naming_it_and_the_next_org_is_still_reset(self, graph_cls, caplog) -> None:
         graph = _two_orgs(graph_cls, raising_orgs=frozenset({"a"}))
         await _detached_sweep(graph)
-        assert _errors(caplog) == ["Startup sweep for stale sync state failed org=a: unexpected"]
+        assert _errors(caplog) == ["Startup sweep for stale sync state failed org=a: RuntimeError: unexpected"]
         assert _reset(graph) == [("b", "full-b"), ("b", "syncing-b")]
 
     @pytest.mark.parametrize(("graph_cls", "expected"), [
-        (PgLikeGraph, "Startup sweep for stale sync state failed: db down"),
+        (PgLikeGraph, "Startup sweep for stale sync state failed: RuntimeError: db down"),
         (ArangoLikeGraph, "Get all orgs failed: db down"),
     ])
     async def test_an_org_list_failure_is_one_error_and_nothing_is_written(self, graph_cls, expected, caplog) -> None:
@@ -285,7 +287,7 @@ class TestOrgByOrg:
             return set()
         manager.peek_many = AsyncMock(side_effect=peek)
         await _detached_sweep(graph, manager)
-        assert _errors(caplog) == ["Startup sweep could not read sync leases: redis down"]
+        assert _errors(caplog) == ["Startup sweep could not read sync leases: RuntimeError: redis down"]
         assert _reset(graph) == [("b", "full-b"), ("b", "syncing-b")]
 
     async def test_no_org_is_left_bound_after_the_sweep(self) -> None:
@@ -338,6 +340,26 @@ class TestAnotherAppReplicaMaySyncIt:
         await _sweep(self._graph_over(apps), _manager(reports_liveness=False), workers=1)
         assert apps["c1"]["status"] == AppStatus.IDLE.value
         assert apps["c1"]["lastSyncOutcome"] == "failed"
+
+    @pytest.mark.asyncio
+    async def test_an_interrupted_incremental_sync_is_owed_a_resume_and_not_a_full_one(self) -> None:
+        """The boot resume skips a connector whose peer left a marker unless the connector is flagged: every interrupted run
+        is flagged, as the start-up sweep does, and only a full sync also owes the full cleanup."""
+        apps = self._apps(c1=31 * 60_000)
+        assert apps["c1"]["status"] == AppStatus.SYNCING.value
+        await _sweep(self._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["pendingResync"] is True
+        assert not apps["c1"].get("pendingFullSync")
+
+    @pytest.mark.asyncio
+    async def test_a_sync_a_person_stopped_is_not_flagged_for_a_resume(self) -> None:
+        from app.connectors.core.sync.sync_runner import repair_stale_sync
+
+        gp = MagicMock()
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        doc = {"status": AppStatus.SYNCING.value, "updatedAtTimestamp": 1}
+        assert await repair_stale_sync(gp, "c1", doc, 10, owe_resync=False)
+        assert "pendingResync" not in gp.update_node_fields_if_match.await_args.args[2]
 
     @pytest.mark.asyncio
     async def test_a_sync_with_a_recent_heartbeat_is_left_running(self) -> None:
@@ -412,10 +434,15 @@ class TestThePeriodicCheck:
             if passes > 2:
                 raise asyncio.CancelledError
 
-        with pytest.raises(asyncio.CancelledError):
+        with patch("app.connectors_main._wake_queued_start", AsyncMock()) as wake, pytest.raises(asyncio.CancelledError):
             await repair_stale_syncs_forever(gp, _LOG, sleep=sleep)
+        await asyncio.sleep(0)
 
-        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        # Queued for the drain, which this pass wakes: no boot follows a periodic repair, and the drain re-issues only a QUEUED row.
+        assert apps["dead"]["status"] == AppStatus.QUEUED.value
+        assert apps["dead"][ConnectorStateKeys.PENDING_RESYNC] is True
+        assert apps["dead"][ConnectorStateKeys.LAST_SYNC_OUTCOME] == SyncRunOutcome.FAILED.value
+        assert [c.args[2:] for c in wake.await_args_list] == [(["dead"], "o1")]
         assert apps["running"]["status"] == "SYNCING"
         # One repair: the second pass finds the dead one repaired and leaves the running one alone.
         assert gp.update_node_fields_if_match.await_count == 1
@@ -443,10 +470,14 @@ class TestThePeriodicCheck:
         gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
         gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
 
-        with patch("app.connectors_main.get_coordinator", return_value=_manager(live=())):
+        with patch("app.connectors_main.get_coordinator", return_value=_manager(live=())), \
+                patch("app.connectors_main._wake_queued_start", AsyncMock()) as wake:
             await repair_stale_syncs(gp, _LOG)
+            await asyncio.sleep(0)
 
-        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        assert apps["dead"]["status"] == AppStatus.QUEUED.value
+        assert apps["dead"][ConnectorStateKeys.PENDING_RESYNC] is True
+        wake.assert_awaited_once()
         assert apps["running"]["status"] == "SYNCING"
 
     async def test_a_failing_pass_is_logged_and_the_next_one_still_runs(self) -> None:

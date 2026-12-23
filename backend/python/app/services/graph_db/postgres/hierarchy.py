@@ -549,7 +549,7 @@ class HierarchyMixin(PgBase):
                       AND NOT s.id = ANY($4::text[])""", org, connector_id, peids, keys, transaction=txn)
                 reparented = [{"record_id": r["record_id"], "record_group_id": r["gid"], "inherits": bool(r["inherits"]), "parent_external_id": r["peid"]}
                               for r in rows if r["gid"]]
-            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger)
+            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger, transaction=txn)
 
             async def go(tx: Tx) -> None:
                 if reparented:
@@ -582,7 +582,7 @@ class HierarchyMixin(PgBase):
         try:
             roots, recs = await self._inventory([record_id], None, [], None, include_trashed=False, live_only=True, transaction=txn)
             keys = [r["id"] for r, _ in recs]
-            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger)
+            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger, transaction=txn)
             await self._q(lambda tx: _remove_records(tx, org, keys), txn, write=True)
             if transaction is None:
                 await self.commit_transaction(txn)
@@ -824,7 +824,8 @@ class HubMixin(PgBase):
                                               updated_at: dict[str, int | None] | None = None, size: dict[str, int | None] | None = None,
                                               connector_ids: list[str] | None = None, direction: str = "next", include_ids: bool = False,
                                               transaction: str | None = None, names_only: bool = False,
-                                              exclude_app_ids: frozenset[str] = frozenset(), author_ids: list[str] | None = None) -> dict[str, Any]:
+                                              exclude_app_ids: frozenset[str] = frozenset(), author_ids: list[str] | None = None,
+                                              modifier_ids: list[str] | None = None) -> dict[str, Any]:
         """The root listing: the apps among ``user_app_ids`` (a hidden connector left out), filtered, sorted and paged by keyset, in the partitioned shape.
         A read that fails raises: an empty listing would read as "you may see nothing". The apps of one user are few, so the page is cut here, not in SQL."""
         org = current_org_id()
@@ -870,7 +871,7 @@ class HubMixin(PgBase):
         wanted = [r for r in rows if not r["isPlaceholder"]
                   and (query is None or query in name_query_key(r["name"] or ""))
                   and (not node_types or r["nodeType"] in node_types) and not record_types and not indexing_status
-                  and not author_ids      # an app has no author
+                  and not author_ids and not modifier_ids      # an app has no author or editor
                   and window(r, "createdAt", created_at) and window(r, "updatedAt", updated_at)
                   and not (size and (size.get("gte") is not None or size.get("lte") is not None))      # an app has no size: a size window rules it out
                   and (not origins or r["origin"] in origins) and (not connector_ids or r["id"] in connector_ids)]

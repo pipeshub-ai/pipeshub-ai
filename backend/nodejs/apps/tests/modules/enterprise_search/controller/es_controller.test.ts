@@ -2355,7 +2355,7 @@ describe('Enterprise Search Controller', () => {
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // ... and to a live chat (the write is conditional on what was read).
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
+      expect(update.firstCall.args[0]).to.deep.include({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -4549,6 +4549,9 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      // the agent's chats, read for their change rows before they are marked deleted
+      restoreIfStubbed(ChatSession, 'find')
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as any)
       const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({
@@ -14752,6 +14755,71 @@ describe('Enterprise Search Controller', () => {
         expect(res.status.calledWith(204)).to.be.true
         expect(res.end.calledOnce).to.be.true
 
+        fetchStub.restore()
+      })
+
+      it('hands a 404 from the query service to the error middleware with its reason, not a bare status', async () => {
+        const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+          new Response(JSON.stringify({ detail: 'Attachment not found' }), { status: 404, headers: { 'content-type': 'application/json' } }),
+        )
+        const res = createMockResponse()
+        const next = createMockNext()
+
+        await deleteChatAttachment(createMockAppConfig())(
+          createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+          res,
+          next,
+        )
+
+        expect(res.end.called).to.equal(false)
+        expect(next.calledOnce).to.equal(true)
+        expect(next.firstCall.args[0].statusCode).to.equal(404)
+        expect(next.firstCall.args[0].message).to.equal('Attachment not found')
+        fetchStub.restore()
+      })
+
+      // A 5xx is answered as every relay answers a failing service, with a body: a 500 or 502 is a 502, a 503 stays a
+      // 503. The service's own words stay out of it.
+      for (const [upstream, answered] of [[500, 502], [502, 502], [503, 503]] as const) {
+        it(`hands a query-service ${upstream} to the error middleware as a ${answered} with a reason, not a bare status`, async () => {
+          const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+            new Response(JSON.stringify({ detail: 'boom' }), { status: upstream, headers: { 'content-type': 'application/json' } }),
+          )
+          const res = createMockResponse()
+          const next = createMockNext()
+
+          await deleteChatAttachment(createMockAppConfig())(
+            createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+            res,
+            next,
+          )
+
+          expect(res.end.called).to.equal(false)
+          expect(next.calledOnce).to.equal(true)
+          expect(next.firstCall.args[0].statusCode).to.equal(answered)
+          expect(next.firstCall.args[0].message).to.be.a('string').that.is.not.empty
+          expect(next.firstCall.args[0].message).to.not.include('boom')
+          fetchStub.restore()
+        })
+      }
+
+      it('answers a 4xx whose status the mapping would change with that bare status, as before', async () => {
+        // A 405 describes our call to the service, so the mapping makes it a 500; the route keeps the 405.
+        const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+          new Response(JSON.stringify({ detail: 'Method Not Allowed' }), { status: 405, headers: { 'content-type': 'application/json' } }),
+        )
+        const res = createMockResponse()
+        const next = createMockNext()
+
+        await deleteChatAttachment(createMockAppConfig())(
+          createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+          res,
+          next,
+        )
+
+        expect(next.called).to.equal(false)
+        expect(res.status.calledWith(405)).to.equal(true)
+        expect(res.end.calledOnce).to.equal(true)
         fetchStub.restore()
       })
 

@@ -36,7 +36,6 @@ from app.agents.mcp.oauth_client import MCPRefreshTokenInvalidError
 from app.core import org_context as oc
 from app.utils import credential_refresh_log as CR
 from app.utils import logging_fields
-from app.utils import request_context as rc
 from app.utils.error_class import log_failure
 from app.utils.logger import JsonFormatter
 from app.utils.structured_logging import DefaultLoggingProvider
@@ -108,7 +107,6 @@ class Endpoint:
 def _fresh_gate_and_raw_ids(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
-    monkeypatch.setattr(rc, "_service_suffix", "")
     monkeypatch.setattr(url_guard, "_env_proxy_for", lambda _url: None)
     caplog.set_level(logging.DEBUG)
 
@@ -213,7 +211,9 @@ class TestSuccess:
         assert [(r.levelno, fields(r)["attempt"], fields(r)["mcp_server_id"]) for r in tries] == [
             (logging.WARNING, "1/2", INST), (logging.WARNING, "2/2", INST),
         ]
-        assert all("error_type" not in fields(r) for r in tries)
+        # update_config raises on a write the store refused (ConfigStoreUnavailable), so each try names the error's class
+        # (never its text)
+        assert all(fields(r)["error_type"] == "ConfigStoreUnavailable" for r in tries)
         [error] = _loud(caplog, logging.ERROR)
         assert "could not be saved" in error.getMessage()
         assert CRED not in error.getMessage()
@@ -229,7 +229,7 @@ class TestSuccess:
         await _refresh(store)
 
         tries = [r for r in caplog.records if r.getMessage() == SAVE_FAILED]
-        assert [fields(r)["error_type"] for r in tries] == ["ConnectionError", "ConnectionError"]
+        assert [fields(r)["error_type"] for r in tries] == ["ConfigStoreUnavailable", "ConfigStoreUnavailable"]
         assert all(CRED not in r.getMessage() for r in caplog.records)
 
 

@@ -13,7 +13,7 @@ stay in the context; nothing in it reaches the kernel, the journal or the
 from __future__ import annotations
 
 import asyncio
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from app.harness.assembly.context import AgentRef, Attachment, RunContext
     from app.harness.assembly.model import ResolvedModel
     from app.harness.assembly.services import RunServices
+    from app.harness.run_usage import RunUsageScope
 
 NO_KB_SELECTED = "NO_KB_SELECTED"
 WEB_SOURCE = "web"
@@ -97,6 +98,9 @@ class ToolEnvironment:
     # Where a chat model a tool's helper builds for itself goes (``helper_model_scope``): through the run's ledger
     # and provider slot. Set by the assembler once the run's metering is known.
     helper_models: RunModelScope | None = None
+    # What the attempt's spend is recorded and checked as (``RunUsagePort.begin``), bound around each tool call too:
+    # an engine's tool calls run on the tool gateway's tasks, not the attempt's. Set by the assembler once begun.
+    usage: RunUsageScope | None = None
 
     def __post_init__(self) -> None:
         # Every tool of this run, the engines' through the Tool Gateway included, runs in this context.
@@ -106,7 +110,7 @@ class ToolEnvironment:
         """Entered around each of the run's tool calls (``RegistryToolPort``'s ``around``), in whichever task runs
         it: a model a helper builds there is the run's (WP-49), and every model call made there is classified as
         reading the records the call reads (``in_tool_call``, WP-55)."""
-        return _tool_call(self.helper_models)
+        return _tool_call(self.helper_models, self.usage)
 
     def narrowed(self, run: RunContext) -> RunContext:
         """``run`` without the MCP servers it could not connect as servers to load. Their granted tools stay granted,
@@ -353,9 +357,12 @@ async def _system_assistant(
     try:
         # A toolset whose saved sign-in was withdrawn stays the actor's (WP-64): the pin's grant of it resolves, and
         # its tools wait on the connect card, as an agent's unconnected toolset's do, never a lost capability.
+        # Actions off: nothing of the assistant's toolsets or MCP servers is read. The repository's pull-request tool
+        # comes from the run's grant (`with_repository_toolset`), not from here.
+        off = {"actions_enabled": False, "mcp_enabled": False, "api_toolsets": False} if run.actions_off else {}
         agent, _ = await get_assistant_agent(
             run.actor_id, run.org_id, services.config_service(), graph, catalog, services.logger(),
-            include_withdrawn_toolsets=True,
+            include_withdrawn_toolsets=True, **off,
         )
     except MCPInstancesUnavailable as exc:
         raise RunRefused("mcp_server_config_missing", "the organization's MCP servers could not be read") from exc
@@ -498,6 +505,7 @@ async def _turn_scope(
             project_sources=None,
             retrieval_user_id=reader,
             admit_project_collections=collections_allowed,
+            strict=run.knowledge.strict_scope,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
@@ -562,7 +570,10 @@ async def _agent_environment(
         exclude_from_state,
         note_org_real_data,
     )
-    from app.services.featureflag.platform_settings import is_user_context_enabled
+    from app.services.featureflag.platform_settings import (
+        is_user_context_enabled,
+        response_language,
+    )
     from app.utils.attachment_utils import keep_accessible_attachments
     from app.utils.connector_instances import fetch_user_connector_instances
     from app.utils.execute_query import connector_instances_have_sql
@@ -696,8 +707,11 @@ async def _agent_environment(
             if system_assistant
             else None
         ),
+        # As legacy's: the Labs answer language is the assistant's; a saved agent follows its own instructions.
+        "response_language": await response_language(config_service) if agent is None or system_assistant else None,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
+        "admittedOn": run.admitted_on,
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
@@ -708,6 +722,11 @@ async def _agent_environment(
         "knowledge": agent_knowledge,
         # The run's offer is its whole scope (`with_offered_skills`): none offered is none, not the person's own.
         "skills": list(run.skills),
+        # The agent's owner, as the chat route names it: the pin's (a child's carries its parent's), else the agent's
+        # creator. An assigned skill is offered only while its owner can see it.
+        "agentOwnerKey": (
+            run.resolved.scope.agent_owner if run.resolved is not None else None
+        ) or (agent or {}).get("createdBy"),
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,
@@ -790,8 +809,8 @@ async def _agent_environment(
 
 
 @contextmanager
-def _tool_call(helper_models: RunModelScope | None) -> Iterator[None]:
-    with in_tool_call():
+def _tool_call(helper_models: RunModelScope | None, usage: RunUsageScope | None) -> Iterator[None]:
+    with in_tool_call(), usage.bound() if usage is not None else nullcontext():
         if helper_models is None:
             yield
             return

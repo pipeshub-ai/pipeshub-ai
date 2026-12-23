@@ -11,11 +11,13 @@ from jsonschema import Draft7Validator
 
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    SavedRecords,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.schema import node_validator
 from app.schema.node_validator import SchemaValidationError
 from app.utils.logger import log_record_fields
+from tests.support.platform_event_capture import event_calls
 
 
 def _rejection() -> SchemaValidationError:
@@ -41,9 +43,7 @@ def test_a_schema_rejection_must_propagate_and_is_logged_at_error_and_counted(ca
     proc.logger = logging.getLogger("schema-rejection-test")
     with (
         caplog.at_level(logging.ERROR, logger="schema-rejection-test"),
-        patch(
-            "app.connectors.core.base.data_processor.data_source_entities_processor.record_schema_rejection"
-        ) as counted,
+        event_calls("graph.write.rejected", "collection") as counted,
     ):
         assert proc._must_propagate(_rejection(), MagicMock(explicit=False)) is True
 
@@ -72,7 +72,7 @@ def test_a_quarantined_record_logs_where_and_which_rule_never_the_value(
     record.id = "rec-1"
     with (
         caplog.at_level(logging.ERROR, logger="schema-rejection-test"),
-        patch("app.connectors.core.base.data_processor.data_source_entities_processor.record_schema_rejection"),
+        event_calls("graph.write.rejected", "collection"),
     ):
         proc._quarantine_record(record, raised.value)
 
@@ -121,7 +121,11 @@ def _slice_processor(
     bad: set[str], other_error: tuple[str, Exception] | None = None, skipped: frozenset[str] = frozenset(),
 ) -> tuple[DataSourceEntitiesProcessor, list[dict]]:
     """A processor whose _process_record rejects the records in ``bad``; returns it with its call logs."""
-    proc = _processor(MagicMock(explicit=True))
+    tx = MagicMock(explicit=True)
+    # The slice first reads which of its records are stored: none here.
+    tx.get_records_by_external_ids = AsyncMock(return_value={})
+    tx.get_nodes_by_field_in = AsyncMock(return_value=[])
+    proc = _processor(tx)
     proc.logger = MagicMock()
     proc._access_changed = AsyncMock()
     proc._snapshot_old_paths = AsyncMock(return_value={})
@@ -160,9 +164,7 @@ async def test_one_bad_record_in_a_slice_of_100_is_quarantined_and_the_other_99_
     proc, ctxs = _slice_processor({"rec-37"})
     items = _records(100)
 
-    with patch(
-        "app.connectors.core.base.data_processor.data_source_entities_processor.record_schema_rejection"
-    ) as counted:
+    with event_calls("graph.write.rejected", "collection") as counted:
         saved = await proc.on_new_records(items)
 
     # The saved records, without the quarantined one: a caller keeps what that one would have replaced.
@@ -185,6 +187,37 @@ async def test_a_record_left_unwritten_is_not_among_the_saved_ones(bad: set[str]
     saved = await proc.on_new_records(items)
 
     assert [r.id for r in saved] == [r.id for r, _ in items if r.id not in bad | {"rec-3"}]
+
+
+@pytest.mark.parametrize("bad", [{"rec-1"}, {"rec-1", "rec-4"}], ids=["one", "two"])
+async def test_a_report_names_the_quarantined_records_apart_from_the_skipped_ones(bad: set[str]) -> None:
+    """A caller that must not keep serving what a refused record would have replaced can tell it from one
+    skipped on purpose (in the trash, owned elsewhere)."""
+    proc, _ = _slice_processor(bad, skipped=frozenset({"rec-3"}))
+    items = _records(5)
+
+    outcome = await proc.on_new_records(items, report=True)
+
+    assert isinstance(outcome, SavedRecords)
+    assert [r.id for r in outcome.saved] == [r.id for r, _ in items if r.id not in bad | {"rec-3"}]
+    assert sorted(outcome.quarantined) == sorted(bad)
+
+
+async def test_without_a_report_the_answer_is_still_the_list_of_saved_records() -> None:
+    proc, _ = _slice_processor({"rec-1"}, skipped=frozenset({"rec-3"}))
+    items = _records(5)
+
+    saved = await proc.on_new_records(items)
+
+    assert type(saved) is list
+    assert [r.id for r in saved] == ["rec-0", "rec-2", "rec-4"]
+
+
+async def test_an_empty_call_reports_nothing() -> None:
+    proc, _ = _slice_processor(set())
+
+    assert await proc.on_new_records([], report=True) == SavedRecords([], [])
+    assert await proc.on_new_records([]) == []
 
 
 async def test_a_slice_with_only_bad_records_commits_nothing_and_does_not_raise() -> None:
@@ -234,9 +267,7 @@ async def test_a_schema_error_raised_by_a_helper_outside_the_slice_loop_is_repor
     proc._after_slice_committed = AsyncMock(side_effect=SchemaValidationError("records", "late"))
 
     with (
-        patch(
-            "app.connectors.core.base.data_processor.data_source_entities_processor.record_schema_rejection"
-        ) as counted,
+        event_calls("graph.write.rejected", "collection") as counted,
         pytest.raises(SchemaValidationError),
     ):
         await proc.on_new_records(_records(2))
@@ -248,9 +279,7 @@ def test_a_rejection_passing_several_handlers_is_logged_and_counted_once() -> No
     proc = _processor(MagicMock(explicit=False))
     proc.logger = MagicMock()
     error = SchemaValidationError("records", "x")
-    with patch(
-        "app.connectors.core.base.data_processor.data_source_entities_processor.record_schema_rejection"
-    ) as counted:
+    with event_calls("graph.write.rejected", "collection") as counted:
         assert proc._must_propagate(error, None) is True
         assert proc._must_propagate(error, None) is True
         proc._log_failure("outer", error)

@@ -12,6 +12,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Deployment types (slim vs. full vs. eval)](#deployment-types-slim-vs-full-vs-eval)
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
+- [One-click upgrades from the update notice](#one-click-upgrades-from-the-update-notice)
 - [MongoDB replica set](#mongodb-replica-set)
 - [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
@@ -21,10 +22,13 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Remote access and HTTPS](#remote-access-and-https)
 - [Secrets and configuration](#secrets-and-configuration)
 - [Store credentials](#store-credentials)
+- [Sign-in challenge and hidden email addresses](#sign-in-challenge-and-hidden-email-addresses)
+- [Data of a deleted organization](#data-of-a-deleted-organization)
 - [OAuth dynamic registration and device grant](#oauth-dynamic-registration-and-device-grant)
 - [Runtime tuning (workers and query-service flags)](#runtime-tuning-workers-and-query-service-flags)
 - [Code sandbox capacity](#code-sandbox-capacity)
 - [Container outbound connectivity](#container-outbound-connectivity)
+- [Trusting an internal CA](#trusting-an-internal-ca)
 - [Developer / local build](#developer--local-build)
 - [Soak-testing adaptive concurrency](#soak-testing-adaptive-concurrency)
 
@@ -38,15 +42,15 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 |------|-------------|
 | `-y` / `--yes` | Accept all defaults; skip interactive prompts (CI-friendly) |
 | `--version TAG` | Pin a specific image tag, e.g. `--version 0.7.0` |
-| `--reconfigure` | Re-run the wizard and overwrite an existing `.env` |
+| `--reconfigure` | Re-run the wizard and overwrite an existing `.env`. The saved version, deployment type, stores, public URL and secrets are the defaults, so `--reconfigure --yes` keeps them |
 | `--print-env-only` | Write `.env` and print the compose command without starting containers |
 | `--build` | Build images from your checkout instead of pulling prebuilt ones (cloned repository only) |
 | `--no-pull` | Start from the locally cached image instead of refreshing it (air-gapped hosts, or to keep a known-good image) |
 | `--upgrade` | Pull or rebuild images and recreate containers; data is preserved |
-| `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link and in-flight service token stops working. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
+| `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link, in-flight service token, personal access token and OAuth access token stops working; users create new personal access tokens. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
 | `--stop` | Stop the running stack; data is preserved |
-| `--uninstall` | Stop the stack and remove its data volumes (irreversible). The PostgreSQL data volume is kept with `--yes`; an interactive run asks |
-| `--delete-postgres` | With `--uninstall`: also remove the PostgreSQL data volume |
+| `--uninstall` | Stop the stack and remove its data volumes (irreversible). With `--yes` an install on PostgreSQL keeps its database and the volumes that data needs (files, settings, search index), so that `./install.sh` brings it back; an interactive run asks |
+| `--delete-postgres` | With `--uninstall`: remove the PostgreSQL data volume and everything else |
 | `-h` / `--help` | Print the options and the environment overrides |
 
 `install.sh` refuses `--rotate-signing-secrets` together with `--stop` or `--uninstall` and exits with an error. `--stop` and `--uninstall` act on the existing stack and exit without installing, so install and upgrade flags passed with them have no effect (`--yes` still skips the uninstall confirmation). Given both, `--stop` runs and `--uninstall` does not.
@@ -139,13 +143,18 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `APP_MEMSWAP_LIMIT` | combined memory+swap ceiling | `APP_MEMORY_LIMIT` + 6G |
 | `QDRANT_MEMORY_LIMIT` | memory ceiling for the Qdrant container; size it from [vector DB sizing](../../docs/deployment/vector-db-sizing.md) | `6G` |
 | `TELEMETRY_COLLECTION_FLAG` | `true` \| `false` — product metrics/event collection in every service; `false` turns all telemetry code off | empty: on |
+| `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
+| `PIPESHUB_UPDATE_HELPER` | `off` skips the [one-click upgrade helper](#one-click-upgrades-from-the-update-notice) and removes one already set up; `UPDATE_CHECK=off` does the same | empty: set up where supported |
 
 ### App container memory
 
 On a fresh install the installer sizes `APP_MEMORY_LIMIT` from what the machine
 actually has — the Docker Desktop VM's allocation on macOS/Windows, host RAM on
-Linux — less 4G reserved for the datastores and OS, floored at 6G and capped at
-32G. Setting it in the environment pins it:
+Linux — less 4G reserved for the datastores and OS, and less the local model's
+`LOCAL_LLM_MEMORY_LIMIT` (default 12G) when `--ai-mode cpu` runs it on the same
+host, floored at 6G and capped at 32G. When the floor, the local model and the
+datastores add up to more than the machine has, the installer says so. Setting
+it in the environment pins it:
 
 ```bash
 APP_MEMORY_LIMIT=24G APP_MEMSWAP_LIMIT=30G ./install.sh --yes
@@ -202,6 +211,30 @@ docker compose -p pipeshub-ai logs -f pipeshub-ai
 - Compose creates a new network (`pipeshub-ai_pipeshub`) and does not delete `pipeshub-ai_network`. If that old network is unused: `docker network rm pipeshub-ai_network`.
 
 The installer prints this when it detects the old pinned names.
+
+## One-click upgrades from the update notice
+
+When a newer release is out, admins see an update notice with the upgrade command. Where the installer could set up a small helper on the host, the notice also offers **Upgrade now**.
+
+How it works:
+
+1. The admin clicks **Upgrade now** and confirms. The app writes only the release number into `updates/inbox/` next to `docker-compose.yml`. That folder is the only one the app can write to on the host.
+2. The helper (`scripts/pipeshub-updater.sh`) wakes up. On Linux, systemd starts it; on macOS, a launchd agent does. It checks that the number is a published release on GitHub (not a draft or pre-release) and is newer than the release the app container is running. Then it runs `./install.sh --upgrade --version X.Y.Z --yes`, with `-slim` added on a slim install: the same upgrade you would type.
+3. It reports progress in `updates/outbox/`, which the app can read but not change, and the notice shows it. It reports success only when the installer finished, the app came up healthy and the app container runs the new release. The full output goes to `.pipeshub-upgrade.log`.
+
+The helper stops, and leaves the upgrade to you, where the installer would otherwise ask before going on: when there is no room to copy the Qdrant storage before a Qdrant upgrade. An install that builds the app from source (`IMAGE_SOURCE=local`) never gets the helper: upgrade it by updating the checkout. Nor does one whose app image does not say which release it is: an image without a version label, started from a rolling tag such as `slim` or `latest` (the 1.3.0 images were published without the label). On Linux, where the helper runs the installer as root, it is not set up while anything in the install folder, or a folder above it, is writable by every user. The image-signature settings `install.sh` ran with when it set the helper up (`PIPESHUB_IMAGE_VERIFY`, `PIPESHUB_IMAGE_VERIFY_NO_TLOG`, `PIPESHUB_IMAGE_PUBKEY`, `PIPESHUB_SIGNER_REPOSITORY`, `PIPESHUB_SIGNER_WORKFLOW`) are kept in `.pipeshub-updater.env`, each until a later run sets it again (set to empty, it goes back to the installer's default), so a one-click upgrade checks signatures as strictly. `./install.sh --uninstall` refuses while a one-click upgrade is running, and no upgrade starts while it runs.
+
+Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. In a clone of the repository, `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. An install made with the one-line `curl` installer has no `rollback.sh`; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
+
+Where it is set up (the installer does this after a healthy start, and prints whether it did):
+
+| Host | Set up when | Runs as |
+|---|---|---|
+| Linux | systemd is running and `install.sh` runs as root (or with sudo) | root, like `sudo ./install.sh` |
+| macOS | the install folder is not under Documents, Desktop or Downloads (macOS keeps background helpers out of those) | the user who ran `install.sh` |
+| Windows (WSL), others | not yet | |
+
+Anywhere it is not set up, the notice shows the command to run instead. To turn it off, run `PIPESHUB_UPDATE_HELPER=off ./install.sh --upgrade`; `UPDATE_CHECK=off` turns it off together with the notice. Either takes effect even when that run's containers fail to start or are not healthy, and with `--stop`; a request still waiting is dropped. `./install.sh --uninstall` removes it.
 
 ### Legacy compose file: secrets are required
 
@@ -672,6 +705,28 @@ TLS by itself.
 names what to set. If you accept that, set `STORE_AUTH_CHECK=warn`: the app then starts and logs each finding.
 For an external Kafka without SASL, also set `KAFKA_USERNAME=` (empty).
 
+### Sign-in challenge and hidden email addresses
+
+Off when blank. Set it in `.env`, then run `docker compose up -d`.
+
+| Variable | Effect |
+|---|---|
+| `HIDE_EMAIL` | `true` leaves the email address of other people out of every user list and profile the API returns. |
+
+### Data of a deleted organization
+
+Deleting an organization ends all access to it at once and cannot be undone. Its stored data (documents, search index,
+chats, files, accounts) stays until a background task, `orgPurge`, erases it. By default that task only logs what it
+would delete, so nothing is erased.
+
+To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `docker compose up -d`. The task runs every
+hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
+set this. What it erased cannot be restored.
+
+The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
+with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
+whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.
+
 ### Using an external secrets manager (optional, for stricter environments)
 
 The defaults above are appropriate for most self-hosted, single-tenant
@@ -690,9 +745,12 @@ so any tool that can populate the container environment will work.
 
 A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
 
-`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Each entry must lie wholly inside private address space (RFC 1918, `100.64.0.0/10`, `fc00::/7`); anything else, including a public or match-all range, is ignored with a warning and never widens access.
 
-- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing.
+`INTERNAL_ROUTES_TRUSTED_PATHS` limits what a peer in those ranges may reach: a comma-separated list of paths, each starting with `/` and naming an `/internal/` segment. An entry ending in `/` is a prefix, such as `/api/v1/document/internal/paid-results/`; any other entry is that exact path. A listed peer is admitted only on a matching path (a path with `..`, `%`, `\` or `//` never matches); every other internal route stays loopback-only. Unset means a listed peer reaches every internal route. Set but empty, or with no usable entry, means it reaches none (entries that are not valid are ignored with a warning). A listed range admits every address in it (other pods, a node's bridge address, a load balancer that targets pod addresses), so keep it as narrow as you can and enforce it with a NetworkPolicy that your network plugin applies. The Helm chart requires that in deny mode when the parsing pods are enabled, and refuses a CIDR or path the guard would ignore. The base `docker-compose.yml` does not pass this variable to the app container, so a value in `.env` alone does nothing: the parsing overlay passes it, and any other Compose setup that sets `INTERNAL_ROUTES_TRUSTED_CIDRS` should add `INTERNAL_ROUTES_TRUSTED_PATHS` to the `pipeshub-ai` service's `environment` in an override file.
+
+- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing. Parsing in its own container or pods is the exception.
+- The parsing overlay (`docker-compose.parsing.yml`) runs parsing in its own container, which calls the app's paid-result routes across the Compose network (`PIPESHUB_NODE_ENDPOINT`, `http://pipeshub-ai:3000` by default). With `deny`, the default, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to that network's range (`docker network inspect`); the overlay sets `INTERNAL_ROUTES_TRUSTED_PATHS` to the paid-result prefix, so that range reaches nothing else. In `log` mode those calls are logged and served. The Helm chart's parsing pods are covered above.
 - If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from. To find them, set `log` for a while: a service address that is logged is one `deny` refuses.
 - A test stack that calls these routes from the host, through the published port, sets `log` (the `integration/` Compose files do).
 
@@ -767,7 +825,7 @@ because the name and logo come from the client.
 These live in `.env` alongside the rest of your configuration. The defaults below keep
 the earlier behaviour except two: the stored-record cache is on (up to 512 MiB per query
 worker; `PIPESHUB_RECORD_CACHE_BYTES=0` turns it off and restores the earlier memory use),
-and storage search runs ripgrep on up to half the container's CPUs (`GREP_THREADS`).
+and storage search runs ripgrep on 2 threads per search (`GREP_THREADS`).
 
 Compose forwards **only** the variables it enumerates, so a name that is not listed in
 the compose file never reaches the container. All of these are wired; setting them in
@@ -781,6 +839,10 @@ query processes.
 | Variable | Values | Default |
 |----------|--------|---------|
 | `QUERY_UVICORN_WORKERS` | integer | `1` |
+| `QUERY_MAX_TURNS_PER_WORKER` | integer, `0` for no limit | `40` |
+
+A question over a worker's limit waits, in order, for up to 60 seconds; after that it is answered with HTTP 503 and
+`Retry-After: 30`. Raise the worker count before the limit: a worker is one process on one CPU core.
 
 Two per-process budgets the query service can reach are divided by the worker count
 (`backend/python/app/utils/worker_scaling.py`), so N workers do not each claim the whole
@@ -814,7 +876,7 @@ not documented here.
 | `PIPESHUB_SIGNED_URL_CACHE_SECONDS` | seconds, `0` disables, capped at `3000` | `0` |
 | `PIPESHUB_RECORD_CACHE_BACKEND` | `memory` \| `redis` | `memory` |
 | `PIPESHUB_RECORD_CACHE_BYTES` | bytes per worker, capped at 512 MiB; `0` turns the cache off (`redis` too) | 512 MiB |
-| `GREP_THREADS` | threads per search, capped at half the container's CPUs | half the CPUs |
+| `GREP_THREADS` | threads per search, capped at half the container's CPUs | 2 |
 | `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` | characters, `0` removes the limit | `1000000` |
 | `PIPESHUB_AGENT_MAX_TURNS` | turns, `1` to `200` | `15` |
 | `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` | turns, `1` to `200` | `30` |
@@ -840,7 +902,8 @@ reads records from storage without a cache until it restarts.
 Storage search runs grep through ripgrep when the image has it and the command can be
 reproduced exactly; otherwise it runs GNU grep. `GREP_THREADS` sets ripgrep's threads per
 search. It is capped at half the CPUs the container may use, so concurrent searches leave
-CPU for answering, and defaults to that cap.
+CPU for answering, and defaults to 2 (more threads make one idle search faster but
+served fewer chats under load).
 
 `PIPESHUB_SIGNED_URL_CACHE_SECONDS` is clamped to 3000 in code, keeping it under the
 3600-second signing lifetime so a URL handed out at the end of its cached life still has
@@ -1065,6 +1128,27 @@ After changing Docker daemon settings, **restart Docker and bring the stack back
 ```bash
 sudo systemctl restart docker
 cd deployment/docker-compose && ./install.sh --stop && ./install.sh
+```
+
+---
+
+## Trusting an internal CA
+
+Connectors check the TLS certificate of every server they call. When a server (for example a self-hosted wiki) uses a certificate signed by your own CA, the sync fails with `CERTIFICATE_VERIFY_FAILED`. Run these commands from `deployment/docker-compose`. Pass the CA to the installer:
+
+```bash
+cd deployment/docker-compose
+./install.sh --ca-cert ./internal-root-ca.pem
+# Root and intermediate CAs: repeat the flag
+./install.sh --ca-cert ./internal-root-ca.pem --ca-cert ./internal-intermediate-ca.pem
+```
+
+PEM and DER files are accepted (DER needs `openssl` on the host). The installer copies the certificates to `certs/custom-ca.pem`, builds `certs/ca-bundle.pem` (the image's public CAs plus yours), and writes `docker-compose.ca.yml`, which points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` at them. Later runs, including `--upgrade`, keep using it and rebuild the bundle from the new image. Running `--ca-cert` again replaces the CAs; `./install.sh --remove-ca-certs` removes them.
+
+If you run `docker compose` yourself, include the file (from the same directory): `docker compose -f docker-compose.yml -f docker-compose.ca.yml ...`. Check that the app container sees it:
+
+```bash
+docker compose -p pipeshub-ai exec pipeshub-ai printenv SSL_CERT_FILE
 ```
 
 ---

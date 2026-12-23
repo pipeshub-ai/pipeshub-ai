@@ -6,7 +6,10 @@
  */
 import type { Logger } from '../logger.service';
 import type { KeyValueStoreService } from '../keyValueStore.service';
-import type { OrgEraseRepository } from '../../repositories/org-erase/types';
+import type {
+  OrgEraseProgress,
+  OrgEraseRepository,
+} from '../../repositories/org-erase/types';
 import { parseStored } from '../janitor/state';
 import { SESSION_ENDED_PREFIX } from '../../utils/session-ended-marker';
 import type { OrgEraseHooks, OrgEraseMode } from './hooks';
@@ -18,6 +21,8 @@ export const SWEEP_RETRY_MS = 60_000;
 /** The answer is missing after this long: the event was lost or is stuck. */
 export const RESULT_WAIT_MS = 2 * HOUR_MS;
 const MAX_QUICK_ATTEMPTS = 10;
+/** A failed final check waits 1 h, doubling per failed check, up to this. */
+const MAX_RETRY_WAIT_MS = 7 * 24 * HOUR_MS;
 export const ORG_PURGED_EVENT = 'orgPurged';
 
 /** Under the janitor's prefix: install-wide, outside the organisation's own settings, which the purge erases. */
@@ -89,7 +94,8 @@ export function isPaidCacheTombstone(key: string, orgId: string): boolean {
  * revocations of its people and sessions (`harness:signin:revoked:<org>[:…]`, 24 h; nobody of the org is left to
  * sign in), the agent runs' spend (`harness:spend:{<org>:<run>}`), and the paid-result cache's refresh markers
  * (`pc:refresh:{<org>:<record>}:<event>`, `pc:refreshdone:…`; its `pc:deleted` tombstones stay and fence the late
- * writers).
+ * writers). Last, keys without an expiry: the permission epochs of its connectors, collections and people
+ * (`state:epoch:ge:<org>:…`, `state:epoch:pe:<org>:…`) and the indexing passes' places (`state:indexing:<pass>:<org>`).
  */
 const sharedRedisPatterns = (orgId: string): string[] => [
   `*pipeshub:accessible_records:v1:*:${orgId}:*`,
@@ -99,6 +105,9 @@ const sharedRedisPatterns = (orgId: string): string[] => [
   `*harness:spend:{${orgId}:*`,
   `*pc:refresh:{${orgId}:*`,
   `*pc:refreshdone:{${orgId}:*`,
+  `*state:epoch:ge:${orgId}:*`,
+  `*state:epoch:pe:${orgId}:*`,
+  `*state:indexing:*:${orgId}`,
 ];
 
 /** A Redis glob with `*` as its only wildcard, as a whole-key regular expression. */
@@ -131,12 +140,14 @@ export class OrgEraser {
     const progress = await this.deps.repo.getProgress(orgId, opts.mode);
     const requestedAt = progress.requestedAt;
     if (!requestedAt) {
+      // A failed final check backs off before asking again.
+      if (progress.retryAt && now < progress.retryAt) return 'waiting';
       await this.request(orgId, now, opts, false);
       return 'requested';
     }
     switch (result?.state) {
       case 'done':
-        return this.finish(orgId, result, now, opts);
+        return this.finish(orgId, result, now, opts, progress);
       case 'refused':
         // The connectors service found the organisation live in its graph (undeleted by hand), or found data of it
         // without its node and no request mark: nothing is erased until someone resolves it.
@@ -212,6 +223,7 @@ export class OrgEraser {
     retry: boolean,
   ): Promise<void> {
     // Files go in finish(), after the connectors service has confirmed the organisation is inactive.
+    // secret-writes: not a configuration key (an org purge request time, plain text by the key registry, never a secret)
     await this.deps.kv.set<string>(
       orgPurgeRequestedKey(orgId),
       JSON.stringify({ at: now.getTime() }),
@@ -229,6 +241,7 @@ export class OrgEraser {
     python: PurgeResult,
     now: Date,
     opts: AdvanceOptions,
+    progress: OrgEraseProgress,
   ): Promise<AdvanceOutcome> {
     const hooks = this.deps.hooks();
     const retained = hooks.retainedKinds(opts.mode);
@@ -259,21 +272,36 @@ export class OrgEraser {
       }
     }
 
+    // This service writes them; whatever the sweep could not remove is counted as residual below.
+    await this.sweepSessionEnds(orgId, 'beforeCheck');
     const residual = await this.zeroCheck(orgId, python, retained);
     if (filesLeft > 0) residual.files = filesLeft;
     const ok = Object.keys(residual).length === 0;
+    const checks = (progress.residualChecks ?? 0) + 1;
+    const retryAt = ok
+      ? undefined
+      : new Date(
+          now.getTime() +
+            Math.min(HOUR_MS * 2 ** (checks - 1), MAX_RETRY_WAIT_MS),
+        );
     await this.deps.repo.markChecked(
       orgId,
       opts.mode,
       { at: now, ok, residual },
       hooks.scrubTombstone(opts.mode),
+      retryAt,
     );
     await this.deps.kv.delete(orgPurgeResultKey(orgId));
-    if (!ok) {
-      this.deps.logger.error('Org purge left data behind', { orgId, residual });
+    if (retryAt) {
+      this.deps.logger.error('Org purge left data behind', {
+        org_id: orgId,
+        residual: Object.keys(residual).sort().join(','),
+        residual_checks: checks,
+        retry_at: retryAt.toISOString(),
+      });
       return 'residual';
     }
-    if (!(await this.sweepSessionEnds(orgId))) {
+    if (!(await this.sweepSessionEnds(orgId, 'erased'))) {
       this.unswept.add(orgId);
       this.scheduleSweep();
     }
@@ -284,12 +312,16 @@ export class OrgEraser {
   }
 
   /**
-   * Removes session-end records written for this organisation after the purge removed them (a held record retried while
-   * the erase ran). Runs once the erase is stamped: a held record written later is removed by its own writer. Answers
-   * whether the records went.
+   * Removes the organisation's session-end records: before the zero check, and again once the erase is stamped for one
+   * written meanwhile (a held record retried while the erase ran); a held record written later is removed by its own
+   * writer. Answers whether the records went. `stage` says which: a failure before the check is counted as residual by
+   * that check (nothing is erased yet); one after the stamp is swept again later (`unswept`).
    */
-  private async sweepSessionEnds(orgId: string): Promise<boolean> {
-    // Tried a few times here; an organisation whose sweep fails every try is swept again later (`unswept`).
+  private async sweepSessionEnds(
+    orgId: string,
+    stage: 'beforeCheck' | 'erased',
+  ): Promise<boolean> {
+    // Tried a few times here before giving up.
     let failure: unknown;
     for (let attempt = 0; attempt < SWEEP_ATTEMPTS; attempt++) {
       try {
@@ -304,7 +336,9 @@ export class OrgEraser {
       }
     }
     this.deps.logger.warn(
-      'Session-end records of an erased organisation not swept',
+      stage === 'erased'
+        ? 'Session-end records of an erased organisation not swept'
+        : 'Session-end records not swept before the final check; the check counts them as left',
       {
         orgId,
         error_type: failure instanceof Error ? failure.name : typeof failure,
@@ -316,7 +350,8 @@ export class OrgEraser {
   /** Sweeps again every erased organisation whose session-end records are still left; answers how many still are. */
   async retryUnsweptSessionEnds(): Promise<number> {
     for (const orgId of [...this.unswept]) {
-      if (await this.sweepSessionEnds(orgId)) this.unswept.delete(orgId);
+      if (await this.sweepSessionEnds(orgId, 'erased'))
+        this.unswept.delete(orgId);
     }
     if (this.unswept.size > 0) this.scheduleSweep();
     return this.unswept.size;
@@ -344,6 +379,14 @@ export class OrgEraser {
     note('graph', python.graph ?? 0);
     note('vector', python.vector ?? 0);
     note('kv', python.kv ?? 0);
+    note(
+      'kv:sessionEnded',
+      (
+        await this.deps.kv.listKeysInDirectory(
+          `${SESSION_ENDED_PREFIX}${orgId}/`,
+        )
+      ).length,
+    );
     for (const [kind, n] of Object.entries(
       await this.deps.repo.countOrgDocs(orgId, retained),
     ))

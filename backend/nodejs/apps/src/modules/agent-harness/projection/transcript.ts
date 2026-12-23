@@ -410,6 +410,7 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     // WP-89: on the final part too, so a shared viewer's copy words the outcome as well.
     if (answer.settled !== undefined)
       final['runOutcome'] = { ...answer.settled };
+    if (answer.sourceRemoved === true) final['sourceRemoved'] = true;
   }
   // Sent while the run ran but never taken (it stopped or ran out of turns): after the answer.
   inputsAfter(null);
@@ -480,6 +481,7 @@ export function buildCompletion(
       citations: answer.citations,
       ...reasoning,
       ...names,
+      ...sourceRemovedField(answer),
     };
   }
   if (
@@ -511,6 +513,7 @@ export function buildCompletion(
       ...(answer.settled !== undefined
         ? { runOutcome: { ...answer.settled } }
         : {}),
+      ...sourceRemovedField(answer),
     };
   }
   return {
@@ -522,9 +525,17 @@ export function buildCompletion(
       : {}),
     ...(answer.errorCode !== undefined ? { errorCode: answer.errorCode } : {}),
     ...cutShortField(answer),
+    ...sourceRemovedField(answer),
     ...names,
     parts,
   };
+}
+
+/** The answer used a deleted record and was removed whole; the web chat words it, as on a stored answer. */
+function sourceRemovedField(
+  answer: AnswerRecord,
+): Pick<AnswerRecord, 'sourceRemoved'> {
+  return answer.sourceRemoved === true ? { sourceRemoved: true } : {};
 }
 
 /**
@@ -680,6 +691,9 @@ const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   // refused its next call and the engine ended the run with this code.
   egress_volume_exceeded:
     'This task moved more data than one task may on this server, so it stopped. Send a smaller request, or ask your admin about the limit.',
+  // SLASH3: a person's `/run` in a chat whose run may not run code (the agent has no code tool, or no sandbox is proved).
+  tool_not_granted:
+    "This chat can't run code: this agent, or this server, has no code sandbox. Ask your admin if you need it.",
   // WP-103: a model call PipesHub blocked as carrying what looked like a secret, before the task had gathered.
   secret_blocked:
     'PipesHub blocked a request from this task because it looked like it contained a secret (an API key or access token), so the task stopped. Remove the secret from your message or files and send it again.',
@@ -731,7 +745,8 @@ function withEngineArtifacts(
   timeline: Timeline,
   answer: AnswerRecord,
 ): AnswerRecord {
-  if (timeline.engine === null) return answer;
+  // An answer a record's redaction removed names nothing of what the run made from it, its files included.
+  if (timeline.engine === null || answer.sourceRemoved === true) return answer;
   const markers = timeline.artifacts
     .filter(
       (artifact) =>

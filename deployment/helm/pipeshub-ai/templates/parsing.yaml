@@ -5,6 +5,35 @@ PIPESHUB_ROLE=parsing. The Deployment is named <fullname>-parsing and its pods
 carry the label pipeshub.ai/workload=parsing, so other charts can select them by those two
 and nothing else.
 */ -}}
+{{- /*
+Deny mode (anything but an explicit "log", as the guard reads it): the guard on Node's /internal/ routes refuses every peer that is not loopback or listed, and a parsing pod is neither,
+so its calls to the paid-result routes would be answered 404. The pod network (parsing.podCidrs, or
+config.internalRoutesTrustedCidrs) is listed for the paid-result prefix only (config.internalRoutesTrustedPaths); the list is
+that wide only because a NetworkPolicy narrows it, so that is required too, and no networkPolicy.ingress rule may admit every
+source on 3001. The policy narrows the range to the sources it admits on 3001: the app and parsing pods,
+networkPolicy.ingressControllers and networkPolicy.ingress (whose requests carry a forwarded header if they are proxies).
+*/ -}}
+{{- if ne (.Values.config.internalRoutesPublicAccess | default "" | lower | trim) "log" }}
+{{- if not (include "pipeshub-ai.internalRoutesTrustedCidrs" .) }}
+{{- fail "parsing.enabled: the parsing pods call the API's /internal/ paid-result routes from their pod addresses, and with config.internalRoutesPublicAccess empty or deny the API refuses them unless their pod network is trusted (the cluster's pod CIDR, not the Service CIDR). Set one of: parsing.podCidrs=<the cluster's pod CIDR> with networkPolicy.enabled=true (or hardened=true), on a CNI that enforces NetworkPolicy; or config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." }}
+{{- end }}
+{{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
+{{- fail "parsing.enabled with a trusted pod network and config.internalRoutesPublicAccess empty or deny needs networkPolicy.enabled=true: the CIDR admits every pod, node and load balancer in that range, and only a NetworkPolicy, enforced by the cluster's CNI, narrows it to the sources the app's policy admits on 3001. Set one of: parsing.podCidrs=<the cluster's pod CIDR> with networkPolicy.enabled=true (or hardened=true), on a CNI that enforces NetworkPolicy; or config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." }}
+{{- end }}
+{{- with include "pipeshub-ai.openAppIngressRule" . }}
+{{- fail (printf "parsing.enabled with a trusted pod network and config.internalRoutesPublicAccess empty or deny: %s admits every source in the trusted range on port 3001 (no `from`, a peer with only empty selectors, or an ipBlock that overlaps the range; on 3001, the port name `backend`, a range over it, or every port), so every address in it would reach the API's paid-result routes as a parsing pod. Give that rule a `from` that names its sources (for a load balancer that targets pod IPs, an ipBlock of its subnets outside the trusted range), or set config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." .) }}
+{{- end }}
+{{- /* The trusted pod network reaches only the listed paths: they must cover the prefix the parsing pods call. */ -}}
+{{- $paidResults := "/api/v1/document/internal/paid-results/" }}
+{{- $trustedPaths := include "pipeshub-ai.internalRoutesTrustedPaths" . }}
+{{- $covered := false }}
+{{- range (splitList "," $trustedPaths) }}
+{{- if and (hasSuffix "/" .) (hasPrefix . $paidResults) }}{{- $covered = true }}{{- end }}
+{{- end }}
+{{- if not $covered }}
+{{- fail (printf "parsing.enabled with config.internalRoutesPublicAccess empty or deny: config.internalRoutesTrustedPaths %q does not cover the paid-result prefix %s that the parsing pods call, so the API would refuse them. Add that prefix (or a shorter prefix of it ending in \"/\"), or leave the setting empty for the default." $trustedPaths $paidResults) }}
+{{- end }}
+{{- end }}
 {{- $name := include "pipeshub-ai.parsingName" . }}
 {{- /*
 The stop, in one order (see parsing.drain in values.yaml): not ready and serving for the delay, then the stop notice and
@@ -114,6 +143,10 @@ spec:
               value: parsing
             - name: PARSING_SERVICE_PORT
               value: {{ .Values.parsing.port | quote }}
+            # The pod runs no Node app. The stored endpoints name Node as http://localhost:3001 (its own pod's address), so the
+            # service puts this address over the Node-served ones: the application Service, which serves Node on 3001.
+            - name: PIPESHUB_NODE_ENDPOINT
+              value: {{ include "pipeshub-ai.parsingNodeEndpoint" . | quote }}
             {{- if ne (toString .Values.parsing.maxConcurrent) "" }}
             - name: PARSING_MAX_CONCURRENT
               value: {{ .Values.parsing.maxConcurrent | quote }}
@@ -138,6 +171,9 @@ spec:
             - name: PARSING_UVICORN_WORKERS
               value: "1"
             {{- range .Values.parsing.extraEnv }}
+            {{- if eq .name "PIPESHUB_NODE_ENDPOINT" }}
+            {{- fail "parsing.extraEnv sets PIPESHUB_NODE_ENDPOINT, which the chart owns so that its validation and the egress rule follow the same value: set parsing.nodeEndpoint instead." }}
+            {{- end }}
             {{- $v := toString .value }}
             {{- if and (ne .name "PARSING_UVICORN_WORKERS") (not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) }}
             {{- list . | toYaml | nindent 12 }}
@@ -316,6 +352,15 @@ spec:
   egress:
     {{- include "pipeshub-ai.np.dnsEgress" . | nindent 4 }}
     {{- include "pipeshub-ai.np.storeEgress" (dict "root" . "component" "parsing") | nindent 4 }}
+    {{- if not (.Values.parsing.nodeEndpoint | default "" | toString | trim) }}
+    # The application pods' Node API (PIPESHUB_NODE_ENDPOINT): storage routes and the configuration it serves.
+    - to:
+        - podSelector:
+            {{- include "pipeshub-ai.np.component" (dict "root" . "component" "main") | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: 3001
+    {{- end }}
     {{- with .Values.networkPolicy.appExternalEgress }}
     {{- if .enabled }}
     - to:
@@ -332,5 +377,26 @@ spec:
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+---
+# The other half of the rule above: the application pods' own policy lists no parsing pods, and policies add up.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-to-app
+  labels:
+    {{- include "pipeshub-ai.parsingLabels" . | nindent 4 }}
+    pipeshub.ai/workload: parsing
+spec:
+  podSelector:
+    {{- include "pipeshub-ai.np.component" (dict "root" . "component" "main") | nindent 4 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            {{- include "pipeshub-ai.np.component" (dict "root" . "component" "parsing") | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: 3001
 {{- end }}
 {{- end }}

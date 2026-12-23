@@ -63,7 +63,7 @@ from app.services.vector_db.strategy import (
     resolve_write_collection_name,
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 
 _EXISTENCE_CACHE_TTL_SECONDS = 60
 
@@ -358,7 +358,7 @@ class CollectionRegistry:
                 raise
             # Enumeration must not become a hard dependency on vector DB
             # reachability; callers degrade to "nothing managed".
-            self._logger.warning("Could not probe for untracked collections: %s", e)
+            self._logger.warning("Could not probe for untracked collections: %s", error_text(e))
         return await self._manifest_store.list(fresh=True, strict=strict)
 
     async def _adopt_untracked_collections(self) -> None:
@@ -536,7 +536,7 @@ class CollectionRegistry:
             await self._ensure_payload_indexes(name, memory=config.tiers.payload_indexes, new_collection=True)
         except Exception as e:
             if "already exists" not in str(e).lower():
-                self._logger.error("Error creating collection '%s': %s", name, e)
+                self._logger.error("Error creating collection '%s': %s", name, error_text(e))
                 raise VectorStoreError(
                     "Failed to create collection",
                     details={"collection": name, "error": str(e)},
@@ -851,7 +851,7 @@ class CollectionRegistry:
         try:
             managed = await self.list_managed_collections(fresh=True)
         except Exception as e:
-            self._logger.warning("Could not list collections to ensure payload indexes: %s", e)
+            self._logger.warning("Could not list collections to ensure payload indexes: %s", error_text(e))
             return []
         done: list[str] = []
         for entry in managed:
@@ -859,7 +859,7 @@ class CollectionRegistry:
                 await self._ensure_payload_indexes(entry.name)
                 done.append(entry.name)
             except Exception as e:
-                self._logger.warning("Could not ensure payload indexes on '%s': %s", entry.name, e)
+                self._logger.warning("Could not ensure payload indexes on '%s': %s", entry.name, error_text(e))
         return done
 
     async def reconcile_lexical_scoring(self) -> list[str]:
@@ -890,7 +890,7 @@ class CollectionRegistry:
             )
         except Exception as e:
             self._logger.warning(
-                "Could not reconcile keyword scoring on '%s': %s", name, e
+                "Could not reconcile keyword scoring on '%s': %s", name, error_text(e)
             )
             return False
         self._lexically_reconciled.add(name)
@@ -942,7 +942,7 @@ class CollectionRegistry:
                     existing.append(name)
             except Exception as e:
                 self._logger.warning(
-                    "Could not check existence of collection %s: %s", name, e
+                    "Could not check existence of collection %s: %s", name, error_text(e)
                 )
         return existing
 
@@ -1015,7 +1015,7 @@ class CollectionRegistry:
                 "Liveness probe failed for connector %s on %s: %s",
                 ctx.connector_id,
                 target,
-                e,
+                error_text(e),
             )
             return ctx
         return replace(ctx, is_last_writer_to_collection=is_last)

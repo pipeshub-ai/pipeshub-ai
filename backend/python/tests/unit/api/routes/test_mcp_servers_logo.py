@@ -154,7 +154,9 @@ class TestSetLogo:
 
         store.set_config = _fail  # type: ignore[method-assign]
 
-        assert await _status(set_instance_logo(route_request(store, user_id="admin-1"), "org-custom", _png_upload())) == 500
+        # The store did not take the write: 503 (unavailable, try again), never a 500, and no logo stored.
+        assert await _status(set_instance_logo(route_request(store, user_id="admin-1"), "org-custom", _png_upload())) == 503
+        assert LOGO_PATH.format("org-custom") not in store.data
 
     async def test_only_a_few_uploads_are_decoded_at_once(self) -> None:
         limit = mcp_servers._LOGO_NORMALIZE_CONCURRENCY

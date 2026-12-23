@@ -15,15 +15,28 @@ import { AgentScopedResourcesPanel } from '@/chat/components/chat-panel/expansio
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { ModelSelectorPanel } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
 import { ComposerFiltersPanel } from '@/chat/components/composer-filters/composer-filters-popover';
+import { useFiltersNav } from '@/chat/components/composer-filters/composer-filters-nav';
 import { useComposerFilterCount } from '@/chat/components/composer-filters/use-composer-filters';
 
-type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources' | 'filters';
+type ActivePanel =
+  | 'root'
+  | 'models'
+  | 'connectors'
+  | 'agent-resources'
+  | 'project-resources'
+  | 'universal-agent-resources'
+  | 'filters';
 
 interface MobileQueryOptionsSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Agent conversation — meatball menu only exposes model (no connectors row). */
   isAgentChat?: boolean;
+  /**
+   * A project's chat: its sources are the project's, as in the desktop panel. The org-wide pickers are not offered,
+   * so nothing outside the project can be picked here.
+   */
+  isProjectChat?: boolean;
   /** Agent ID for filtering models to only those configured for the agent */
   agentId?: string | null;
   /**
@@ -46,10 +59,15 @@ interface MobileQueryOptionsSheetProps {
  * (models, connectors, or agent strategy), and the back chevron returns
  * to the root list. All content renders inside a single MobileBottomSheet.
  */
+/** The filters sheet may take most of the screen; its panel is the popover's height, or what the sheet has left under its header, whichever is less. */
+const FILTERS_SHEET_HEIGHT = '85dvh';
+const FILTERS_PANEL_HEIGHT = 'min(calc(var(--space-9) * 8), calc(85dvh - var(--space-9) - var(--space-6) - var(--space-3)))';
+
 export function MobileQueryOptionsSheet({
   open,
   onOpenChange,
   isAgentChat = false,
+  isProjectChat = false,
   agentId,
   selection: selectionProp,
   onSelectionChange,
@@ -61,6 +79,7 @@ export function MobileQueryOptionsSheet({
     if (open) setActivePanel(initialPanel === 'filters' && showFilters ? 'filters' : 'root');
   }, [open, initialPanel, showFilters]);
   const { t } = useTranslation();
+  const filtersDrilled = useFiltersNav((s) => s.stepBack !== null);
 
   const settings = useChatStore((s) => s.settings);
   const setChatFilters = useChatStore((s) => s.setFilters);
@@ -94,6 +113,9 @@ export function MobileQueryOptionsSheet({
     'agent-resources': t('chat.agentResources.sheetTitle', {
       defaultValue: 'Connectors, collections & actions',
     }),
+    'project-resources': t('chat.agentResources.sheetTitle', {
+      defaultValue: 'Connectors, collections & actions',
+    }),
     'universal-agent-resources': t('chat.agentResources.sheetTitle', {
       defaultValue: 'Connectors, collections & actions',
     }),
@@ -105,17 +127,25 @@ export function MobileQueryOptionsSheet({
       open={open}
       onOpenChange={handleClose}
       title={panelTitles[activePanel]}
-      onBack={activePanel !== 'root' ? handleBack : undefined}
+      // Drilled into a kind, the panel's own back (to the filters home) is the one back control; the sheet's returns to the options.
+      onBack={activePanel !== 'root' && !(activePanel === 'filters' && filtersDrilled) ? handleBack : undefined}
+      maxHeight={activePanel === 'filters' ? FILTERS_SHEET_HEIGHT : undefined}
     >
       {activePanel === 'root' && (
         <RootPanel
           queryMode={settings.queryMode}
           onNavigate={setActivePanel}
           isAgentChat={isAgentChat}
+          isProjectChat={isProjectChat}
           showFilters={showFilters}
         />
       )}
-      {activePanel === 'filters' && <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={selection} hideTitle />}
+      {activePanel === 'filters' && (
+        // One height for every view, as the popover has, but never past the screen: the lists and the calendar scroll inside it and the footer stays on screen.
+        <Flex direction="column" data-testid="mobile-composer-filters-box" style={{ height: FILTERS_PANEL_HEIGHT }}>
+          <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={selection} hideTitle bounded />
+        </Flex>
+      )}
       {activePanel === 'models' && (
         <ModelSelectorPanel
           selectedModel={displayModel}
@@ -140,6 +170,14 @@ export function MobileQueryOptionsSheet({
           <AgentScopedResourcesPanel />
         </Flex>
       )}
+      {activePanel === 'project-resources' && (
+        <Flex
+          direction="column"
+          style={{ flex: 1, minHeight: 0, maxHeight: 'min(70vh, 520px)', overflow: 'hidden' }}
+        >
+          <AgentScopedResourcesPanel scope="project" />
+        </Flex>
+      )}
       {activePanel === 'universal-agent-resources' && (
         <Flex
           direction="column"
@@ -160,10 +198,11 @@ interface RootPanelProps {
   queryMode: QueryMode;
   onNavigate: (panel: ActivePanel) => void;
   isAgentChat?: boolean;
+  isProjectChat?: boolean;
   showFilters?: boolean;
 }
 
-function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPanelProps) {
+function RootPanel({ queryMode, onNavigate, isAgentChat, isProjectChat, showFilters }: RootPanelProps) {
   const { t } = useTranslation();
   const setCount = useComposerFilterCount();
 
@@ -171,7 +210,7 @@ function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPane
     <Flex direction="column" gap="5">
       {/* Manage section */}
       <Flex direction="column" gap="3">
-        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
           {t('chat.manage', { defaultValue: 'Manage' })}
         </Text>
         <Flex direction="column" gap="2">
@@ -189,7 +228,19 @@ function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPane
               testId="mobile-composer-filters"
             />
           )}
-          {!isAgentChat && (queryMode !== 'web-search' && queryMode !== 'agent') ? (
+          {isProjectChat && !isAgentChat ? (
+            // Every mode but web search, as the desktop composer shows the project's panel (web search has no sources).
+            queryMode !== 'web-search' ? (
+              <ManageRow
+                icon="apps"
+                label={t('chat.agentResources.sheetTitle', {
+                  defaultValue: 'Connectors, collections & actions',
+                })}
+                onClick={() => onNavigate('project-resources')}
+                testId="mobile-project-resources"
+              />
+            ) : null
+          ) : !isAgentChat && (queryMode !== 'web-search' && queryMode !== 'agent') ? (
             <ManageRow
               icon="hub"
               label={t('chat.connectorsCollectionsTitle', { defaultValue: 'Connectors and Collections' })}

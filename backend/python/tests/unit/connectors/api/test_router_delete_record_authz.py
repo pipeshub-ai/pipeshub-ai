@@ -41,6 +41,8 @@ def _request(user_id: str = "user-a", org_id: str | None = ORG_A) -> MagicMock:
     req = MagicMock()
     req.state.user.get = lambda k, default=None: user.get(k, default)
     req.app.container.logger.return_value = MagicMock()
+    # Platform settings never saved (soft delete off). A config service that cannot be read refuses the delete.
+    req.app.container.config_service.return_value.get_config = AsyncMock(return_value={})
     return req
 
 
