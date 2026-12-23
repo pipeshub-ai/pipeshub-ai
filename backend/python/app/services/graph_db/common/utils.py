@@ -889,12 +889,22 @@ def api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[st
     """The stored record as the record endpoint returns it, without ``INTERNAL_RECORD_FIELDS``.
 
     ``keep`` names fields a response documents although they are internal elsewhere (the trash
-    fields on the record update response); only those are left in.
+    fields on the record update response); only those are left in. Its source metadata fields are those
+    a reader is shown (``SourceMetadataReader.shown_fields``, for the record's own org).
     """
-    return {
+    out = {
         key: value for key, value in record.items()
         if (key not in INTERNAL_RECORD_FIELDS or key in keep) and not _PROJECTED_PROPERTY_KEY.match(key)
     }
+    if out.get("editionFields"):
+        # Imported here: every store imports this module early, before the record models and the readers they load.
+        from app.connectors.core.base.source_metadata import source_metadata
+        from app.models.entities import EDITION_FIELDS_KEY, clean_edition_fields
+
+        fields = clean_edition_fields(out[EDITION_FIELDS_KEY])
+        if (shown := source_metadata().shown_fields(fields, record.get("orgId"))) != fields:
+            out[EDITION_FIELDS_KEY] = shown
+    return out
 
 
 def api_records(records: list[object] | dict[str, object]) -> list[object] | dict[str, object]:

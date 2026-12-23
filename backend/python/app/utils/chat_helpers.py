@@ -20,6 +20,7 @@ from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.source_metadata import source_metadata
 from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
     is_jira_ticket_record,
 )
@@ -33,6 +34,7 @@ from app.models.blocks import (
 )
 from app.models.citation_source import is_live_record_id, live_citation_metadata
 from app.models.entities import (
+    EDITION_FIELDS_KEY,
     CodeFileRecord,
     Connectors,
     DealRecord,
@@ -2423,10 +2425,12 @@ async def describe_search_records(
     and what it links to, so an API caller sees what the assistant sees.
 
     Sets ``statusSummary`` on a ticket, pull request or project ("Merged
-    2026-09-25 by alice"), and ``linkedRecords`` on a record that names, or
+    2026-09-25 by alice"), ``linkedRecords`` on a record that names, or
     is named by, records the user may read: each ``{relation, recordId,
-    recordName, recordType, connector, status?}``. Both keys are left out
-    when there is nothing to say.
+    recordName, recordType, connector, status?}``, and ``headerDetails`` on
+    one whose source metadata gives header lines (``Record.to_llm_context``),
+    each from the record's own fields. Every key is left out when there is
+    nothing to say.
     """
     docs: dict[str, dict[str, Any]] = {}
     for record in records:
@@ -2434,9 +2438,22 @@ async def describe_search_records(
             continue
         record.pop("statusSummary", None)
         record.pop("linkedRecords", None)
+        record.pop("headerDetails", None)
         rid = record.get("_key") or record.get("id")
         if rid:
             docs[rid] = record
+    reader = source_metadata()
+    await reader.ready(org_id)
+    for doc in docs.values():
+        fields = clean_edition_fields(doc.get(EDITION_FIELDS_KEY))
+        shown = reader.shown_fields(fields, doc.get("orgId"))
+        if fields and shown != fields:
+            doc[EDITION_FIELDS_KEY] = shown
+        lines = reader.context_lines(shown)
+        # As the header shows them: a value cannot start a line of its own.
+        details = [one_line(line).replace("\x85", "\\x85") for line in lines]
+        if details:
+            doc["headerDetails"] = details
     if not docs or not graph_provider:
         return
     for rid, summary in (await status_summaries_by_id(graph_provider, docs)).items():
@@ -4224,6 +4241,7 @@ def extract_bounding_boxes(citation_metadata) -> list[dict[str, float]]:  # noqa
 async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[str, dict[str, Any]],blob_store: BlobStorage,org_id: str,virtual_to_record_map: dict[str, dict[str, Any]]=None,graph_provider: IGraphDBProvider | None = None,frontend_url: str | None = None,lookup_result: dict[str, Any] | None = None,type_docs: dict[str, dict[str, Any]] | None = None) -> None:
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
+        await source_metadata().ready(org_id)
         if record:
             # A stored copy's source fields are never this record's: the content is one copy for every record with the
             # same bytes. They come from the record's own graph document below, or the record holds none.
@@ -4249,8 +4267,9 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["mime_type"] = graphDb_record.get("mimeType")
                 edition_fields = edition_fields_of(graphDb_record)
                 if edition_fields:
-                    # Journaled with the read, for an edition that decides by what the source said of the item.
-                    record["edition_fields"] = edition_fields
+                    # Journaled with the read, for an edition that decides by what the source said of the item: only
+                    # what a reader of the record is shown (the result reaches the run's journal and its tools).
+                    record["edition_fields"] = source_metadata().shown_fields(edition_fields, graphDb_record.get("orgId"))
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)

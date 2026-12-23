@@ -84,6 +84,16 @@ class SourceMetadataReader(ABC):
         """A mail's fields, from a message read with ``mail_expand``; here the ones the record holds."""
         return held
 
+    async def ready(self, org_id: str | None) -> None:
+        """Called by an async read path before it shows records of ``org_id`` (``shown_fields``, ``context_lines``),
+        so a reader whose answer depends on the org's settings has read them; nothing here."""
+        return
+
+    def shown_fields(self, fields: EditionFields, org_id: str | None) -> EditionFields:
+        """The held ``fields`` of a record of ``org_id`` (the record's own org) that a reader is shown, wherever the record
+        or a header built from it is returned (``api_record``, ``Record.to_llm_context``, the search API); all of them here."""
+        return fields
+
     def context_lines(self, fields: EditionFields) -> list[str]:
         """The lines that tell a model reading a record what its held ``fields`` say (``Record.to_llm_context``, after
         the record's own header lines), one fact a line; none here. The values are the source's own words: a line break in a line is escaped where

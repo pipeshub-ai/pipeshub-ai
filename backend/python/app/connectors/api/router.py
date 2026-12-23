@@ -130,6 +130,7 @@ from app.connectors.core.base.error.stream_errors import (
     to_internal_service_error,
     to_stream_error,
 )
+from app.connectors.core.base.source_metadata import source_metadata
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthProvider,
     OAuthStateError,
@@ -2794,6 +2795,7 @@ async def get_record_by_id(
         )
         hide_source_paths(request, has_access, (doc or {}).get("connectorId"))
         record: object = cast("dict[str, object]", has_access).get("record")
+        await source_metadata().ready(org_id)  # ``api_record`` shows its source metadata as the org's settings say
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)

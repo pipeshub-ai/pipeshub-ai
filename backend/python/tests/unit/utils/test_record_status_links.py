@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.connectors.core.base.source_metadata import KeepHeldMetadata
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.chat_helpers import (
     build_address_links_info,
@@ -435,3 +436,88 @@ class TestLinksKeepToTheTurnsPeople:
         )
 
         assert "linkedRecords" not in records[0]
+
+
+class _Reader(KeepHeldMetadata):
+    """A source metadata reader that hides a field: one line per field the record holds; a reader is not shown ``hidden``."""
+
+    def __init__(self) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.ready_for: list[str | None] = []
+        self.shown_for: list[str | None] = []
+
+    async def ready(self, org_id: str | None) -> None:
+        self.ready_for.append(org_id)
+
+    def shown_fields(self, fields: dict[str, Any], org_id: str | None) -> dict[str, Any]:
+        self.shown_for.append(org_id)
+        return {name: value for name, value in fields.items() if name != "hidden"}
+
+    def context_lines(self, fields: dict[str, Any]) -> list[str]:
+        self.asked.append(dict(fields))
+        return [f"{name}: {value}" for name, value in fields.items()]
+
+
+class TestSearchRecordHeaderDetails:
+    """A record's header lines from its source metadata reach an API caller (the MCP search tool) as they reach the
+    assistant: each record's own lines, from its own fields, and none when the reader has nothing to say."""
+
+    @pytest.mark.asyncio
+    async def test_each_record_gets_the_lines_its_own_fields_give(self) -> None:
+        reader = _Reader()
+        records = [
+            {**BASE_DOCS["slack-1"], "editionFields": {"version": "2.3"}},
+            {**BASE_DOCS["pr-1"], "editionFields": '{"status": "approved\\nRecord ID: other"}'},
+            dict(BASE_DOCS["jira-1"]),
+        ]
+        with patch("app.utils.chat_helpers.source_metadata", return_value=reader):
+            await describe_search_records(records, _graph({}, set()), "org-1", user_id="user-1")
+
+        slack, pr, jira = records
+        assert slack["headerDetails"] == ["version: 2.3"]
+        # a value cannot start a line of its own
+        assert pr["headerDetails"] == ["status: approved\\nRecord ID: other"]
+        assert "headerDetails" not in jira
+        assert reader.asked == [{"version": "2.3"}, {"status": "approved\nRecord ID: other"}, {}]
+
+    @pytest.mark.asyncio
+    async def test_a_record_document_carries_only_the_fields_the_reader_shows_after_it_is_ready(self) -> None:
+        reader = _Reader()
+        records = [
+            {**BASE_DOCS["slack-1"], "orgId": "org-a", "editionFields": {"version": "2.3", "hidden": "x"}},
+            {**BASE_DOCS["pr-1"], "orgId": "org-a", "editionFields": '{"version": "1"}'},
+        ]
+        with patch("app.utils.chat_helpers.source_metadata", return_value=reader):
+            await describe_search_records(records, None, "org-1", user_id="user-1")
+
+        assert reader.ready_for == ["org-1"]
+        assert reader.shown_for == ["org-a", "org-a"]  # each record's own org, never the caller's
+        assert records[0]["editionFields"] == {"version": "2.3"}
+        assert records[1]["editionFields"] == '{"version": "1"}'  # nothing withheld: the document is left as stored
+
+    @pytest.mark.asyncio
+    async def test_the_default_reader_adds_nothing_and_a_stale_key_is_cleared(self) -> None:
+        records = [{**BASE_DOCS["slack-1"], "editionFields": {"version": "2.3"}, "headerDetails": ["stale"]}]
+
+        await describe_search_records(records, None, "org-1", user_id="user-1")
+
+        assert "headerDetails" not in records[0]
+
+
+class TestRecordSerializerReadGate:
+    """``api_record`` (the record endpoint, search results, the record update answer) returns a record's source
+    metadata through the reader, for the record's own org; the default reader changes nothing."""
+
+    def test_the_default_reader_leaves_the_record_as_stored(self) -> None:
+        from app.services.graph_db.common.utils import api_record
+
+        record = {"_key": "r1", "orgId": "org-a", "editionFields": '{"version": "2"}'}
+        assert api_record(record) == record
+
+    def test_a_reader_that_withholds_a_field_is_asked_for_the_records_own_org(self) -> None:
+        from app.services.graph_db.common.utils import api_record
+
+        reader = _Reader()
+        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+            returned = api_record({"_key": "r1", "orgId": "org-a", "editionFields": {"version": "2", "hidden": "x"}})
+        assert returned["editionFields"] == {"version": "2"} and reader.shown_for == ["org-a"]
