@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from logging import Logger
@@ -20,6 +21,7 @@ from aiokafka import (  # type: ignore
 from aiokafka.structs import ConsumerRecord  # type: ignore
 from pydantic import ValidationError
 
+from app import platform_events
 from app.core.envelope import (
     EnvelopeRejected,
     ctx_of,
@@ -77,7 +79,7 @@ from app.services.messaging.kafka.consumer.watermark_committer import (
 from app.services.messaging.lanes.backlog import LaneBacklog
 from app.services.messaging.lease import LeaseRenewer
 from app.services.messaging.membership import register_group
-from app.services.messaging.message_log import bound_message
+from app.services.messaging.message_log import LoopFailures, bound_message
 from app.services.messaging.precision_check import PrecisionHandBack, counted
 from app.services.messaging.scheduling.drr_scheduler import DRRScheduler
 from app.services.messaging.scheduling.interface import (
@@ -96,10 +98,9 @@ from app.services.messaging.scheduling.offset_tracker import PartitionOffsetTrac
 from app.services.messaging.scheduling.slot_share import SlotShare, SlotSharePlan
 from app.services.messaging.storage_protocol import tagged
 from app.services.resource_governor import ParseTier, Pool
-from app.telemetry.modules import scheduling_metrics as metrics
 from app.utils import indexing_timing as timing
 from app.utils.cpu_offload import offload_if_large
-from app.utils.error_class import log_failure, logged_level, quotes_content
+from app.utils.error_class import error_text, log_failure, logged_level, quotes_content
 from app.utils.logging_fields import log_fields
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.request_context import (
@@ -693,7 +694,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             auto_commit_status = "enabled" if self.kafka_config.enable_auto_commit else "disabled"
             self.logger.info(f"Successfully initialized aiokafka consumer for indexing (auto-commit: {auto_commit_status})")
         except Exception as e:
-            self.logger.error(f"Failed to create consumer: {e}")
+            self.logger.error(f"Failed to create consumer: {error_text(e)}")
             await self.stop()
             raise
 
@@ -774,7 +775,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 completed += 1
             except Exception as e:
                 errored += 1
-                self.logger.warning(f"Task errored during shutdown: {e}")
+                self.logger.warning(f"Task errored during shutdown: {error_text(e)}")
 
         for _ in not_done:
             self.logger.warning("Task timed out during shutdown")
@@ -853,7 +854,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         try:
             await self.stop()
         except Exception as e:
-            self.logger.error(f"Error during cleanup: {e}")
+            self.logger.error(f"Error during cleanup: {error_text(e)}")
 
     @override
     async def start(  # type: ignore[override]
@@ -886,7 +887,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 f"max_pending_tasks={concurrency.pending_task_ceiling(self)}"
             )
         except Exception as e:
-            self.logger.error(f"Failed to start Kafka consumer: {str(e)}")
+            self.logger.error(f"Failed to start Kafka consumer: {error_text(e)}")
             raise
 
     @override
@@ -918,7 +919,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         try:
             await loop.run_in_executor(None, self.__stop_worker_thread)
         except Exception as exc:
-            self.logger.error("Error stopping worker thread: %s", exc)
+            self.logger.error("Error stopping worker thread: %s", error_text(exc))
 
         await self._committer.close(None)
         # Stop the Kafka consumer last
@@ -929,7 +930,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 await consumer.stop()
                 self.logger.info("Kafka consumer stopped")
             except Exception as e:
-                self.logger.error(f"Error stopping Kafka consumer: {e}")
+                self.logger.error(f"Error stopping Kafka consumer: {error_text(e)}")
         self._lane_paused.clear()
         self._deferred_messages.clear()
         if self._remembered is not None:
@@ -1745,7 +1746,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         try:
             self.consumer.pause(tp)
         except Exception as e:  # revoked during the parse: its next owner reads it from the commit
-            self.logger.warning("Failed to pause %s for a retry backoff: %s", tp, e)
+            self.logger.warning("Failed to pause %s for a retry backoff: %s", tp, error_text(e))
             return
         self._held[tp] = (offset, failures, time.monotonic() + delay_s)
 
@@ -1832,6 +1833,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         """Main consumption loop with dual semaphore control"""
         try:
             self.logger.info("Starting Kafka consumer loop")
+            failures = LoopFailures(self.logger)
             while self.running:
                 try:
                     self.__apply_backpressure()
@@ -1904,8 +1906,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                     self.__finish_partition(message, retry_current=True)
                                 else:
                                     self.__redeliver_from(message)
-                                # The type only: a parse error's text can quote the payload's values.
-                                self.logger.error(
+                                # The type only: a parse error's text can quote the payload's values. The
+                                # offset is read again, so it is retried.
+                                self.logger.warning(
                                     f"Error processing message {message.topic}-{message.partition}-{message.offset}",
                                     extra={"error_type": type(e).__name__},
                                 )
@@ -1915,12 +1918,12 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     self.logger.info("Kafka consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error(f"Error in consume_messages loop: {e}")
+                    failures.failed(e, retry_in_s=1)
                     if self.running:
                         await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error(f"Fatal error in consume_messages: {e}")
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             active_count = self._get_active_task_count()
             self.logger.info(f"Consume loop exited. Active tasks remaining: {active_count}")
@@ -2061,8 +2064,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 except Exception as e:
                     # The offset is already tracked, so leaving it unresolved
                     # would pin the watermark; hand it back for redelivery.
-                    # The type only: a ValidationError's text quotes the payload's values.
-                    self.logger.error(
+                    # The type only: a ValidationError's text quotes the payload's values. Redelivered: a WARNING.
+                    self.logger.warning(
                         f"Error enqueuing message {tp}-{message.offset} for fair scheduling",
                         extra={"error_type": type(e).__name__},
                     )
@@ -2299,7 +2302,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 await self._clear_retry_tracking(str(tracking_id))
         off = [m for p, m in zip(reached, messages) if not handed_back or p not in handed_back]
         if off:
-            metrics.record_connector_off_settled("kafka", len(off))
+            platform_events.emit("indexing.connector_off.settled", broker="kafka", count=len(off))
             self.logger.info(
                 "Acknowledged %d queued event(s) of turned-off or removed connectors "
                 "without indexing them: %s",
@@ -2312,7 +2315,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             except Exception as e:
                 # The next commit on these partitions carries them.
                 self.logger.warning(
-                    "Could not commit past %d settled offset(s): %s", len(reached), e
+                    "Could not commit past %d settled offset(s): %s", len(reached), error_text(e)
                 )
 
     def __publish_scheduler_metrics(self) -> None:
@@ -2327,26 +2330,25 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         if scheduler is None:
             return
         try:
-            metrics.record_scheduler_depth(
-                "kafka",
-                scheduler.pending_count,
-                {
+            platform_events.emit(
+                "indexing.scheduler.measured",
+                broker="kafka",
+                pending=scheduler.pending_count,
+                active_by_level={
                     "org": scheduler.active_count_at(0),
                     "connector": scheduler.active_entity_count,
                 },
             )
-            metrics.record_lanes_paused("kafka", len(self._lane_paused))
+            platform_events.emit("indexing.lanes.paused_counted", broker="kafka", count=len(self._lane_paused))
             for tier, count in self.gate_waiters.snapshot().items():
-                metrics.record_gate_waiters("kafka", tier.value, count)
+                platform_events.emit("indexing.gate.waiters_counted", broker="kafka", tier=tier.value, count=count)
             tracker = self._offset_tracker
             if tracker is not None:
                 for tp in tracker.tracked_partitions:
-                    metrics.record_watermark_lag(
-                        tp.topic, tp.partition, tracker.watermark_lag(tp)
-                    )
+                    platform_events.emit("indexing.watermark.measured", topic=tp.topic, partition=tp.partition, lag=tracker.watermark_lag(tp))
         except Exception as e:
             # Never let instrumentation take the consume loop down.
-            self.logger.debug("Failed to publish scheduler metrics: %s", e)
+            self.logger.debug("Failed to publish scheduler metrics: %s", error_text(e))
 
     def __buffer_has_room(self) -> bool:
         scheduler = self._scheduler
@@ -2417,7 +2419,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         try:
             self.consumer.pause(tp)
         except Exception as e:
-            self.logger.error("Failed to pause lane %s: %s", tp, e)
+            self.logger.error("Failed to pause lane %s: %s", tp, error_text(e))
 
     def __resume_drained_lanes(self) -> None:
         """Resume lanes whose blocking key has drained back under its cap.
@@ -2449,7 +2451,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 try:
                     self.consumer.resume(tp)
                 except Exception as e:
-                    self.logger.error("Failed to resume lane %s: %s", tp, e)
+                    self.logger.error("Failed to resume lane %s: %s", tp, error_text(e))
 
     def __seek_back(self, tp: TopicPartition, offset: int) -> None:
         """Rewind a partition to ``offset`` so it and everything after it in
@@ -2462,7 +2464,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         try:
             self.consumer.seek(tp, offset)
         except Exception as e:
-            self.logger.error(f"Failed to seek {tp} back to {offset}: {e}")
+            self.logger.error(f"Failed to seek {tp} back to {offset}: {error_text(e)}")
 
     async def __enqueue_message(
         self,
@@ -2517,7 +2519,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             self.fair_scheduler_config.key_fields, key, strict=False
         ):
             if level == _DEFAULT_KEY_LEVEL:
-                metrics.record_missing_key("kafka", field)
+                platform_events.emit("indexing.fairness_key.missed", broker="kafka", key_field=field)
         entity = scheduler.entity_key(key)
         remembered = self._remembered
         if remembered is not None and remembered.holds(entity):
@@ -2539,7 +2541,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         # unresolved on purpose -- it floors the watermark until the seek-back
         # re-reads it, which is exactly the guarantee that makes it safe to
         # drop the message here.
-        metrics.record_deferred("kafka", result.value)
+        platform_events.emit("indexing.read.deferred", broker="kafka", reason=result.value)
         if result == EnqueueResult.ENTITY_FULL and remembered is not None:
             return self.__remember(entity, tp, message.offset)
         if result == EnqueueResult.ENTITY_FULL and self.__buffer_has_room():
@@ -2636,6 +2638,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             self._fetch_turns += 1
             entities = entities[self._fetch_turns % len(entities):] + entities[: self._fetch_turns % len(entities)]
         for entity in entities:
+            if scheduler.over_org_share(entity):
+                # enqueue would refuse it: planning it would only take the room another org's positions need
+                continue
             free = cap - scheduler.pending_count_for(entity)
             shared = buffer_room(entity, scheduler) if buffer_room else None
             chunk = min(cap // 2, remembered.count(entity))
@@ -2771,7 +2776,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             await self._committer.commit(commits)
         except Exception as e:
             self.logger.warning(
-                "Could not commit past %d resolved offset(s): %s", len(positions), e
+                "Could not commit past %d resolved offset(s): %s", len(positions), error_text(e)
             )
 
     def __retry_not_before(self, parsed: StreamMessage) -> float | None:
@@ -2901,7 +2906,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
         stale_offsets = offset_tracker.stale_offsets(budget)
         if stale_offsets:
-            metrics.record_dwell_exceeded("kafka", len(stale_offsets))
+            platform_events.emit("indexing.dwell.exceeded", broker="kafka", count=len(stale_offsets))
         for stale in stale_offsets:
             self.logger.error(
                 "Offset %s-%s has been unresolved for %.0fs (budget %.0fs); "
@@ -2990,7 +2995,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             record_key = self.__record_key(message, parsed) if parallel else None
             if record_key is not None and self.__waits_for_record(record_key, item, key):
                 continue
-            metrics.record_dispatch("kafka", key[0] if key else "unknown")
+            platform_events.emit("indexing.record.dispatched", broker="kafka", org_id=key[0] if key else "unknown")
             reserved = (
                 self.__reserve_record(record_key)
                 if record_key is not None
@@ -3027,7 +3032,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 await self.__resolve_offset(in_flight, done=False)
                 self.logger.error(
                     f"Error dispatching message {message.topic}-{message.partition}"
-                    f"-{message.offset}: {e}"
+                    f"-{message.offset}: {error_text(e)}"
                 )
 
     async def __defer_if_retry_not_ready(
@@ -3479,6 +3484,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         success: bool,
         is_terminal_error: bool = False,
         in_flight: "_InFlightOffset | None" = None,
+        before_abandon: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Commit offset and re-queue message on transient failure.
 
@@ -3508,6 +3514,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             # FAILED on its way out, in which case this is a no-op, but an
             # error raised before it ever ran (a malformed envelope, a missing
             # orgId) leaves no trace at all otherwise.
+            if before_abandon is not None:
+                await before_abandon()
             await self.__abandon_message(
                 message_id,
                 stable_message_id,
@@ -3519,6 +3527,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         elif self.retry_manager and parsed_message:
             count, should_dead_letter = await self._increment_retry_and_check(stable_message_id)
             if should_dead_letter:
+                if before_abandon is not None:
+                    await before_abandon()
                 await self.__abandon_message(
                     message_id,
                     stable_message_id,
@@ -3724,15 +3734,23 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             parsed_message.payload.get("recordId"),
             parsed_message.eventType,
             index_tier.value,
+            connector=parsed_message.payload.get("connectorName"),
+            broker="kafka",
+            topic=message.topic,
+            # A record always has the broker's timestamp; a stand-in for one may not.
+            published_at_ms=getattr(message, "timestamp", None),
         )
+
+        async def release_own_record_lease() -> None:
+            # Before telling the sink: our own record lease reads as a live holder, which keeps it from failing a record
+            # left IN_PROGRESS, and the stale scan then hands that record out again with a fresh budget, for ever.
+            if distributed_leases.discard(record_pool) is not None:
+                await self._release_distributed_slot(record_pool, lease_owner)
 
         async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal abandoned, settling
             settling = True
-            # Our own record lease reads as a live holder, which keeps the
-            # sink from failing a record left IN_PROGRESS.
-            if distributed_leases.discard(record_pool) is not None:
-                await self._release_distributed_slot(record_pool, lease_owner)
+            await release_own_record_lease()
             await self.__abandon_message(
                 message_id, stable_message_id, parsed_message, reason=reason, attempts=attempts,
                 user_reason=user_reason,
@@ -4099,7 +4117,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 settling = True
                 await self.__commit_if_appropriate(
                     message, parsed_message, success=False, is_terminal_error=True,
-                    in_flight=in_flight,
+                    in_flight=in_flight, before_abandon=release_own_record_lease,
                 )
                 return False
 
@@ -4118,7 +4136,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             # Commit based on success
             settling = True
             await self.__commit_if_appropriate(
-                message, parsed_message, success=success, in_flight=in_flight
+                message, parsed_message, success=success, in_flight=in_flight,
+                before_abandon=release_own_record_lease,
             )
             return success
 
@@ -4153,6 +4172,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         await give_up(
                             concurrency.backstop_give_up_reason(e, cycles, messaging_env.redis_max_deliveries),
                             cycles,
+                            user_reason=getattr(e, "give_up_user_reason", None),
                         )
                         return False
                 try:
@@ -4203,7 +4223,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
             await self.__commit_if_appropriate(
                 message, parsed_message, success=False,
-                is_terminal_error=is_terminal, in_flight=in_flight,
+                is_terminal_error=is_terminal, in_flight=in_flight, before_abandon=release_own_record_lease,
             )
             return False
         finally:

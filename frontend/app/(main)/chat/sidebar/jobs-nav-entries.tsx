@@ -89,6 +89,7 @@ export function JobsNavEntries() {
       }
       textColor={NAV_ICON_COLOR}
       href={waiting > 0 ? JOBS_HREF.needsYou : JOBS_HREF.all}
+      prefetch
       onClick={isMobile ? closeMobileSidebar : undefined}
       isActive={pathname.startsWith('/jobs')}
     />

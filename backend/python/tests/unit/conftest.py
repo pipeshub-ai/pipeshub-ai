@@ -307,7 +307,9 @@ _bind_unit_test_fixtures()
 @pytest.fixture(autouse=True)
 def _fresh_waiting_backfill_state() -> None:
     """The sweep keeps the waiting-marker backfill's progress per organisation in the module: a test starts with none."""
-    import app.indexing_main as im
-
-    im._BACKFILL_STATES.clear()
-    im._BACKFILL_CLEAN_CYCLES.clear()
+    # Only when a test imported it: importing the service loads its plug-ins, which would leave their listeners on the
+    # event bus for every later test. Not imported, it holds no progress.
+    im = sys.modules.get("app.indexing_main")
+    if im is not None:
+        im._BACKFILL_STATES.clear()
+        im._BACKFILL_CLEAN_CYCLES.clear()

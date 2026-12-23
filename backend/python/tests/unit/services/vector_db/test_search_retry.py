@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.plugins.telemetry.backend import METRICS_BACKEND
 from app.services.vector_db import search_retry
 from app.services.vector_db.models import SearchFailureKind
 from app.services.vector_db.search_retry import (
@@ -16,7 +17,7 @@ from app.services.vector_db.search_retry import (
     classify_search_error,
     query_nearest_points_with_retry,
 )
-from app.telemetry.backend import METRICS_BACKEND
+from app.services.vector_db.traffic import VectorLane
 from app.utils import request_deadline
 from harness_core.testing.virtual_time import run_on_virtual_time
 
@@ -157,12 +158,9 @@ def test_the_retry_is_cut_off_at_what_is_left_of_the_budget(monkeypatch, on_the_
     run_on_virtual_time(main)
 
 
-def test_a_first_attempt_that_hangs_is_cut_off_with_room_left_to_retry(
-    monkeypatch: pytest.MonkeyPatch, on_the_loop_clock: None
-) -> None:
+def test_a_first_attempt_that_hangs_is_cut_off_with_room_left_to_retry(on_the_loop_clock: None) -> None:
     """The clients wait 300 s by default; waiting that out would leave no
     budget for the retry, so the first attempt stops early enough for one."""
-    monkeypatch.setattr(search_retry, "MIN_RETRY_SECONDS", 0.2)
     results = [[MagicMock()]]
     calls = 0
 
@@ -180,14 +178,90 @@ def test_a_first_attempt_that_hangs_is_cut_off_with_room_left_to_retry(
         started = loop.time()
 
         got = await query_nearest_points_with_retry(
-            service, "records", ["req"], logger=_LOGGER, budget_seconds=1.0,
+            service, "records", ["req"], logger=_LOGGER, budget_seconds=36.0,
         )
 
         assert got is results
         assert calls == 2
-        # Cut at the budget less the 0.45 s reserve (0.2 s retry + 0.25 s delay).
-        assert loop.time() - started == pytest.approx(0.55)
+        # Cut at the budget less 7.25 s (5 s retry + 0.25 s delay + 2 s for a late cut-off).
+        assert loop.time() - started == pytest.approx(28.75)
         assert _retries("p-hang", "recovered") == 1
+
+    run_on_virtual_time(main)
+
+
+def test_a_cut_off_that_ends_late_still_leaves_time_to_retry(on_the_loop_clock: None) -> None:
+    """The client can take a moment to unwind a cancelled call; that must not cost the search its retry."""
+    results = [[MagicMock()]]
+    calls = 0
+
+    async def _hangs_and_unwinds_slowly_then_answers(**_kwargs: Any) -> list:  # noqa: ANN401
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                # Not asyncio.sleep: the fixture stubs it out to skip the backoff.
+                loop = asyncio.get_running_loop()
+                unwound = loop.create_future()
+                loop.call_later(0.85, unwound.set_result, None)
+                await unwound
+        return results
+
+    async def main() -> None:
+        service = _service(_hangs_and_unwinds_slowly_then_answers, name="p-late-cut")
+
+        got = await query_nearest_points_with_retry(
+            service, "records", ["req"], logger=_LOGGER, budget_seconds=36.0,
+        )
+
+        assert got is results
+        assert calls == 2
+        assert _retries("p-late-cut", "recovered") == 1
+        assert _retries("p-late-cut", "skipped_budget") == 0
+
+    run_on_virtual_time(main)
+
+
+@pytest.mark.parametrize(
+    ("budget", "first_attempt"),
+    [
+        (10.0, 10.0),    # too small for two attempts: the first gets all of it
+        (10.5, 5.25),    # just holds both: nothing to spare for a late cut-off
+        (11.5, 5.25),    # what it can spare goes to the margin
+        (12.5, 5.25),
+        (36.0, 28.75),
+        (60.0, 52.75),
+    ],
+)
+async def test_the_first_attempt_leaves_room_for_the_retry_and_a_late_cut_off(budget: float, first_attempt: float) -> None:
+    assert search_retry._first_attempt_seconds(budget) == pytest.approx(first_attempt)
+
+
+@pytest.mark.parametrize(("lane", "answered"), [(VectorLane.INDEXING, True), (None, False)])
+def test_an_indexing_search_is_not_cut_off_earlier_for_a_retry_it_does_not_get(
+    on_the_loop_clock: None, monkeypatch: pytest.MonkeyPatch, lane: VectorLane | None, answered: bool,
+) -> None:
+    """The margin for a late cut-off is room for a retry; an indexing search is not retried after one."""
+    monkeypatch.setattr(search_retry, "lane_of", lambda _service: lane)
+    results = [[MagicMock()]]
+
+    async def _answers_inside_the_margin(**_kwargs: Any) -> list:  # noqa: ANN401
+        loop = asyncio.get_running_loop()
+        answer = loop.create_future()
+        loop.call_later(30.0, lambda: answer.done() or answer.set_result(results))  # cut at 28.75 s with the margin, 30.75 s without
+        return await answer
+
+    async def main() -> None:
+        service = _service(_answers_inside_the_margin, name="p-lane")
+        search = query_nearest_points_with_retry(service, "records", ["req"], logger=_LOGGER, budget_seconds=36.0)
+        if answered:
+            assert await search is results
+        else:
+            with pytest.raises(VectorSearchUnavailableError):
+                await search
+        assert service.query_nearest_points.await_count == (1 if answered else 2)
 
     run_on_virtual_time(main)
 

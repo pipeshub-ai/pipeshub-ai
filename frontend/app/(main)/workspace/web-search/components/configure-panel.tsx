@@ -218,7 +218,7 @@ export function ConfigurePanel({
       >
         <Flex direction="column" gap="4">
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {providerMeta.description}
+            {t(providerMeta.descriptionKey)}
           </Text>
 
           <InheritedConfigNotice show={isEdit && inherited} />
@@ -372,7 +372,7 @@ export function ConfigurePanel({
         message={
           <Flex direction="column" gap="2">
             {isCheckingUsage && (
-              <Text size="2" style={{ color: 'var(--slate-11)', fontStyle: 'italic' }}>
+              <Text size="2" style={{ color: 'var(--slate-11)' }}>
                 Checking agent usage…
               </Text>
             )}

@@ -8,8 +8,9 @@ Responsibilities:
 - Map GitHub collaborator roles to USER ``Permission`` objects.
   ``affiliation=all`` already expands team members, outside collaborators,
   default-org-permission members, and owners — no separate team-as-group grant.
-- Grant visibility-derived read: ORG on public repos, per org-member USER on
-  internal repos. Private repos get only collaborator grants.
+- Grant visibility-derived read: ORG on public repos (linked GitHub accounts
+  only), per org-member USER on internal repos. Private repos get only
+  collaborator grants.
 """
 
 from __future__ import annotations

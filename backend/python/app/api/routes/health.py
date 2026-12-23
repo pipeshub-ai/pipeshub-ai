@@ -51,7 +51,7 @@ from app.utils.aimodels import (
     require_public_endpoint,
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
-from app.utils.error_class import classify_error
+from app.utils.error_class import classify_error, error_text
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.model_egress import EndpointRefused
 from app.utils.openai_hosts import (
@@ -1350,7 +1350,7 @@ async def web_search_health_check(request: Request, provider_config: dict = Body
         request.app.container.logger().warning(f"Web search health check failed for {provider}: {e.error_type}")
         return _web_search_failure(provider, e)
     except Exception as e:
-        request.app.container.logger().error(f"Web search health check failed for {provider}: {e}")
+        request.app.container.logger().error(f"Web search health check failed for {provider}: {error_text(e)}")
         return _web_search_failure(provider, WebError(str(e)))
     return JSONResponse(
         status_code=200,
@@ -1445,7 +1445,7 @@ async def initialize_embedding_model(request: Request, embedding_configs: list[d
             if not dense_embeddings:
                 raise ModelSettingsError(_EMBEDDING_SETTINGS_INVALID)
     except Exception as e:
-        logger.error(f"Failed to initialize embedding model: {str(e)}", exc_info=True)
+        logger.error(f"Failed to initialize embedding model: {error_text(e)}", exc_info=True)
         if _is_settings_failure(e):
             raise
         raise HTTPException(
@@ -1592,7 +1592,7 @@ async def handle_model_change(
                 logger.info("The org's vector space accepts the embedding: allowed")
                 return
         else:
-            logger.error(
+            logger.warning(
                 "Rejected embedding change: the org's vector space is pinned to the previous model and there is no space flip yet."
             )
             raise HTTPException(
@@ -1612,7 +1612,7 @@ async def handle_model_change(
             )
 
     if points_count > 0:
-        logger.error(
+        logger.warning(
             f"Rejected embedding change: the managed collection(s) contain "
             f"{points_count} point(s) indexed with the previous model."
         )
@@ -1677,7 +1677,7 @@ async def recreate_collection(retrieval_service, embedding_size, logger, *, embe
             f"Successfully recreated collection(s) {recreated} with vector size {embedding_size}"
         )
     except Exception as e:
-        logger.error(f"Failed to recreate collection: {str(e)}", exc_info=True)
+        logger.error(f"Failed to recreate collection: {error_text(e)}", exc_info=True)
         raise
 
 
@@ -1789,7 +1789,7 @@ async def check_collection_info(
         # Fail closed. Proceeding here would let an embedding-model change be
         # accepted — and collections dropped — on the strength of a survey that
         # never ran, which is unrecoverable; refusing costs a retry.
-        logger.error(f"Refusing to validate the embedding change: {e}", exc_info=True)
+        logger.error(f"Refusing to validate the embedding change: {error_text(e)}", exc_info=True)
         raise _embedding_change_refused(
             "Could not verify what the vector store currently holds, so "
             "an embedding model change cannot be validated. Check vector "
@@ -1799,7 +1799,7 @@ async def check_collection_info(
     except Exception as e:
         # Connectivity / not-found errors during startup are non-fatal: log and
         # let the health check proceed rather than blocking the service from starting.
-        logger.warning(f"Unexpected error checking vector db collection: {str(e)}", exc_info=True)
+        logger.warning(f"Unexpected error checking vector db collection: {error_text(e)}", exc_info=True)
 
 @router.post("/embedding-health-check")
 async def embedding_health_check(request: Request, embedding_configs: list[dict] = Body(...)) -> JSONResponse:
@@ -1843,7 +1843,7 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
             detail = {**detail, "message": detail["error"]}
         return JSONResponse(status_code=he.status_code, content=detail)
     except Exception as e:
-        logger.error(f"Embedding health check failed: {str(e)}", exc_info=True)
+        logger.error(f"Embedding health check failed: {error_text(e)}", exc_info=True)
         if _is_upstream_failure(e):
             config = _chosen_embedding_config(embedding_configs)
             model = (config.get("configuration") or {}).get("model") or ""
@@ -1927,7 +1927,7 @@ async def _check_tool_calling(llm_model: BaseChatModel, logger: Logger) -> bool:
     try:
         bound = _bind_probe_tool(llm_model)
     except Exception as exc:
-        logger.info("Model does not accept bound tools: %s", exc)
+        logger.info("Model does not accept bound tools: %s", error_text(exc))
         return False
 
     try:
@@ -1942,14 +1942,14 @@ async def _check_tool_calling(llm_model: BaseChatModel, logger: Logger) -> bool:
             except Exception as retry_exc:
                 exc = retry_exc
             else:
-                logger.info("Model accepts tools on the Responses API, not on Chat Completions: %s", exc)
+                logger.info("Model accepts tools on the Responses API, not on Chat Completions: %s", error_text(exc))
                 return True
         if _is_capability_error(exc):
-            logger.info("Model rejected a request carrying tools: %s", exc)
+            logger.info("Model rejected a request carrying tools: %s", error_text(exc))
             return False
         # A rate limit or a gateway blip says nothing about tool support;
         # the plain-text probe already proved the model answers.
-        logger.warning("Tool-calling probe inconclusive, assuming supported: %s", exc)
+        logger.warning("Tool-calling probe inconclusive, assuming supported: %s", error_text(exc))
     return True
 
 
@@ -2017,11 +2017,11 @@ async def _check_streaming(llm_model: BaseChatModel, logger: Logger) -> bool:
         return False
     except Exception as exc:
         if _is_capability_error(exc):
-            logger.info("Model does not support streaming: %s", exc)
+            logger.info("Model does not support streaming: %s", error_text(exc))
             return False
         # A rate limit or a gateway blip says nothing about streaming, and the
         # plain probe already proved the model answers.
-        logger.warning("Streaming probe inconclusive, assuming supported: %s", exc)
+        logger.warning("Streaming probe inconclusive, assuming supported: %s", error_text(exc))
         return True
 
 
@@ -2172,7 +2172,7 @@ async def perform_llm_health_check(
             },
         )
     except HTTPException as he:
-        logger.error("LLM health check failed for %s model %s: %s", provider, model_string, he)
+        logger.error("LLM health check failed for %s model %s: %s", provider, model_string, error_text(he))
         return _http_exception_response(he)
     except Exception as e:
         # The admin who ran the check is shown why; only a failure of PipesHub's own is an ERROR.
@@ -2275,7 +2275,7 @@ async def _probe_vision(llm_model: BaseChatModel, logger: Logger) -> str | None:
         raise
     except Exception as image_error:
         if _is_capability_error(image_error):
-            logger.info("Model rejected image input: %s", image_error)
+            logger.info("Model rejected image input: %s", error_text(image_error))
             return "Model doesn't support images/vision."
         # Rate limit, gateway 5xx, auth: says nothing about vision support, so
         # reporting "no vision" here would tell the admin to disable a
@@ -2341,7 +2341,7 @@ async def _probe_image_embedding(
             )
         )
     except Exception as exc:
-        logger.warning("Could not build a multimodal embedding provider: %s", exc)
+        logger.warning("Could not build a multimodal embedding provider: %s", error_text(exc))
         raise _ImageEmbeddingSettingsError(_IMAGE_EMBEDDING_SETUP_FAILED) from exc
 
     if multimodal_provider is None or not multimodal_provider.supports_multimodal():
@@ -2359,7 +2359,7 @@ async def _probe_image_embedding(
         raise
     except Exception as exc:
         if _is_capability_error(exc):
-            logger.info("Model rejected image embedding: %s", exc)
+            logger.info("Model rejected image embedding: %s", error_text(exc))
             return "Model cannot embed images."
         raise
 
@@ -2551,7 +2551,7 @@ async def perform_embedding_health_check(
     except HTTPException as he:
         return _http_exception_response(he)
     except Exception as e:
-        logger.error(f"Embedding health check failed for {embedding_config.get('provider')} with model {embedding_config.get('configuration', {}).get('model', '')} ({embedding_config.get('modelFriendlyName', '')}): {str(e)}", exc_info=True)
+        logger.error(f"Embedding health check failed for {embedding_config.get('provider')} with model {embedding_config.get('configuration', {}).get('model', '')} ({embedding_config.get('modelFriendlyName', '')}): {error_text(e)}", exc_info=True)
         return await _model_setup_failed_response(
             "embedding model", embedding_config,
             (embedding_config.get("configuration") or {}).get("model") or "", e,
@@ -2661,7 +2661,7 @@ async def perform_image_generation_health_check(
         except Exception as e:
             logger.error(
                 "Image generation health check failed to build adapter for "
-                f"{provider}/{model_name}: {e}", exc_info=True,
+                f"{provider}/{model_name}: {error_text(e)}", exc_info=True,
             )
             return await _model_setup_failed_response("image model", model_config, model_name, e)
 
@@ -2716,7 +2716,7 @@ async def perform_image_generation_health_check(
             )
         except Exception as e:
             logger.error(
-                f"Image generation health check failed for {provider}/{model_name}: {e}",
+                f"Image generation health check failed for {provider}/{model_name}: {error_text(e)}",
                 exc_info=True,
             )
             return await _model_setup_failed_response("image model", model_config, model_name, e)
@@ -2750,7 +2750,7 @@ async def perform_tts_health_check(
             )
         except Exception as e:
             logger.error(
-                f"TTS health check failed to build adapter for {provider}/{model_name}: {e}",
+                f"TTS health check failed to build adapter for {provider}/{model_name}: {error_text(e)}",
                 exc_info=True,
             )
             return await _model_setup_failed_response("speech model", model_config, model_name, e)
@@ -2807,7 +2807,7 @@ async def perform_tts_health_check(
             )
         except Exception as e:
             logger.error(
-                f"TTS health check failed for {provider}/{model_name}: {e}",
+                f"TTS health check failed for {provider}/{model_name}: {error_text(e)}",
                 exc_info=True,
             )
             return await _model_setup_failed_response("speech model", model_config, model_name, e)
@@ -2844,7 +2844,7 @@ async def perform_stt_health_check(
             )
         except Exception as e:
             logger.error(
-                f"STT health check failed to build adapter for {provider}/{model_name}: {e}",
+                f"STT health check failed to build adapter for {provider}/{model_name}: {error_text(e)}",
                 exc_info=True,
             )
             return await _model_setup_failed_response("speech-to-text model", model_config, model_name, e)
@@ -2873,7 +2873,7 @@ async def perform_stt_health_check(
                             },
                         )
                 except Exception as exc:  # pragma: no cover - defensive
-                    logger.error("Failed to probe faster-whisper: %s", exc, exc_info=True)
+                    logger.error("Failed to probe faster-whisper: %s", error_text(exc), exc_info=True)
                     return JSONResponse(
                         status_code=500,
                         content={
@@ -2944,7 +2944,7 @@ async def perform_stt_health_check(
             )
         except Exception as e:
             logger.error(
-                f"STT health check failed for {provider}/{model_name}: {e}",
+                f"STT health check failed for {provider}/{model_name}: {error_text(e)}",
                 exc_info=True,
             )
             return await _model_setup_failed_response("speech-to-text model", model_config, model_name, e)
@@ -2971,7 +2971,7 @@ async def perform_decision_health_check(model_config: dict, logger: Logger) -> J
         try:
             model = get_decision_model(provider=provider, config=_unstamped(model_config), model_name=model_name)
         except Exception as e:
-            logger.error(f"Decision health check failed to build {provider}/{model_name}: {e}", exc_info=True)
+            logger.error(f"Decision health check failed to build {provider}/{model_name}: {error_text(e)}", exc_info=True)
             return await _model_setup_failed_response("decision model", model_config, model_name, e)
         try:
             # One attempt: the client's own timeout then decides, not a retry loop
@@ -2997,7 +2997,7 @@ async def perform_decision_health_check(model_config: dict, logger: Logger) -> J
                 },
             )
         except Exception as e:
-            logger.error(f"Decision health check failed for {provider}/{model_name}: {e}", exc_info=True)
+            logger.error(f"Decision health check failed for {provider}/{model_name}: {error_text(e)}", exc_info=True)
             return await _model_setup_failed_response("decision model", model_config, model_name, e)
     return checked
 

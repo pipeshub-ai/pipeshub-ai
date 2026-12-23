@@ -7,6 +7,7 @@ dict because it is stored on every block and used to address them.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import re
 from typing import TYPE_CHECKING, Any
@@ -24,6 +25,7 @@ from app.models.blocks import (
     GroupSubType,
     GroupType,
 )
+from app.modules.code_graph.subtokens import subtokenise
 from app.modules.code_graph.version import EMBED_UNITS_VERSION, PARSER_VERSION
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser.engine import parse_code
@@ -65,7 +67,6 @@ _PY_SIG_COLON_RE = re.compile(r":[^\S\n]*(?:#[^\n]*)?\n")
 # comment inside the previous declaration (Groovy) would hand every member the
 # next member's documentation.
 _BLOCK_DOC_RE = re.compile(r"\A\s*/\*\*(.*?)\*/", re.DOTALL)
-_SUBTOKEN_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|\d+")
 
 # Lines that precede a signature rather than being one: comments, decorators,
 # annotations and the attribute syntaxes of Rust, C# and Swift.
@@ -116,12 +117,6 @@ def _never_the_binding(sym: ParsedSymbol) -> bool:
 
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
-
-
-def _subtokenise(text: str) -> str:
-    """camelCase / snake_case splits, appended to improve BM25 recall."""
-    tokens = {t.lower() for t in _SUBTOKEN_RE.findall(text) if len(t) > 2}
-    return " ".join(sorted(tokens))
 
 
 def _extract_signature(text: str) -> str | None:
@@ -182,9 +177,11 @@ def parse_code_to_blocks(
     record_name: str,
     file_path: str | None = None,
     language: str | None = None,
+    *,
+    cython_source: bool = False,
 ) -> BlocksContainer | None:
     """``CodeFileParser.parse_to_blocks`` as a function a parse worker can be sent."""
-    return CodeFileParser().parse_to_blocks(content, record_name, file_path, language)
+    return CodeFileParser().parse_to_blocks(content, record_name, file_path, language, cython_source=cython_source)
 
 
 class CodeFileParser:
@@ -210,7 +207,9 @@ class CodeFileParser:
                 extension_config.name if extension_config
                 else file_types.CODE_LANGUAGE_BY_EXTENSION.get((cfg.get("extension") or "").lower().lstrip("."))
             )
-        container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language)
+        # An explicit .pyx/.pxd extension marks Cython even when the name carries none.
+        cython_source = (cfg.get("extension") or "").lower().lstrip(".") in ("pyx", "pxd")
+        container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language, cython_source=cython_source)
         return ParseResult(
             block_container=container or BlocksContainer(),
             provider_used=ParserProvider.DEFAULT,
@@ -223,6 +222,8 @@ class CodeFileParser:
         record_name: str,
         file_path: str | None = None,
         language: str | None = None,
+        *,
+        cython_source: bool = False,
     ) -> BlocksContainer | None:
         """``parse_to_blocks`` without holding the event loop.
 
@@ -231,11 +232,11 @@ class CodeFileParser:
         """
         if parse_pool.should_offload(len(content)):
             return await parse_pool.submit(
-                parse_code_to_blocks, content, record_name, file_path, language,
+                functools.partial(parse_code_to_blocks, cython_source=cython_source), content, record_name, file_path, language,
                 label=file_path or record_name, size=len(content), kind=ParseKind.CODE,
             )
         return await asyncio.to_thread(
-            self.parse_to_blocks, content, record_name, file_path, language
+            self.parse_to_blocks, content, record_name, file_path, language, cython_source=cython_source
         )
 
     def parse_to_blocks(
@@ -244,6 +245,8 @@ class CodeFileParser:
         record_name: str,
         file_path: str | None = None,
         language: str | None = None,
+        *,
+        cython_source: bool = False,
     ) -> BlocksContainer | None:
         """Return blocks, or ``None`` when the file was skipped (oversized, or
         more than ``MAX_BLOCKS_PER_FILE`` definitions).
@@ -256,7 +259,7 @@ class CodeFileParser:
         if not lang:
             return BlocksContainer()
 
-        parsed = parse_code(content, lang)
+        parsed = parse_code(content, lang, cython_source=cython_source or path.lower().endswith((".pyx", ".pxd")))
         if parsed.skipped_reason:
             return None
         if not parsed.symbols:
@@ -443,7 +446,7 @@ class CodeFileParser:
             content_hash=_content_hash(text),
             data={
                 "text": text,
-                "subtokens": _subtokenise(text),
+                "subtokens": subtokenise(text),
                 "kind": sym.kind,
                 "start_line": sym.start_line,
                 "end_line": sym.end_line,

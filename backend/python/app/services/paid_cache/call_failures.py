@@ -1,9 +1,9 @@
 """Paid-result storage calls that failed, counted where the pod that makes them can serve the count.
 
 The paid-result cache is optional, so its transport failures are kept from the indexing brake (see
-``NodePaidResultStore``); this count is what replaces that signal. It is a plain in-process counter, not a telemetry
-metric: a parsing pod's ``/metrics`` (``app.services.parsing.load.render_metrics``) renders it, and the telemetry
-registry is a no-op there unless product telemetry is on.
+``NodePaidResultStore``); this count is what replaces that signal. It is a plain in-process counter, not a plug-in's
+metric: a parsing pod's ``/metrics`` (``app.services.parsing.load.render_metrics``) renders it, whether or not a
+plug-in counts the ``paid_result.storage_call.failed`` event there.
 """
 
 from __future__ import annotations

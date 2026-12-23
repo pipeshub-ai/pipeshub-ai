@@ -49,6 +49,8 @@ interface NotificationState {
   unreadCount: number;
   readCount: number;
   archivedCount: number;
+  /** The counts above have been read from the server; until then 0 says nothing. */
+  statsLoaded: boolean;
   cursor: string | null;
   hasMore: boolean;
   isLoadingMore: boolean;
@@ -98,6 +100,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   unreadCount: 0,
   readCount: 0,
   archivedCount: 0,
+  statsLoaded: false,
   cursor: null,
   hasMore: false,
   isLoadingMore: false,
@@ -126,6 +129,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       unreadCount: stats.unreadCount,
       readCount: stats.readCount,
       archivedCount: stats.archivedCount,
+      statsLoaded: true,
     }),
 
   appendPage: (response) =>

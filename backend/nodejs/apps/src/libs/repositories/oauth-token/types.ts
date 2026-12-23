@@ -74,6 +74,7 @@ export interface AccessTokenDto {
   revokedAt?: Date;
   revokedBy?: string;
   revokedReason?: string;
+  /** The sign-in it belongs to (`NewAccessToken.signInId`), when it came with a refresh token. */
   parentRefreshTokenId?: string;
   name?: string;
   lastUsedAt?: Date;
@@ -99,6 +100,10 @@ export interface RefreshTokenDto {
   revokedBy?: string;
   revokedReason?: string;
   rotationCount: number;
+  /**
+   * The sign-in it belongs to (`NewRefreshToken.signInId`), kept in this field because no other use was made of it.
+   * Absent on a token issued before sign-ins were told apart.
+   */
   previousTokenHash?: string;
   /** The limit the user agreed to, which each refresh carries forward. `null` is no limit; absent marks a token stored before this was kept. */
   knowledgeLimit?: KnowledgeLimit | null;
@@ -160,6 +165,8 @@ export interface NewAccessToken {
   actorUserId?: string;
   /** What the token may reach; absent means everything its user can see. */
   knowledgeLimit?: KnowledgeLimit;
+  /** The same id (24 hex) on every token one sign-in was given, through each refresh. */
+  signInId?: string;
 }
 
 export interface NewRefreshToken {
@@ -170,6 +177,8 @@ export interface NewRefreshToken {
   scopes: string[];
   expiresAt: Date;
   knowledgeLimit?: KnowledgeLimit | null;
+  /** The same id (24 hex) on every token one sign-in was given, through each refresh. */
+  signInId?: string;
 }
 
 export interface NewAuthorizationCode {
@@ -244,6 +253,13 @@ export interface OAuthTokenRepository {
   revokeAllForClientUserBecause(
     clientId: string,
     userId: string,
+    reason: string,
+  ): Promise<void>;
+  /** Only the tokens of one sign-in of that user with that client. */
+  revokeSignInBecause(
+    clientId: string,
+    userId: string,
+    signInId: string,
     reason: string,
   ): Promise<void>;
   /** Live delegated tokens obtained by one service account; returns how many were revoked. */

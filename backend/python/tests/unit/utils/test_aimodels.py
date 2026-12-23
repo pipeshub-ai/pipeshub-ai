@@ -1267,7 +1267,7 @@ class TestGetGeneratorModel:
         assert call_kwargs["reasoning"] == "high"
 
     @patch("langchain_ollama.ChatOllama")
-    def test_ollama_reasoning_effort_defaults_to_high_when_unset(self, mock_cls):
+    def test_ollama_reasoning_effort_defaults_to_high_mode(self, mock_cls):
         mock_cls.return_value = MagicMock()
         config = self._base_config("gpt-oss:20b")
         config["isReasoning"] = True

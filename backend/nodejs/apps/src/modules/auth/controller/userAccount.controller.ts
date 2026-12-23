@@ -112,10 +112,7 @@ import {
   type SessionReplayAudit,
 } from '../session-replay-audit';
 import { orgLifecycle } from '../../../libs/org-lifecycle';
-import {
-  domainFromEmail,
-  recordEvent,
-} from '../../../libs/services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import {
   ConfigurationManagerService,
   GOOGLE_AUTH_CONFIG_PATH,
@@ -126,6 +123,8 @@ import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
+import { assertSmtpReady, isSmtpReady } from '../../mail/utils/smtp-configured';
+import { mailConfigInternalUrl } from '../../user_management/constants/constants';
 import {
   EntitiesEventProducer,
   Event,
@@ -140,14 +139,24 @@ import {
 } from '../utils/authMethodGuard';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
-  recordAuthAttempt,
   refusalOutcome,
   signInMethod,
-} from '../../../libs/services/telemetry/telemetry-impl';
+} from '../../../libs/utils/auth-attempt.utils';
 import {
   executeConnectorCommand,
   handleBackendError,
 } from '../../tokens_manager/utils/connector.utils';
+import {
+  CONFIG_AUTH_METHOD_CHANGED,
+  notifyConfigChanged,
+} from '../../notification/registry/config-events';
+import { signInStepsDiffer } from '../../notification/registry/settings-change';
+import {
+  AUTH_PASSWORD_CHANGED,
+  AUTH_PASSWORD_RESET,
+  AUTH_PASSWORD_SET,
+  notifyEachMembership,
+} from '../../notification/registry/security-events';
 
 const {
   LOGIN,
@@ -175,6 +184,8 @@ const idOf = (value: unknown): string | undefined => {
   const id = value as { toHexString?: () => string } | null | undefined;
   return typeof id?.toHexString === 'function' ? id.toHexString() : undefined;
 };
+export const ACCOUNT_BLOCKED_NO_PASSWORD_CHANGE =
+  "You can't change your password while your account is blocked after too many wrong sign-in attempts. Ask an admin to unblock you.";
 export const RESET_LINK_ALREADY_USED =
   'This reset link has already been used. Request a new one from the sign-in page.';
 export const RESET_LINK_NOT_CHECKED =
@@ -198,6 +209,8 @@ export const GOOGLE_ID_TOKEN_MISSING =
   "Sign-in with Google didn't include an ID token. Send the token as credentials, or as credentials.credential.";
 export const ADMIN_ONLY_SIGN_IN_SETTINGS =
   'Only workspace admins can view or change sign-in settings.';
+export const SIGN_IN_STEP_NOT_USABLE =
+  'Nobody could sign in with these settings: a step has no sign-in method that is ready to use. Choose password, or first set up the method you chose. Email OTP needs email set up and turned on in Mail settings; Google and Microsoft need their client ID.';
 export const SIGN_IN_ACCOUNT_CHANGED =
   'This step was completed with a different account than the step before it. Start again from the sign-in page and use the same account for every step.';
 export const WRONG_EMAIL_OR_PASSWORD =
@@ -843,7 +856,7 @@ export class UserAccountController {
     orgId: string,
     newPassword: string,
     ipAddress: string,
-    onPasswordSaved?: () => void,
+    onPasswordSaved?: (saved: { hadPassword: boolean }) => void,
     beforeSave?: () => Promise<void>,
   ) {
     try {
@@ -862,16 +875,8 @@ export class UserAccountController {
         userCredentialData &&
         (await this.ensureBlockStatus(userCredentialData))
       ) {
-        const blockedUntil = this.getBlockedUntilIso(userCredentialData);
-        // Tagged here, not at the callers: locked means the same for all three.
-        throw authRefusal(
-          new BadRequestError(
-            blockedUntil
-              ? `You cannot change you password as your account is blocked due to multiple incorrect logins [blockedUntil:${blockedUntil}]`
-              : 'You cannot change you password as your account is blocked due to multiple incorrect logins',
-          ),
-          'locked',
-        );
+        // Tagged there, not at the callers: locked means the same for all three.
+        throw this.passwordChangeBlocked(userCredentialData);
       }
 
       if (
@@ -894,7 +899,7 @@ export class UserAccountController {
         hashedPassword,
         ipAddress,
       );
-      onPasswordSaved?.();
+      onPasswordSaved?.({ hadPassword: !!userCredentialData?.hashedPassword });
 
       await getActivityRepository().record({
         orgId: orgId,
@@ -907,6 +912,21 @@ export class UserAccountController {
     } catch (error) {
       throw error;
     }
+  }
+
+  /** The refusal of a password change on a locked account, with when the lock ends if that is known. */
+  protected passwordChangeBlocked(
+    credential: CredentialDto | null,
+  ): BadRequestError {
+    const blockedUntil = credential && this.getBlockedUntilIso(credential);
+    return authRefusal(
+      new BadRequestError(
+        blockedUntil
+          ? `${ACCOUNT_BLOCKED_NO_PASSWORD_CHANGE} [blockedUntil:${blockedUntil}]`
+          : ACCOUNT_BLOCKED_NO_PASSWORD_CHANGE,
+      ),
+      'locked',
+    );
   }
 
   forgotPasswordEmail = async (
@@ -941,6 +961,8 @@ export class UserAccountController {
         }
       }
 
+      // Before any lookup, so every address gets the same answer.
+      await this.assertSignInEmailReady();
       res.status(200).send(PASSWORD_RESET_REQUESTED);
       // Lookup and mail run after the reply so latency does not reveal whether the account exists.
       void this.sendResetIfAccountExists(email);
@@ -951,14 +973,39 @@ export class UserAccountController {
     }
   };
 
+  /**
+   * A reset link or sign-in code goes out by email: with email not set up or turned off, say so
+   * (400, `smtp_not_configured` or `email_turned_off`) rather than answer "sent" for a mail that
+   * never comes. It is a fact about the install, not about any account. A failed read raises.
+   */
+  protected async assertSignInEmailReady(): Promise<void> {
+    const org = await getOrgRepository().getFirstLive();
+    if (!org) return;
+    const response = await this.configurationManagerService.getConfig(
+      this.config.cmBackend,
+      mailConfigInternalUrl,
+      { orgId: org._id, email: '', _id: '' },
+      this.config.scopedJwtSecret,
+    );
+    assertSmtpReady(response.data as Record<string, unknown> | null);
+  }
+
   private async sendResetIfAccountExists(email: string): Promise<void> {
     try {
       const authToken = iamJwtGenerator(email, this.config.scopedJwtSecret);
       const user = await this.iamService.getUserByEmail(email, authToken);
 
-      if (user.statusCode === 200 && user.data) {
-        const account = user.data as { _id?: unknown; orgId?: unknown };
-        await this.sendForgotPasswordEmail(user.data);
+      const account = user.data as
+        { _id?: unknown; orgId?: unknown; isDisabled?: unknown } | undefined;
+      if (user.statusCode === 200 && account?.isDisabled === true) {
+        audit('auth.password_reset.request', {
+          actor: idOf(account._id),
+          org: idOf(account.orgId),
+          outcome: 'failure',
+          reason: 'account_disabled',
+        });
+      } else if (user.statusCode === 200 && account) {
+        await this.sendForgotPasswordEmail(account);
         audit('auth.password_reset.request', {
           actor: idOf(account._id),
           org: idOf(account.orgId),
@@ -1075,6 +1122,44 @@ export class UserAccountController {
       next(error);
     }
   }
+  /**
+   * Refuses a policy with a step nobody could pass, since that locks out everyone, the admin included.
+   * A setting that can't be read raises: an outage is never taken for "not set up".
+   */
+  async assertEveryStepUsable(
+    steps: readonly { allowedMethods: readonly { type: string }[] }[],
+    orgId: string,
+  ): Promise<void> {
+    const read = async (path: string): Promise<Record<string, unknown>> => {
+      const response = await this.configurationManagerService.getConfig(
+        this.config.cmBackend,
+        path,
+        { orgId, email: '', _id: '' },
+        this.config.scopedJwtSecret,
+      );
+      return (response.data ?? {}) as Record<string, unknown>;
+    };
+    const usable: Record<string, () => Promise<boolean>> = {
+      [AuthMethodType.OTP]: async () =>
+        isSmtpReady(await read(mailConfigInternalUrl)),
+      [AuthMethodType.GOOGLE]: async () =>
+        !!(await read(GOOGLE_AUTH_CONFIG_PATH)).clientId,
+      [AuthMethodType.MICROSOFT]: async () =>
+        !!(await read(MICROSOFT_AUTH_CONFIG_PATH)).clientId,
+      [AuthMethodType.SAML_SSO]: async () =>
+        !!(await read(SSO_AUTH_CONFIG_PATH)).entryPoint,
+    };
+    for (const { allowedMethods } of steps) {
+      const types = allowedMethods.map((method) => method.type);
+      let passable = types.includes(AuthMethodType.PASSWORD);
+      for (const type of types) {
+        if (passable) break;
+        passable = (await usable[type]?.()) ?? false;
+      }
+      if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
+    }
+  }
+
   async updateAuthMethod(
     req: AuthSessionRequest,
     res: Response,
@@ -1114,6 +1199,7 @@ export class UserAccountController {
       }
 
       // Fetch organization's authentication config
+      const before = await getOrgAuthConfigRepository().get(orgId);
       const updated = await getOrgAuthConfigRepository().replaceSteps(
         orgId,
         authMethod as AuthStepDto[],
@@ -1124,6 +1210,9 @@ export class UserAccountController {
       }
 
       audit('auth.policy.update', { outcome: 'success' });
+      if (signInStepsDiffer(before?.authSteps, updated.authSteps)) {
+        void notifyConfigChanged(CONFIG_AUTH_METHOD_CHANGED, orgId, userId);
+      }
       res.status(200).json({ message: 'Auth method updated', authMethod });
     } catch (error) {
       auditAuthRefusal('auth.policy.update', error);
@@ -1157,8 +1246,19 @@ export class UserAccountController {
             'unknown_user',
           );
         }
-        await this.updatePassword(userId, orgId, password, req.ip!, () => {
+        await this.updatePassword(userId, orgId, password, req.ip!, (saved) => {
           passwordSaved = true;
+          // Once saved, the reset happened, even if recording it fails next.
+          emitPlatformEvent('user.password_reset.completed', {
+            orgId: String(orgId),
+            userId: String(userId),
+          });
+          notifyEachMembership(
+            (userFindResult.data as { email: string }).email,
+            // The link of an invite sets the first password: that is not a reset.
+            saved.hadPassword ? AUTH_PASSWORD_RESET : AUTH_PASSWORD_SET,
+            { orgId: orgId as string, userId: userId as string },
+          );
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
@@ -1277,9 +1377,10 @@ export class UserAccountController {
         }
       }
 
+      const { userId, orgId } = this.callerIdentity(req);
       const userCredentialData = await getCredentialRepository().find(
-        req.user?.userId,
-        req.user?.orgId,
+        userId,
+        orgId,
       );
 
       if (!userCredentialData) {
@@ -1288,17 +1389,39 @@ export class UserAccountController {
       if (currentPassword === newPassword) {
         throw new BadRequestError('Current and new password cannot be same');
       }
+      if (await this.ensureBlockStatus(userCredentialData)) {
+        throw this.passwordChangeBlocked(userCredentialData);
+      }
 
-      const isPasswordCorrect = await bcrypt.compare(
-        currentPassword,
-        userCredentialData?.hashedPassword || ' ',
-      );
+      // Counted like a sign-in's, before the compare: an open session must not be a way to guess on without end.
+      // An account with no password has nothing to guess, so nothing is counted.
+      const attempt = userCredentialData.hashedPassword
+        ? await this.reserveCredentialAttempt(userId, orgId)
+        : userCredentialData;
+      if (!attempt) {
+        throw this.passwordChangeBlocked(null);
+      }
+      const isPasswordCorrect =
+        !!attempt.hashedPassword &&
+        (await bcrypt.compare(currentPassword, attempt.hashedPassword));
       if (!isPasswordCorrect) {
+        if (attempt.hashedPassword) {
+          await this.lockAfterLastAttempt(
+            attempt,
+            { userId, orgId, email: String(req.user?.email ?? '') },
+            req.ip || ' ',
+          );
+        }
         throw authRefusal(
           new BadRequestError('Current password is incorrect.'),
           'bad_current_password',
         );
       }
+      await this.releaseCredentialAttempt(
+        userId,
+        orgId,
+        attempt.wrongCredentialCount,
+      );
       // A sign-out, lock or removal that landed while the current password was being checked ends this session: it must not
       // change the password either, so the session is looked at again right before the change is saved.
       const sessionBefore = req.user as Record<string, unknown> | undefined;
@@ -1312,7 +1435,16 @@ export class UserAccountController {
         req.user?.orgId,
         newPassword,
         req.ip || ' ',
-        undefined,
+        // Told as soon as the password is saved: what runs after the save can still fail the request.
+        () =>
+          notifyEachMembership(
+            String(req.user?.email ?? ''),
+            AUTH_PASSWORD_CHANGED,
+            {
+              orgId: String(sessionBefore?.orgId),
+              userId: String(sessionBefore?.userId),
+            },
+          ),
         // Looked at again once the new password is hashed (the slow part), so a sign-out that lands meanwhile still stops the save.
         () =>
           this.refuseIfSessionEnded(
@@ -1323,7 +1455,6 @@ export class UserAccountController {
       );
       // The password is changed now, whatever happens to the new token below.
       audit('auth.password.change', { outcome: 'success' });
-
       const userFindResult = await this.iamService.getUserById(
         req.user?.userId,
         iamUserLookupJwtGenerator(
@@ -1470,6 +1601,7 @@ export class UserAccountController {
         throw new BadRequestError('Email is required');
       }
 
+      await this.assertSignInEmailReady();
       await getActivityRepository().record({
         email: email,
         activityType: OTP_GENERATE,
@@ -1498,15 +1630,26 @@ export class UserAccountController {
         _id: string;
         orgId: string;
         fullName: string;
+        isDisabled?: boolean;
       };
 
-      // A locked account or a failed send gets the same answer as an unknown
+      // A locked or disabled account or a failed send gets the same answer as an unknown
       // email, so the answer never shows that the account exists.
       const who = {
         actor: idOf(user._id),
         org: idOf(user.orgId),
         authMethod: AuthMethodType.OTP,
       };
+      if (user.isDisabled === true) {
+        await this.generateHashedOTP();
+        audit('auth.otp.send', {
+          ...who,
+          outcome: 'failure',
+          reason: 'account_disabled',
+        });
+        res.status(200).send(SIGN_IN_CODE_REQUESTED);
+        return;
+      }
       try {
         await asAccount(user.orgId, user._id, 'address-lookup', () =>
           this.generateAndSendLoginOtp(
@@ -1606,12 +1749,14 @@ export class UserAccountController {
         res.status(200).json({ user: user, accessToken: accessToken });
         return;
       }
-      const session = await this.rotateSession(req);
+      // Before the refresh token is replaced: a failure here must leave the
+      // caller with a token that still works.
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,
         req.tokenPayload?.sst as number | undefined,
       );
+      const session = await this.rotateSession(req);
 
       // The replacement goes where the presented token came from: the cookie (or into it, for the
       // localStorage move), else the body, which a bearer client must keep in place of the one it sent.
@@ -1862,6 +2007,39 @@ export class UserAccountController {
     }
   }
 
+  /** Locks the account when this wrong password was the last attempt it had, and tells its owner. */
+  protected async lockAfterLastAttempt(
+    attempt: CredentialDto,
+    who: { userId: string; orgId: string; email: string },
+    ip: string,
+  ): Promise<void> {
+    if (attempt.wrongCredentialCount < MAX_WRONG_CREDENTIAL_ATTEMPTS) return;
+    const { userId, orgId, email } = who;
+    attempt.isBlocked = true;
+    attempt.blockExpiresAt = new Date(Date.now() + BLOCK_COOLDOWN_DURATION_MS);
+    await getCredentialRepository().setBlocked(
+      userId,
+      orgId,
+      attempt.blockExpiresAt,
+    );
+    await getActivityRepository().record({
+      userId,
+      orgId,
+      email,
+      activityType: ACCOUNT_BLOCKED,
+      ipAddress: ip,
+      loginMode: 'PASSWORD',
+    });
+    audit('auth.account.lock', {
+      actor: userId,
+      org: orgId,
+      outcome: 'success',
+      reason: 'too_many_attempts',
+      authMethod: AuthMethodType.PASSWORD,
+    });
+    this.notifyAccountLocked(email, userId, orgId);
+  }
+
   async authenticateWithPassword(
     user: Record<string, any>,
     password: unknown,
@@ -1913,33 +2091,11 @@ export class UserAccountController {
         ipAddress: ip,
         loginMode: 'PASSWORD',
       });
-      if (attempt.wrongCredentialCount >= MAX_WRONG_CREDENTIAL_ATTEMPTS) {
-        attempt.isBlocked = true;
-        attempt.blockExpiresAt = new Date(
-          Date.now() + BLOCK_COOLDOWN_DURATION_MS,
-        );
-        await getCredentialRepository().setBlocked(
-          userId,
-          orgId,
-          attempt.blockExpiresAt,
-        );
-        await getActivityRepository().record({
-          userId: userId,
-          orgId: orgId,
-          email: email,
-          activityType: ACCOUNT_BLOCKED,
-          ipAddress: ip,
-          loginMode: 'PASSWORD',
-        });
-        audit('auth.account.lock', {
-          actor: userId,
-          org: orgId,
-          outcome: 'success',
-          reason: 'too_many_attempts',
-          authMethod: AuthMethodType.PASSWORD,
-        });
-        this.notifyAccountLocked(String(email), userId, orgId);
-      }
+      await this.lockAfterLastAttempt(
+        attempt,
+        { userId, orgId, email: String(email) },
+        ip,
+      );
       throw authRefusal(
         new BadRequestError(WRONG_EMAIL_OR_PASSWORD),
         'bad_password',
@@ -2194,13 +2350,12 @@ export class UserAccountController {
       });
 
       const isFirstLogin = !user.hasLoggedIn;
-      recordEvent('login', {
+      emitPlatformEvent('user.signed_in', {
         orgId: user.orgId?.toString(),
         userId: user._id?.toString(),
         email: user.email,
-        domain: domainFromEmail(user.email),
-        first_login: isFirstLogin,
-        auth_method: method,
+        firstSignIn: isFirstLogin,
+        authMethod: method,
       });
 
       if (isFirstLogin) {
@@ -2209,6 +2364,10 @@ export class UserAccountController {
           { hasLoggedIn: true, email: user.email },
           accessToken,
         );
+        emitPlatformEvent('user.account_setup.completed', {
+          orgId: user.orgId?.toString(),
+          userId: user._id?.toString(),
+        });
       }
 
       const { refreshToken } = await this.sessions.start(
@@ -2385,7 +2544,9 @@ export class UserAccountController {
             authToken,
           );
           user =
-            userFindResult?.statusCode === 200 ? userFindResult?.data : null;
+            userFindResult?.statusCode === 200
+              ? userFindResult?.data
+              : undefined;
           this.assertSameAccountAsEarlierSteps(sessionInfo, user);
 
           const methodKey =
@@ -2474,9 +2635,15 @@ export class UserAccountController {
             sessionInfo,
           ),
       );
-      recordAuthAttempt(attempted, 'success');
+      emitPlatformEvent('auth.attempted', {
+        method: attempted,
+        outcome: 'success',
+      });
     } catch (error) {
-      recordAuthAttempt(attempted, refusalOutcome(error));
+      emitPlatformEvent('auth.attempted', {
+        method: attempted,
+        outcome: refusalOutcome(error),
+      });
       const method: unknown = (req.body as { method?: unknown } | undefined)
         ?.method;
       auditAuthRefusal('auth.sign_in', error, {
@@ -2537,13 +2704,6 @@ export class UserAccountController {
       audit('auth.account.setup', {
         outcome: 'success',
         authMethod: AuthMethodType.PASSWORD,
-      });
-
-      recordEvent('signup', {
-        orgId: orgId?.toString(),
-        userId: userId?.toString(),
-        email,
-        domain: domainFromEmail(email),
       });
 
       res.status(200).json(updatedUser);

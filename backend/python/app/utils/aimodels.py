@@ -42,6 +42,7 @@ from app.services.model_identity.transport.client_paths import (
 )
 from app.utils.embedding_server_client import get_embedding_server_embeddings
 from app.utils.env_utils import env_int
+from app.utils.error_class import error_text
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
     LLMApiMode,
@@ -78,10 +79,13 @@ def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, 
     from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_chat_model
     from app.services.model_identity.transport.instrument import instrument_model
+    from app.utils.model_call_events import announce_chat_model
 
-    # Before the edition decorators, so they wrap a model that already carries identity and the AI mode's guards.
+    # Before the edition decorators, so they wrap a model that already carries identity, the AI mode's guards and
+    # announces its calls.
     guarded = install_ai_mode_guards(instrument_model(model, provider, config), "llm", provider, config)
-    return decorate_chat_model(guarded, provider, model_name, config)
+    model = announce_chat_model(guarded, provider, model_name, config)
+    return decorate_chat_model(model, provider, model_name, config)
 
 
 def _decorate_embeddings(
@@ -91,12 +95,15 @@ def _decorate_embeddings(
     from app.edition_services import decorate_embeddings
     from app.services.model_identity.transport.instrument import instrument_model
     from app.utils.embedding_response_adapter import decode_embedding_responses
+    from app.utils.model_call_events import announce_embeddings
 
     # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring);
     # the decoder sends through the SDK's own client, so the AI-mode guards installed on it still see every request.
     inner = install_ai_mode_guards(
         instrument_model(decode_embedding_responses(embeddings), provider, config), "embedding", provider, config
     )
+    # Inside the rate limit, so each call announced is one the provider served and its time excludes waiting for the limit.
+    inner = announce_embeddings(inner, provider, model_name, config)
     configuration = config.get("configuration") or {}
     if is_local_cpu_embedding_provider(provider, configuration.get("endpoint"), rate_limit_of(configuration)):
         # Local hardware is not a provider with a rate limit: nothing to charge and nothing to wait for.
@@ -633,7 +640,7 @@ def rate_limit_of(configuration: object) -> RateLimits | None:
         try:
             parsed[name] = _rate_limit_number(value)
         except ValueError as error:
-            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error)
+            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error_text(error))
             return None
     if parsed["rpm"] is None and parsed["tpm"] is None:
         return None
