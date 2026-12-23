@@ -25680,6 +25680,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/profile/components/__tests__/password-security-section.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/profile/components/__tests__/profile-extra-sections.test.tsx",
      "level": "unit",
      "markers": []

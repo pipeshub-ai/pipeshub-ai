@@ -5166,6 +5166,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-tools-approvals-tab.test.tsx` unit
 - `frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx` unit
 - `frontend/app/(main)/workspace/profile/__tests__/profile-api.test.ts` unit
+- `frontend/app/(main)/workspace/profile/components/__tests__/password-security-section.test.tsx` unit
 - `frontend/app/(main)/workspace/profile/components/__tests__/profile-extra-sections.test.tsx` unit
 - `frontend/app/(main)/workspace/profile/hooks/__tests__/use-change-credentials.test.ts` unit
 - `frontend/app/(main)/workspace/profile/hooks/__tests__/use-profile-page.test.ts` unit
