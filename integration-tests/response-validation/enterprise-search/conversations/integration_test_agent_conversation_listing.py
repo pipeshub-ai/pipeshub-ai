@@ -1136,9 +1136,6 @@ class TestAgentConversationListing:
             query=f"agent-get-query-2-{uuid4().hex}",
         )
 
-        now = datetime.now(timezone.utc)
-        start_date = (now - timedelta(days=1)).isoformat()
-        end_date = (now + timedelta(days=1)).isoformat()
         resp = self._get_agent_conversation(
             self.agent_key,
             conversation_id,
@@ -1147,9 +1144,6 @@ class TestAgentConversationListing:
                 "limit": "2",
                 "sortBy": "createdAt",
                 "sortOrder": "asc",
-                "startDate": start_date,
-                "endDate": end_date,
-                "messageType": "bot_response",
             },
         )
         assert resp.status_code == 200, f"{resp.status_code}: {resp.text}"
@@ -1234,9 +1228,9 @@ class TestAgentConversationListing:
             ("limit zero", "0" * 24, {"limit": "0"}),
             ("limit too large", "0" * 24, {"limit": "101"}),
             ("invalid sortBy", "0" * 24, {"sortBy": "lastActivityAt"}),
-            ("invalid startDate", "0" * 24, {"startDate": "not-a-date"}),
-            ("invalid endDate", "0" * 24, {"endDate": "still-not-a-date"}),
-            ("invalid messageType", "0" * 24, {"messageType": "assistant"}),
+            ("unsupported startDate", "0" * 24, {"startDate": "2026-01-01"}),
+            ("unsupported endDate", "0" * 24, {"endDate": "2026-01-01"}),
+            ("unsupported messageType", "0" * 24, {"messageType": "bot_response"}),
         ],
     )
     def test_get_agent_conversation_by_id_rejects_invalid_params(

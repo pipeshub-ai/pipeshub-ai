@@ -17,6 +17,7 @@ import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
 import { useNotificationExtensions } from './modules/notification/registry/extensions';
 import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
+import { useRunClaims } from './modules/enterprise_search/utils/run-claim';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import { setHeldRecordGuard } from './libs/utils/session-ended-marker';
@@ -533,6 +534,7 @@ export class Application {
           this.tokenManagerContainer.get<ICacheService>('RedisService');
         useRateLimitCache(cache);
         useClientAssertionReplayStore(cache);
+        useRunClaims(cache);
         useNotificationExtensions({ cache: () => cache });
       }
 

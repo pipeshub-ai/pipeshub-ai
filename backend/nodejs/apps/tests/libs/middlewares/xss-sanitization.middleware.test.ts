@@ -577,6 +577,24 @@ describe('XSS Sanitization Middleware', () => {
     })
   })
 
+  it('leaves the search of the agents list as typed, and still checks its other query values', () => {
+    for (const search of ['<b>', 'onboarding=2026', 'a < b > c']) {
+      const req = createMockRequest({ path: '/api/v1/agents', query: { search, sort_by: 'name' } })
+      const next = createMockNext()
+      xssSanitizationMiddleware(req, createMockResponse(), next)
+      expect(next.firstCall.args, search).to.have.length(0)
+      expect(req.query).to.deep.equal({ search, sort_by: 'name' })
+    }
+    for (const [path, query] of [
+      ['/api/v1/agents', { search: 'a', sort_by: '<b>' }],
+      ['/api/v1/agents/k1/conversations', { search: '<b>' }],
+    ] as const) {
+      const next = createMockNext()
+      xssSanitizationMiddleware(createMockRequest({ path, query }), createMockResponse(), next)
+      expect(next.firstCall.args[0], path).to.be.instanceOf(BadRequestError)
+    }
+  })
+
   // -----------------------------------------------------------------------
   // Buffer body handling
   // -----------------------------------------------------------------------
