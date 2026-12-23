@@ -17,6 +17,7 @@ from app.config.constants.arangodb import EventTypes, ProgressStatus
 from app.core.org_context import spawn_in_request
 from app.services.featureflag.platform_settings import is_classify_on_first_use_enabled
 from app.services.graph_db.interface.graph_db_provider import CLASSIFY_OWED_FIELD
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -139,7 +140,7 @@ async def classify_on_first_use(
                 _asked.pop(key, None)
         return sent
     except Exception as e:
-        logger.warning("Could not ask for classification of searched records: %s", e)
+        logger.warning("Could not ask for classification of searched records: %s", error_text(e))
         return 0
 
 

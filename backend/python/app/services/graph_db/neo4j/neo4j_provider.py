@@ -1683,7 +1683,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             bool: True if connection successful
         """
         try:
-            self.logger.info("🚀 Connecting to Neo4j...")
+            self.logger.info("Connecting to Neo4j...")
 
             uri = str(os.getenv("NEO4J_URI", "bolt://localhost:7687"))
             username = str(os.getenv("NEO4J_USERNAME", "neo4j"))
@@ -1734,7 +1734,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if not await self.client.connect():
                 raise Exception("Failed to connect to Neo4j")
 
-            self.logger.info("✅ Neo4j provider connected successfully")
+            self.logger.info("Neo4j provider connected successfully")
             timeout = getattr(self.client, "_transaction_timeout", 0)
             log_event(self.logger, "graph.reaper.horizon", horizon_ms=self._reap_horizon_ms(),
                       source="transaction_timeout" if isinstance(timeout, (int, float)) and timeout > 0 else "NEO4J_REAP_HORIZON_SECONDS")
@@ -1753,11 +1753,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             bool: True if disconnection successful
         """
         try:
-            self.logger.info("🚀 Disconnecting from Neo4j...")
+            self.logger.info("Disconnecting from Neo4j...")
             if self.client:
                 await self.client.disconnect()
             self.client = None
-            self.logger.info("✅ Disconnected from Neo4j")
+            self.logger.info("Disconnected from Neo4j")
             return True
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="disconnect")
@@ -1812,7 +1812,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def _initialize_departments(self) -> None:
         """Initialize departments collection with predefined department types"""
         try:
-            self.logger.info("🚀 Initializing departments...")
+            self.logger.info("Initializing departments...")
 
             # Get the label for departments collection
             dept_label = collection_to_label(CollectionNames.DEPARTMENTS.value)
@@ -1850,7 +1850,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             ]
 
             if new_departments:
-                self.logger.info(f"🚀 Inserting {len(new_departments)} departments")
+                self.logger.info(f"Inserting {len(new_departments)} departments")
 
                 # Use batch_upsert_nodes to create departments (more efficient)
                 await self.batch_upsert_nodes(
@@ -1858,9 +1858,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     CollectionNames.DEPARTMENTS.value
                 )
 
-                self.logger.info("✅ Departments initialized successfully")
+                self.logger.info("Departments initialized successfully")
             else:
-                self.logger.info("✅ All departments already exist, skipping initialization")
+                self.logger.info("All departments already exist, skipping initialization")
 
         except Exception:
             raise
@@ -2874,7 +2874,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=failure_level,
                                         op="_apply_schema", step=what, statement=statement)
-        self.logger.info("✅ %d of %d %s in place", applied, len(statements), what)
+        self.logger.info("%d of %d %s in place", applied, len(statements), what)
 
     async def _supports_existence_constraints(self) -> bool:
         """False on Neo4j Community Edition. When the edition can't be read the
@@ -2890,7 +2890,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def ensure_schema(self) -> bool:
         """Ensure Neo4j schema (constraints, indexes, and departments seed)."""
         try:
-            self.logger.info("🔧 Ensuring Neo4j schema...")
+            self.logger.info("Ensuring Neo4j schema...")
 
             # Unique constraints on 'id' for every collection, from the schema registry.
             # IF NOT EXISTS makes "already exists" impossible, so a failure is real:
@@ -2946,7 +2946,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # A query that reads a property key no node has ever held carries a notification, which the driver logs with
             # the whole query on every run: the listing reads accessOnly long before most graphs hold an access-only group.
             await self._apply_schema(["CALL db.createProperty('accessOnly')", "CALL db.createProperty('isDeletedAtSource')"], "property keys")
-            self.logger.info("✅ Neo4j schema initialized (constraints and indexes)")
+            self.logger.info("Neo4j schema initialized (constraints and indexes)")
 
             try:
                 await self.heal_taxonomy_alias_nodes()
@@ -2963,7 +2963,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                         op="ensure_schema", step="departments_seed")
 
-            self.logger.info("✅ Neo4j schema ensured")
+            self.logger.info("Neo4j schema ensured")
             return True
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="ensure_schema")
@@ -3185,7 +3185,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             List[Dict]: List of all documents in the collection
         """
         try:
-            self.logger.debug(f"🚀 Getting all documents from collection: {collection}")
+            self.logger.debug(f"Getting all documents from collection: {collection}")
             label = collection_to_label(collection)
 
             query = f"""
@@ -3870,7 +3870,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if results is not None and isinstance(results, list):
                 if len(results) != len(neo4j_nodes):
                     self.logger.warning(
-                        f"⚠️ Batch update failed: {len(results)}/{len(neo4j_nodes)} nodes updated. "
+                        f"Batch update failed: {len(results)}/{len(neo4j_nodes)} nodes updated. "
                         f"{len(neo4j_nodes) - len(results)} nodes may not exist in the database."
                     )
                     return False  # Return False if not all updates succeeded
@@ -4343,7 +4343,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if not edges:
                 return True
 
-            self.logger.debug("🚀 Batch creating entity relation edges")
+            self.logger.debug("Batch creating entity relation edges")
 
             # Every edge before any is skipped or sent, as batch_create_edges does. An edge without
             # edgeType (required) fails here; the skip below only still applies with enforcement off.
@@ -4431,7 +4431,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
 
             self.logger.debug(
-                f"✅ Successfully created {len(edge_data)} entity relation edges."
+                f"Successfully created {len(edge_data)} entity relation edges."
             )
             return True
 
@@ -6340,7 +6340,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                "🔍 Finding records with virtualRecordId: %s", virtual_record_id
+                "Finding records with virtualRecordId: %s", virtual_record_id
             )
 
             # Base query. Soft-deleted records are excluded: this answers
@@ -6380,7 +6380,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             record_keys = [result["record_key"] for result in results if result.get("record_key")]
 
             self.logger.debug(
-                "✅ Found %d records with virtualRecordId %s",
+                "Found %d records with virtualRecordId %s",
                 len(record_keys),
                 virtual_record_id
             )
@@ -7331,7 +7331,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """Get all child records for a parent record by parent_external_record_id"""
         try:
             self.logger.debug(
-                f"🚀 Retrieving child records for parent {connector_id} {parent_external_record_id} (record_type: {record_type or 'all'})"
+                f"Retrieving child records for parent {connector_id} {parent_external_record_id} (record_type: {record_type or 'all'})"
             )
 
             query = f"""
@@ -7363,7 +7363,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 for r in results
             ]
 
-            self.logger.debug(f"✅ Retrieved {len(records)} child records for parent {parent_external_record_id}")
+            self.logger.debug(f"Retrieved {len(records)} child records for parent {parent_external_record_id}")
             return records
 
         except Exception:
@@ -7617,7 +7617,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 typed_records.append(record)
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(typed_records)} typed records "
+                f"Successfully retrieved {len(typed_records)} typed records "
                 f"for record group {record_group_id}, connector {connector_id}"
             )
             return typed_records
@@ -7786,7 +7786,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 typed_records.append(record)
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(typed_records)} typed records "
+                f"Successfully retrieved {len(typed_records)} typed records "
                 f"for parent record {parent_record_id} with depth {depth}"
             )
             return typed_records
@@ -7815,7 +7815,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                f"🚀 Retrieving record for Jira issue key {connector_id} {issue_key}"
+                f"Retrieving record for Jira issue key {connector_id} {issue_key}"
             )
 
             query = """
@@ -7842,13 +7842,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             if results:
                 self.logger.debug(
-                    f"✅ Successfully retrieved record for issue key {connector_id} {issue_key}"
+                    f"Successfully retrieved record for issue key {connector_id} {issue_key}"
                 )
                 record_data = self._neo4j_to_arango_node(dict(results[0]["record"]), CollectionNames.RECORDS.value)
                 return Record.from_arango_base_record(record_data)
             else:
                 self.logger.warning(
-                    f"⚠️ No record found for issue key {connector_id} {issue_key}"
+                    f"No record found for issue key {connector_id} {issue_key}"
                 )
                 return None
 
@@ -9505,7 +9505,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
             if not owner_check or owner_check[0].get("owner_count", 0) == 0:
                 self.logger.warning(
-                    f"⚠️ Migrated KB {kb_key} has no OWNER permission edge (degenerate legacy data)"
+                    f"Migrated KB {kb_key} has no OWNER permission edge (degenerate legacy data)"
                 )
 
             await self.commit_transaction(txn_id)
@@ -9561,7 +9561,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             safety = safety_results[0] if safety_results else {}
             if safety.get("belongs_to_refs", 0) > 0 or safety.get("permission_refs", 0) > 0:
                 self.logger.error(
-                    f"❌ Refusing to delete legacy KB hub app {hub_app_key}: still referenced by belongsTo/permission edges"
+                    f"Refusing to delete legacy KB hub app {hub_app_key}: still referenced by belongsTo/permission edges"
                 )
                 return False
 
@@ -9778,7 +9778,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                f"🔍 Finding duplicate records with MD5: {md5_checksum}"
+                f"Finding duplicate records with MD5: {md5_checksum}"
             )
 
             # Build query with optional filters
@@ -9853,7 +9853,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                f"🔍 Finding next QUEUED duplicate record for record {record_id}"
+                f"Finding next QUEUED duplicate record for record {record_id}"
             )
 
             # First get the record info for the reference record
@@ -9934,11 +9934,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 queued_record = dict(results[0]["record"])
                 queued_record_dict = self._neo4j_to_arango_node(queued_record, CollectionNames.RECORDS.value)
                 self.logger.debug(
-                    f"✅ Found QUEUED duplicate record: {queued_record_dict.get('_key')}"
+                    f"Found QUEUED duplicate record: {queued_record_dict.get('_key')}"
                 )
                 return queued_record_dict
 
-            self.logger.debug("✅ No QUEUED duplicate record found")
+            self.logger.debug("No QUEUED duplicate record found")
             return None
 
         except Exception as e:
@@ -9975,7 +9975,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                f"🔍 Finding QUEUED duplicate records for record {record_id}"
+                f"Finding QUEUED duplicate records for record {record_id}"
             )
 
             # First get the record info for the reference record. Only a live one
@@ -10057,11 +10057,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     queued_records.append(self._neo4j_to_arango_node(record_dict, CollectionNames.RECORDS.value))
 
             if not queued_records:
-                self.logger.debug("✅ No QUEUED duplicate records found")
+                self.logger.debug("No QUEUED duplicate records found")
                 return 0
 
             self.logger.info(
-                f"✅ Found {len(queued_records)} QUEUED duplicate record(s) to update"
+                f"Found {len(queued_records)} QUEUED duplicate record(s) to update"
             )
 
             # Update all queued records
@@ -10119,7 +10119,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             promoted = await self._promote_queued_copies(updated_records, transaction, promoted_ids)
             self.logger.debug(
-                f"✅ Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
+                f"Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
             )
 
             return promoted
@@ -10191,9 +10191,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         try:
             if fence is not None:
                 return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
-            self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
+            self.logger.debug(f"Copying relationships from {source_key} to {target_key}")
             await self._copy_all_relationship_types(source_key, target_key, transaction)
-            self.logger.debug(f"✅ Successfully copied all relationships to {target_key}")
+            self.logger.debug(f"Successfully copied all relationships to {target_key}")
             return True
 
         except CopyFenceError:
@@ -10375,7 +10375,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if new_edges:
                 await self.batch_create_edges(new_edges, rel_type, transaction=transaction)
                 self.logger.debug(
-                    f"✅ Copied {len(new_edges)} relationships of type {rel_type}"
+                    f"Copied {len(new_edges)} relationships of type {rel_type}"
                 )
 
     async def get_user_apps(self, user_id: str, transaction: str | None = None) -> list:
@@ -10918,7 +10918,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             elapsed_time = time.time() - start_time
             self.logger.debug(
-                f"✅ Connector {connector_id}: Found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed_time:.3f}s"
+                f"Connector {connector_id}: Found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed_time:.3f}s"
             )
             return virtual_id_to_record_id
 
@@ -11883,13 +11883,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             }
 
             self.logger.debug(
-                f"🔍 Filter analysis - scope: {scope}, "
+                f"Filter analysis - scope: {scope}, "
                 f"Metadata filters: {list(metadata_filters.keys())}"
             )
 
             if strict_scope and scope is None:
                 self.logger.info(
-                    "🔒 Strict scope with an empty effective apps/kb selection — "
+                    "Strict scope with an empty effective apps/kb selection — "
                     "returning no accessible records instead of the implicit "
                     "'search everything'"
                 )
@@ -11999,7 +11999,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             tasks = []
 
             if scope is None:
-                self.logger.info("🔍 No scope - querying all connectors and KBs")
+                self.logger.info("No scope - querying all connectors and KBs")
                 tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
                 tasks.append(kb_task(None))
             else:
@@ -12023,7 +12023,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if remaining:
                     tasks.append(kb_task(remaining))
                 self.logger.info(
-                    "🔍 Scoped - querying %d connectors, %d candidate KB ids",
+                    "Scoped - querying %d connectors, %d candidate KB ids",
                     len(connectors_to_query),
                     len(remaining),
                 )
@@ -12058,7 +12058,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             total_time = time.time() - start_time
 
             self.logger.debug(
-                f"✅ Found {len(virtual_id_to_record_id)} unique virtualRecordIds "
+                f"Found {len(virtual_id_to_record_id)} unique virtualRecordIds "
                 f"in {total_time:.3f}s"
             )
 
@@ -12120,7 +12120,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if result.get("r")
             ]
 
-            self.logger.debug(f"✅ Fetched {len(records)} records by record IDs")
+            self.logger.debug(f"Fetched {len(records)} records by record IDs")
             return records
 
         except Exception as e:
@@ -13373,7 +13373,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return
 
             users_sorted = sorted(users, key=lambda u: u.get("createdAtTimestamp", 0))
-            self.logger.debug(f"📊 Found {len(users_sorted)} active users for org {org_id}")
+            self.logger.debug(f"Found {len(users_sorted)} active users for org {org_id}")
 
             # 3. Get current team members to determine if team is empty
             team_with_users = await self.get_team_with_users(
@@ -13386,7 +13386,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             existing_member_count = len((team_with_users or {}).get("members", []))
             owner_assigned = existing_member_count > 0
 
-            self.logger.debug(f"📊 All team for org {org_id}: existing_member_count={existing_member_count}, owner_assigned={owner_assigned}")
+            self.logger.debug(f"All team for org {org_id}: existing_member_count={existing_member_count}, owner_assigned={owner_assigned}")
 
             # 4. Add each user without a PERMISSION edge
             for user in users_sorted:
@@ -13408,7 +13408,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     continue
 
                 role = "OWNER" if not owner_assigned else "READER"
-                self.logger.debug(f"📊 Assigning role {role} to user {user_key} (owner_assigned={owner_assigned})")
+                self.logger.debug(f"Assigning role {role} to user {user_key} (owner_assigned={owner_assigned})")
 
                 if not owner_assigned:
                     owner_assigned = True
@@ -13418,7 +13418,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                             CollectionNames.TEAMS.value,
                             {"createdBy": user_key, "updatedAtTimestamp": ts},
                         )
-                        self.logger.debug(f"✅ Updated team createdBy to {user_key}")
+                        self.logger.debug(f"Updated team createdBy to {user_key}")
                     except SchemaValidationError:
                         raise
                     except Exception as e:
@@ -13438,7 +13438,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 await self.batch_create_edges(      # a team membership: under the org's lock
                     [permission_edge], CollectionNames.PERMISSION.value, lock_grants=[(e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]) for e in [permission_edge]]
                 )
-                self.logger.debug(f"✅ Added user {user_key} to All team with role {role}")
+                self.logger.debug(f"Added user {user_key} to All team with role {role}")
 
         except Exception:
             raise
@@ -13862,7 +13862,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         A raw primitive: children are not re-pointed and no delete event is
         published. Connector code deletes through the processor instead."""
         try:
-            self.logger.info(f"🚀 Deleting record {record_key} (hard_delete={hard_delete})")
+            self.logger.info(f"Deleting record {record_key} (hard_delete={hard_delete})")
 
             # In Neo4j, DETACH DELETE removes node and all relationships
             record_label = collection_to_label(CollectionNames.RECORDS.value)
@@ -14179,7 +14179,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 visibility=RecordVisibility.LIVE if soft_delete else RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found for connector {connector_id}")
+                self.logger.warning(f"Record {external_id} not found for connector {connector_id}")
                 return None
 
             if soft_delete:
@@ -14209,7 +14209,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 connector_id, external_id, transaction, visibility=RecordVisibility.ALL
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found for connector {connector_id}")
+                self.logger.warning(f"Record {external_id} not found for connector {connector_id}")
                 return
 
             # Delete the permission relationship
@@ -14474,7 +14474,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         result = results[0]["result"]
 
         self.logger.debug(
-            f"📊 Collected entities for connector {connector_id}: "
+            f"Collected entities for connector {connector_id}: "
             f"records={len(result['record_keys'])}, "
             f"recordGroups={len(result['record_group_keys'])}, "
             f"roles={len(result['role_keys'])}, "
@@ -14486,7 +14486,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def _get_all_edge_collections(self) -> list[str]:
         """Get all relationship types."""
         edge_collections = list(EDGE_COLLECTION_TO_RELATIONSHIP.keys())
-        self.logger.debug(f"📋 Retrieved {len(edge_collections)} edge collection types")
+        self.logger.debug(f"Retrieved {len(edge_collections)} edge collection types")
         return edge_collections
 
     async def _delete_all_edges_for_nodes(
@@ -14537,7 +14537,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if not transaction:
                 await self.commit_transaction(txn_id)
 
-            self.logger.debug(f"✅ Deleted {deleted_count} relationships for {len(node_ids)} nodes")
+            self.logger.debug(f"Deleted {deleted_count} relationships for {len(node_ids)} nodes")
 
             return (deleted_count, [])
 
@@ -14604,7 +14604,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 for result in results or []
             ]
 
-            self.logger.debug(f"📋 Collected {len(targets)} isOfType target nodes")
+            self.logger.debug(f"Collected {len(targets)} isOfType target nodes")
 
             return (targets, True)
 
@@ -14678,7 +14678,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             deleted += len(results or [])
         if deleted:
             self.logger.info(
-                f"🧹 Swept {deleted} orphan type node(s) for org {org_id}"
+                f"Swept {deleted} orphan type node(s) for org {org_id}"
             )
         return deleted
 
@@ -14768,7 +14768,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f"Expected {total_expected} but deleted {total_deleted}. Transaction will be rolled back."
             )
 
-        self.logger.debug(f"✅ Deleted {total_deleted} isOfType target documents")
+        self.logger.debug(f"Deleted {total_deleted} isOfType target documents")
         return (total_deleted, [])
 
     async def _delete_nodes_by_keys(
@@ -14838,7 +14838,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
                 if deleted_in_batch < len(batch_keys):
                     self.logger.warning(
-                        f"⚠️ Batch {batch_num}/{total_batches}: Only deleted {deleted_in_batch}/{len(batch_keys)} nodes from {collection}"
+                        f"Batch {batch_num}/{total_batches}: Only deleted {deleted_in_batch}/{len(batch_keys)} nodes from {collection}"
                     )
 
             except Exception as e:
@@ -14847,9 +14847,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 failed_batches += 1
 
         if failed_batches == 0:
-            self.logger.info(f"✅ Deleted {total_deleted} nodes from {collection} in {total_batches} batch(es)")
+            self.logger.info(f"Deleted {total_deleted} nodes from {collection} in {total_batches} batch(es)")
         else:
-            self.logger.error(f"❌ Failed {failed_batches}/{total_batches} batches for {collection}")
+            self.logger.error(f"Failed {failed_batches}/{total_batches} batches for {collection}")
 
         return (total_deleted, failed_batches)
 
@@ -14885,7 +14885,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             deleted_count = results[0]["deleted_count"] if results else 0
 
             if deleted_count > 0:
-                self.logger.info(f"✅ Deleted {deleted_count} nodes from {collection} by connectorId")
+                self.logger.info(f"Deleted {deleted_count} nodes from {collection} by connectorId")
 
             return (deleted_count, True)
 
@@ -15093,7 +15093,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         destructive_started = False
 
         try:
-            self.logger.info(f"🗑️ Starting connector instance deletion for {connector_id}")
+            self.logger.info(f"Starting connector instance deletion for {connector_id}")
 
             connector = await self.get_document(
                 document_key=connector_id,
@@ -15134,7 +15134,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
 
             self.logger.debug(
-                f"📊 Collected for deletion - Records: {len(collected['record_keys'])}, "
+                f"Collected for deletion - Records: {len(collected['record_keys'])}, "
                 f"RecordGroups: {len(collected['record_group_keys'])}, Roles: {len(collected['role_keys'])}, "
                 f"Groups: {len(collected['group_keys'])}, TypeNodes: {len(isoftype_targets)}"
             )
@@ -15344,7 +15344,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                                 connector_id=connector_id)
 
                 self.logger.debug(
-                    f"✅ Connector instance {connector_id} deleted successfully. "
+                    f"Connector instance {connector_id} deleted successfully. "
                     f"Records: {deleted_records}, RecordGroups: {deleted_rg}, "
                     f"Roles: {deleted_roles}, Groups: {deleted_groups}, "
                     f"Orphan type docs: {orphan_types}, orphan labels: {orphan_labels}, "
@@ -15470,7 +15470,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                f"🚀 Getting messageIdHeader for record {record_key} in collection {collection}"
+                f"Getting messageIdHeader for record {record_key} in collection {collection}"
             )
 
             # Map collection to Neo4j label
@@ -15490,12 +15490,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             if results and results[0].get("messageIdHeader") is not None:
                 self.logger.debug(
-                    f"✅ Found messageIdHeader for record {record_key}"
+                    f"Found messageIdHeader for record {record_key}"
                 )
                 return results[0]["messageIdHeader"]
             else:
                 self.logger.warning(
-                    f"⚠️ No messageIdHeader found for record {record_key}"
+                    f"No messageIdHeader found for record {record_key}"
                 )
                 return None
 
@@ -15531,7 +15531,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                f"🚀 Checking name uniqueness for '{instance_name}' with scope {scope}"
+                f"Checking name uniqueness for '{instance_name}' with scope {scope}"
             )
 
             normalized_name = instance_name.strip().lower()
@@ -15576,7 +15576,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             is_unique = len(existing) == 0
 
             self.logger.debug(
-                f"✅ Name uniqueness check: '{instance_name}' is {'unique' if is_unique else 'not unique'}"
+                f"Name uniqueness check: '{instance_name}' is {'unique' if is_unique else 'not unique'}"
             )
             return is_unique
 
@@ -15616,7 +15616,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         try:
             self.logger.debug(
-                f"🚀 Getting connector instances with filters: scope={scope}, search={search}, page={page}"
+                f"Getting connector instances with filters: scope={scope}, search={search}, page={page}"
             )
 
             label = self._get_label(collection)
@@ -15686,7 +15686,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             documents = [self._neo4j_to_arango_node(dict(r["doc"]), collection) for r in results] if results else []
 
-            self.logger.debug(f"✅ Found {len(documents)} connector instances (total: {total_count})")
+            self.logger.debug(f"Found {len(documents)} connector instances (total: {total_count})")
             return documents, total_count
 
         except Exception as e:
@@ -15717,7 +15717,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             int: Count of connector instances
         """
         try:
-            self.logger.debug(f"🚀 Counting connector instances for scope {scope}")
+            self.logger.debug(f"Counting connector instances for scope {scope}")
 
             label = self._get_label(collection)
 
@@ -15744,7 +15744,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
 
             count = results[0]["total"] if results else 0
-            self.logger.debug(f"✅ Found {count} connector instances for scope {scope}")
+            self.logger.debug(f"Found {count} connector instances for scope {scope}")
             return count
 
         except Exception as e:
@@ -15774,7 +15774,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             List[Dict]: List of connector instance documents
         """
         try:
-            self.logger.debug(f"🚀 Getting connector instances for user {user_id}")
+            self.logger.debug(f"Getting connector instances for user {user_id}")
 
             label = self._get_label(collection)
 
@@ -15798,7 +15798,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
 
             documents = [self._neo4j_to_arango_node(dict(r["doc"]), collection) for r in results] if results else []
-            self.logger.debug(f"✅ Found {len(documents)} connector instances")
+            self.logger.debug(f"Found {len(documents)} connector instances")
             return documents
 
         except Exception as e:
@@ -15825,7 +15825,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         Returns:
             Optional[Record]: Typed Record instance (FileRecord, MailRecord, etc.) or None
         """
-        self.logger.debug(f"🚀 Retrieving record for id {record_id}")
+        self.logger.debug(f"Retrieving record for id {record_id}")
 
         query = """
         MATCH (record:Record {id: $record_id})
@@ -15847,7 +15847,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return None
 
         if not results:
-            self.logger.warning(f"⚠️ No record found for id {record_id}")
+            self.logger.warning(f"No record found for id {record_id}")
             return None
 
         result = results[0]
@@ -15865,7 +15865,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_record_by_id", record_id=record_id)
             return None
-        self.logger.debug(f"✅ Successfully retrieved record for id {record_id}")
+        self.logger.debug(f"Successfully retrieved record for id {record_id}")
         return typed_record
 
     async def page_record_ids_by_type(
@@ -16078,7 +16078,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             Optional[Dict]: Record details with permissions if accessible, None otherwise
         """
         try:
-            self.logger.debug("🚀 Checking record access for user %s, record %s", user_id, shown_id(record_id))
+            self.logger.debug("Checking record access for user %s, record %s", user_id, shown_id(record_id))
 
             # The user's own node in this org (cypher_user_in_org), as main's org isolation reads it.
             user_query = f"MATCH (u:User {{userId: $user_id}}) WHERE {cypher_user_in_org('u', '$org_id')} RETURN u LIMIT 1"
@@ -16089,7 +16089,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
 
             if not user_results:
-                self.logger.warning(f"⚠️ User not found: {user_id}")
+                self.logger.warning(f"User not found: {user_id}")
                 return None
 
             user = dict(user_results[0]["u"])
@@ -16099,14 +16099,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             gate = await self.get_knowledge_hub_access_context_v2(user_key, org_id, transaction=transaction)
             user_apps_ids = gate["gated_app_ids"]
 
-            self.logger.debug(f"🚀 User apps ids: {user_apps_ids}")
+            self.logger.debug(f"User apps ids: {user_apps_ids}")
 
             # Get record
             record = await self.get_document(
                 record_id, CollectionNames.RECORDS.value, transaction, raise_on_error=True,
             )
             if not record:
-                self.logger.warning("⚠️ Record not found: %s", shown_id(record_id))
+                self.logger.warning("Record not found: %s", shown_id(record_id))
                 return None
             if not is_live_record(record):
                 self.logger.info("Record %s is in the trash; no access", record_id)
@@ -16453,7 +16453,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             Optional[str]: Account type (e.g., "INDIVIDUAL", "ENTERPRISE") or None
         """
         try:
-            self.logger.debug(f"🚀 Getting account type for organization {org_id}")
+            self.logger.debug(f"Getting account type for organization {org_id}")
 
             if is_external:
                 external_filter = "o.isExternal = true"
@@ -16475,10 +16475,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             if results:
                 account_type = results[0].get("accountType")
-                self.logger.debug(f"✅ Found account type: {account_type}")
+                self.logger.debug(f"Found account type: {account_type}")
                 return account_type
             else:
-                self.logger.warning(f"⚠️ Organization not found: {org_id}")
+                self.logger.warning(f"Organization not found: {org_id}")
                 return None
 
         except Exception as e:
@@ -16507,7 +16507,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         statuses = [s.value for s in ProgressStatus]
         try:
-            self.logger.debug(f"🚀 Getting connector stats for org {org_id}, connector {connector_id}")
+            self.logger.debug(f"Getting connector stats for org {org_id}, connector {connector_id}")
 
             # Detect whether this id is a KB collection (records link directly to the
             # App node) or an external connector (records link via a RecordGroup). Only
@@ -16519,7 +16519,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 txn_id=transaction
             )
             is_kb = bool(app_result) and app_result[0].get("type") == Connectors.KNOWLEDGE_BASE.value
-            self.logger.debug(f"📊 Computing {'KB collection' if is_kb else 'external connector'} stats for {connector_id}")
+            self.logger.debug(f"Computing {'KB collection' if is_kb else 'external connector'} stats for {connector_id}")
 
             # Only records reached from the App count: a group cut off from it and
             # its records stay out. A record in several groups (a Drive file and a
@@ -16565,7 +16565,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             origin = "COLLECTION" if is_kb else "CONNECTOR"
             result = build_connector_stats_response(rows, statuses, org_id, connector_id, origin=origin)
 
-            self.logger.debug(f"✅ Retrieved stats for connector {connector_id}")
+            self.logger.debug(f"Retrieved stats for connector {connector_id}")
             return {
                 "success": True,
                 "data": result
@@ -16606,7 +16606,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             Dict: success, recordId, recordName, connector, eventPublished, userRole; or error code/reason
         """
         try:
-            self.logger.debug(f"🔄 Starting reindex for record {record_id} by user {user_id} with depth {depth}")
+            self.logger.debug(f"Starting reindex for record {record_id} by user {user_id} with depth {depth}")
 
             # Normalize depth only when including children (-1 or >MAX -> MAX_REINDEX_DEPTH); depth 0 stays 0
             if depth != 0 and (depth == -1 or depth > MAX_REINDEX_DEPTH):
@@ -16643,7 +16643,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             connector_id = record.get("connectorId", "")
             origin = record.get("origin", "")
 
-            self.logger.debug(f"📋 Record details - Origin: {origin}, Connector: {connector_name}, ConnectorId: {connector_id}")
+            self.logger.debug(f"Record details - Origin: {origin}, Connector: {connector_name}, ConnectorId: {connector_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -16819,7 +16819,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             Dict: Result with success status and connector information
         """
         try:
-            self.logger.debug(f"🔄 Validating record group reindex for {record_group_id} with depth {depth} by user {user_id}")
+            self.logger.debug(f"Validating record group reindex for {record_group_id} with depth {depth} by user {user_id}")
 
             # Handle negative depth: -1 means unlimited (set to MAX_REINDEX_DEPTH), other negatives are invalid (set to 0)
             if depth == -1:
@@ -17287,7 +17287,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> dict | None:
         """Get KB context for a record."""
         try:
-            self.logger.debug(f"🔍 Finding KB context for record {record_id}")
+            self.logger.debug(f"Finding KB context for record {record_id}")
 
             # Find KB via belongs_to edge (KB is now an App node with type = "KB")
             query = """
@@ -17332,7 +17332,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         if not org:
             return None
         try:
-            self.logger.debug(f"🔍 Checking permissions for user {user_id} on KB {kb_id}")
+            self.logger.debug(f"Checking permissions for user {user_id} on KB {kb_id}")
 
             # Direct user->KB and user->team->KB both contribute; return highest-priority role (not direct-only).
             query = """
@@ -17373,7 +17373,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             role = read_role(results[0].get("role")) if results else None
             if role in TEAM_GRANT_ROLES:
-                self.logger.debug(f"✅ Effective KB role for user {user_id} on KB {kb_id}: '{role}'")
+                self.logger.debug(f"Effective KB role for user {user_id} on KB {kb_id}: '{role}'")
                 return role
 
             self.logger.debug(f"No permission found for user {user_id} on KB {kb_id}")
@@ -17462,12 +17462,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 result = results[0]["result"]
                 # If user has no permission (neither direct nor via teams), return None
                 if not user_role:
-                    self.logger.warning(f"⚠️ User {user_id} has no access to KB {kb_id}")
+                    self.logger.warning(f"User {user_id} has no access to KB {kb_id}")
                     return None
-                self.logger.debug("✅ Knowledge base retrieved successfully")
+                self.logger.debug("Knowledge base retrieved successfully")
                 return result
             else:
-                self.logger.warning("⚠️ Knowledge base not found")
+                self.logger.warning("Knowledge base not found")
                 return None
 
         except Exception:
@@ -17630,7 +17630,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "sortOrders": ["asc", "desc"]
             }
 
-            self.logger.debug(f"✅ Found {len(kbs)} knowledge bases out of {total_count} total (including team-based access)")
+            self.logger.debug(f"Found {len(kbs)} knowledge bases out of {total_count} total (including team-based access)")
             return kbs, total_count, available_filters
 
         except Exception:
@@ -17645,7 +17645,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> dict | None:
         """Update knowledge base details"""
         try:
-            self.logger.debug(f"🚀 Updating knowledge base {kb_id}")
+            self.logger.debug(f"Updating knowledge base {kb_id}")
 
             # Remove id from updates if present
             updates_clean = {k: v for k, v in updates.items() if k != "id" and k != "_key"}
@@ -17665,10 +17665,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             if results:
                 kb_dict = dict(results[0]["kb"])
-                self.logger.debug("✅ Knowledge base updated successfully")
+                self.logger.debug("Knowledge base updated successfully")
                 return self._neo4j_to_arango_node(kb_dict, CollectionNames.APPS.value)
 
-            self.logger.warning("⚠️ Knowledge base not found")
+            self.logger.warning("Knowledge base not found")
             return None
 
         except Exception:
@@ -17714,7 +17714,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 folder_dict = dict(results[0]["folder"])
                 return self._neo4j_to_arango_node(folder_dict, CollectionNames.RECORDS.value)
 
-            self.logger.warning(f"⚠️ Folder {folder_id} validation failed for KB {kb_id}")
+            self.logger.warning(f"Folder {folder_id} validation failed for KB {kb_id}")
             return None
 
         except Exception as e:
@@ -17812,7 +17812,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if deleted < BLOCK_DELETE_BATCH_SIZE:
                     break
             if total_deleted:
-                self.logger.debug(f"🗑️ Deleted {total_deleted} block(s)")
+                self.logger.debug(f"Deleted {total_deleted} block(s)")
             return total_deleted
         except Exception:
             raise
@@ -19192,20 +19192,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             user_key = user.get('id') or user.get('_key')
             if not user_key:
                 self.logger.error(
-                    f"❌ User record for {user_id} has no 'id' or '_key' field — "
+                    f"User record for {user_id} has no 'id' or '_key' field — "
                     f"keys present: {list(user.keys())}"
                 )
                 return {"valid": False, "success": False, "code": 500, "reason": "Internal error: user record is malformed"}
 
             if not await self.kb_exists(kb_id):
-                self.logger.warning(f"❌ kb_exists returned false during folder creation by user {user_id}")
+                self.logger.warning(f"kb_exists returned false during folder creation by user {user_id}")
                 return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
 
             user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=request_org())
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     self.logger.warning(
-                        f"❌ Permission check returned None for user {user_key} on KB {kb_id} "
+                        f"Permission check returned None for user {user_key} on KB {kb_id} "
                         f"(KB exists but no permission found or permission query failed)"
                     )
                     return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
@@ -19259,7 +19259,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             user_key = user.get('id') or user.get('_key')
             if not user_key:
                 self.logger.error(
-                    f"❌ User record for {user_id} has no 'id' or '_key' field — "
+                    f"User record for {user_id} has no 'id' or '_key' field — "
                     f"keys present: {list(user.keys())}"
                 )
                 return {"valid": False, "success": False, "code": 500, "reason": "Internal error: user record is malformed"}
@@ -19763,7 +19763,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
             updated_keys = [row["id"] for row in (results or []) if row.get("id")]
             self.logger.debug(
-                "✅ %s/%s record(s) swapped %s -> %s",
+                "%s/%s record(s) swapped %s -> %s",
                 len(updated_keys), len(unique_ids), expected, new_status,
             )
             return updated_keys
@@ -20766,7 +20766,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> dict:
         """Optimistically update permissions for users and teams on a knowledge base"""
         try:
-            self.logger.debug(f"🚀 Optimistic update: {len(user_ids or [])} users and {len(team_ids or [])} teams on KB {kb_id} to {new_role}")
+            self.logger.debug(f"Optimistic update: {len(user_ids or [])} users and {len(team_ids or [])} teams on KB {kb_id} to {new_role}")
 
             # Quick validation of inputs
             if not user_ids and not team_ids:
@@ -20832,7 +20832,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # So we don't update team permissions
             updated_teams = 0
 
-            self.logger.debug(f"✅ Optimistically updated {updated_users} user permissions for KB {kb_id}")
+            self.logger.debug(f"Optimistically updated {updated_users} user permissions for KB {kb_id}")
 
             return {
                 "success": True,
@@ -21158,7 +21158,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         - If folders fit in page, fill remaining space with records
         """
         try:
-            self.logger.debug(f"🔍 Getting KB {kb_id} children with folders_first pagination (skip={skip}, limit={limit}, level={level})")
+            self.logger.debug(f"Getting KB {kb_id} children with folders_first pagination (skip={skip}, limit={limit}, level={level})")
 
             # Get KB info first
             kb = await self.get_document(kb_id, CollectionNames.APPS.value)
@@ -21353,7 +21353,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "paginationMode": "folders_first"
             }
 
-            self.logger.debug(f"✅ Retrieved KB children with folders_first pagination: {result['counts']['totalItems']} items")
+            self.logger.debug(f"Retrieved KB children with folders_first pagination: {result['counts']['totalItems']} items")
             return result
 
         except Exception as e:
@@ -21382,7 +21382,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         NEW LOGIC: Children are identified via NODE_RELATION edges with relationshipType="PARENT_CHILD"
         """
         try:
-            self.logger.debug(f"🔍 Getting folder {folder_id} children with folders_first pagination (skip={skip}, limit={limit}, level={level})")
+            self.logger.debug(f"Getting folder {folder_id} children with folders_first pagination (skip={skip}, limit={limit}, level={level})")
 
             # Build filter conditions
             folder_conditions = []
@@ -21560,7 +21560,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             }
 
             self.logger.debug(
-                f"✅ Folder children retrieved: {len(paginated_folders)} folders, {len(paginated_records)} records "
+                f"Folder children retrieved: {len(paginated_folders)} folders, {len(paginated_records)} records "
                 f"(total: {total_folders} folders, {total_records} records)"
             )
             return result
@@ -22786,7 +22786,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             results = await self.client.execute_query(main_query, parameters=params, txn_id=transaction)
             documents = [self._neo4j_to_arango_node(dict(r["doc"]), collection) for r in results] if results else []
 
-            self.logger.info(f"✅ Found {len(documents)} connector instances (total: {total_count})")
+            self.logger.info(f"Found {len(documents)} connector instances (total: {total_count})")
             return documents, total_count
 
         except Exception as e:
@@ -32449,7 +32449,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             int: Total number of edges deleted
         """
         try:
-            self.logger.debug(f"🚀 Deleting all edges for node: {node_key} in collection: {collection}")
+            self.logger.debug(f"Deleting all edges for node: {node_key} in collection: {collection}")
 
             # Parse node_key to get collection and key
             collection_name, key = self._parse_arango_id(node_key)
@@ -32484,9 +32484,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             count = results[0]["deleted"] if results else 0
 
             if count > 0:
-                self.logger.debug(f"✅ Successfully deleted {count} edges for node: {node_key}")
+                self.logger.debug(f"Successfully deleted {count} edges for node: {node_key}")
             else:
-                self.logger.warning(f"⚠️ No edges found for node: {node_key} in collection: {collection}")
+                self.logger.warning(f"No edges found for node: {node_key} in collection: {collection}")
 
             return count
 
