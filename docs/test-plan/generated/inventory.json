@@ -4806,6 +4806,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness_core/durable/test_history_summaries.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/durable/test_hold_any.py",
      "level": "unit",
      "markers": []

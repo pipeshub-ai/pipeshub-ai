@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         NoteResolver,
     )
     from harness_core.kernel.fold import (
+        CompactionRecord,
         ResponseRecord,
         ResultRecord,
         SessionEntry,
@@ -232,6 +233,25 @@ class TranscriptRenderer:
             rendered = await self._history.messages(transcript)
             self._imported[ref.ref] = rendered
         return [m.model_copy(deep=True) for m in rendered]
+
+    async def owns_summary(self, session: SessionState, summary: CompactionRecord, run_id: str | None) -> bool:
+        """Whether the actor's own run wrote ``summary`` and every turn it covers is theirs; always with no audience.
+        One that can't be told is not theirs."""
+        audience, own = self._audience, run_id or self._run_id
+        if audience is None:
+            return True
+        if not audience.owns_run(summary.run_id, own):
+            return False
+        for entry in session.entries:
+            if not summary.range.from_seq <= entry.seq <= summary.range.to_seq:
+                continue
+            if entry.role == "imported":
+                turns = json.loads(await self.blob(entry.text_ref)) if entry.text_ref is not None else []
+                if not all(audience.owns_turn(turn) for turn in turns if isinstance(turn, dict)):
+                    return False
+            elif not audience.owns_run(entry.run_id, own) and entry.run_id not in session.command_runs:
+                return False
+        return True
 
     async def prime(self, session: SessionState) -> None:
         """Renders the session's imported histories now, for the side effects a

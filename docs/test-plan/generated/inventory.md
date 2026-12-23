@@ -1048,6 +1048,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/durable/test_ga07_connect_pause.py` unit
 - `backend/python/tests/unit/harness_core/durable/test_handoffctx_view.py` unit
 - `backend/python/tests/unit/harness_core/durable/test_history_audience.py` unit
+- `backend/python/tests/unit/harness_core/durable/test_history_summaries.py` unit
 - `backend/python/tests/unit/harness_core/durable/test_hold_any.py` unit
 - `backend/python/tests/unit/harness_core/durable/test_journal_round_trips.py` unit
 - `backend/python/tests/unit/harness_core/durable/test_kernel.py` unit `journal_history_unchecked`
