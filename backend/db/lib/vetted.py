@@ -669,15 +669,12 @@ def render(fn: Fn, *, replace: bool = False) -> str:
     grants = [qi(g) for g in _grants(fn) if g]
     guard = "".join(f"\nSET {k} = {v}" for k, _, v in (g.partition("=") for g in PLANNER_GUARD)) if fn.planner_guard else ""
     # a replaced function may have dropped the flag: its registry row must follow, or check 99 would still accept a guard put back by hand.
-    # An opt-out needs no kernel revision: before kernel_0025 there is no flag to clear, so an extension's replacement that is ordered
-    # before it still runs. An opt-in needs kernel_0025 and fails without it.
-    if fn.planner_guard:
-        mark_guard = f"SELECT kernel.set_planner_guard({_lit(sig)}, true);\n"
-    elif replace:
-        mark_guard = (f"DO $guard$ BEGIN\n  IF to_regprocedure('kernel.set_planner_guard(regprocedure, boolean)') IS NOT NULL THEN\n"
-                      f"    PERFORM kernel.set_planner_guard({_lit(sig)}, false);\n  END IF;\nEND $guard$;\n")
-    else:
-        mark_guard = ""
+    # Before kernel_0025 there is no flag, and the file must still run: a new database replays the revisions that installed the function
+    # first, from this same file. The revision that turned the guard on is ordered after kernel_0025 and installs it again, with the flag;
+    # without such a revision check 99 refuses the function at the end of the migration.
+    mark_guard = (f"DO $guard$ BEGIN\n  IF to_regprocedure('kernel.set_planner_guard(regprocedure, boolean)') IS NOT NULL THEN\n"
+                  f"    PERFORM kernel.set_planner_guard({_lit(sig)}, {str(fn.planner_guard).lower()});\n  END IF;\nEND $guard$;\n"
+                  if fn.planner_guard or replace else "")
     annotate = (f"SELECT kernel.annotate_function({_lit(sig)}, {_lit(fn.effect) if fn.effect else 'NULL'}, {_lit(fn.dedupe) if fn.dedupe else 'NULL'});\n"
                 if fn.effect or fn.dedupe else "")
     return f"""-- generated from the manifest by python -m db.lib.vetted render: edit the manifest, not this file

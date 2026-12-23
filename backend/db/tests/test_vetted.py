@@ -475,6 +475,23 @@ def test_an_opted_out_replacement_runs_before_the_planner_guard_revision(vdb):
         assert c.execute("SELECT to_regprocedure('kt.notes_by_title(text, int)') IS NOT NULL").fetchone()[0]
 
 
+def test_a_guarded_function_replays_before_the_planner_guard_revision_and_opts_in_after_it(vdb):
+    """A new database runs the revision that first installed the function from the regenerated file, before kernel_0025; the revision that
+    turned the guard on runs the same file again after it."""
+    fn = FNS["kt.notes_by_title_guarded(text, int)"]
+    drop = "DROP FUNCTION kt.notes_by_title_guarded(text, int); DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)"
+    rules = "SELECT rule FROM kernel.rls_violations WHERE object LIKE 'kt.notes_by_title_guarded%'"
+    with vdb.admin() as c, c.transaction(force_rollback=True):
+        c.execute(drop)
+        c.execute("ALTER FUNCTION kernel.set_planner_guard(regprocedure, boolean) RENAME TO not_yet")
+        install(c, vetted.render(fn))
+        assert "99 SECURITY DEFINER function sets enable_seqscan" in {r for r, in c.execute(rules)}       # not opted in: refused if nothing follows
+        c.execute("ALTER FUNCTION kernel.not_yet(regprocedure, boolean) RENAME TO set_planner_guard")
+        c.execute(drop)
+        install(c, vetted.render(fn))
+        assert c.execute(rules).fetchall() == []
+
+
 def test_an_index_is_matched_by_its_whole_name():
     plan = "Index Scan using notes_title_idx2 on notes n\n  Index Cond: (org_id = 'x')"
     assert not vetted_harness.plan_uses_index(plan, "notes_title_idx")
@@ -596,6 +613,7 @@ BEGIN
 END"""
 
 PLANNER_GUARD_SQL = "SET enable_seqscan = off SET enable_indexscan = on SET enable_bitmapscan = on"
+OPT_IN = "SELECT kernel.set_planner_guard('kt.plant(text)', true);"
 
 CHECKLIST = [
     # (item, planted SQL, rule that must be reported)
@@ -676,6 +694,15 @@ CHECKLIST = [
     ("2 a planner guard spelled with another value", plant(config="SET enable_seqscan = false SET enable_indexscan = on SET enable_bitmapscan = on"),
      "99 SECURITY DEFINER function sets enable_seqscan"),
     ("2 another planner setting beside the planner guard", plant(config=PLANNER_GUARD_SQL + " SET enable_nestloop = off"), "99 SECURITY DEFINER function sets enable_nestloop"),
+    # the same on a function that opted in: the opt-in admits the whole guard, not any planner setting
+    ("2 opted in, a planner guard that misses a setting", plant(config="SET enable_seqscan = off SET enable_indexscan = on", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 opted in, a planner guard with another value", plant(config="SET enable_seqscan = off SET enable_indexscan = off SET enable_bitmapscan = on", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_indexscan"),
+    ("2 opted in, a planner guard spelled with another value", plant(config="SET enable_seqscan = false SET enable_indexscan = on SET enable_bitmapscan = on", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 opted in, another planner setting beside the planner guard", plant(config=PLANNER_GUARD_SQL + " SET enable_nestloop = off", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_nestloop"),
 ]
 
 
@@ -698,9 +725,6 @@ def test_checklist_violation_is_caught(vdb, case):
     _, sql, rule = case
     found = run_plant(vdb, sql)
     assert any(r.startswith(rule) for r, _ in found), f"{rule!r} not reported; got {sorted({r for r, _ in found})}"
-
-
-OPT_IN = "SELECT kernel.set_planner_guard('kt.plant(text)', true);"
 
 
 def test_the_planner_guard_is_accepted_whole_on_a_function_that_opted_in(vdb):
@@ -929,8 +953,7 @@ def test_the_planner_guard_pins_exactly_its_three_settings_and_only_when_asked()
 
 
 def test_the_generated_sql_records_the_planner_guard_opt_in_in_the_registry():
-    opt_in = "SELECT kernel.set_planner_guard('kt.f(text)', true);"
-    assert opt_in in vetted.render(vetted.parse(entry(planner_guard=True)))
+    assert "PERFORM kernel.set_planner_guard('kt.f(text)', true);" in vetted.render(vetted.parse(entry(planner_guard=True)))
     assert "set_planner_guard" not in vetted.render(vetted.parse(entry()))                  # a new function starts opted out
     # a replaced function that dropped the flag withdraws its opt-in, where the kernel has the flag at all
     replaced = vetted.render(vetted.parse(entry()), replace=True)
@@ -1018,6 +1041,7 @@ def test_explain_sql_inlines_the_org_and_the_sample_arguments():
     fn = FNS["kt.notes_by_title(text, int)"]
     sql = vetted_harness.explain_sql(fn, ["it's", 5])
     assert "n.org_id = NULLIF(current_setting('app.org_id', true), '')" in sql and "n.title = 'it''s'" in sql and "LIMIT 5" in sql
+    assert r"n.title = 'a\1\n'" in vetted_harness.explain_sql(fn, [r"a\1\n", 5])          # text, not a replacement pattern
 
 
 # ---- per-schema owners ------------------------------------------------------------------------------------------------

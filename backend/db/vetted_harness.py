@@ -77,7 +77,7 @@ def explain_sql(fn: Fn, args: list) -> str:
     sql = m.group(1).replace("v_org", "NULLIF(current_setting('app.org_id', true), '')")
     for a, v in zip(fn.args, args, strict=False):
         lit = "NULL" if v is None else str(v) if isinstance(v, int) and not isinstance(v, bool) else "'" + str(v).replace("'", "''") + "'"
-        sql = re.sub(rf"\b{a.name}\b", lit, sql)
+        sql = re.sub(rf"\b{a.name}\b", lambda _m, lit=lit: lit, sql)       # a function: re.sub would read a backslash in the text as an escape
     return sql
 
 
@@ -92,7 +92,7 @@ def plan_explain(admin: psycopg.Connection, vetted_role: str, org: str, sql: str
             admin.execute("SELECT set_config(%s, %s, true)", (name, value))
         admin.execute(pgsql.SQL("SET LOCAL ROLE {}").format(pgsql.Identifier(vetted_role)))
         admin.execute("SELECT set_config('app.org_id', %s, true), set_config('app.user_id', %s, true)", (org, user or ""))
-        return "\n".join(r[0] for r in admin.execute("EXPLAIN (COSTS OFF) " + sql))
+        return "\n".join(r[0] for r in admin.execute(pgsql.Composed([pgsql.SQL("EXPLAIN (COSTS OFF) "), pgsql.SQL(sql)])))
 
 
 def check_plans(admin: psycopg.Connection, fn: Fn, org: str, call_sql: str, args: list, role: str, index: str | None = None,
