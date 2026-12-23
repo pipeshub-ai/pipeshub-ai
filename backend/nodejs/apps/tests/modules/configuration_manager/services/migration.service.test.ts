@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../helpers/mock-kv-store';
 /// <reference types="mocha" />
 import 'reflect-metadata'
 import { expect } from 'chai'
@@ -31,6 +32,7 @@ describe('MigrationService', () => {
     mockKeyValueStore = {
       get: sinon.stub().resolves(null),
       set: sinon.stub().resolves(),
+      compareAndSet: casViaSet(),
     }
 
     mockEncService = {
@@ -77,6 +79,7 @@ describe('MigrationService', () => {
       const chatIndexesStub = sinon.stub(service, 'supersededChatIndexesMigration' as any).resolves()
       const serviceAccountKindStub = sinon.stub(service, 'serviceAccountKindBackfillMigration' as any).resolves()
       const instanceAppStub = sinon.stub(service, 'instanceAppOwnerMigration' as any).resolves()
+      const agentChatsOutStub = sinon.stub(service, 'agentChatsOutOfProjectsMigration' as any).resolves()
       const dynamicClientOrg = async () => 'org-1'
       const conversationMigration = sinon.stub().resolves()
       const removeMigration = useConversationMigrations(conversationMigration)
@@ -104,6 +107,9 @@ describe('MigrationService', () => {
       expect(conversationMigration.calledOnceWith(mockLogger, mockKeyValueStore)).to.be.true
       expect(chatSessionsStub.calledBefore(conversationMigration)).to.be.true
       expect(conversationMigration.calledBefore(adminStub)).to.be.true
+      // After the chats are in the chat collections it reads.
+      expect(agentChatsOutStub.calledOnce).to.be.true
+      expect(chatSessionsStub.calledBefore(agentChatsOutStub)).to.be.true
       expect(adminStub.calledOnce).to.be.true
       expect(documentOrgIdStub.calledOnce).to.be.true
       expect(groupNameIndexStub.calledOnce).to.be.true

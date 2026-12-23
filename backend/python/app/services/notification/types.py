@@ -33,6 +33,8 @@ class NotificationType(str, Enum):
     # Agent toolsets ("Actions") — distinct from connectors.
     TOOLSET_AUTH_ERROR = "TOOLSET_AUTH_ERROR"
     ARTIFACT_SHARED = "ARTIFACT_SHARED"
+    ARTIFACT_DELETED = "ARTIFACT_DELETED"
+    ARTIFACT_UNSHARED = "ARTIFACT_UNSHARED"
     CONNECTOR_DELETED = "CONNECTOR_DELETED"
     CONNECTOR_TOGGLED_BY_ADMIN = "CONNECTOR_TOGGLED_BY_ADMIN"
     # A personal connector was shared with a user, or the share was taken away.

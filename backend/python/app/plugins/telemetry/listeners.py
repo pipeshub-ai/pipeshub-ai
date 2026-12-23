@@ -164,6 +164,7 @@ def handlers() -> dict[str, Handler]:
         "db.unit_of_work.retried": _counter(pg_runtime_metrics.RETRIES, "error_code"),
         "db.session_role.leaked": _counter(pg_runtime_metrics.ROLE_LEAKS, "service"),
         "db.unit_of_work.started_without_org": _counter(pg_runtime_metrics.ORG_MISSING, "service"),
+        "message.envelope.accepted_late": _counter(envelope_metrics.LATE_ACCEPTED, "topic", "event_type"),
         "message.envelope.accepted_without_context": _counter(envelope_metrics.CTX_MISSING, "topic"),
         "message.envelope.expired": _each(_counter(envelope_metrics.STALE_BY_TYPE, "topic", "event_type"), _counter(envelope_metrics.STALE, "topic")),
         "message.envelope.processed_unverified": _counter(envelope_metrics.UNVERIFIED, "topic"),

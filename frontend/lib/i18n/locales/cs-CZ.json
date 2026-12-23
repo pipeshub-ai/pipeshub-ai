@@ -507,7 +507,11 @@
     "clearFilters": "Vymazat filtry",
     "gridView": "Zobrazení v mřížce",
     "listView": "Zobrazení v seznamu",
-    "closeSearch": "Zavřít hledání"
+    "closeSearch": "Zavřít hledání",
+    "sourceRemoved": {
+      "label": "Zdroj smazán",
+      "hint": "Obsah byl odstraněn, protože byl smazán zdroj, ze kterého vznikl. Spusťte chat znovu a vytvořte ho znovu."
+    }
   },
   "notifications": {
     "title": "Oznámení",
@@ -541,7 +545,11 @@
     "loadingList": "Načítání oznámení…",
     "emptyBody": "Zde se zobrazí sdílení, zmínky a změny ve vašich chatech.",
     "showMore": "Zobrazit více",
-    "showLess": "Zobrazit méně"
+    "showLess": "Zobrazit méně",
+    "projectAdded": {
+      "title": "{{name}} vás přidal(a) do projektu {{project}}",
+      "body": "Nyní můžete otevřít jeho chaty a soubory."
+    }
   },
   "action": {
     "find": "Najít",
@@ -662,6 +670,8 @@
     "deleteCollectionBody": "'{{name}}' a vše v ní bude trvale smazáno. Bude také odebrána ze všech agentů, kteří ji používají. Tuto akci nelze vrátit zpět.",
     "deleteFolderBody": "'{{name}}' a vše v ní bude z této kolekce smazáno.",
     "deleteFileBody": "'{{name}}' bude z této kolekce smazán.",
+    "deleteAnswersNote": "Odpovědi, které ho použily, budou odstraněny. Na tyto otázky se můžete zeptat znovu.",
+    "deleteAnswersNoteBulk": "Odpovědi, které je použily, budou odstraněny. Na tyto otázky se můžete zeptat znovu.",
     "typedConfirmMismatch": "Neshoduje se. Napište to přesně tak, jak je uvedeno.",
     "deleteCollectionTitle": "Smazat kolekci?",
     "deleteFolderTitle": "Smazat složku?",
@@ -1573,10 +1583,11 @@
       "deleteProject": "Smazat projekt",
       "shareProject": "Sdílet projekt",
       "backToProjects": "Všechny projekty",
+      "unavailable": "Tento projekt pro vás není dostupný",
+      "unavailableBody": "Mohl být smazán, nebo k němu nemáte přístup.",
       "backToProject": "Zpět na projekt",
       "newChatInProject": "Nový chat",
       "recentChats": "Nedávné chaty",
-      "noChats": "V tomto projektu zatím nejsou žádné chaty",
       "startChatInProject": "Zahájit chat v tomto projektu",
       "createDialog": {
         "title": "Nový projekt",
@@ -1771,7 +1782,8 @@
       "archiveSuccess": "Projekt archivován",
       "archivedNoNewChats": "Tento projekt je archivovaný, nelze v něm zahájit nové chaty.",
       "archivedBanner": "Tento projekt je archivovaný. Chcete-li zahájit nové chaty, zrušte archivaci.",
-      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace."
+      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace.",
+      "newOnlyYouChat": "Nový chat, který uvidíte jen vy"
     },
     "scrollAttachmentsLeft": "Posunout přílohy doleva",
     "scrollAttachmentsRight": "Posunout přílohy doprava",
@@ -1814,6 +1826,7 @@
     },
     "voiceSttNotConfigured": "Pro povolení hlasového vstupu nakonfigurujte v nastavení Modely AI model pro převod řeči na text (STT).",
     "voiceSttLoading": "Zjišťování možností rozpoznávání řeči…",
+    "voiceSttCheckFailed": "Hlasový vstup se teď nepodařilo ověřit. Zkuste to za chvíli znovu.",
     "expandComposer": "Rozbalit editor zprávy",
     "stopGenerating": "Zastavit generování",
     "backToChat": "Zpět na chat",
@@ -2107,7 +2120,11 @@
       "noMatches": "Žádné shody",
       "keysHint": "↑ ↓ pohyb · Enter výběr · → otevřít zdroj · Esc zavřít",
       "keysHintTick": "↑ ↓ pohyb · Enter výběr · Alt+Enter zaškrtnutí · → otevřít zdroj · Esc zavřít",
-      "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu."
+      "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu.",
+      "projectFiles": "Soubory projektu",
+      "notInProject": "Není v tomto projektu, proto se neodešle: {{names}}",
+      "projectSourcesFailed": "Některé zdroje projektu se nepodařilo načíst.",
+      "someSourcesNotSearched": "Některé zdroje nebyly prohledány. Otevřete zdroj a hledejte v něm."
     },
     "answerFailedTitle": "Tato odpověď selhala",
     "answerFailedRetry": "Zkusit znovu",
@@ -2228,6 +2245,7 @@
     },
     "citationPopover": {
       "page": "Strana {{page}}",
+      "slide": "Snímek {{page}}",
       "paragraph": "Odstavec {{paragraph}}"
     },
     "searchDegraded": "Výsledky mohou být neúplné.",
@@ -2347,6 +2365,9 @@
       "sources_many": "Přečetl {{count}} zdroje."
     },
     "responseTabs": "Zobrazení odpovědi",
+    "sourceRemoved": {
+      "notice": "Tato odpověď byla odstraněna, protože byl smazán soubor, který použila."
+    },
     "notFound": {
       "title": "Ve vašich znalostech jsem o „{{subject}}“ nic nenašel.",
       "nothing": "Tato odpověď nevychází z žádného vašeho dokumentu, který by se toho týkal.",
@@ -5775,6 +5796,7 @@
         "other": "{{name}} je přidán, ale zatím nefunguje. Důvod najdete níže.",
         "dismiss": "Hotovo"
       },
+      "unavailable": "Servery MCP jsou dočasně nedostupné, protože úložiště nastavení není dosažitelné. Nic nebylo změněno. Zkuste to za chvíli znovu.",
       "searchYourServers": "Hledat ve vašich serverech",
       "categories": {
         "communication": "Komunikace",
@@ -6096,7 +6118,9 @@
         "previewCut": "Zobrazuje se prvních 200 KB. Celý soubor uvidíte po stažení.",
         "previewError": "Soubor se nepodařilo otevřít",
         "removeTitle": "Smazat {{path}}?",
-        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují."
+        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují.",
+        "downloadWarnTitle": "Stáhnout {{path}}?",
+        "downloadAnyway": "Stáhnout"
       },
       "versions": {
         "empty": "Zatím žádná historie verzí.",
@@ -6124,6 +6148,7 @@
         "preview": "Náhled",
         "previewError": "Nepodařilo se zobrazit náhled této dovednosti",
         "confirmImport": "Importovat dovednost",
+        "confirmWithoutRefused": "Importovat bez těchto souborů",
         "source": "Zdroj: {{source}}",
         "nameHint": "Malá písmena ve formátu kebab-case. Změňte jej, pokud je původní název již vestavěnou dovedností (například pptx).",
         "nameInvalid": "Název smí obsahovat pouze malá písmena, číslice a jednotlivé spojovníky.",
@@ -6132,11 +6157,9 @@
         "resourceCount_few": "{{count}} zdrojové soubory",
         "resourceCount_many": "{{count}} zdrojového souboru",
         "resourceCount_other": "{{count}} zdrojových souborů",
-        "skippedBinary_one": "{{count}} soubor nebyl importován. Podívejte se na upozornění.",
-        "skippedBinary_few": "{{count}} soubory nebyly importovány. Podívejte se na upozornění.",
-        "skippedBinary_many": "{{count}} souboru nebylo importováno. Podívejte se na upozornění.",
-        "skippedBinary_other": "{{count}} souborů nebylo importováno. Podívejte se na upozornění.",
-        "filesLabel": "Soubory v balíčku"
+        "filesLabel": "Soubory v balíčku",
+        "refusedTitle": "Soubory, které nelze importovat",
+        "refusedNote": "Nic se neimportuje, dokud dovednost neimportujete bez těchto souborů."
       },
       "candidates": {
         "title": "Čekající kandidáti na dovednosti",
@@ -6169,16 +6192,29 @@
         "sampleArguments": "Ukázkové argumenty",
         "tryIt": "Vyzkoušet",
         "saveFirst": "Uložte změny, abyste je mohli vyzkoušet.",
-        "share": "Kdo ho může používat",
-        "shareDescription": "Sdílený příkaz se zobrazí v nabídce / všech, se kterými je sdílen, se jménem autora.",
-        "sharePersonal": "Jen vy",
-        "shareTeam": "Tým: {{team}}",
-        "shareOrg": "Všichni ve vaší organizaci",
-        "shareError": "Uloženo, ale příkaz se nepodařilo sdílet. Zkuste to znovu.",
         "problemShadowed": "Skryto vestavěným příkazem /{{name}}. Přejmenujte ho, abyste ho mohli použít.",
         "shadowedTitle": "Některé příkazy jsou skryté vestavěnými příkazy",
         "shadowedBody": "PipesHub má nyní vestavěné příkazy s těmito názvy, takže se spustí vestavěný. Přejmenujte tyto, abyste je mohli použít:",
         "shadowedDismiss": "Rozumím"
+      },
+      "sharing": {
+        "title": "Sdílet {{name}}",
+        "share": "Sdílet",
+        "owner": "Vlastník",
+        "editor": "Editor",
+        "editorDescription": "Může měnit obsah a soubory",
+        "viewer": "Čtenář",
+        "viewerDescription": "Může ji číst a používat",
+        "org": "Všichni ve vaší organizaci",
+        "orgDescription": "Umožní všem v organizaci tuto dovednost najít a používat.",
+        "orgOff": "Bez přístupu",
+        "orgError": "Přístup organizace se nepodařilo změnit. Zkuste to znovu.",
+        "sharedBy": "Sdílí {{author}} · {{role}}",
+        "formerMember": "bývalý člen",
+        "viewerReadOnly": "{{author}} s vámi sdílí ke čtení a použití. Měnit ji může jen vlastník nebo editor.",
+        "editorNotice": "{{author}} s vámi sdílí jako s editorem. Sdílet nebo smazat ji může jen vlastník.",
+        "filterAll": "Vše",
+        "filterShared": "Sdíleno se mnou"
       },
       "scan": {
         "findingsTitle": "Co skener našel",
@@ -7278,6 +7314,7 @@
     "fileInformation": "Informace o souboru",
     "citationLabel": "Citace {{index}}",
     "page": "Strana {{number}}",
+    "slide": "Snímek {{number}}",
     "paragraph": "Odstavec {{number}}",
     "showMore": "Zobrazit více",
     "showLess": "Zobrazit méně",
@@ -8303,6 +8340,7 @@
     "somethingWentWrong": "Něco se pokazilo",
     "serverBusy": "Server je přetížený",
     "connectedServiceProblem": "Problém s připojenou službou",
+    "settingsUnreadable": "Uložená nastavení nelze přečíst",
     "accessDeniedDescription": "Nemáte oprávnění to udělat. Požádejte o přístup správce pracovního prostoru.",
     "invalidRequestDescription": "Některé údaje nejsou platné. Zkontrolujte je a zkuste to znovu.",
     "notFoundDescription": "Možná byla přesunuta nebo smazána. Obnovte stránku a zkuste to znovu.",
@@ -9209,6 +9247,32 @@
     "fileTooLarge": "Každý soubor smí mít nejvýše 5 MB.",
     "tooManyFiles": "Můžete přiložit až 5 souborů.",
     "filesTotalTooLarge": "Soubory mohou mít dohromady nejvýše 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. SECRET_KEY serveru pravděpodobně není ten, se kterým byla uložena: obnovte tento klíč a nastavení se vrátí.",
+    "unreadableMember": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. Požádejte správce, aby zkontroloval SECRET_KEY serveru.",
+    "conflict": "Někdo jiný to mezitím změnil. Načtěte stránku znovu a zkuste to znovu.",
+    "badge": "Nelze přečíst",
+    "replace": "Nahradit uložená nastavení",
+    "replaceHint": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zadáte všechny tajné hodnoty, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacing": "Nahrazujete uložená nastavení. Znovu zadejte všechny povinné tajné hodnoty, protože staré hodnoty nelze přečíst.",
+    "replaceHintNoSecrets": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zvolíte každé nastavení, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacingNoSecrets": "Nahrazujete uložená nastavení. Před uložením zkontrolujte každé nastavení, protože staré hodnoty nelze přečíst.",
+    "replaceRequired": "Povinné pro nahrazení uložených nastavení",
+    "replacePickType": "Vyberte akci, kterou chcete nastavit znovu.",
+    "replacePickTypePlaceholder": "Vybrat akci",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Klíč nelze obnovit? Smažte servery, které nelze přečíst, a pak je přidejte znovu. Smažou se i jejich přihlašovací údaje a protokol auditu zaznamená každé smazání.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Smazán {{count}} server, který nešlo přečíst. Chcete-li ho používat, přidejte ho znovu.",
+    "deletedUnreadable_few": "Smazány {{count}} servery, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_many": "Smazáno {{count}} serveru, který nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_other": "Smazáno {{count}} serverů, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadableAgents_one": "{{count}} agent přišel o smazaný server. Přidejte server znovu a pak ho k tomuto agentovi připojte:",
+    "deletedUnreadableAgents_few": "{{count}} agenti přišli o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_many": "{{count}} agenta přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_other": "{{count}} agentů přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {
@@ -12463,6 +12527,111 @@
         "action": "Pozvat lidi"
       }
     }
+  },
+  "gettingStarted": {
+    "title": "Začínáme",
+    "complete": "Vše hotovo",
+    "progress": "Hotovo {{done}} z {{total}}",
+    "hide": "Skrýt Začínáme",
+    "startTour": "Spustit průvodce",
+    "doneSuffix": "Hotovo",
+    "dismiss": "Zavřít nápovědu",
+    "steps": {
+      "ask": {
+        "label": "Položte první otázku",
+        "description": "Zeptejte se na svou práci vlastními slovy. Každá odpověď ukazuje zdroje."
+      },
+      "connector": {
+        "label": "Přidejte první konektor",
+        "description": "Připojte aplikaci svého týmu, aby odpovědi vycházely z vaší práce."
+      },
+      "askConnector": {
+        "label": "Zeptejte se konektoru",
+        "description": "Uveďte konektor pomocí @ a odpověď bude číst jen tuto aplikaci."
+      },
+      "skill": {
+        "label": "Použijte první dovednost",
+        "description": "Dovednost je uložený pracovní postup. Přidejte ji pomocí /."
+      },
+      "createProject": {
+        "label": "Vytvořte projekt",
+        "description": "Místo pro jeden úkol, s chaty, soubory a pokyny pohromadě."
+      },
+      "instructions": {
+        "label": "Přidejte soubory a pokyny",
+        "description": "Každý chat v projektu jimi začíná, takže stejný kontext nevkládáte dvakrát."
+      },
+      "askProject": {
+        "label": "Zeptejte se v projektu",
+        "description": "Odpovědi vycházejí nejprve ze souborů a pokynů projektu."
+      },
+      "upload": {
+        "label": "Nahrajte první soubor",
+        "description": "Přidejte PDF, prezentace a poznámky mimo vaše aplikace, ať z nich odpovědi mohou čerpat."
+      },
+      "collection": {
+        "label": "Vytvořte první kolekci",
+        "description": "Shromážděte soubory k jednomu tématu na místě, které budete udržovat aktuální."
+      },
+      "askCollection": {
+        "label": "Zeptejte se v kolekci",
+        "description": "Zaměřte otázku na jednu kolekci a odpověď použije jen její soubory."
+      },
+      "createAgent": {
+        "label": "Vytvořte prvního agenta",
+        "description": "Popište úkol, který opakujete, a nastavte agenta, který ho zvládne."
+      },
+      "callAgent": {
+        "label": "Zeptejte se svého agenta",
+        "description": "Zadejte agentovi úkol v chatu s ním."
+      },
+      "approveAction": {
+        "label": "Schvalte jeho první akci",
+        "description": "Před akcí se zeptá, takže přesně vidíte, co chce udělat."
+      },
+      "createSchedule": {
+        "label": "Vytvořte první plán",
+        "description": "Vyberte úkol, který se spustí sám, každý den nebo v čase, který zvolíte."
+      },
+      "runSchedule": {
+        "label": "Jednou ho spusťte",
+        "description": "Vyzkoušejte plán hned, místo čekání na jeho čas."
+      }
+    },
+    "guides": {
+      "ask": "Zeptejte se na cokoli ze své práce.\nOdpověď ukáže použité zdroje.",
+      "connector": "Vyberte aplikaci svého týmu a připojte ji.",
+      "askConnector": "Napište @ a vyberte konektor, kterého se chcete zeptat.",
+      "skill": "Napište / a vyberte dovednost pro svou otázku.",
+      "createProject": "Kliknutím na Nový projekt jej založíte.",
+      "instructions": "Tady přidejte soubory a napište pokyny. Použijí se i kolekce a konektory, které přidáte.",
+      "askProject": "Zeptejte se tady. Odpovědi vycházejí ze souborů a pokynů tohoto projektu.",
+      "upload": "Přes Nový nahrajte soubor do této kolekce.",
+      "collection": "Přes + vytvořte kolekci k jednomu tématu.",
+      "askCollection": "Napište @ a vyberte kolekci. Odpověď použije jen její soubory.",
+      "createAgent": "Kliknutím na Nový agent jej nastavíte.",
+      "callAgent": "Otevřete některého ze svých agentů a na něco se ho zeptejte.",
+      "createProjectName": "Pojmenujte projekt a napište, k čemu je.",
+      "openProject": "Otevřete projekt a přidejte mu soubory a pokyny.",
+      "createFirst": "Začněte tlačítkem Nový projekt.",
+      "createAgentFirst": "Nejprve vytvořte agenta přes Nový agent.",
+      "openProjectAsk": "Otevřete svůj projekt a zeptejte se v něm.",
+      "openCollection": "Nejdřív otevřete kolekci, pak přes Nový nahrajte soubor.",
+      "createCollectionFirst": "Nejdřív přes + vytvořte kolekci, pak do ní nahrajte soubory.",
+      "createSchedule": "Klikněte na Nový plán a nastavte ho.",
+      "runSchedule": "Klikněte na Spustit nyní a plán vyzkoušejte.",
+      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán."
+    },
+    "back": "Zpět",
+    "goals": {
+      "answers": "Získejte odpovědi ze své práce",
+      "projects": "Práce v projektech",
+      "knowledge": "Nastavte si znalostní bázi",
+      "agents": "Vytvořte agenta",
+      "automate": "Automatizujte opakovanou práci"
+    },
+    "completeHint": "Už se tu vyznáte.",
+    "open": "Otevřít: {{step}}"
   },
   "updateNotice": {
     "available": "PipesHub {{latest}} je k dispozici. Používáte {{current}}.",

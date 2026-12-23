@@ -486,7 +486,11 @@
     "clearFilters": "清除篩選",
     "gridView": "格狀檢視",
     "listView": "清單檢視",
-    "closeSearch": "關閉搜尋"
+    "closeSearch": "關閉搜尋",
+    "sourceRemoved": {
+      "label": "來源已刪除",
+      "hint": "由於其來源已被刪除，內容已移除。重新執行聊天即可重新產生。"
+    }
   },
   "notifications": {
     "title": "通知",
@@ -520,7 +524,11 @@
     "loadingList": "正在載入通知…",
     "emptyBody": "你的聊天的分享、提及和變更會顯示在這裡。",
     "showMore": "顯示更多",
-    "showLess": "收起"
+    "showLess": "收起",
+    "projectAdded": {
+      "title": "{{name}} 已將你加入專案 {{project}}",
+      "body": "你現在可以開啟其中的聊天和檔案。"
+    }
   },
   "action": {
     "find": "尋找",
@@ -641,6 +649,8 @@
     "deleteCollectionBody": "'{{name}}' 及其中的所有內容將被永久刪除。它也會從所有使用它的代理中移除。此操作無法復原。",
     "deleteFolderBody": "'{{name}}' 及其中的所有內容將從此集合中刪除。",
     "deleteFileBody": "'{{name}}' 將從此集合中刪除。",
+    "deleteAnswersNote": "使用了它的回答將被移除。您可以重新提出這些問題。",
+    "deleteAnswersNoteBulk": "使用了這些項目的回答將被移除。您可以重新提出這些問題。",
     "typedConfirmMismatch": "不相符。請依顯示的內容準確輸入。",
     "deleteCollectionTitle": "刪除集合？",
     "deleteFolderTitle": "刪除資料夾？",
@@ -1497,10 +1507,11 @@
       "deleteProject": "刪除專案",
       "shareProject": "分享專案",
       "backToProjects": "所有專案",
+      "unavailable": "你無法存取此專案",
+      "unavailableBody": "它可能已被刪除，或你沒有存取權限。",
       "backToProject": "返回專案",
       "newChatInProject": "新對話",
       "recentChats": "最近對話",
-      "noChats": "此專案中尚無對話",
       "startChatInProject": "在此專案中開始對話",
       "createDialog": {
         "title": "新建專案",
@@ -1683,7 +1694,8 @@
       "archiveSuccess": "專案已封存",
       "archivedNoNewChats": "此專案已封存，無法在其中開始新對話。",
       "archivedBanner": "此專案已封存。取消封存後即可開始新對話。",
-      "archivedBannerMember": "此專案已封存，無法開始新對話。請擁有者取消封存。"
+      "archivedBannerMember": "此專案已封存，無法開始新對話。請擁有者取消封存。",
+      "newOnlyYouChat": "僅您自己可見的新對話"
     },
     "demoHide": "隱藏示範資料",
     "scrollAttachmentsLeft": "向左捲動附件",
@@ -1763,6 +1775,7 @@
     },
     "voiceSttNotConfigured": "請在「AI 模型」設定中設定語音轉文字（STT）模型，以啟用語音輸入。",
     "voiceSttLoading": "正在檢查語音功能…",
+    "voiceSttCheckFailed": "目前無法檢查語音輸入。請稍後再試。",
     "expandComposer": "展開輸入框",
     "stopGenerating": "停止產生",
     "backToChat": "返回對話",
@@ -2044,7 +2057,11 @@
       "noMatches": "無相符項目",
       "keysHint": "↑ ↓ 移動 · Enter 選取 · → 開啟來源 · Esc 關閉",
       "keysHintTick": "↑ ↓ 移動 · Enter 選取 · Alt+Enter 勾選 · → 開啟來源 · Esc 關閉",
-      "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。"
+      "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。",
+      "projectFiles": "專案檔案",
+      "notInProject": "不在此專案中，因此不會傳送：{{names}}",
+      "projectSourcesFailed": "部分專案來源無法載入。",
+      "someSourcesNotSearched": "部分來源未被搜尋。開啟某個來源即可在其中搜尋。"
     },
     "answerFailedTitle": "此回答失敗",
     "answerFailedRetry": "重試",
@@ -2148,6 +2165,7 @@
     },
     "citationPopover": {
       "page": "第 {{page}} 頁",
+      "slide": "投影片 {{page}}",
       "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "結果可能不完整。",
@@ -2265,6 +2283,9 @@
       "retry": "重試"
     },
     "responseTabs": "回答檢視",
+    "sourceRemoved": {
+      "notice": "此回答已被移除，因為它使用的檔案已被刪除。"
+    },
     "notFound": {
       "title": "在您的知識庫中找不到關於「{{subject}}」的任何內容。",
       "nothing": "此回答並非根據您關於該主題的任何文件。",
@@ -5581,6 +5602,7 @@
         "other": "{{name}} 已新增，但還無法使用。原因見下方。",
         "dismiss": "完成"
       },
+      "unavailable": "無法連線到設定儲存空間，MCP 伺服器暫時無法使用。未做任何變更。請稍後再試。",
       "searchYourServers": "搜尋你的伺服器",
       "categories": {
         "communication": "溝通",
@@ -5890,7 +5912,9 @@
         "previewCut": "僅顯示前 200 KB。下載檔案即可查看全部內容。",
         "previewError": "無法開啟檔案",
         "removeTitle": "刪除 {{path}}？",
-        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。"
+        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。",
+        "downloadWarnTitle": "要下載 {{path}} 嗎？",
+        "downloadAnyway": "下載"
       },
       "versions": {
         "empty": "尚無版本歷程。",
@@ -5918,13 +5942,15 @@
         "preview": "預覽",
         "previewError": "預覽此技能失敗",
         "confirmImport": "匯入技能",
+        "confirmWithoutRefused": "不含這些檔案匯入",
         "source": "來源：{{source}}",
         "nameHint": "使用小寫加連字號。如果原始名稱已是內建技能（例如 pptx），請改用其他名稱。",
         "nameInvalid": "名稱只能包含小寫字母、數字和單一連字號。",
         "originalName": "原始名稱：{{name}}",
         "resourceCount_other": "{{count}} 個資源",
-        "skippedBinary_other": "有 {{count}} 個檔案未匯入。請查看警告。",
-        "filesLabel": "套件中的檔案"
+        "filesLabel": "套件中的檔案",
+        "refusedTitle": "無法匯入的檔案",
+        "refusedNote": "除非不含這些檔案匯入技能，否則不會匯入任何內容。"
       },
       "candidates": {
         "title": "待審核的技能候選項目",
@@ -5963,16 +5989,29 @@
         "sampleArguments": "範例引數",
         "tryIt": "試用",
         "saveFirst": "儲存變更後即可試用。",
-        "share": "誰可以使用",
-        "shareDescription": "分享的指令會顯示在所有分享對象的 / 選單中，並附上作者名稱。",
-        "sharePersonal": "僅限你自己",
-        "shareTeam": "團隊：{{team}}",
-        "shareOrg": "你組織中的所有人",
-        "shareError": "已儲存，但無法分享該指令。請再試一次。",
         "problemShadowed": "被內建的 /{{name}} 隱藏。請重新命名後再使用。",
         "shadowedTitle": "部分指令被內建指令隱藏",
         "shadowedBody": "PipesHub 現已內建同名指令，因此會執行內建指令。請重新命名以下指令後再使用：",
         "shadowedDismiss": "知道了"
+      },
+      "sharing": {
+        "title": "共用 {{name}}",
+        "share": "共用",
+        "owner": "擁有者",
+        "editor": "編輯者",
+        "editorDescription": "可以變更其內容和檔案",
+        "viewer": "檢視者",
+        "viewerDescription": "可以閱讀和使用",
+        "org": "組織中的所有人",
+        "orgDescription": "讓組織中的所有人都能找到並使用此技能。",
+        "orgOff": "無存取權",
+        "orgError": "無法變更組織的存取權。請再試一次。",
+        "sharedBy": "由 {{author}} 共用 · {{role}}",
+        "formerMember": "一位前成員",
+        "viewerReadOnly": "{{author}} 已與你共用，供閱讀和使用。只有其擁有者或編輯者可以變更。",
+        "editorNotice": "{{author}} 已以編輯者身分與你共用。只有其擁有者可以共用或刪除。",
+        "filterAll": "全部",
+        "filterShared": "與我共用"
       },
       "scan": {
         "findingsTitle": "掃描器發現的內容",
@@ -7051,6 +7090,7 @@
     "fileInformation": "檔案資訊",
     "citationLabel": "引用 {{index}}",
     "page": "第 {{number}} 頁",
+    "slide": "投影片 {{number}}",
     "paragraph": "第 {{number}} 段",
     "showMore": "顯示更多",
     "showLess": "顯示較少",
@@ -8250,6 +8290,7 @@
     "somethingWentWrong": "發生錯誤",
     "serverBusy": "伺服器忙碌中",
     "connectedServiceProblem": "連線的服務發生問題",
+    "settingsUnreadable": "無法讀取已儲存的設定",
     "accessDeniedDescription": "你沒有執行此操作的權限。請向工作區管理員申請存取權限。",
     "invalidRequestDescription": "部分資訊無效。請檢查後重試。",
     "notFoundDescription": "它可能已被移動或刪除。請重新整理頁面後重試。",
@@ -8940,6 +8981,28 @@
     "fileTooLarge": "每個檔案不得超過 5 MB。",
     "tooManyFiles": "最多只能附加 5 個檔案。",
     "filesTotalTooLarge": "檔案總大小不能超過 8 MB。"
+  },
+  "storedSettings": {
+    "unreadable": "這些設定已儲存，但無法讀取，因此未做任何變更。伺服器的 SECRET_KEY 可能不是儲存這些設定時使用的金鑰：還原該金鑰即可找回設定。",
+    "unreadableMember": "這些設定已儲存，但無法讀取，因此未做任何變更。請管理員檢查伺服器的 SECRET_KEY。",
+    "conflict": "其他人已變更此項目。請重新載入後再試一次。",
+    "badge": "無法讀取",
+    "replace": "取代已儲存的設定",
+    "replaceHint": "無法還原金鑰？那就取代這些設定：你需要重新輸入所有機密值，舊值將被永久覆寫，稽核記錄會記下此操作。",
+    "replacing": "你正在取代已儲存的設定。由於舊值無法讀取，請重新輸入所有必填的機密值。",
+    "replaceHintNoSecrets": "無法還原金鑰？那就取代這些設定：你需要重新選擇每一項設定，舊值將被永久覆寫，稽核記錄會記下此操作。",
+    "replacingNoSecrets": "你正在取代已儲存的設定。由於舊值無法讀取，請在儲存前檢查每一項設定。",
+    "replaceRequired": "取代已儲存的設定時必填",
+    "replacePickType": "請選擇要重新設定的操作。",
+    "replacePickTypePlaceholder": "選擇操作",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "無法還原金鑰？刪除無法讀取的伺服器，然後重新新增。它們的憑證也會一併刪除，稽核記錄會記下每次刪除。",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "已刪除 {{count}} 個無法讀取的伺服器。重新新增後即可使用。",
+    "deletedUnreadable_other": "已刪除 {{count}} 個無法讀取的伺服器。重新新增後即可使用。",
+    "deletedUnreadableAgents_one": "{{count}} 個代理程式失去了一個已刪除的伺服器。請重新新增該伺服器，然後將其連接到這些代理程式：",
+    "deletedUnreadableAgents_other": "{{count}} 個代理程式失去了一個已刪除的伺服器。請重新新增該伺服器，然後將其連接到這些代理程式：",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {
@@ -11928,6 +11991,111 @@
         "action": "邀請成員"
       }
     }
+  },
+  "gettingStarted": {
+    "title": "快速上手",
+    "complete": "全部完成",
+    "progress": "已完成 {{done}} / {{total}}",
+    "hide": "隱藏快速上手",
+    "startTour": "開始導覽",
+    "doneSuffix": "已完成",
+    "dismiss": "關閉提示",
+    "steps": {
+      "ask": {
+        "label": "提出第一個問題",
+        "description": "用日常語言詢問您的工作。每個回答都會顯示來源。"
+      },
+      "connector": {
+        "label": "加入第一個連接器",
+        "description": "連接團隊使用的應用程式，讓回答來自你們自己的工作。"
+      },
+      "askConnector": {
+        "label": "直接詢問某個連接器",
+        "description": "用 @ 指定連接器，回答只讀取該應用程式。"
+      },
+      "skill": {
+        "label": "使用第一個技能",
+        "description": "技能是儲存下來的工作方式。用 / 加入。"
+      },
+      "createProject": {
+        "label": "建立專案",
+        "description": "為一項工作建立專屬空間，聊天、檔案和指示放在一起。"
+      },
+      "instructions": {
+        "label": "加入檔案和指示",
+        "description": "專案中的每個對話都從這些指示開始，不必重複貼上背景。"
+      },
+      "askProject": {
+        "label": "在專案內提問",
+        "description": "回答會優先使用專案的檔案和指示。"
+      },
+      "upload": {
+        "label": "上傳第一個檔案",
+        "description": "加入應用程式以外的 PDF、簡報和筆記，讓回答也能引用。"
+      },
+      "collection": {
+        "label": "建立第一個集合",
+        "description": "把同一主題的檔案集中一處並持續更新。"
+      },
+      "askCollection": {
+        "label": "在集合內提問",
+        "description": "把問題指向一個集合，回答只使用其中的檔案。"
+      },
+      "createAgent": {
+        "label": "建立第一個代理程式",
+        "description": "描述一項重複的工作，設定代理程式來完成。"
+      },
+      "callAgent": {
+        "label": "向代理程式提問",
+        "description": "在與代理程式的對話中交給它一項任務。"
+      },
+      "approveAction": {
+        "label": "核准它的第一個動作",
+        "description": "它會先詢問再行動，你能清楚看到它要做什麼。"
+      },
+      "createSchedule": {
+        "label": "建立第一個排程",
+        "description": "選擇一項工作，讓它每天或在你選定的時間自動執行。"
+      },
+      "runSchedule": {
+        "label": "執行一次",
+        "description": "不必等到設定的時間，現在就試試你的排程。"
+      }
+    },
+    "guides": {
+      "ask": "詢問任何與工作有關的問題。\n回答會顯示所用來源。",
+      "connector": "選擇團隊使用的應用程式進行連接。",
+      "askConnector": "輸入 @ 並選擇一個連接器直接提問。",
+      "skill": "輸入 / 並為問題選擇一個技能。",
+      "createProject": "點選「新增專案」開始。",
+      "instructions": "在這裡加入檔案並撰寫指示，你加入的集合和連接器也會被使用。",
+      "askProject": "在這裡提問，回答以本專案的檔案和指示為基礎。",
+      "upload": "用「新增」把檔案上傳到這個集合。",
+      "collection": "用「+」為一個主題建立集合。",
+      "askCollection": "輸入 @ 並選擇集合，回答只使用其中的檔案。",
+      "createAgent": "點選「新增代理程式」進行設定。",
+      "callAgent": "開啟一個代理程式並向它提問。",
+      "createProjectName": "為專案命名，並說明它的用途。",
+      "openProject": "開啟專案，加入檔案和指示。",
+      "createFirst": "從「新增專案」開始。",
+      "createAgentFirst": "請先用「新增代理程式」建立一個。",
+      "openProjectAsk": "開啟你的專案，在其中提問。",
+      "openCollection": "先開啟一個集合，再用「新增」上傳檔案。",
+      "createCollectionFirst": "先用「+」建立一個集合，再把檔案上傳到其中。",
+      "createSchedule": "點選「新增排程」來建立。",
+      "runSchedule": "點選「立即執行」來試試這個排程。",
+      "createScheduleFirst": "先用「新增排程」建立一個排程。"
+    },
+    "back": "返回",
+    "goals": {
+      "answers": "從您的工作中取得答案",
+      "projects": "在專案中工作",
+      "knowledge": "建立知識庫",
+      "agents": "建立代理程式",
+      "automate": "自動完成例行工作"
+    },
+    "completeHint": "你已經熟悉用法了。",
+    "open": "開啟：{{step}}"
   },
   "updateNotice": {
     "available": "PipesHub {{latest}} 已推出。您目前使用的是 {{current}}。",

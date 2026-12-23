@@ -127,12 +127,22 @@ async def test_user_purged_dispatches_to_purge(monkeypatch: pytest.MonkeyPatch) 
     assert await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False)) is True
     args, kwargs = purge.await_args
     assert args[1:] == ("org-1", "u1", "uk", "admin1")
-    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False}
+    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False, "requested_at": None}
     await svc.process_event("userPurged", _event(heirUserId=None, deletedAt=1))
-    assert purge.await_args.kwargs == {"dry_run": True, "connector_deletes": [], "delete_data": False}
+    assert purge.await_args.kwargs == {
+        "dry_run": True, "connector_deletes": [], "delete_data": False, "requested_at": None,
+    }
     # The connectors an earlier answer listed as deleting come back with the next request.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, connectorDeletes=["c-1"]))
-    assert purge.await_args.kwargs == {"dry_run": False, "connector_deletes": ["c-1"], "delete_data": False}
+    assert purge.await_args.kwargs == {
+        "dry_run": False, "connector_deletes": ["c-1"], "delete_data": False, "requested_at": None,
+    }
     # The admin's choice at the delete reaches the purge, with a way to delete knowledge bases.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, deleteData=True))
     assert purge.await_args.kwargs["delete_data"] is True and purge.await_args.args[0].delete_kb is not None
+    # The request names itself, so its answer can be told from an answer to an earlier one.
+    await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, requestedAt=1766))
+    assert purge.await_args.kwargs["requested_at"] == 1766
+    for odd in ("1766", 17.5, True):
+        await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, requestedAt=odd))
+        assert purge.await_args.kwargs["requested_at"] is None

@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiokafka.structs import TopicPartition
 
+from app.services.messaging import message_log
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -31,8 +32,8 @@ from app.services.messaging.kafka.consumer.indexing_consumer import (
     IndexingKafkaConsumer,
 )
 from app.services.resource_governor.models import ParseTier
+from app.utils.logger import log_record_fields
 from tests.support.eventually import until
-from tests.support.log_capture import logged_line
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -697,10 +698,14 @@ class TestBackpressureAlreadyLogged:
 class TestConsumeLoopErrorLine:
 
     @pytest.mark.asyncio
-    async def test_a_loop_error_without_text_is_logged_with_its_type_and_stack(
-        self, consumer: IndexingKafkaConsumer, caplog: pytest.LogCaptureFixture,
+    @pytest.mark.parametrize(("error_every", "level"), [(30, logging.WARNING), (1, logging.ERROR)])
+    async def test_a_loop_error_without_text_names_its_type_and_escalates_with_its_stack(
+        self, consumer: IndexingKafkaConsumer, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+        error_every: int, level: int,
     ) -> None:
-        """A timeout has no text: the line names its type and carries its stack, so it says what failed and where."""
+        """A timeout has no text: the line names its type. The loop reads again, so one failure is a WARNING; the
+        ERROR a run of them escalates to carries the stack, so it says what failed and where."""
+        monkeypatch.setattr(message_log.LoopFailures, "ERROR_EVERY", error_every)
         consumer.running = True
         mock_consumer = MagicMock()
         calls = 0
@@ -717,11 +722,12 @@ class TestConsumeLoopErrorLine:
         mock_consumer.assignment.return_value = set()
         mock_consumer.paused.return_value = set()
         consumer.consumer = mock_consumer
-        with caplog.at_level(logging.ERROR, logger=consumer.logger.name), \
+        with caplog.at_level(logging.WARNING, logger=consumer.logger.name), \
              patch("asyncio.sleep", new_callable=AsyncMock):
             await consumer._IndexingKafkaConsumer__consume_loop()
 
-        line = logged_line(caplog.records, logging.ERROR, "Error in consume_messages loop")
-        assert line.getMessage().startswith("Error in consume_messages loop"), "the words existing searches and alerts match stay in the message"
-        assert "TimeoutError" in line.getMessage(), "in the line itself, not only in its stack"
-        assert line.exc_info is not None and line.exc_info[0] is TimeoutError
+        lines = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        assert [r.levelno for r in lines] == [level]
+        assert log_record_fields(lines[0])["error_type"] == "TimeoutError", "in the line itself, not only in its stack"
+        if level == logging.ERROR:
+            assert lines[0].exc_info is not None and lines[0].exc_info[0] is TimeoutError

@@ -429,9 +429,6 @@ export class FileProcessorService implements IFileUploadService {
         try {
           this.processFileMetadata(req, files);
         } catch (metadataError) {
-          logger.error('File metadata processing failed', {
-            error: metadataError,
-          });
           return next(metadataError);
         }
 
@@ -487,8 +484,7 @@ export class FileProcessorService implements IFileUploadService {
     if (req.body.files_metadata) {
       try {
         filesMetadata = JSON.parse(req.body.files_metadata);
-      } catch (error) {
-        logger.error('Failed to parse files_metadata JSON', { error });
+      } catch {
         throw new BadRequestError(
           'Invalid files_metadata format. Expected JSON array.',
         );
@@ -496,10 +492,6 @@ export class FileProcessorService implements IFileUploadService {
 
       // Validate metadata count matches files count
       if (filesMetadata.length !== files.length) {
-        logger.error('Metadata count mismatch', {
-          filesCount: files.length,
-          metadataCount: filesMetadata.length,
-        });
         throw new BadRequestError(
           `Metadata count mismatch: expected ${files.length} entries but got ${filesMetadata.length}`,
         );
@@ -629,8 +621,7 @@ export class FileProcessorService implements IFileUploadService {
           files[0]?.buffer?.toString('utf-8') as string,
         );
       }
-    } catch (error) {
-      logger.error('Error parsing JSON file', { error });
+    } catch {
       throw new BadRequestError('Invalid JSON file');
     }
   }

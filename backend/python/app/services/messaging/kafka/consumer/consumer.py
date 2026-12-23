@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from collections import deque
+import logging
 from logging import Logger
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -15,6 +16,7 @@ from app.services.messaging import message_log
 from app.services.messaging.config import MessageHandler, StreamMessage, messaging_env
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
+from app.utils.error_class import log_failure
 from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig, kafka_security_kwargs
 
 if TYPE_CHECKING:
@@ -301,6 +303,7 @@ class KafkaMessagingConsumer(IMessagingConsumer):
         """Main consumption loop with Redis-based retry tracking."""
         try:
             self.logger.info("Starting Kafka consumer loop")
+            failures = message_log.LoopFailures(self.logger)
             while self.running:
                 try:
                     self.__resume_retried_partitions()
@@ -330,11 +333,11 @@ class KafkaMessagingConsumer(IMessagingConsumer):
                     self.logger.info("Kafka consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error(f"Error in consume_messages loop: {e}")
+                    failures.failed(e, retry_in_s=1)
                     await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error(f"Fatal error in consume_messages: {e}")
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             await self.cleanup()
 

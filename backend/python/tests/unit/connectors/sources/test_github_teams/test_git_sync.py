@@ -18,6 +18,7 @@ from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.content_cache.git_host import GitHubHost
 from app.connectors.sources.github_teams.git_sync import GitSync
 from app.connectors.sources.github_teams.repos import ReposSync
+from tests.support.config_double import bridge_cas_class
 from tests.support.git_host import (
     GitHttpHost,
     bare_repository,
@@ -124,6 +125,9 @@ class KV:
 
     async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.data if k.startswith(directory)]
+
+
+bridge_cas_class(KV)
 
 
 class Rig:

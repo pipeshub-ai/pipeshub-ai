@@ -1,5 +1,6 @@
 'use client';
 
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { KnowledgeBaseApi } from '@/knowledge-base/api';
@@ -23,6 +24,8 @@ function fileKey(path: string): string {
 interface UseKbStreamUploadOptions {
   /** Resolves the target KB id, lazily creating it on first call (`ProjectApi.ensureKnowledgeBase`). */
   getKbId: () => Promise<string>;
+  /** The project the files go to, for its Getting started step. */
+  projectId?: string;
   /** Called once after a batch finishes with at least one success, so the caller can refresh its file list. */
   onUploaded?: () => void;
 }
@@ -37,7 +40,7 @@ interface UseKbStreamUploadOptions {
  * Deliberately does not replicate the KB page's folder-priming/batching
  * logic: a project's uploads always land at its linked KB's root.
  */
-export function useKbStreamUpload({ getKbId, onUploaded }: UseKbStreamUploadOptions) {
+export function useKbStreamUpload({ getKbId, onUploaded, projectId }: UseKbStreamUploadOptions) {
   const { t } = useTranslation();
 
   /**
@@ -134,6 +137,7 @@ export function useKbStreamUpload({ getKbId, onUploaded }: UseKbStreamUploadOpti
               if (evt.event === 'file:succeeded') {
                 if (storeId) useUploadStore.getState().completeUpload(storeId);
                 anySuccess = true;
+                if (projectId) recordStep(`projectFiles:${projectId}`);
               } else if (evt.event === 'file:failed') {
                 if (storeId) {
                   const errors =
@@ -193,7 +197,7 @@ export function useKbStreamUpload({ getKbId, onUploaded }: UseKbStreamUploadOpti
       if (anySuccess) onUploaded?.();
       return true;
     },
-    [getKbId, onUploaded, t],
+    [getKbId, onUploaded, t, projectId],
   );
 
   return { uploadFiles };

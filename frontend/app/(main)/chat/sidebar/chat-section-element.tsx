@@ -11,6 +11,7 @@ import { Conversation } from '@/chat/types';
 import { useChatStore, isConversationStreamingInScope } from '@/chat/store';
 import type { MoreChatsRowSnapshot, RailRowsSnapshot } from '@/chat/store';
 import { ChatApi } from '@/chat/api';
+import { currentOpen } from '@/chat/chat-open';
 import { holdTitle } from '@/chat/utils/held-titles';
 import { dropQueuedFor } from '@/chat/utils/queued-send';
 import { AgentsApi } from '@/app/(main)/agents/api';
@@ -393,7 +394,7 @@ export function ChatSectionElement({
         } else {
           store.clearActiveSlot();
         }
-        router.replace(agentId ? buildChatHref({ agentId }) : '/chat/');
+        router.replace(buildChatHref({ agentId, projectId }));
       }
     } catch {
       // keep dialog open on error
@@ -465,7 +466,7 @@ export function ChatSectionElement({
       } else {
         store.clearActiveSlot();
       }
-      router.replace(agentId ? buildChatHref({ agentId }) : '/chat/');
+      router.replace(buildChatHref({ agentId, projectId }));
     }
     isArchiving.current = false;
     const id = toast.success(t('chat.chatArchived'), {
@@ -535,7 +536,8 @@ export function ChatSectionElement({
         onDelete={() => setDeleteDialogOpen(true)}
         showRename={true}
         showArchive={true}
-        onMoveToProject={projectsEnabled ? () => setMoveDialogOpen(true) : undefined}
+        // Agent chats never go in a project; one already in a project can still be taken out.
+        onMoveToProject={projectsEnabled && !agentId ? () => setMoveDialogOpen(true) : undefined}
         onRemoveFromProject={
           projectsEnabled && conversation.projectId ? () => void handleRemoveFromProject() : undefined
         }
@@ -544,6 +546,7 @@ export function ChatSectionElement({
   const row = chatSlots.useChatRow({
     conversation,
     agentId,
+    projectId,
     ownerMenu,
     isHovered,
     isActive,
@@ -631,7 +634,16 @@ export function ChatSectionElement({
         titleEnd={pinMark}
         isActive={isActive}
         href={conversationHref}
-        onClick={onClick}
+        onClick={() => {
+          // The address already names this chat but another view is open (New chat, not drawn yet): Next draws
+          // nothing for this click, so the page is asked to open it.
+          const state = useChatStore.getState();
+          const shown = state.activeSlotId ? state.slots[state.activeSlotId] : null;
+          if (currentOpen().target === `chat:${conversation.id}` && shown?.convId !== conversation.id) {
+            state.askAddressAgain(conversation.id);
+          }
+          onClick();
+        }}
         textColor="var(--text-primary)"
         forceHighlight={menuOpen}
         onHoverChange={setIsHovered}
@@ -675,6 +687,7 @@ export function GeneratingTitleItem({ slotId }: { slotId: string }) {
   const currentConversationId = searchParams?.get('conversationId') ?? null;
   const activeSlotId = useChatStore((s) => s.activeSlotId);
   const slotConvId = useChatStore((s) => s.slots[slotId]?.convId ?? null);
+  const projectId = useChatStore((s) => s.slots[slotId]?.projectId ?? null);
   const pendingTitle = useChatStore((s) => s.pendingConversations[slotId]?.title ?? null);
   const waiting = useChatStore((s) => slotWaitingCount(s.slots[slotId]) > 0);
 
@@ -686,13 +699,13 @@ export function GeneratingTitleItem({ slotId }: { slotId: string }) {
   const agentId = rawAgent?.trim() ? rawAgent : null;
   const href =
     slotConvId != null && slotConvId !== ''
-      ? buildChatHref({ agentId, conversationId: slotConvId })
+      ? buildChatHref({ agentId, projectId, conversationId: slotConvId })
       : undefined;
 
   const handleClick = () => {
     useChatStore.getState().setActiveSlot(slotId);
     if (!slotConvId) {
-      router.push(agentId ? buildChatHref({ agentId }) : '/chat/');
+      router.push(buildChatHref({ agentId, projectId }));
     }
   };
 
