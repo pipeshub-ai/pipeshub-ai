@@ -6,7 +6,7 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
-import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
+import { sourcesOfCopy, type SourcesGiven } from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
@@ -91,14 +91,6 @@ export interface ForkedMessage {
   hidden?: boolean;
 }
 
-/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
-const readByOther = (sourcesRead: unknown): unknown => {
-  if (typeof sourcesRead !== 'object' || sourcesRead === null)
-    return sourcesRead;
-  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
-  return read;
-};
-
 const stubPair = (): ForkedMessage[] =>
   (['user_query', 'bot_response'] as const).map((messageType) => ({
     messageType,
@@ -110,27 +102,35 @@ const stubPair = (): ForkedMessage[] =>
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
- * copy; a turn of another participant that passes the label check is copied without them, and its copy is judged by
- * all that the earlier turns it was given had read.
+ * copy; a turn of another participant that passes the label check is copied without them, and with its sources as
+ * `sourcesOfCopy` keeps them: `agentKey` is the agent whose conversation it is.
  */
 function copiedFields(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
+  agentKey: string | null,
 ): ForkedMessageFields {
   const senderId = message.senderId ?? ownerId;
   const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
+  const sources =
+    senderId === forkerId
+      ? undefined
+      : sourcesOfCopy(
+          { sourcesRead, sourcesGiven },
+          agentKey === null ? [] : [agentKey],
+        );
   return {
     ...message.fields,
     ...(appliedFilters !== undefined && {
       appliedFilters: appliedFiltersFor(appliedFilters, senderId, forkerId),
     }),
-    ...(sourcesGiven !== undefined &&
-      senderId !== forkerId && {
-        sourcesGiven: sourcesGivenToOthers(sourcesGiven),
-      }),
-    ...(sourcesRead !== undefined &&
-      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
+    ...(sources?.sourcesRead !== undefined && {
+      sourcesRead: sources.sourcesRead,
+    }),
+    ...(sources?.sourcesGiven !== undefined && {
+      sourcesGiven: sources.sourcesGiven as SourcesGiven,
+    }),
   };
 }
 
@@ -171,6 +171,8 @@ export function forkTranscript(
   passing: ReadonlySet<string> = new Set(),
   /** The answers the chat's page shows the forker, by index; undefined: not asked. */
   shown?: ReadonlySet<string>,
+  /** The agent whose conversation it is. */
+  agentKey: string | null = null,
 ): ForkedMessage[] {
   const answerOf = turnAnswers(messages);
   const own = (message: ForkSourceMessage): boolean =>
@@ -186,9 +188,9 @@ export function forkTranscript(
       content: message.content,
       citations: message.citations,
       fields: own(message)
-        ? copiedFields(message, forkerId, ownerId)
+        ? copiedFields(message, forkerId, ownerId, agentKey)
         : withPartAuthor(
-            copiedFields(message, forkerId, ownerId),
+            copiedFields(message, forkerId, ownerId, agentKey),
             message.senderId ?? ownerId,
           ),
       foreignTurn: false,

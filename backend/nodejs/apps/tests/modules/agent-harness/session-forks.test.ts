@@ -88,9 +88,29 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
       message('user_query', senderId, 'q'),
       { ...message('bot_response', senderId, 'a'), fields: { sourcesRead } },
     ];
-    const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']))[1]!.fields.sourcesRead;
+    const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']), undefined, 'agent-1')[1]!.fields.sourcesRead;
     expect(read(null)).to.deep.equal({ recordIds: ['rec-1'], complete: true });
     expect(read(BOB)).to.deep.equal(sourcesRead);
+  });
+
+  it("a copy of another person's answer names the service agent its run read as, with what it read; the forker's own copy is as stored", () => {
+    const D = 'rec-of-the-agent';
+    const E = 'rec-of-another-agent';
+    const fields = {
+      sourcesRead: { recordIds: [D], complete: true, asAgent: true },
+      sourcesGiven: { recordIds: [], read: [E], asAgents: [{ agentKey: 'agent-2', recordIds: [E] }], complete: true },
+    };
+    const source = (senderId: string | null): ForkSourceMessage[] => [message('user_query', senderId, 'q'), { ...message('bot_response', senderId, 'a'), fields }];
+    const copied = (senderId: string | null, agentKey: string | null) => forkTranscript(source(senderId), BOB, OWNER, new Set(['1']), undefined, agentKey)[1]!.fields;
+    const theirs = copied(null, 'agent-1');
+    expect(theirs.sourcesRead, 'judged as the answer of its new owner').to.deep.equal({ recordIds: [D], complete: true });
+    expect(theirs.sourcesGiven).to.deep.equal({
+      recordIds: [E],
+      complete: true,
+      asAgents: [{ agentKey: 'agent-1', recordIds: [D] }, { agentKey: 'agent-2', recordIds: [E] }],
+    });
+    expect(copied(null, null).sourcesRead, 'no agent to ask about: the mark stays, and the copy is closed').to.deep.equal(fields.sourcesRead);
+    expect(copied(BOB, 'agent-1')).to.deep.include(fields);
   });
 
   it('review #8109: a copied turn of another member stays theirs in the parts registry, so erasing them reaches the copy', () => {

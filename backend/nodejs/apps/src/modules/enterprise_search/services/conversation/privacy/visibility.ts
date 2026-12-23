@@ -179,6 +179,11 @@ export interface RowVerdict {
    * that they can't use. Read as hidden by whatever asks only whether a row shows; a list leaves it out (`withoutAbsent`).
    */
   absent?: true;
+  /**
+   * Shown but for what a service agent read as itself, which it can't open now, or which could not be checked
+   * (`agentReadsCheck`): it shows again once the agent can. `basis` is then what it was shown by. Never stored.
+   */
+  agentLost?: true;
 }
 
 /**
@@ -255,6 +260,9 @@ export interface ReaderRow {
   answersCard?: unknown;
   /** The agents the row is kept to the users of (`agentUsersOnlyOf`). */
   agentUsersOnly?: unknown;
+  /** What the answer's run read and was given (`sources-read.ts`, `sources-given.ts`). */
+  sourcesRead?: unknown;
+  sourcesGiven?: unknown;
 }
 
 /** The chat being read: who owns it and who it is shared with. */
@@ -4025,6 +4033,9 @@ const withStoredLabel = (
           agentUsersOnly: stored.agentUsersOnly,
         }),
         ...(isCopy(stored) && { sharedFrom: stored.sharedFrom }),
+        // Both named: none stored is known to be none.
+        sourcesRead: given.sourcesRead ?? stored.sourcesRead,
+        sourcesGiven: given.sourcesGiven ?? stored.sourcesGiven,
       }
     : {
         ...given,
@@ -4194,6 +4205,8 @@ interface Judged {
   verdicts: Map<string, RowVerdict>;
   /** The labelled rows as judged, with their stored label fields. */
   rows: ReadonlyMap<string, ReaderRow>;
+  /** The answers and copies among the rows with their stored label fields, those of a verdict already stored too. */
+  stored?: ReadonlyMap<string, ReaderRow>;
   /** When the privacy rules started, when a row from before labels was judged. */
   switchAt?: number;
   /** No label was read: the per-record view decides every row, as it did before labels. */
@@ -5048,6 +5061,7 @@ async function judgeRows(
   return {
     verdicts: out,
     rows: judge.rows,
+    stored: storedRows,
     judge,
     ...(switchAt !== undefined && { switchAt }),
   };
@@ -5068,10 +5082,121 @@ const basisOf = (
     : 'before_labels';
 };
 
+/** Marks in `verdicts` each answer of `agentLost` (`agentReadsCheck`), with its turn's cards. */
+const hideAgentLost = (
+  rows: ReadonlyArray<ReaderRow & Plain>,
+  agentLost: ReadonlyMap<object, object>,
+  verdicts: Map<string, RowVerdict>,
+  freshIds: VisibleRowsOptions['freshIds'],
+): void => {
+  if (agentLost.size === 0) return;
+  const turns = turnsOf(rows);
+  const byTurn = new Map<number, Plain>();
+  rows.forEach((row, i) => {
+    const marker = agentLost.get(row);
+    const id = idOf(row._id);
+    if (marker === undefined || id === undefined) return;
+    const isFresh = freshIds?.map(String).includes(id) === true;
+    if (marker !== ANSWER_UNCONFIRMED || !isFresh)
+      byTurn.set(turns[i] ?? 0, { ...marker });
+  });
+  // Its turn's cards go with it.
+  rows.forEach((row, i) => {
+    const marker = byTurn.get(turns[i] ?? 0);
+    const id = idOf(row._id);
+    const verdict = id === undefined ? undefined : verdicts.get(id);
+    if (
+      marker !== undefined &&
+      id !== undefined &&
+      verdict !== undefined &&
+      verdict.verdict !== 'hidden' &&
+      (agentLost.has(row) || row.messageType === 'tool_call')
+    )
+      verdicts.set(id, {
+        ...perRecordVerdict(marker),
+        ...(verdict.verdict === 'visible' && {
+          agentLost: true as const,
+          ...(verdict.basis !== undefined && { basis: verdict.basis }),
+        }),
+      });
+  });
+};
+
+/**
+ * `judgeRows`, and of each answer it shows, whether the service agent can still open what it read (`agentReadsCheck`):
+ * its label says nothing of that. `readerView` asks it itself, beside the per-record view.
+ */
+async function judgeWithAgentReads(
+  viewer: Reader,
+  session: ReaderSession | undefined,
+  rows: readonly ReaderRow[],
+  opts: VisibleRowsOptions,
+): Promise<Map<string, RowVerdict>> {
+  // One access request answers both checks.
+  const known =
+    viewer.everyMember === true
+      ? askingNothing(opts.known?.deadline)
+      : (opts.known ?? newReadable());
+  known.deadline ??= Date.now() + (opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
+  const judged = await judgeRows(viewer, session, rows, { ...opts, known });
+  const { verdicts } = judged;
+  const ownerId = opts.ownerId ?? idOf(session?.userId);
+  const agentKey = idOf(session?.agentKey);
+  const storedOf = (
+    row: ReaderRow,
+    stored: ReadonlyMap<string, ReaderRow> | undefined,
+  ): ReaderRow & Plain => ({ ...stored?.get(idOf(row._id) ?? ''), ...row });
+  let asRows = rows.map((row) => storedOf(row, judged.stored));
+  const isShown = (row: ReaderRow): boolean => {
+    const verdict = verdicts.get(idOf(row._id) ?? '')?.verdict;
+    return verdict === 'visible' || verdict === 'consented';
+  };
+  // Only an answer read anything.
+  const answers = asRows.filter((row) => isLabelledType(row) && isShown(row));
+  if (answers.length === 0) return verdicts;
+  // A row may be passed with no word of what its run read: its stored label fields say it.
+  const unsaid = answers.filter(
+    (row) => !('sourcesRead' in row) && !('sourcesGiven' in row),
+  );
+  const unread = new Set<string>();
+  if (unsaid.length > 0) {
+    const ids = unsaid.map((row) => idOf(row._id) as string);
+    try {
+      const deps = { ...configured, ...opts.deps };
+      const stored = await deps.labels(viewer.orgId, ids);
+      asRows = asRows.map((row) => storedOf(row, stored));
+    } catch {
+      for (const id of ids) unread.add(id);
+    }
+  }
+  const checked = await agentReadsCheck(
+    (opts.appConfig ?? appConfigOf?.()) as AppConfig,
+    viewer,
+    asRows.filter(
+      (row) => row.messageType === 'user_query' || isShown(row),
+    ) as unknown as ViewerMessage[],
+    (m) => rowAuthorOf(m, turnOwnerOf(m, ownerId)),
+    {
+      agentChat:
+        agentKey !== undefined || idOf(session?.projectId) !== undefined,
+      ...(agentKey !== undefined && { agentKey }),
+      known,
+      timeoutMs: opts.timeoutMs,
+      sessionId: idOf(session?._id),
+    },
+  );
+  const agentLost = new Map<object, object>(checked);
+  for (const row of asRows)
+    if (unread.has(idOf(row._id) ?? '')) agentLost.set(row, ANSWER_UNCONFIRMED);
+  hideAgentLost(asRows, agentLost, verdicts, opts.freshIds);
+  return verdicts;
+}
+
 /**
  * Each row's verdict for `viewer`, by row id. A question, note or system line is visible; an answer or error is
  * judged by its label; a card follows its turn's answer and is its asker's own; a shared copy is shown to members
- * as text. Every failed check hides.
+ * as text. An answer that rests on what a service agent read as itself is hidden once the agent can't open it. Every
+ * failed check hides.
  */
 export async function visibleRows(
   viewer: Reader,
@@ -5079,7 +5204,7 @@ export async function visibleRows(
   rows: readonly ReaderRow[],
   opts: VisibleRowsOptions = {},
 ): Promise<Map<string, RowVerdict>> {
-  return (await judgeRows(viewer, session, rows, opts)).verdicts;
+  return judgeWithAgentReads(viewer, session, rows, opts);
 }
 
 /**
@@ -5099,9 +5224,14 @@ export async function visibleToEach(
   if (id === undefined) return readers.map(() => undefined);
   const deps = readOnce({ ...configured, ...opts.deps });
   return eachAtMost(readers, PEOPLE_AT_ONCE, async (reader) =>
-    (await judgeRows(reader, session, [row], { ...opts, deps })).verdicts.get(
-      id,
-    ),
+    (
+      await judgeWithAgentReads(reader, session, [row], {
+        ...opts,
+        deps,
+        // What one reader can open says nothing of the next.
+        known: undefined,
+      })
+    ).get(id),
   );
 }
 
@@ -6871,33 +7001,7 @@ export async function readerView<M extends object>(
       sessionId: idOf(session?._id),
     },
   );
-  if (agentLost.size > 0) {
-    const turns = turnsOf(asRows);
-    const byTurn = new Map<number, Plain>();
-    asRows.forEach((row, i) => {
-      const marker = agentLost.get(row as unknown as ViewerMessage);
-      const id = idOf(row._id);
-      if (marker === undefined || id === undefined) return;
-      const isFresh = opts.freshIds?.map(String).includes(id) === true;
-      if (marker !== ANSWER_UNCONFIRMED || !isFresh)
-        byTurn.set(turns[i] ?? 0, { ...marker });
-    });
-    // Its turn's cards go with it.
-    asRows.forEach((row, i) => {
-      const marker = byTurn.get(turns[i] ?? 0);
-      const id = idOf(row._id);
-      const verdict = id === undefined ? undefined : verdicts.get(id);
-      if (
-        marker !== undefined &&
-        id !== undefined &&
-        verdict !== undefined &&
-        verdict.verdict !== 'hidden' &&
-        (agentLost.has(row as unknown as ViewerMessage) ||
-          row.messageType === 'tool_call')
-      )
-        verdicts.set(id, perRecordVerdict(marker));
-    });
-  }
+  hideAgentLost(asRows, agentLost, verdicts, opts.freshIds);
   if (through.length > 0) {
     const out = await perRecord(
       through.map(({ m }) => m),

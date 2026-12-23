@@ -386,6 +386,10 @@ export interface MessageLabelRow {
   labelVer?: string;
   provenance?: unknown;
   labelHistory?: unknown[];
+  /** What its run read (`IMessage.sourcesRead`). */
+  sourcesRead?: unknown;
+  /** What the earlier answers its run was given used (`IMessage.sourcesGiven`). */
+  sourcesGiven?: unknown;
   requestedBy?: string;
   authorUserId?: string;
   runId?: string;

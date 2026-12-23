@@ -1239,9 +1239,39 @@ const recordsTold = (m: object): ReadonlySet<string> =>
     parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.told ?? [],
   );
 
+/** The service agents an answer's label names. */
+const labelledAgents = (m: object): string[] => {
+  const agents = (
+    m as { provenance?: { direct?: { agents?: unknown } } | null }
+  ).provenance?.direct?.agents;
+  return (Array.isArray(agents) ? (agents as unknown[]) : []).flatMap(
+    (agent) => {
+      const { key, kind } = (agent ?? {}) as { key?: unknown; kind?: unknown };
+      return kind === 'service' && typeof key === 'string' && key !== ''
+        ? [key]
+        : [];
+    },
+  );
+};
+
+/** The service agents an answer's run may have read as: those its label names, else the one that answered, else its chat's. */
+export const readingAgentsOf = (
+  m: object,
+  chatAgentKey: string | undefined,
+): string[] => {
+  const labelled = labelledAgents(m);
+  if (labelled.length > 0) return labelled;
+  const { respondingAgentKey } = m as { respondingAgentKey?: unknown };
+  const key =
+    typeof respondingAgentKey === 'string' && respondingAgentKey !== ''
+      ? respondingAgentKey
+      : chatAgentKey;
+  return key === undefined ? [] : [key];
+};
+
 /**
  * What an answer's own run read as a service agent, less what an earlier turn told it (`recordsTold`), which the agent may
- * never have been able to open, and less what the chat's askers brought themselves (theirs, not the agent's). A copy of another person's answer keeps no such mark: it is judged by its new owner's own access. A row of
+ * never have been able to open, and less what the chat's askers brought themselves (theirs, not the agent's). A copy of another person's answer says it apart (`sourcesOfCopy`). A row of
  * an agent's chat from before runs said whom they read as, or of a run that was stopped before it said what it read,
  * counts where it shows no source; where it shows one, the per-record view already judges it as its asker's.
  */
@@ -1251,21 +1281,9 @@ const ownAgentReads = (
   chat: AgentChatOf,
 ): AgentReads[] => {
   if (!isAnswer(m)) return [];
-  const row = m as ViewerMessage & {
-    respondingAgentKey?: unknown;
-    provenance?: { direct?: { agents?: unknown } } | null;
-  };
   const said =
     readAsAgent((m as { sourcesRead?: unknown }).sourcesRead) !== undefined;
-  const agents = row.provenance?.direct?.agents;
-  const labelled = (Array.isArray(agents) ? (agents as unknown[]) : []).flatMap(
-    (agent) => {
-      const { key, kind } = (agent ?? {}) as { key?: unknown; kind?: unknown };
-      return kind === 'service' && typeof key === 'string' && key !== ''
-        ? [key]
-        : [];
-    },
-  );
+  const labelled = labelledAgents(m);
   const isUntold = tellsNoReads(m);
   const isOlder =
     (chat.agentChat === true || isUntold) &&
@@ -1278,18 +1296,9 @@ const ownAgentReads = (
     (id) => !brought.has(id) && !told.has(id),
   );
   if (ids.length === 0) return [];
-  const chatAgent =
-    typeof row.respondingAgentKey === 'string' && row.respondingAgentKey !== ''
-      ? row.respondingAgentKey
-      : chat.agentKey;
   return [
     {
-      agents:
-        labelled.length > 0
-          ? labelled
-          : chatAgent === undefined
-            ? []
-            : [chatAgent],
+      agents: readingAgentsOf(m, chat.agentKey),
       ids,
       // A citation read as a bare id says nothing of its record: any of them may be the one shown.
       named:
@@ -1454,9 +1463,21 @@ export const agentReadsCheck = async (
       return of.length === 0 ? [] : [[m, of] as const];
     }),
   );
-  if (reads.size === 0) return out;
   const isOwn = (m: ViewerMessage): boolean =>
     !isAnothers(m, viewer.userId, ownerOf(m));
+  // Given more than could be kept, what an agent read is not named (`SourcesGiven.tooMany`): its asker is judged by the
+  // chat's earlier answers, and anyone else can't be told.
+  const unknown = new Set(
+    rows.filter(
+      (m) =>
+        isAnswer(m) &&
+        !isOwn(m) &&
+        readingAgentsOf(m, opts.agentKey).length > 0 &&
+        parseSourcesGiven((m as { sourcesGiven?: unknown }).sourcesGiven)
+          ?.tooMany === true,
+    ),
+  );
+  if (reads.size === 0 && unknown.size === 0) return out;
   /** Whether an id of the viewer's own answer is what they brought themself: theirs alone to open. */
   const isViewersOwn = (m: ViewerMessage, id: string): boolean =>
     isOwn(m) &&
@@ -1492,7 +1513,6 @@ export const agentReadsCheck = async (
   for (const { validUntil } of byAgent.values())
     if (validUntil !== undefined)
       known.validUntil = Math.min(known.validUntil ?? validUntil, validUntil);
-  const unknown = new Set<ViewerMessage>();
   /** Whether an id no one it was asked for can open counts: for the asker, a deleted one only where the answer shows it. */
   const counts = (
     m: ViewerMessage,
@@ -1551,8 +1571,8 @@ export const agentReadsCheck = async (
         (isTheirs && isLabelled(m, id))
       )
         continue;
+      // Read as an agent nothing names: no one can be asked, now or later, so it is closed.
       const isSettled =
-        answers.length > 0 &&
         answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
         (!isViewers || isOpenToViewer(m, id) === false);
       const isDeleted = answers.some((a) => a?.deleted?.has(id) === true);

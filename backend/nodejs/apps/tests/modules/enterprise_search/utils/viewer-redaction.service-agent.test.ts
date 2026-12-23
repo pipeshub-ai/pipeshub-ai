@@ -279,11 +279,11 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(await seen([plain, read({ sourcesRead: both, citations: [] })], deleted(NOT_LABELLED))).to.deep.equal(LOST)
     })
 
-    it('an access check that could not answer for the agent, or a chat that names none, leaves it unconfirmed, never lost', async () => {
+    it('an access check that could not answer for the agent leaves it unconfirmed, never lost; an agent nothing names is lost', async () => {
       // Asked in this read with no answer: it is not asked again.
       const failed: Readable = { ...newReadable(), unsettled: new Set([`i:${AGENT_READ}`]) }
       expect(await seen([plain, read()], failed)).to.deep.equal(UNCONFIRMED)
-      expect(await seen([plain, read()], agentOpening([]), { agentKey: undefined })).to.deep.equal(UNCONFIRMED)
+      expect(await seen([plain, read()], agentOpening([]), { agentKey: undefined })).to.deep.equal(LOST)
       expect(await seen([plain, read()], failed, { fresh: () => true })).to.equal(undefined)
     })
 

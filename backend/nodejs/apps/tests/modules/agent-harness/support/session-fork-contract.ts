@@ -50,6 +50,7 @@ import { WorkspaceObjectBytes } from '../../../../src/modules/agent-harness/port
 import { WorkspaceRepository } from '../../../../src/modules/agent-harness/ports/workspace-store';
 import { UNAVAILABLE_ARTIFACT_MARKER } from '../../../../src/modules/agent-harness/projection/artifact-access';
 import { recordCitation } from './citations';
+import type { ForkedMessage } from '../../../../src/modules/agent-harness/domain/session-forks';
 import type { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 
 export const SENTINEL = 'ALICE-PRIVATE';
@@ -886,6 +887,42 @@ export function describeSessionForkContract<Tx>(
           );
           expect((error as Error).message).to.equal('the chat could not be read');
         });
+      });
+
+      it('a turn of hers read as the service agent names that agent in his copy; his own turn is copied as stored', async () => {
+        const id = (): string => new Types.ObjectId().toString();
+        const [orgId, alice, bob] = [id(), id(), id()];
+        const sessionId = await world.backend.seed({
+          orgId, ownerId: alice, shares: [[bob, 'read']], title: 'agent', agentKey: 'agent-1',
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'hers?' },
+            { messageType: 'bot_response', senderId: null, content: 'hers', label: labelOf('rec-A') },
+            { messageType: 'user_query', senderId: bob, content: 'his?' },
+            { messageType: 'bot_response', senderId: bob, content: 'his' },
+          ],
+        });
+        world.records.grant(bearer(bob), 'rec-A');
+        const sourcesRead = { recordIds: ['rec-S'], complete: true, asAgent: true };
+        const { store } = world.backend;
+        const copies: ForkedMessage[] = [];
+        const reading: typeof store = {
+          find: (key) => store.find(key),
+          begin: (key, newSessionId, now) => store.begin(key, newSessionId, now),
+          source: async (scope) => {
+            const source = await store.source(scope);
+            for (const m of source?.messages ?? []) if (m.messageType === 'bot_response') m.fields.sourcesRead = sourcesRead;
+            return source;
+          },
+          commit: (fork, tx) => {
+            copies.push(...fork.messages);
+            return store.commit(fork, tx);
+          },
+        };
+        await world.service({ store: reading }).fork({ orgId, sessionId, actorId: bob, agentKey: 'agent-1', requestKey: 'as-agent', authorization: bearer(bob) });
+        expect(copies.map((m) => m.content)).to.deep.equal(['hers?', 'hers', 'his?', 'his']);
+        expect(copies[1]!.fields.sourcesRead).to.deep.equal({ recordIds: ['rec-S'], complete: true });
+        expect(copies[1]!.fields.sourcesGiven?.asAgents).to.deep.equal([{ agentKey: 'agent-1', recordIds: ['rec-S'] }]);
+        expect(copies[3]!.fields.sourcesRead, 'his own').to.deep.equal(sourcesRead);
       });
 
       it('NB-16: a group chat\'s fork (stubOthers) stubs every other person\'s turn whose label passes; no text of it is stored or given to a model', async () => {

@@ -192,6 +192,7 @@ export class SessionForkService<Tx> {
       source.participants.ownerId,
       passing,
       shown,
+      source.agentKey,
     );
     const viewer: CitationViewer | null = role === 'owner' ? null : forker;
     const own = transcript.filter(

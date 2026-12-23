@@ -485,11 +485,20 @@ describe('the reader check: who may see an answer', () => {
     })
 
     it('a label store that cannot be read leaves every answer to its asker', async () => {
-      const a = answer('R says.', {}, { direct: { records: [R] } })
+      const a = answer('R says.', { sourcesRead: null }, { direct: { records: [R] } })
       const w = world([a])
       w.deps.labels = () => Promise.reject(new Error('down'))
       expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'label_missing' })
       expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('visible')
+    })
+
+    it("a label store that cannot be read, for a row that doesn't say what its run read: it can't be checked, for its asker too", async () => {
+      const a = answer('R says.', {}, { direct: { records: [R] } })
+      expect(a).to.not.have.any.keys('sourcesRead', 'sourcesGiven')
+      const w = world([a])
+      w.deps.labels = () => Promise.reject(new Error('down'))
+      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('unchecked')
+      expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))?.verdict).to.equal('hidden')
     })
 
     it('an agent nobody can check hides the answer', async () => {
@@ -3060,7 +3069,7 @@ describe('the reader check: who may see an answer', () => {
     const off = (w: World): Partial<VisibilityDeps> => ({ ...w.deps, labelRule: async () => false })
 
     it('every row is shown, no access is asked and no label is read', async () => {
-      const a = answer('Unlabelled.', {}, null)
+      const a = answer('Unlabelled.', { sourcesRead: null }, null)
       const w = world([a])
       w.deps.labels = async () => {
         throw new Error('no label is read')

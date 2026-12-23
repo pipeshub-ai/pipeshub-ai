@@ -1275,6 +1275,20 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listMessagesOfRuns(fx.newId(), [s._id], ['run-1']), 'another org').to.deep.equal([]);
     });
 
+    it('the reader check reads what an answer read and was given as it was stored, and nothing for another org', async () => {
+      const org = fx.newId(), dana = fx.newId();
+      const s = await open(org, dana);
+      const sources = {
+        sourcesRead: { recordIds: ['rec-1'], complete: true, asAgent: true },
+        sourcesGiven: { recordIds: ['rec-2'], read: ['rec-3'], asAgents: [{ agentKey: 'agent-1', recordIds: ['rec-2'], read: ['rec-3'] }], complete: true },
+      };
+      const [a, b] = (await repo.appendMessages(s._id, org, [botMsg('One.', { requestedBy: dana, ...sources } as never), botMsg('Two.', { requestedBy: dana } as never)])) as [MessageDto, MessageDto];
+      const rows = await repo.listMessageLabels(org, [a._id, b._id]);
+      expect(rows.get(a._id)).to.deep.include(sources);
+      expect(rows.get(b._id)).to.not.have.any.keys('sourcesRead', 'sourcesGiven');
+      expect((await repo.listMessageLabels(fx.newId(), [a._id])).size, 'another org').to.equal(0);
+    });
+
     it('an ask is added once per person and version, never to a version that moved on', async () => {
       const org = fx.newId(), dana = fx.newId(), bob = fx.newId(), carol = fx.newId();
       const { ref, ver } = await answerOf(org, dana);
