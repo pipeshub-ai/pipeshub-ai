@@ -188,6 +188,41 @@ describe('API docs spec download', () => {
   });
 });
 
+// Every URL the page makes the browser fetch: each element attribute that loads something, every srcset candidate,
+// and the url() and @import references in its styles.
+const fetchedUrls = (html: string): string[] => [
+  ...[...html.matchAll(/<(?:link|script|img|iframe|source|embed|use|image|track|audio|video|input)\b[^>]*?\s(?:href|xlink:href|src|poster)\s*=\s*["']?([^"'\s>]+)/gi)].map((m) => m[1] ?? ''),
+  ...[...html.matchAll(/<object\b[^>]*?\sdata\s*=\s*["']?([^"'\s>]+)/gi)].map((m) => m[1] ?? ''),
+  ...[...html.matchAll(/\s(?:srcset|imagesrcset)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].flatMap((m) =>
+    (m[1] ?? m[2] ?? '').split(',').map((candidate) => candidate.trim().split(/\s+/)[0] ?? '').filter(Boolean),
+  ),
+  ...[...html.matchAll(/url\(\s*["']?([^"')]+)/gi)].map((m) => m[1] ?? ''),
+  ...[...html.matchAll(/@import\s+["']([^"']+)/gi)].map((m) => m[1] ?? ''),
+];
+const isOtherOrigin = (url: string): boolean => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(url);
+
+describe('the external-asset check', () => {
+  it('catches every asset form that can load from another origin', () => {
+    const forms = [
+      '<img srcset="/a.png 1x, //cdn.example.com/a.png 2x">',
+      '<source srcset=\'//cdn.example.com/b.webp\'>',
+      '<svg><use href="//cdn.example.com/sprite.svg#i"></use></svg>',
+      '<svg><use xlink:href="//cdn.example.com/sprite.svg#j"></use></svg>',
+      '<embed src="//cdn.example.com/c.swf">',
+      '<object data="//cdn.example.com/d.pdf"></object>',
+      '<video poster="//cdn.example.com/e.jpg"></video>',
+      '<link rel="preload" as="image" imagesrcset="//cdn.example.com/f.png 2x">',
+      '<script src="HTTPS://cdn.example.com/g.js"></script>',
+    ];
+    for (const form of forms) expect(fetchedUrls(form).filter(isOtherOrigin), form).to.have.length(1);
+  });
+
+  it('lets same-origin and data: assets through', () => {
+    expect(fetchedUrls('<img src="/x.png" srcset="/x.png 1x, /x@2.png 2x"><use href="#icon"></use>').filter(isOtherOrigin))
+      .to.deep.equal([]);
+  });
+});
+
 // A server without internet access must draw the same page: nothing the browser fetches may live on another host.
 describe('API docs page assets', () => {
   const frontendPublic = path.resolve(__dirname, '../../../../../../frontend/public');
@@ -207,18 +242,13 @@ describe('API docs page assets', () => {
   ]);
 
   it('names no absolute URL other than ones the browser never requests', () => {
-    const urls = [...html.matchAll(/https?:\/\/[^\s"'`)<>\\]+/g)].map((m) => m[0]);
+    const urls = [...html.matchAll(/https?:\/\/[^\s"'`)<>\\]+/gi)].map((m) => m[0]);
     expect(urls).to.not.be.empty;
     expect(urls.filter((u) => !NEVER_FETCHED.has(u))).to.deep.equal([]);
   });
 
   it('loads no stylesheet, script, font or image from another origin', () => {
-    const fetched = [
-      ...html.matchAll(/<(?:link|script|img|iframe|source)\b[^>]*\b(?:href|src)\s*=\s*["']?([^"'\s>]+)/gi),
-      ...html.matchAll(/url\(\s*["']?([^"')]+)/gi),
-      ...html.matchAll(/@import\s+["']([^"']+)/gi),
-    ].map((m) => m[1] ?? '');
-    expect(fetched.filter((u) => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(u))).to.deep.equal([]);
+    expect(fetchedUrls(html).filter(isOtherOrigin)).to.deep.equal([]);
   });
 
   it('points every font it declares at a file the dashboard build ships', () => {
@@ -237,7 +267,7 @@ describe('API docs page assets', () => {
 
 // From a source checkout (npm run dev) the static directory holds no build, yet the docs page asks this server for /fonts.
 describe('API docs fonts served by the app that serves the page', () => {
-  let server: Server;
+  let server: Server | undefined;
   let base = '';
   let publicDir = '';
 
@@ -247,8 +277,9 @@ describe('API docs fonts served by the app that serves the page', () => {
     if (fonts) app.use('/fonts', fonts);
     app.use('/api/v1/docs', createApiDocsRouter({ get: () => ({}) } as any));
     app.get('*', (_req, res) => { res.status(404).send('Not Found'); });
-    await new Promise<void>((resolve) => { server = app.listen(0, '127.0.0.1', () => resolve()); });
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const listening = await new Promise<Server>((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+    server = listening;
+    base = `http://127.0.0.1:${(listening.address() as AddressInfo).port}`;
   };
 
   const declaredFonts = async (): Promise<string[]> => {
@@ -256,9 +287,13 @@ describe('API docs fonts served by the app that serves the page', () => {
     return [...html.matchAll(/url\('(\/fonts\/[^']+)'\)/g)].map((m) => m[1] ?? '');
   };
 
-  beforeEach(() => { publicDir = mkdtempSync(path.join(tmpdir(), 'docs-public-')); });
+  beforeEach(() => {
+    server = undefined;
+    publicDir = mkdtempSync(path.join(tmpdir(), 'docs-public-'));
+  });
   afterEach(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const started = server;
+    if (started) await new Promise<void>((resolve) => started.close(() => resolve()));
     rmSync(publicDir, { recursive: true, force: true });
   });
 
