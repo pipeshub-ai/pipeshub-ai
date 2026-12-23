@@ -76,7 +76,7 @@ function filterHasValues(filter: StagedFilter): boolean {
   return managedFilterKey(filter).replace(/\u0001/g, '') !== '';
 }
 
-/** The lookup needs two letters; an empty one returns only the caller. */
+/** Two letters find a whole name of two (as in Chinese), three the start of any word; an empty lookup returns only the caller. */
 const MIN_AUTHOR_QUERY = 2;
 
 type PersonRole = 'author' | 'editor';
@@ -117,7 +117,7 @@ function usePeopleOptions(role: PersonRole, connectorIds: string[] | undefined) 
           if (latest.current !== controller) return;
           setPeople(rows);
           setSeen((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, { row, scope: scopeKey }])) }));
-          setMessage(rows.length === 0 ? t(noneKey) : undefined);
+          setMessage(rows.length === 0 ? t(q.length === MIN_AUTHOR_QUERY ? 'chat.composerFilters.peopleTypeMore' : noneKey) : undefined);
         })
         .catch(() => {
           if (latest.current !== controller || controller.signal.aborted) return;
