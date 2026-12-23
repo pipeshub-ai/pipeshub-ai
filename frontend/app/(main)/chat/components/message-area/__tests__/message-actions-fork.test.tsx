@@ -95,7 +95,8 @@ describe('fork button on a message', () => {
     h.slot.isTemporaryChat = true;
     renderActions('msg-2', true);
     expect(screen.queryByLabelText('chat.fork')).toBeNull();
-    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
+    fireEvent.keyDown(screen.getByTestId('answer-more'), { key: 'Enter' });
+    expect(screen.getByRole('menuitem', { name: 'chat.regenerate' })).toBeTruthy();
   });
 
   it('is still offered while ownership is not known yet', () => {

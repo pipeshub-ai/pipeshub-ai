@@ -508,7 +508,11 @@
     "loadingList": "Loading notifications…",
     "emptyBody": "Shares, mentions and changes to your chats show up here.",
     "showMore": "Show more",
-    "showLess": "Show less"
+    "showLess": "Show less",
+    "projectAdded": {
+      "title": "{{name}} added you to the project {{project}}",
+      "body": "You can now open its chats and files."
+    }
   },
   "action": {
     "find": "Find",
@@ -1524,10 +1528,11 @@
       "deleteProject": "Delete project",
       "shareProject": "Share project",
       "backToProjects": "All projects",
+      "unavailable": "This project isn't available to you",
+      "unavailableBody": "It may have been deleted, or you may not have access.",
       "backToProject": "Back to project",
       "newChatInProject": "New chat",
       "recentChats": "Recent chats",
-      "noChats": "No chats yet in this project",
       "startChatInProject": "Start a chat in this project",
       "createDialog": {
         "title": "New project",
@@ -1710,7 +1715,8 @@
       "archiveSuccess": "Project archived",
       "archivedNoNewChats": "This project is archived, so new chats can't be started in it.",
       "archivedBanner": "This project is archived. Unarchive it to start new chats.",
-      "archivedBannerMember": "This project is archived, so new chats can't be started. Ask its owner to unarchive it."
+      "archivedBannerMember": "This project is archived, so new chats can't be started. Ask its owner to unarchive it.",
+      "newOnlyYouChat": "New chat only you can see"
     },
     "demoHide": "Hide demo data",
     "scrollAttachmentsLeft": "Scroll attachments left",
@@ -2036,7 +2042,11 @@
       "noMatches": "No matches",
       "keysHint": "↑ ↓ to move · Enter to pick · → to open a source · Esc to close",
       "keysHintTick": "↑ ↓ to move · Enter to pick · Alt+Enter to tick · → to open a source · Esc to close",
-      "tooManySources": "A message can name up to {{max}} sources. Remove some and send again."
+      "tooManySources": "A message can name up to {{max}} sources. Remove some and send again.",
+      "projectFiles": "Project files",
+      "notInProject": "Not in this project, so not sent: {{names}}",
+      "projectSourcesFailed": "Some project sources couldn't be loaded.",
+      "someSourcesNotSearched": "Some sources weren't searched. Open a source to search inside it."
     },
     "answerFailedTitle": "This answer failed",
     "answerFailedRetry": "Try again",

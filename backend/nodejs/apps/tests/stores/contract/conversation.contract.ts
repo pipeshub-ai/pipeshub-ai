@@ -11,6 +11,7 @@ import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conver
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
+import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
@@ -556,6 +557,167 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findById(b._id)).to.include({ projectId: project, projectVisibility: 'private' });
     });
 
+    describe('agent chats out of projects', () => {
+      const AG = 'ag-out';
+      /** Every agent chat in a project the cross-org read lists, by id; other tests' chats are left out by org. */
+      const listedIn = async (orgs: readonly string[]) => {
+        const all = [];
+        for (let after: string | null = null; ; ) {
+          const page = await fx.unbound.listAgentSessionsInProjects(after, 2);
+          all.push(...page);
+          if (page.length < 2) break;
+          after = page[page.length - 1]!.id;
+        }
+        const ids = all.map((r) => r.id);
+        expect(ids, 'by id, each once').to.deep.equal([...ids].sort());
+        return new Map(all.filter((r) => orgs.includes(r.orgId)).map((r) => [r.id, r] as const));
+      };
+
+      it('lists, across orgs, the live agent chats in a project, with their visibility and whether anyone is named', async () => {
+        const orgA = fx.newId(), orgB = fx.newId(), user = fx.newId(), reader = fx.newId(), project = fx.newId();
+        const agentChat = (org: string, over: Partial<NewSession> = {}) =>
+          open(org, user, { sessionType: 'agent', agentKey: AG, conversationSource: 'agent_chat', ...over });
+        const privateOne = await agentChat(orgA, { projectId: project, projectVisibility: 'private' });
+        const readable = await agentChat(orgB, { projectId: project, projectVisibility: 'project' });
+        const named = await agentChat(orgA, { projectId: project });
+        await repo.setSharing(agent(AG), named._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }], orgId: orgA });
+        const outside = await agentChat(orgA);
+        const plain = await open(orgA, user, { projectId: project, projectVisibility: 'project' });
+        const deleted = await agentChat(orgA, { projectId: project });
+        await repo.softDeleteAgent(deleted._id, orgA, user, AG);
+
+        const listed = await listedIn([orgA, orgB]);
+        expect([...listed.keys()].sort()).to.deep.equal([privateOne._id, readable._id, named._id].sort());
+        expect(listed.get(privateOne._id)).to.deep.include({ orgId: orgA, userId: user, agentKey: AG, projectId: project, projectVisibility: 'private', hasMembers: false });
+        expect(listed.get(readable._id)).to.deep.include({ orgId: orgB, projectId: project, projectVisibility: 'project', hasMembers: false });
+        expect(listed.get(named._id)).to.deep.include({ orgId: orgA, hasMembers: true });
+        expect(listed.has(outside._id) || listed.has(plain._id) || listed.has(deleted._id)).to.equal(false);
+      });
+
+      it('moves an agent chat out once, as an unlink does, and leaves everything else as it was', async () => {
+        const org = fx.newId(), user = fx.newId(), project = fx.newId(), other = fx.newId();
+        const s = await open(org, user, { sessionType: 'agent', agentKey: AG, conversationSource: 'agent_chat', projectId: project, projectVisibility: 'project' });
+        const plain = await open(org, user, { projectId: project, projectVisibility: 'project' });
+        const before = (await repo.findById(s._id))!;
+        // The chat is an agent chat in the project.
+        expect(before).to.include({ projectId: project, projectVisibility: 'project' });
+
+        expect(await fx.unbound.moveAgentSessionOutOfProject({ orgId: fx.newId(), id: s._id, projectId: project }, {}), 'another org').to.equal(false);
+        expect(await fx.unbound.moveAgentSessionOutOfProject({ orgId: org, id: s._id, projectId: other }, {}), 'another project').to.equal(false);
+        expect(await fx.unbound.moveAgentSessionOutOfProject({ orgId: org, id: plain._id, projectId: project }, {}), 'a plain chat').to.equal(false);
+        expect(await repo.findById(s._id)).to.include({ projectId: project, projectVisibility: 'project', rev: before.rev });
+
+        expect(await fx.unbound.moveAgentSessionOutOfProject({ orgId: org, id: s._id, projectId: project }, {})).to.equal(true);
+        const after = (await repo.findById(s._id))!;
+        expect(after.projectId ?? null).to.equal(null);
+        expect(after.projectVisibility ?? null).to.equal(null);
+        expect(after.rev).to.equal((before.rev ?? 0) + 1);
+        expect(after).to.include({ agentKey: AG, userId: user, isDeleted: false });
+        expect((await listedIn([org])).size).to.equal(0);
+
+        // Again: nothing left to move, nothing written.
+        expect(await fx.unbound.moveAgentSessionOutOfProject({ orgId: org, id: s._id, projectId: project }, {})).to.equal(false);
+        expect((await repo.findById(s._id))!.rev).to.equal(after.rev);
+        expect(await repo.findById(plain._id)).to.include({ projectId: project, projectVisibility: 'project' });
+      });
+
+      it('reads one again as the cross-org read lists it, only while it is still a live agent chat in a project', async () => {
+        const org = fx.newId(), user = fx.newId(), reader = fx.newId(), project = fx.newId();
+        const agentChat = (over: Partial<NewSession> = {}) =>
+          open(org, user, { sessionType: 'agent', agentKey: AG, conversationSource: 'agent_chat', ...over });
+        const named = await agentChat({ projectId: project, projectVisibility: 'project' });
+        await repo.setSharing(agent(AG), named._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }], orgId: org });
+        const outside = await agentChat();
+        const plain = await open(org, user, { projectId: project, projectVisibility: 'project' });
+        const deleted = await agentChat({ projectId: project });
+        await repo.softDeleteAgent(deleted._id, org, user, AG);
+        const listed = (await listedIn([org])).get(named._id);
+        // The world: the cross-org read lists the named agent chat, and only it, in this org.
+        expect(listed).to.deep.include({ orgId: org, projectId: project, projectVisibility: 'project', hasMembers: true });
+
+        expect(await fx.unbound.findAgentSessionInProject(org, named._id)).to.deep.equal(listed);
+        expect(await fx.unbound.findAgentSessionInProject(fx.newId(), named._id), 'another org').to.equal(null);
+        for (const [id, why] of [[outside._id, 'in no project'], [plain._id, 'a plain chat'], [deleted._id, 'deleted'], ['nope', 'not an id']] as const)
+          expect(await fx.unbound.findAgentSessionInProject(org, id), why).to.equal(null);
+      });
+
+      it('moves out a chat whose project changed after the page was read, by reading it again; one that changes again is counted as skipped', async () => {
+        const org = fx.newId(), user = fx.newId(), project = fx.newId();
+        const agentChat = () => open(org, user, { sessionType: 'agent', agentKey: AG, conversationSource: 'agent_chat', projectId: project, projectVisibility: 'private' });
+        const [once, always, calm] = [await agentChat(), await agentChat(), await agentChat()];
+        // Another server moves a chat to another project (a real write), as an older build can during a rolling start.
+        const lastProject = new Map<string, string>();
+        const relink = async (id: string) => {
+          const to = fx.newId();
+          await asOrg(org, user, () => repo.setProjectLink(agent(AG), id, { projectId: to, projectVisibility: 'private' }));
+          lastProject.set(id, to);
+        };
+        const racing = (raceOnRead: boolean) =>
+          new Proxy(fx.unbound, {
+            get(t, p) {
+              const v = Reflect.get(t, p) as unknown;
+              if (p === 'listAgentSessionsInProjects')
+                return async (after: string | null, limit: number) => {
+                  // This org's chats only, in the store's own pages (other tests leave theirs in other orgs).
+                  const page = [];
+                  for (let cursor = after; ; ) {
+                    const got = await t.listAgentSessionsInProjects(cursor, limit);
+                    page.push(...got.filter((x) => x.orgId === org));
+                    if (got.length < limit || page.length >= limit) break;
+                    cursor = got[got.length - 1]!.id;
+                  }
+                  page.splice(limit);
+                  // Lands after the page is read and before the first write.
+                  if (raceOnRead) for (const x of page) if (x.id !== calm._id) await relink(x.id);
+                  return page;
+                };
+              if (p === 'findAgentSessionInProject')
+                return async (orgId: string, id: string) => {
+                  const again = await t.findAgentSessionInProject(orgId, id);
+                  // Lands again between the second read and the second write, for one chat only.
+                  if (raceOnRead && id === always._id) await relink(id);
+                  return again;
+                };
+              return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+            },
+          });
+        const log = { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined };
+
+        const first = await new AgentChatsOutOfProjectsMigration(log as never, racing(true), 10).run();
+
+        // The race happened: both chats were moved to another project after the page was read.
+        expect([lastProject.has(once._id), lastProject.has(always._id)]).to.deep.equal([true, true]);
+        expect(first).to.deep.equal({ found: 3, projectReadable: 0, withMembers: 0, moved: 2, skipped: 1, errored: 0 });
+        expect((await repo.findById(once._id))!.projectId ?? null, 'read again and moved').to.equal(null);
+        expect((await repo.findById(calm._id))!.projectId ?? null).to.equal(null);
+        expect((await repo.findById(always._id))!.projectId, 'left where the last move put it').to.equal(lastProject.get(always._id));
+
+        // The next start moves it.
+        const second = await new AgentChatsOutOfProjectsMigration(log as never, racing(false), 10).run();
+        expect(second).to.deep.equal({ found: 1, projectReadable: 0, withMembers: 0, moved: 1, skipped: 0, errored: 0 });
+        expect((await repo.findById(always._id))!.projectId ?? null).to.equal(null);
+      });
+
+      it("carries the access policy's change in the same write, or refuses it on a store that keeps none", async () => {
+        const org = fx.newId(), user = fx.newId(), project = fx.newId();
+        const s = await open(org, user, { sessionType: 'agent', agentKey: AG, conversationSource: 'agent_chat', projectId: project });
+        const before = (await repo.findById(s._id))!;
+        const move = fx.unbound.moveAgentSessionOutOfProject({ orgId: org, id: s._id, projectId: project }, { $inc: { __v: 1 } });
+        if (!fx.aclVersions) {
+          const refused = await move.then(() => undefined, (e: unknown) => e);
+          expect((refused as Error)?.message).to.equal('Access versions are not kept on this document store');
+          expect((await repo.findById(s._id))!.projectId).to.equal(project);
+          return;
+        }
+        expect(await move).to.equal(true);
+        const after = (await repo.findById(s._id))!;
+        expect(after.projectId ?? null).to.equal(null);
+        // Both counters move.
+        expect(after.__v).to.equal((before.__v ?? 0) + 1);
+        expect(after.rev).to.equal((before.rev ?? 0) + 1);
+      });
+    });
+
     it('softDeleteAgent: one conditional write, of a live chat of the org and the agent', async () => {
       const org = fx.newId(), user = fx.newId(), later = fx.newId();
       const s = await open(org, user, { sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' });
@@ -605,6 +767,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.countByProject(org, owner, [project])).get(project)).to.equal(2);
       expect((await repo.countByProject(org, other, [project])).get(project)).to.equal(2);
       expect((await repo.countByProject(org, fx.newId(), [project])).get(project)).to.equal(1);
+    });
+
+    it("countByProject leaves archived chats out, as the project's chat list does", async () => {
+      const org = fx.newId(), user = fx.newId(), project = fx.newId();
+      await open(org, user, { projectId: project });
+      const archived = await open(org, user, { projectId: project });
+      await repo.setArchived(CHAT, archived._id, org, { by: user });
+      const visible = { access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [project] } };
+      expect((await repo.countByProject(org, user, [project])).get(project)).to.equal(1);
+      expect((await repo.countByProject(org, user, [project], visible)).get(project)).to.equal(1);
+      await repo.setArchived(CHAT, archived._id, org, null);
+      expect((await repo.countByProject(org, user, [project])).get(project)).to.equal(2);
     });
 
     it('bumpAclVersion moves the access version of the named sessions of the org, or is refused', async () => {
@@ -679,6 +853,38 @@ export function describeConversationContract(fx: ConversationFixture): void {
       for (const s of [keep, plain]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
       expect((await repo.countByProject(org, u2, [p1])).get(p1)).to.equal(undefined);
       expect(await repo.softDeleteByProject(org, p1, u1)).to.equal(0);
+    });
+
+    it('softDeleteProjectSessions answers exactly the chats its own write took', async () => {
+      const org = fx.newId(), other = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), p1 = fx.newId(), p2 = fx.newId();
+      const shared = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      const own = await open(org, u2, { projectId: p1, projectVisibility: 'private' });
+      // Deleted before, by the same person: not this write's.
+      const before = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      await repo.softDelete(before._id, actor(org, u1));
+      await new Promise((r) => setTimeout(r, 5));
+      // Moved out of the project before the write.
+      const moved = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      await repo.unlinkFromProject(org, moved._id, p1);
+      const keep = await open(org, u1, { projectId: p2 });
+      const elsewhere = await open(other, u1, { projectId: p1 });
+
+      const took = await repo.softDeleteProjectSessions(org, p1, u1);
+
+      expect([...took].sort()).to.deep.equal([shared._id, own._id].sort());
+      for (const s of [shared, own]) expect(await repo.findById(s._id)).to.include({ isDeleted: true, deletedBy: u1 });
+      for (const s of [moved, keep, elsewhere]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.softDeleteProjectSessions(org, p1, u1)).to.deep.equal([]);
+      expect(await repo.softDeleteProjectSessions(org, 'not-an-id', u1)).to.deep.equal([]);
+
+      // A deleter that is no id is refused: answering "none taken" would let the project go and leave its chats live.
+      const kept = await open(org, u1, { projectId: p2 });
+      const refused = await repo.softDeleteProjectSessions(org, p2, 'not-an-id').then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(refused, 'the delete is refused').to.be.instanceOf(Error);
+      expect(await repo.findById(kept._id)).to.include({ isDeleted: false });
     });
 
     it("softDeleteByOwner deletes the person's live chats dated as given, and nobody else's", async () => {
@@ -1272,6 +1478,34 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findMessage(s._id, org, a._id))!.labelVer).to.equal(replaced!.labelVer);
     });
 
+    it('a regenerated, edited or removed answer saved without a lease archives the run its steps name', async () => {
+      const org = fx.newId(), user = fx.newId();
+      // No `runId` on the row: the run that wrote it is named only by its steps.
+      const leaseless = (content: string, run: string): NewMessage =>
+        botMsg(content, {
+          provenance: LABEL as never,
+          parts: [{ type: 'text', content }, { type: 'tool', toolName: 'artifacts.save_artifact', runId: run }] as never,
+        });
+      const s = await open(org, user);
+      const [q, a] = written(await repo.appendMessages(s._id, org, [userMsg('Write the notes.'), leaseless('One.', 'run-a')]), 2) as [MessageDto, MessageDto];
+      const archived = async () =>
+        ((((await repo.listMessageLabels(org, [a._id])).get(a._id)?.labelHistory ?? []) as Array<{ runId?: string; retiredAt?: unknown }>)).map(
+          (e) => [e.runId ?? null, e.retiredAt !== undefined],
+        );
+      const ofRun = async (run: string) => (await repo.listMessagesOfRuns(org, [s._id], [run])).map((r) => r._id);
+
+      expect(await repo.replaceMessage(a._id, org, leaseless('Two.', 'run-b')), 'regenerated').to.not.equal(null);
+      expect(await archived()).to.deep.equal([['run-a', false]]);
+
+      expect(await repo.updateUserQueryContent(q._id, org, s._id, 'Write the notes again.')).to.not.equal(null);
+      expect(await repo.replaceMessage(a._id, org, leaseless('Three.', 'run-c')), 'answered again after the edit').to.not.equal(null);
+      expect(await archived()).to.deep.equal([['run-a', false], ['run-b', false]]);
+
+      expect(await repo.retireMessages(s._id, org, [a._id], user), 'removed').to.equal(1);
+      expect(await archived()).to.deep.equal([['run-a', false], ['run-b', false], ['run-c', true]]);
+      for (const run of ['run-a', 'run-b', 'run-c']) expect(await ofRun(run), run).to.deep.equal([a._id]);
+    });
+
     it('listMessageLabels reads what the reader check reads: the label, the text and steps it is hashed over, and nothing of the sources, tool output or files', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -1641,6 +1875,56 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const page = await list(org, reader, { scope: projectOnly, archived: 'no' }, { countCap: 10 });
       expect(titles(page.rows)).to.deep.equal(['in project']);
       expect(page.total).to.equal(1);
+    });
+
+    it('listConversations: a section of a project list for its caller, each paged and counted on its own', async () => {
+      const org = fx.newId(), me = fx.newId(), other = fx.newId(), project = fx.newId();
+      const t = Date.now();
+      const inProject = { projectId: project };
+      await open(org, me, { ...inProject, title: 'mine private', projectVisibility: 'private', lastActivityAt: t - 1 });
+      await open(org, me, { ...inProject, title: 'mine no visibility', lastActivityAt: t - 2 });
+      await open(org, me, { ...inProject, title: 'mine open to project', projectVisibility: 'project', lastActivityAt: t - 3 });
+      const sharedByMe = await open(org, me, { ...inProject, title: 'mine shared', projectVisibility: 'private', lastActivityAt: t - 4 });
+      await repo.setSharing(CHAT, sharedByMe._id, { isShared: true, sharedWith: [{ userId: other, accessLevel: 'read' }] });
+      await open(org, other, { ...inProject, title: 'theirs open to project', projectVisibility: 'project', lastActivityAt: t - 5 });
+      const sharedWithMe = await open(org, other, { ...inProject, title: 'theirs shared with me', projectVisibility: 'private', lastActivityAt: t - 6 });
+      await repo.setSharing(CHAT, sharedWithMe._id, { isShared: true, sharedWith: [{ userId: me, accessLevel: 'read' }] });
+      const sharedAndOpen = await open(org, other, { ...inProject, title: 'theirs shared and open', projectVisibility: 'project', lastActivityAt: t - 7 });
+      await repo.setSharing(CHAT, sharedAndOpen._id, { isShared: true, sharedWith: [{ userId: me, accessLevel: 'read' }] });
+      const openToAnother = await open(org, other, { ...inProject, title: 'theirs open, shared with another', projectVisibility: 'project', lastActivityAt: t - 8 });
+      await repo.setSharing(CHAT, openToAnother._id, { isShared: true, sharedWith: [{ userId: fx.newId(), accessLevel: 'read' }] });
+      await open(org, other, { ...inProject, title: 'theirs private', projectVisibility: 'private' });
+      await open(org, me, { title: 'mine elsewhere' });
+      const part: ConversationListPart = {
+        scope: { access: access({ kind: 'any', shareRows: true, projectIds: [project] }) },
+        archived: 'any',
+        projectFilter: { kind: 'project', id: project },
+      };
+      // The whole list first, so each section is a part of what the caller sees there.
+      const all = await list(org, me, part, { countCap: 10 });
+      expect(titles(all.rows)).to.deep.equal(['mine no visibility', 'mine open to project', 'mine private', 'mine shared', 'theirs open to project', 'theirs open, shared with another', 'theirs shared and open', 'theirs shared with me']);
+      const own = await list(org, me, { ...part, section: 'own' }, { countCap: 10 });
+      expect(titles(own.rows)).to.deep.equal(['mine no visibility', 'mine private']);
+      expect(own.total).to.equal(2);
+      // Every chat someone else can read too: mine shared or open to the project, and whatever of theirs I may read.
+      const readableByOthers = ['mine open to project', 'mine shared', 'theirs open to project', 'theirs open, shared with another', 'theirs shared and open', 'theirs shared with me'];
+      const shared = await list(org, me, { ...part, section: 'shared' }, { countCap: 10 });
+      expect(titles(shared.rows)).to.deep.equal(readableByOthers);
+      expect(shared.total).to.equal(6);
+      // Without share rows, what the project opens to me stays, whoever else it is shared with.
+      const byProject = { ...part, scope: { access: access({ kind: 'any', shareRows: false, projectIds: [project] }) } };
+      expect(titles((await list(org, me, { ...byProject, section: 'shared' })).rows)).to.deep.equal(readableByOthers.filter((title) => title !== 'theirs shared with me'));
+      // Each section pages on its own, newest first, with the route's exact count (`countCap: 0`).
+      const second = await list(org, me, { ...part, section: 'shared' }, { skip: 1, limit: 2, countCap: 0 });
+      expect(second.rows.map((r) => r.title)).to.deep.equal(['mine shared', 'theirs open to project']);
+      expect(second.total).to.equal(6);
+      // The last person taken out of mine: it is mine alone again.
+      await repo.setSharing(CHAT, sharedByMe._id, { isShared: false, sharedWith: [] });
+      expect(titles((await list(org, me, { ...part, section: 'own' })).rows)).to.deep.equal(['mine no visibility', 'mine private', 'mine shared']);
+      await repo.setSharing(CHAT, sharedByMe._id, { isShared: true, sharedWith: [{ userId: other, accessLevel: 'read' }] });
+      // The other member's sections are theirs: my private chats are in neither.
+      expect(titles((await list(org, other, { ...part, section: 'own' })).rows)).to.deep.equal(['theirs private']);
+      expect(titles((await list(org, other, { ...part, section: 'shared' })).rows)).to.deep.equal(readableByOthers);
     });
 
     it('findContentCandidates: the caller\'s own words in their own chats of the list, and their answers for the reader check', async () => {

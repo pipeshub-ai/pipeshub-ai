@@ -37,6 +37,7 @@ import { CollectionLeadingIcon } from './connectors-collections/collection-row';
 import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
 import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
+import { sourceDisplayName } from '@/chat/utils/source-display-name';
 import { AgentMcpTabNotice, AgentPanelFooterExtras } from '@/config';
 import type { ChatKnowledgeFilters } from '@/chat/types';
 
@@ -414,6 +415,10 @@ export function AgentScopedResourcesPanel({
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   const isProject = source === 'project';
+  // A project source saved without a name shows its name once its lookup learns it, never its id. One the person
+  // can't open says so, and is not found by a name known before.
+  const metaCache = useChatStore((s) => s.collectionMetaCache);
+  const labelOf = useCallback((id: string, saved: string) => sourceDisplayName(t, saved, metaCache[id]), [t, metaCache]);
   const unusableMcpServers = useChatStore((s) => s.agentChatUnusableMcpServers);
   // Project chats run in plain chat mode too; tools only ship in agent mode, so hide those tabs.
   const projectToolsApplicable = useChatStore((s) => !isProject || s.settings.queryMode === 'agent');
@@ -613,11 +618,11 @@ export function AgentScopedResourcesPanel({
     const q = trimmed.toLowerCase();
     return connectors.filter(
       (c) =>
-        c.label.toLowerCase().includes(q) ||
+        labelOf(c.id, c.label).toLowerCase().includes(q) ||
         c.id.toLowerCase().includes(q) ||
         sourceSearchText(c.source, collectionsLabel).includes(q)
     );
-  }, [connectors, search, collectionsLabel]);
+  }, [connectors, search, collectionsLabel, labelOf]);
 
   const filteredCollections = useMemo(() => {
     const trimmed = search.trim();
@@ -626,11 +631,11 @@ export function AgentScopedResourcesPanel({
     const q = trimmed.toLowerCase();
     return collectionRows.filter(
       (r) =>
-        r.name.toLowerCase().includes(q) ||
+        labelOf(r.id, r.name).toLowerCase().includes(q) ||
         r.id.toLowerCase().includes(q) ||
         sourceSearchText(r.source, collectionsLabel).includes(q)
     );
-  }, [collectionRows, search, collectionsLabel]);
+  }, [collectionRows, search, collectionsLabel, labelOf]);
 
   // What lies under the listed sources is searched on the server.
   const serverQuery = useDebouncedSearch(search.trim(), 300);
@@ -1056,7 +1061,7 @@ export function AgentScopedResourcesPanel({
             ) : (
               renderSourceGroups(filteredConnectors, (c) => ({
                 id: c.id,
-                name: c.label,
+                name: labelOf(c.id, c.label),
                 nodeType: c.nodeType ?? 'app',
                 connector: connectorIconHint(c),
                 hasChildren: true,
@@ -1083,7 +1088,7 @@ export function AgentScopedResourcesPanel({
             ) : (
               renderSourceGroups(filteredCollections, (row) => ({
                 id: row.id,
-                name: row.name,
+                name: labelOf(row.id, row.name),
                 nodeType: row.nodeType ?? 'app',
                 connector: row.sourceType ?? 'KB',
                 hasChildren: true,

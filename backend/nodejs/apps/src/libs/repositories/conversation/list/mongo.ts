@@ -19,6 +19,14 @@ import { asQueryFilter } from '../../../utils/mongo-filter';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
+import {
+  PROJECT_LIST_ORDER,
+  type ListIndex,
+  ownSectionClause,
+  projectSectionIndexes,
+  readWithHint,
+  sharedSectionClauses,
+} from './mongo-hints';
 import type {
   AgentArchiveGroup,
   ChatSessionDto,
@@ -96,6 +104,7 @@ export function accessFilter(
         // A temporary chat is reached by its id alone, never through a list or a search.
         isTemporary: { $ne: true },
         ...kindClause(access),
+        ...(access.noProjectChats === true && { projectId: null }),
         $or: branches,
       },
     ],
@@ -150,6 +159,20 @@ function constraintFilter(f: ConversationListFilter): Filter {
   return out;
 }
 
+/**
+ * The caller's section of a list, as alternatives: `own` is their chats with nobody else in them and not readable by
+ * the project; `shared` everything else the list shows (someone else's, shared, or readable by the project), stated
+ * so that each alternative can be read through the shared section's partial index.
+ */
+function sectionClauses(
+  userId: string,
+  section: NonNullable<ConversationListFilter['section']>,
+): Filter[] {
+  return section === 'own'
+    ? [ownSectionClause(oid(userId))]
+    : sharedSectionClauses(oid(userId));
+}
+
 const searchFilter = (
   search: NonNullable<ConversationListFilter['search']>,
 ): Filter => ({
@@ -193,20 +216,39 @@ export function composeListFilter(
   };
 }
 
-/** The filter of one list part: its scope, state, constraints, the policy's own clause and its search. */
+/** The branches of a composed list filter: those of its top-level `$or`, or the filter itself. */
+function branchesOf(filter: Filter): Filter[] {
+  const branches = (filter as { $or?: unknown }).$or;
+  return Object.keys(filter).length === 1 && Array.isArray(branches)
+    ? (branches as Filter[])
+    : [filter];
+}
+
+/**
+ * The filter of one list part: its scope, state, constraints, section, the policy's own clause and its search. A
+ * section with several alternatives is one top-level `$or` with each alternative in every access branch, so that
+ * MongoDB reads each through an index whose partial filter it states, in index order.
+ */
 export const partFilter = (
   orgId: string,
   userId: string,
   part: ConversationListPart,
   withSearch = true,
-): Filter =>
-  composeListFilter(
-    scopeFilter(orgId, userId, part.scope),
-    stateFilter(part),
-    constraintFilter(part),
-    part.editionClause,
-    withSearch && part.search ? searchFilter(part.search) : undefined,
-  );
+): Filter => {
+  const composed = (section: Filter | undefined): Filter =>
+    composeListFilter(
+      scopeFilter(orgId, userId, part.scope),
+      stateFilter(part),
+      constraintFilter(part),
+      section,
+      part.editionClause,
+      withSearch && part.search ? searchFilter(part.search) : undefined,
+    );
+  if (part.section === undefined) return composed(undefined);
+  const clauses = sectionClauses(userId, part.section);
+  if (clauses.length === 1) return composed(clauses[0]);
+  return { $or: clauses.flatMap((clause) => branchesOf(composed(clause))) };
+};
 
 /**
  * `filter` and `clause`, with `clause` added to each branch when `filter` is one top-level `$or` (as
@@ -264,20 +306,40 @@ async function pinnedFirstRows(
   return [...head, ...rest];
 }
 
+/** Whether `sort` is the order the project list's indexes keep (newest activity first, then newest id). */
+const inListOrder = (sort: Record<string, 1 | -1>): boolean =>
+  JSON.stringify(sort) === JSON.stringify(PROJECT_LIST_ORDER);
+
 export async function listConversations(
   q: ConversationListQuery,
 ): Promise<{ rows: ChatSessionDto[]; total: number }> {
   const filter = partFilter(q.orgId, q.userId, q);
   const select = q.editionSelect ?? defaultListSelect(schemaExtensions);
+  const project =
+    q.projectFilter?.kind === 'project' ? q.projectFilter.id : undefined;
+  // One project's list, newest first (the project route's), through the index of its section or, whole, the project's.
+  const indexes: { page?: ListIndex; count?: ListIndex } =
+    project !== undefined && inListOrder(q.sort)
+      ? projectSectionIndexes(q.section)
+      : {};
+  const ids = {
+    orgId: q.orgId,
+    ...(project !== undefined && { projectId: project }),
+  };
   const rowsRead =
     q.ownPinIds === undefined
-      ? ChatSession.find(filter)
-          .sort(q.sort)
-          .skip(q.skip)
-          .limit(q.limit)
-          .select(select)
-          .lean()
-          .exec()
+      ? readWithHint(
+          indexes.page,
+          (options) =>
+            ChatSession.find(filter, null, options)
+              .sort(q.sort)
+              .skip(q.skip)
+              .limit(q.limit)
+              .select(select)
+              .lean()
+              .exec(),
+          ids,
+        )
       : pinnedFirstRows(
           filter,
           {
@@ -291,15 +353,42 @@ export async function listConversations(
           q.limit,
           select,
         );
-  const [rows, total] = await Promise.all([
-    rowsRead,
-    q.countCap === undefined
-      ? Promise.resolve(0)
-      : ChatSession.countDocuments(
-          filter,
-          q.countCap > 0 ? { limit: q.countCap } : {},
-        ),
-  ]);
+  const { countCap } = q;
+  const counted = (f: Filter, hint: ListIndex | undefined): Promise<number> =>
+    readWithHint(
+      hint,
+      (options) =>
+        ChatSession.countDocuments(f, {
+          ...(countCap !== undefined && countCap > 0 && { limit: countCap }),
+          ...options,
+        }),
+      ids,
+    );
+  let totalRead: Promise<number>;
+  if (countCap === undefined) {
+    totalRead = Promise.resolve(0);
+  } else if (
+    project !== undefined &&
+    q.section === 'shared' &&
+    countCap === 0
+  ) {
+    // The whole list less the caller's own chats: the same number, the whole list counted as it is without sections.
+    // On MongoDB 7 the shared filter costs more per chat than the whole list's plan.
+    const { section: _shared, ...whole } = q;
+    totalRead = Promise.all([
+      counted(
+        partFilter(q.orgId, q.userId, whole),
+        projectSectionIndexes(undefined).count,
+      ),
+      counted(
+        partFilter(q.orgId, q.userId, { ...whole, section: 'own' }),
+        projectSectionIndexes('own').count,
+      ),
+    ]).then(([all, own]) => Math.max(0, all - own));
+  } else {
+    totalRead = counted(filter, indexes.count);
+  }
+  const [rows, total] = await Promise.all([rowsRead, totalRead]);
   return { rows: toPlain<ChatSessionDto[]>(rows), total };
 }
 
