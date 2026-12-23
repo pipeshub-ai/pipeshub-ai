@@ -110,7 +110,7 @@ export class IamService {
 
       const response = await axios(config);
       const users = response.data as
-        Array<{ isDisabled?: boolean }> | null | undefined;
+        Record<string, unknown>[] | null | undefined;
 
       if (!users || users.length === 0) {
         // throw new NotFoundError('Account not found');
