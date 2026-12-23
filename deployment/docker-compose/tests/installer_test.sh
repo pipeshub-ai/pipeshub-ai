@@ -1262,6 +1262,36 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   done
 )
 
+# A data volume whose password .env does not have (a second directory, a lost .env): a new password would not open it and
+# would take down the install that uses it, so the run stops before anything is written.
+(
+  work="$TMP_ROOT/volume-no-password"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-only.yml" "$COMPOSE_DIR/env.template" "$work/"
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "--version "*) echo "Docker version 27.0.0" ;;
+  "compose version") echo "2.29.0" ;;
+  "volume inspect") [[ "$3" == *"_${VOLUME}" ]]; exit ;;
+  "image inspect") exit 1 ;;
+esac
+exit 0
+STUB
+  chmod +x "$work/bin/docker"
+  run() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" "$@" bash ./install.sh --yes --print-env-only </dev/null 2>&1); }
+  for v in postgres_data neo4j_data; do
+    rm -f "$work/.env"
+    out="$(run VOLUME="$v")" && fail "$v without its password stops the run" || pass "$v without its password stops the run"
+    check "and says why" "$out" "_$v exists, but its password is not in"
+    [[ ! -e "$work/.env" ]] && pass "and writes no .env" || fail "and writes no .env"
+  done
+  run VOLUME=none PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml >/dev/null
+  [[ -s "$work/.env" ]] && pass "without the volume the install goes on" || fail "without the volume the install goes on"
+  (cd "$work" && VOLUME=postgres_data PATH="$work/bin:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "--reconfigure with the saved password goes on" || fail "--reconfigure with the saved password goes on"
+)
+
 # A reused .env from before the metrics login gets PG_MONITOR_PASSWORD once (the exporters cannot log in without it); later runs and
 # a value set by hand keep theirs.
 (
@@ -1658,7 +1688,10 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
 #!/usr/bin/env bash
 echo "docker $*" >>"$DOCKER_LOG"
 case "$1 $2" in
-  "volume ls") printf 'testproj_postgres_data\ntestproj_neo4j_data\ntestproj_redis_data\n' ;;
+  "volume ls") case "$*" in
+      *name=*) echo testproj_postgres_data ;;
+      *) for v in postgres_data pg_backup_repo pipeshub_data pipeshub_root_local redis_data qdrant_storage neo4j_data mongodb_data pipeshub_hf_cache; do echo "testproj_$v"; done ;;
+    esac ;;
 esac
 exit 0
 STUB
@@ -1668,9 +1701,16 @@ STUB
   run_uninstall "" --yes
   log="$(cat "$work/docker.log")"
   check "--uninstall --yes does not run down -v" "$([[ "$log" != *"down -v"* ]] && echo no-down-v)" "no-down-v"
-  check "--uninstall --yes removes the other volumes" "$log" "volume rm testproj_neo4j_data"
+  removed() { sed -n 's/^docker volume rm testproj_//p' "$work/docker.log" | sort | tr '\n' ' '; }
+  check_exact "--uninstall --yes removes only the volumes the database does not need" "$(removed)" "mongodb_data pipeshub_hf_cache "
+  check "and names the ones it keeps" "$(cat "$work/out.txt")" "testproj_pipeshub_root_local, testproj_redis_data, testproj_qdrant_storage"
   check "--uninstall --yes keeps the PostgreSQL volume" "$([[ "$log" != *"volume rm testproj_postgres_data"* ]] && echo kept)" "kept"
   check "--uninstall --yes says how to delete it" "$(cat "$work/out.txt")" "--delete-postgres"
+  cp "$COMPOSE_DIR/docker-compose.postgres-only.yml" "$work/"
+  cp "$work/.env" "$work/.env.docstore"; sed -i.bak 's/postgres-docstore/postgres-only/' "$work/.env"
+  run_uninstall "" --yes
+  check_exact "with every store on PostgreSQL, the files and settings stay" "$(removed)" "mongodb_data neo4j_data pipeshub_hf_cache qdrant_storage "
+  cp "$work/.env.docstore" "$work/.env"
   run_uninstall "" --yes --delete-postgres
   check "--uninstall --yes --delete-postgres removes everything with down -v" "$(cat "$work/docker.log")" "down -v --remove-orphans"
   # interactive: the first answer confirms the uninstall, the second answers the PostgreSQL question (asked unless --delete-postgres)
@@ -3615,8 +3655,8 @@ EOF
 # The real docker, if any, for the checks that render the Compose file; the installer runs below get docker_shim.
 REAL_DOCKER="$(command -v docker 2>/dev/null || true)"
 # A docker stand-in in DIR/bin, so the installer runs below need no Docker daemon (or Docker at all): it answers the
-# version, Compose and daemon checks, reads the app image's capability label as this release's list, and refuses to
-# pull, run or start anything.
+# version, Compose and daemon checks, reads the app image's capability label as this release's list, has no volumes, and
+# refuses to pull, run or start anything.
 docker_shim() { # dir
   local caps; caps="$(sed -n 's/^APP_IMAGE_CAPABILITIES_ALL="\(.*\)"$/\1/p' "$INNER_INSTALLER")"
   mkdir -p "$1/bin"
@@ -3629,7 +3669,7 @@ docker_shim() { # dir
     printf 'esac\n'
     printf 'case " $* " in\n'
     printf '  *" image inspect "*ai.pipeshub.capabilities*) echo "${DOCKER_SHIM_CAPABILITIES-%s}"; exit 0 ;;\n' "$caps"
-    printf '  *" image inspect "*|*" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;;\n'
+    printf '  *" image inspect "*|*" volume inspect "*|*" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;;\n'
     printf 'esac\nexit 0\n'
   } >"$1/bin/docker"
   chmod +x "$1/bin/docker"

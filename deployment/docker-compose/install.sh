@@ -306,8 +306,8 @@ Options:
                        absolute, or relative to this directory)
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
-      --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
-                       interactive run asks.
+      --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume, with the
+                       files, settings and search index its data needs, and an interactive run asks.
   -h, --help           Show this help
 
 Environment overrides (bypass prompts in CI):
@@ -2995,6 +2995,18 @@ volume_exists() {
   docker volume inspect "$1" >/dev/null 2>&1
 }
 
+# A store keeps the password it was first started with, so a new one for a volume that exists would lock the app out of
+# it, and take down the install that uses it now (a second directory, or a lost .env).
+# args: volume, the store's name
+refuse_volume_without_password() {
+  volume_exists "$1" || return 0
+  die "The ${2} data volume ${1} exists, but its password is not in ${ENV_FILE},
+  and a new password would not open it. Nothing was changed. Either:
+    - run install.sh in the directory that has this install's .env, or copy that .env here, or
+    - install a separate copy:  PIPESHUB_PROJECT=my-copy PIPESHUB_PORT=3200 ./install.sh, or
+    - if you do not need that data, delete it and run this again:  docker volume rm ${1}"
+}
+
 # The project's mongodb container ids, one per line.
 mongo_container_ids() {
   docker ps -aq \
@@ -3371,21 +3383,36 @@ if $FLAG_UNINSTALL; then
   if [[ -n "$_pg_vol" ]]; then
     if $FLAG_YES; then
       _keep_pg=true
-      info "Keeping the PostgreSQL data volume; pass --delete-postgres to remove it too."
+      info "Keeping the PostgreSQL data volume and what its data needs; pass --delete-postgres to remove everything."
     else
+      info "If you keep the PostgreSQL data volume, the files, settings and search index its data needs are kept too."
       printf "\n  ${BOLD}%s${RESET} [y/N]: " "Also delete the PostgreSQL data volume?"
       read -r _confirm_pg
       [[ "${_confirm_pg:-N}" =~ ^[Yy]$ ]] || _keep_pg=true
     fi
   fi
   if $_keep_pg; then
-    # Stop and remove every container (all profiles), then every volume of the project except the database's.
+    # The database points to the stored files, the settings and secrets, the vectors and the graph: kept without them,
+    # a reinstall lists files that cannot be opened. A store that an override moved to PostgreSQL is not needed.
+    _keep_vols=" postgres_data pg_backup_repo pipeshub_data pipeshub_root_local redis_data "
+    pg_only_override || _keep_vols+="qdrant_storage etcd_data kafka_data zookeeper_data zookeeper_log "
+    case "${PIPESHUB_COMPOSE_OVERRIDES:-}" in
+      *docker-compose.postgres-only.yml*|*docker-compose.postgres-graph.yml*) ;;
+      *docker-compose.postgres-docstore.yml*) _keep_vols+="neo4j_data arango_data " ;;
+      *) _keep_vols+="neo4j_data arango_data mongodb_data mongodb_replset_key " ;;
+    esac
+    _kept=""; _removed=""
+    # Stop and remove every container (all profiles), then every other volume of the project.
     docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
     while IFS= read -r _vol; do
-      [[ -z "$_vol" || "$_vol" == "${PROJECT_NAME}_postgres_data" ]] && continue
-      docker volume rm "$_vol" >/dev/null || warn "Could not remove volume $_vol"
+      [[ -n "$_vol" ]] || continue
+      if [[ "$_keep_vols" == *" ${_vol#"${PROJECT_NAME}_"} "* ]]; then _kept="${_kept:+$_kept, }$_vol"; continue; fi
+      if docker volume rm "$_vol" >/dev/null; then _removed="${_removed:+$_removed, }$_vol"; else warn "Could not remove volume $_vol"; fi
     done < <(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT_NAME}")
-    success "PipesHub stopped and data volumes removed, except PostgreSQL (project ${PROJECT_NAME})."
+    success "PipesHub stopped and removed (project ${PROJECT_NAME}). Your data is kept in these volumes: ${_kept}."
+    info "Removed volumes: ${_removed:-none}."
+    info "Keep ${ENV_FILE} too: it holds their passwords and the encryption key. ./install.sh starts PipesHub again with this data."
+    info "To delete it all: ./install.sh --uninstall --delete-postgres"
     exit 0
   fi
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down -v --remove-orphans
@@ -4212,6 +4239,17 @@ if ! ${SKIP_WIZARD:-false}; then
   # --reconfigure rebuilds the profiles from the choices above: the opt-in ones must survive it (the saved override needs them).
   while IFS= read -r _opt; do [[ -n "$_opt" ]] && PROFILES+=("$_opt"); done < <(opt_in_profiles)
   COMPOSE_PROFILES="$(IFS=','; echo "${PROFILES[*]}")"
+
+  # Without an .env a data volume of this project is another directory's install, or one whose .env was lost.
+  if ! $ENV_EXISTS || $INSTALL_SEPARATE; then
+    refuse_volume_without_password "${PROJECT_NAME}_postgres_data" PostgreSQL
+    case ",${COMPOSE_PROFILES}," in
+      *,graph-neo4j,*)  refuse_volume_without_password "${PROJECT_NAME}_neo4j_data" Neo4j ;;
+      *,graph-arango,*) refuse_volume_without_password "${PROJECT_NAME}_arango_data" ArangoDB ;;
+    esac
+  elif { pg_only_override || [[ ",${COMPOSE_PROFILES}," == *,postgres,* ]]; } && [[ -z "$(env_unquoted PG_MIGRATE_PASSWORD)" ]]; then
+    refuse_volume_without_password "${PROJECT_NAME}_postgres_data" PostgreSQL
+  fi
 
   # Coding engines: asked only where this app image, the harness and code execution can run them. Off unless
   # PIPESHUB_ENGINES=on (the environment or the .env being rewritten) or --enable-engines; --yes takes that default.
