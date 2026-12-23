@@ -246,7 +246,7 @@ trustProxy: ""
 
 # Per-account limit for login, OTP and password endpoints (per client IP and
 # email, or per signed-in user). One client IP may send six times this in total.
-# Each replica counts on its own, so N replicas allow up to N times this.
+# All replicas count together (shared through Redis; per replica when Redis does not answer).
 maxAuthRequestsPerMinute: 10
 
 # Limit on password-reset, sign-in-code and email-change requests about one email
@@ -704,7 +704,15 @@ config:
   governorIndexLightWorkingSetGb: ""  # (0.02) RAM assumed per in-flight light record
   governorHeavyParseWorkingSetGb: ""  # (1.5) RAM assumed per in-flight heavy parse
   governorBaselineMemoryMb: ""        # process baseline excluded from pressure
-  parsePoolWorkers: ""  # (derived from the CPU limit) worker processes for large text, code and CSV parses
+  # Worker processes for PDF page layout, Excel, text, code, markdown and CSV
+  # parses; a PDF worker needs ~1.25GiB plus the file size. Empty: half the
+  # heavy-parse ceiling, at most 4. PARSE_LANES=on sizes it from the lane plan
+  # instead. A set value, 0 included, is honored up to the ceiling. PARSE_ADMISSION=classes
+  # ignores this value only when PIPESHUB_CAPACITY_PROFILE=auto has built a capacity
+  # plan; the plan's width is used then. 0 starts no pool: plain text (.log, .cfg)
+  # is parsed inline, PDF layout, CSV, code and markdown in a thread, and each
+  # Excel load in its own process.
+  parsePoolWorkers: ""
   indexingSpoolDir: ""  # (a folder in the data directory) where a large download is written while it arrives; a local disk, not nfs/cifs/tmpfs
   indexingSpoolThresholdBytes: ""  # (16777216) bodies at or above this size are spooled to disk
   indexingSpoolBudgetBytes: ""  # (smaller of 25 % of free space and 8 GiB) most spool bytes held at once
@@ -1379,6 +1387,8 @@ vectorDb:
   indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
+  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS
+  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;

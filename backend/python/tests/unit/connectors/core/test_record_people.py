@@ -502,6 +502,19 @@ class TestReviewFixesAuthorship:
         assert _edges(store) == {("person/p-eve", "AUTHORED_BY")}
         store.upsert_person_by_email.assert_not_awaited()
 
+    @pytest.mark.parametrize(("stored", "named", "written"), [(None, "Eve Adams", ["Eve Adams"]), ("Eve A.", "Eve Adams", []), (None, None, [])])
+    async def test_a_known_person_without_a_name_gets_it_and_one_with_a_name_is_not_written(
+        self, stored: str | None, named: str | None, written: list[str],
+    ) -> None:
+        store = _person_store()
+        store.batch_update_nodes = AsyncMock(return_value=True)
+        store.get_person_by_source_key = AsyncMock(return_value=SimpleNamespace(id="p-acc", full_name=stored))
+        await link_record_people(_file(authored_by=SourcePerson(source_id="acc-9", display_name=named)), store, logging.getLogger("t"))
+        assert _edges(store) == {("person/p-acc", "AUTHORED_BY")}
+        writes = [c.args for c in store.batch_update_nodes.await_args_list]
+        assert [(n["id"], n["fullName"], coll) for (n,), coll in writes] == [("p-acc", name, "person") for name in written]
+        store.get_person_by_source_key.assert_awaited_once()
+
     async def test_a_person_known_by_source_key_is_found_before_email(self) -> None:
         store = _person_store()
         store.get_person_by_source_key = AsyncMock(return_value=SimpleNamespace(id="p-acc"))

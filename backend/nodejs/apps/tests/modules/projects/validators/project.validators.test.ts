@@ -396,6 +396,25 @@ describe('projects/validators/project.validators', () => {
       })
       expect(result.success).to.equal(false)
     })
+    it('accepts one section of the sidebar, shared or own, and nothing else', () => {
+      for (const section of ['shared', 'own']) {
+        const result = listProjectConversationsQuerySchema.safeParse({
+          params: { projectId: VALID_OID },
+          query: { section },
+        })
+        expect(result.success, section).to.equal(true)
+        expect(result.success && result.data.query.section).to.equal(section)
+      }
+      const unset = listProjectConversationsQuerySchema.safeParse({ params: { projectId: VALID_OID }, query: {} })
+      expect(unset.success && unset.data.query.section).to.equal(undefined)
+      for (const section of ['mine', 'SHARED', '']) {
+        const result = listProjectConversationsQuerySchema.safeParse({
+          params: { projectId: VALID_OID },
+          query: { section },
+        })
+        expect(result.success, section).to.equal(false)
+      }
+    })
   })
 
   describe('upsertProjectMembersSchema', () => {

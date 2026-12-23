@@ -78,6 +78,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.error_class import error_text
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -366,7 +367,7 @@ class JiraCloudPermissionsMixin:
                     )
                 except Exception as e:
                     self.logger.warning(
-                        f"{project_key}: skipping a malformed permission grant: {e}", exc_info=True
+                        f"{project_key}: skipping a malformed permission grant: {error_text(e)}", exc_info=True
                     )
                     continue
 
@@ -375,7 +376,7 @@ class JiraCloudPermissionsMixin:
         except Exception as e:
             # Couldn't determine the scheme (transport exhaustion / parse error): the caller
             # keeps the project's stored access.
-            self.logger.error(f"Error fetching permission scheme for project {project_key}: {e}", exc_info=True)
+            self.logger.error(f"Error fetching permission scheme for project {project_key}: {error_text(e)}", exc_info=True)
             return None
 
     async def _attach_browse_holders(
@@ -404,7 +405,7 @@ class JiraCloudPermissionsMixin:
             if stored not in ("", "?"):
                 await self._update_project_sync_checkpoint(project_key, browse_holders="?")
         except Exception as e:
-            self.logger.warning("Could not mark the Browse holders of %s unread: %s", project_key, e)
+            self.logger.warning("Could not mark the Browse holders of %s unread: %s", project_key, error_text(e))
 
     async def _read_browse_issue_holders(self, project_key: str) -> list[dict[str, Any]] | None:
         try:
@@ -423,7 +424,7 @@ class JiraCloudPermissionsMixin:
                 return None
             return browse_issue_holders(grants.json().get("permissions", []))
         except Exception as e:
-            self.logger.warning("Could not read the permission scheme of %s: %s", project_key, e)
+            self.logger.warning("Could not read the permission scheme of %s: %s", project_key, error_text(e))
             return None
 
     def _keeps_stored_grants(self, record: Record) -> bool:
@@ -691,7 +692,7 @@ class JiraCloudPermissionsMixin:
             return (group_id, group_name, user_group, app_users)
 
         except Exception as group_error:
-            self.logger.error(f"Failed to process group {group.get('name')}: {group_error}")
+            self.logger.error(f"Failed to process group {group.get('name')}: {error_text(group_error)}")
             # Unknown members, not no members: roles that include this group keep what is stored.
             self._kept_unread_access = True
             return (group.get("groupId"), group.get("name"), None, None)
@@ -810,7 +811,7 @@ class JiraCloudPermissionsMixin:
         except StoredAccessReadError:
             raise
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}")
+            self.logger.error(f"Error syncing user groups: {error_text(e)}")
             self._note_unread(None)
             await self._notify_group_sync_failed()
             return None
@@ -893,7 +894,7 @@ class JiraCloudPermissionsMixin:
                 start_at += len(batch_groups)
 
             except Exception as e:
-                self.logger.error(f"Error fetching groups at offset {start_at}: {e}")
+                self.logger.error(f"Error fetching groups at offset {start_at}: {error_text(e)}")
                 fetch_failed = True
                 self._note_unread(None)
                 break
@@ -996,7 +997,7 @@ class JiraCloudPermissionsMixin:
 
                 except Exception as role_error:
                     self.logger.error(
-                        f"  {project_key}: Error processing role {role_name}: {role_error}"
+                        f"  {project_key}: Error processing role {role_name}: {error_text(role_error)}"
                     )
                     self._note_unread(None)
                     role_skipped = True
@@ -1005,7 +1006,7 @@ class JiraCloudPermissionsMixin:
             return project_key, project_roles, role_skipped
 
         except Exception as project_error:
-            self.logger.error(f"Error syncing roles for project {project_key}: {project_error}")
+            self.logger.error(f"Error syncing roles for project {project_key}: {error_text(project_error)}")
             self._note_unread(None)
             return project_key, project_roles, True
 
@@ -1031,7 +1032,7 @@ class JiraCloudPermissionsMixin:
                 await self.issues_sync_point.update_sync_point(UNREAD_STREAKS_KEY, {
                     **state, kind: json.dumps(now, sort_keys=True), f"{kind}_told": json.dumps(sorted(told_now))})
         except Exception as e:
-            self.logger.warning(f"Could not count the syncs that left a {kind} unread: {e}")
+            self.logger.warning(f"Could not count the syncs that left a {kind} unread: {error_text(e)}")
             return {}
         return {k: k in told_now for k in unread if now[k] >= UNREAD_SYNCS_BEFORE_CLOSE}
 
@@ -1069,7 +1070,7 @@ class JiraCloudPermissionsMixin:
             told = sorted({*self._told_unread_closed(state, kind), *names})
             await self.issues_sync_point.update_sync_point(UNREAD_STREAKS_KEY, {**state, f"{kind}_told": json.dumps(told)})
         except Exception as e:
-            self.logger.warning(f"Could not record that the closed {what} were notified: {e}")
+            self.logger.warning(f"Could not record that the closed {what} were notified: {error_text(e)}")
 
     @staticmethod
     def _role_actor_group_name(actor: dict[str, Any]) -> Optional[str]:
@@ -1297,7 +1298,7 @@ class JiraCloudPermissionsMixin:
 
             except Exception as lead_error:
                 self._kept_unread_access = True
-                self.logger.error(f"Error processing lead for project {project.get('key')}: {lead_error}")
+                self.logger.error(f"Error processing lead for project {project.get('key')}: {error_text(lead_error)}")
                 continue
 
         # A lead not read (its project failed, or the short user list lacks them) is unknown to level readers.
@@ -1544,7 +1545,7 @@ class JiraCloudPermissionsMixin:
             try:
                 ids, ok = await self._fetch_group_members(group_id, group_id, note=False)
             except Exception as e:
-                self.logger.warning(f"Could not read the members of group {group_id} for a reindex: {e}")
+                self.logger.warning(f"Could not read the members of group {group_id} for a reindex: {error_text(e)}")
                 ok = False
             groups[group_id] = [users[i] for i in ids if i in users] if ok else None
         return groups[group_id]
@@ -1588,7 +1589,7 @@ class JiraCloudPermissionsMixin:
                 return None
             return members
         except Exception as e:
-            self.logger.warning(f"Could not read the members of {role_id} for a reindex: {e}")
+            self.logger.warning(f"Could not read the members of {role_id} for a reindex: {error_text(e)}")
             return None
 
     def _warn_reindex_read_failed(self, operation: str, response: Any) -> None:  # noqa: ANN401

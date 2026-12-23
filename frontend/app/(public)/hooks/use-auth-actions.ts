@@ -6,7 +6,7 @@ import { takeSignInRefusal, useAuthStore } from '@/config';
 import { toast } from '@/lib/store/toast-store';
 import { i18n } from '@/lib/i18n';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
-import { AuthApi } from '../api';
+import { AuthApi, type SignInResponse } from '../api';
 import { peekReturnTo } from '@/lib/auth/post-sign-in-return';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { desktopOAuthErrorMessage, isElectron, runDesktopOAuth } from '@/lib/electron';
@@ -116,6 +116,8 @@ export interface UseAuthActionsOptions {
   authProviders?: Record<string, Record<string, string>>;
   /** Optional post-auth redirect destination. */
   redirectTo?: string;
+  /** This step passed and the policy has another: show the form for `response.allowedMethods`. */
+  onNextStep?: (response: SignInResponse, email: string) => void;
 }
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
@@ -132,6 +134,7 @@ export function useAuthActions({
   email,
   authProviders: _authProviders = {},
   redirectTo,
+  onNextStep,
 }: UseAuthActionsOptions) {
   const router = useRouter();
   const setTokens = useAuthStore((s) => s.setTokens);
@@ -160,6 +163,19 @@ export function useAuthActions({
     return fetchAndSetCurrentUser();
   }, []);
 
+  /** True when the answer asks for another sign-in step, which the page then shows. */
+  const continueToNextStep = useCallback(
+    (response: SignInResponse): boolean => {
+      if (response.nextStep === undefined || !response.allowedMethods?.length) return false;
+      toast.info(i18n.t('auth.toasts.additionalVerification'), {
+        description: response.message ?? i18n.t('auth.toasts.completeNextStep'),
+      });
+      onNextStep?.(response, email.trim());
+      return true;
+    },
+    [email, onNextStep],
+  );
+
   // ── Password sign-in ────────────────────────────────────────────────────────
 
   const signInWithPassword = useCallback(
@@ -181,7 +197,7 @@ export function useAuthActions({
             localStorage.setItem('pipeshub_last_email', email);
           }
           router.push(afterSignIn());
-        } else {
+        } else if (!continueToNextStep(response)) {
           setError({
             type: 'generic',
             message: response.message ?? i18n.t('auth.toasts.unexpectedResponse'),
@@ -230,7 +246,7 @@ export function useAuthActions({
         setLoading(false);
       }
     },
-    [email, loading, afterSignIn, router, setTokens, setUser],
+    [email, loading, afterSignIn, router, setTokens, setUser, continueToNextStep],
   );
 
   // ── Forgot password ─────────────────────────────────────────────────────────
@@ -350,13 +366,15 @@ export function useAuthActions({
         if (!response.accessToken || !response.refreshToken) {
           throw new Error('SSO sign-in did not return a session.');
         }
+        // Read first: the page it opens as the store flips forgets it, while this still waits for the account.
+        const destination = afterSignIn();
         setTokens(response.accessToken, response.refreshToken);
         if (!(await fetchAndSetCurrentUser())) {
           logout();
           throw new Error('Could not load your account after SSO sign-in.');
         }
         localStorage.setItem('pipeshub_last_email', email);
-        router.push(afterSignIn());
+        router.push(destination);
       } catch (err: unknown) {
         const message = desktopOAuthErrorMessage(err, 'SSO');
         if (message) {
@@ -389,7 +407,7 @@ export function useAuthActions({
             localStorage.setItem('pipeshub_last_email', email);
           }
           router.push(afterSignIn());
-        } else {
+        } else if (!continueToNextStep(response)) {
           setError({
             type: 'generic',
             message: response.message ?? i18n.t('auth.toasts.googleSignInFailed'),
@@ -426,7 +444,7 @@ export function useAuthActions({
         setGoogleLoading(false);
       }
     },
-    [email, googleLoading, afterSignIn, router, setTokens, setUser],
+    [email, googleLoading, afterSignIn, router, setTokens, setUser, continueToNextStep],
   );
 
   const sendLoginOtp = useCallback(async (): Promise<boolean> => {
@@ -473,20 +491,7 @@ export function useAuthActions({
           return;
         }
 
-        if (
-          response.nextStep !== undefined &&
-          response.allowedMethods &&
-          response.allowedMethods.length > 0
-        ) {
-          toast.info(i18n.t('auth.toasts.additionalVerification'), {
-            description: response.message ?? i18n.t('auth.toasts.completeNextStep'),
-          });
-          setError({
-            type: 'generic',
-            message: response.message ?? i18n.t('auth.toasts.additionalVerification'),
-          });
-          return;
-        }
+        if (continueToNextStep(response)) return;
 
         const unexpectedMsg =
           response.message ?? i18n.t('auth.toasts.unexpectedResponse');
@@ -535,7 +540,7 @@ export function useAuthActions({
         setOtpVerifyLoading(false);
       }
     },
-    [email, otpVerifyLoading, afterSignIn, router, setTokens, setUser],
+    [email, otpVerifyLoading, afterSignIn, router, setTokens, setUser, continueToNextStep],
   );
 
   const signInWithMicrosoft = useCallback(
@@ -553,7 +558,7 @@ export function useAuthActions({
             localStorage.setItem('pipeshub_last_email', email);
           }
           router.push(afterSignIn());
-        } else {
+        } else if (!continueToNextStep(response)) {
           setError({
             type: 'generic',
             message: response.message ?? i18n.t('auth.toasts.microsoftSignInFailed'),
@@ -591,7 +596,7 @@ export function useAuthActions({
         setMicrosoftLoading(false);
       }
     },
-    [email, microsoftLoading, afterSignIn, router, setTokens, setUser],
+    [email, microsoftLoading, afterSignIn, router, setTokens, setUser, continueToNextStep],
   );
 
   return {

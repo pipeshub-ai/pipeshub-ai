@@ -85,6 +85,18 @@ class TestFromState:
         assert len(catalog.sources) == 1
         assert catalog.sources[0].kind == SourceKind.KB
 
+    @pytest.mark.parametrize("owner", ["ada@example.com", "Ada Lovelace"])
+    def test_own_private_collection_gets_a_neutral_name_while_user_context_is_off(self, owner: str) -> None:
+        state = {
+            "agent_knowledge": [_make_kb_entry(f"{owner}'s Private", KB_ID), _make_kb_entry("Bob's Private", "kb-2")],
+            "user_email": "ada@example.com",
+            "user_info": {"userEmail": "ada@example.com", "fullName": "Ada Lovelace"},
+        }
+        off = SourceCatalog.from_state({**state, "send_user_info": False})
+        assert [s.label for s in off.sources] == ["My private collection", "Bob's Private"]
+        assert owner not in off.render()
+        assert SourceCatalog.from_state({**state, "send_user_info": True}).sources[0].label == f"{owner}'s Private"
+
     def test_app_entry_classified_as_app(self) -> None:
         catalog = _catalog_from_knowledge([_make_app_entry("Confluence", "confluence", CONF_ID)])
         assert len(catalog.sources) == 1

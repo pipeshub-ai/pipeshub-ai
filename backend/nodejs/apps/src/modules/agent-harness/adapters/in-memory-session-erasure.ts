@@ -2,6 +2,7 @@
 import {
   addCounts,
   assertErasureAdvance,
+  finishedErasureStatus,
   ERASURE_STEPS,
   ErasureCounts,
   ErasureJob,
@@ -91,7 +92,10 @@ export class InMemoryErasureJobStore implements ErasureJobStore<unknown> {
     held.job = {
       ...held.job,
       step: next,
-      status: next === null ? 'completed' : 'pending',
+      status:
+        next === null
+          ? finishedErasureStatus(addCounts(held.job.counts, counts))
+          : 'pending',
       counts: addCounts(held.job.counts, counts),
       failures: 0,
       lastErrorType: null,
