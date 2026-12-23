@@ -24361,17 +24361,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         entry[2] = now  # taken before the planning starts, so that one use renews it; a failed one is tried again an age later
         spawn_detached(self._kh_plan_again(entry), name="kh-plan-renew")
 
-    async def _kh_plan_again(self, entry: list[Any]) -> bool:
-        """Plan a statement again (``EXPLAIN``, ``replan=force``); False when it could not be planned."""
+    async def _kh_plan_again(self, entry: list[Any]) -> int:
+        """Plan a statement again (``EXPLAIN``, ``replan=force``). How many were planned: 1, or 0 when it failed."""
+        done = 0
         try:
             await self.client.execute_query(
                 "CYPHER replan=force EXPLAIN " + entry[0].lstrip(), parameters=entry[1], plain=True, timeout=self._KH_QUERY_TIMEOUT_S)
+            entry[2] = time.monotonic()
+            done = 1
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_kh_plan_again", step="explain")
-            return False
-        entry[2] = time.monotonic()
-        return True
+        return done
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again (``EXPLAIN``, ``replan=force``) each listing statement run since its plan was made, once that plan
