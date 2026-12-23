@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from app.config.configuration_service import ConfigConflict
+from app.config.configuration_service import NO_CHANGE, ConfigConflict
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.services.cache.invalidation_hooks import (
@@ -338,15 +338,15 @@ async def _give_back_project_collections(
 
 
 async def _keep_only(config_service: ConfigurationService, key: str, items: list[dict[str, Any]]) -> None:
-    """The record now names only ``items``."""
+    """The record now names only ``items``. One that is gone meanwhile is not written again."""
     ids = {(i["c"], i["id"]) for i in items}
 
-    def only(current: Any) -> dict[str, Any]:  # noqa: ANN401
-        record = current if isinstance(current, dict) else {}
-        return {**record, "items": [i for i in record.get("items") or [] if (i.get("c"), i.get("id")) in ids]}
+    def only(current: Any) -> Any:  # noqa: ANN401
+        if not isinstance(current, dict):
+            return NO_CHANGE
+        return {**current, "items": [i for i in current.get("items") or [] if (i.get("c"), i.get("id")) in ids]}
 
-    if not await config_service.update_config(key, only, keep_in_cache=False):
-        raise RuntimeError("the hand-over record was not stored")
+    await config_service.update_config(key, only, keep_in_cache=False)
 
 
 async def give_back_handover(

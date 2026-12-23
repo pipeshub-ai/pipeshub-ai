@@ -361,6 +361,25 @@ async def test_a_project_collection_that_keeps_changing_holds_up_no_other() -> N
     assert _role(g, "hk", "kb-p") is None and not _member(g, "hk", "kb-p")
 
 
+async def test_a_record_that_is_gone_meanwhile_is_not_written_again() -> None:
+    g = _world()
+    g.docs["apps"]["kb-1"].update(isHidden=True, name="project:p")
+
+    class Vanishing(FakeKv):
+        async def get_config(self, key: str, **_: object) -> object:
+            value = self.keys.get(key)
+            if self.vanishes:
+                self.keys.pop(key, None)
+            return value
+
+    kv = Vanishing({})
+    kv.vanishes = False
+    await _delete(g, kv)
+    kv.vanishes = True
+    await give_back_handover(g, kv, ORG, "u1", "uk", projects_to_follow=True)
+    assert KEY not in kv.keys
+
+
 @pytest.mark.parametrize("before", [None, "READER"])
 async def test_a_project_that_follows_later_ends_as_one_that_came_at_once(before: str | None) -> None:
     ends = []
