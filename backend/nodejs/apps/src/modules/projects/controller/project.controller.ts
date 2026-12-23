@@ -354,7 +354,7 @@ export const updateProject =
       );
       // Now that it is stored, also when the visibility was the same before:
       // another save may have changed the access meanwhile, or left it unfinished.
-      if (patch.visibility && project.linkedKnowledgeBaseId) {
+      if (patch.visibility) {
         await ProjectKnowledgeBaseService.syncMemberPermissions(
           appConfig,
           headers,
@@ -767,13 +767,11 @@ export const upsertProjectMembers =
             had.add(`${m.principalType ?? 'user'}:${String(m.principalId)}`);
         },
       );
-      if (project.linkedKnowledgeBaseId) {
-        await ProjectKnowledgeBaseService.syncMemberPermissions(
-          appConfig,
-          req.headers as Record<string, string>,
-          project,
-        );
-      }
+      await ProjectKnowledgeBaseService.syncMemberPermissions(
+        appConfig,
+        req.headers as Record<string, string>,
+        project,
+      );
 
       const added = members.filter(
         (m) => !had.has(`${m.principalType ?? 'user'}:${m.principalId}`),
@@ -842,10 +840,7 @@ export const removeProjectMember =
           ),
       );
       // Also when nothing matched: a repeat finishes what an earlier removal left.
-      if (
-        project.linkedKnowledgeBaseId &&
-        (removed || project.userId === userId)
-      ) {
+      if (removed || project.userId === userId) {
         await ProjectKnowledgeBaseService.closeToRemovedMember(
           appConfig,
           req.headers as Record<string, string>,

@@ -4,6 +4,7 @@
  * with them. Store-neutral: only the repository interfaces are used.
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { ValidationError } from '../../../src/libs/errors/validation.error';
 import type { NewOrgIds, NewOrgWithAdmin, OrgRepository } from '../../../src/libs/repositories/org/types';
 import type { ProjectRepository } from '../../../src/libs/repositories/project/types';
@@ -16,6 +17,9 @@ import type { GroupRepository } from '../../../src/libs/repositories/group/types
 import type { CredentialRepository } from '../../../src/libs/repositories/credential/types';
 import type { OrgAuthConfigRepository } from '../../../src/libs/repositories/org-auth-config/types';
 import type { Tx, UnitOfWork } from '../../../src/libs/repositories/uow';
+import { setProjectRepository } from '../../../src/libs/repositories/project';
+import { ProjectKnowledgeBaseService } from '../../../src/modules/projects/services/project-kb.service';
+import * as connectorUtils from '../../../src/modules/tokens_manager/utils/connector.utils';
 import { getIdentityPort } from '../../../src/libs/repositories/identity';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
@@ -45,6 +49,8 @@ export interface RestFixture extends OrgFixture {
   connectors: ConnectorsConfigRepository;
   slack: SlackThreadRepository;
   delegation: DelegationRepository;
+  /** Runs `meanwhile` inside a project save, after it read the project (default: both at once, for a store that locks the row). */
+  whileSaving?: <T>(save: () => Promise<T>, meanwhile: () => Promise<unknown>) => Promise<T>;
   /** The organisation a Slack link is saved for, where the store does not take it from the bound one (default: the identity port's). */
   installOrg?: () => Promise<string | null>;
 }
@@ -77,7 +83,7 @@ export function describeRestContract(fx: RestFixture): void {
   describeOrgContract(fx);
   describeMetricsContract(fx);
   describeLookupContract(fx);
-  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, aclVersions: fx.aclVersions, installOrg: fx.installOrg });
+  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, aclVersions: fx.aclVersions, installOrg: fx.installOrg, whileSaving: fx.whileSaving });
 }
 
 const orgInput = (extra: Record<string, unknown> = {}): Omit<NewOrgWithAdmin, 'ids'> => ({
@@ -245,7 +251,7 @@ export function describeOrgContract(fx: OrgFixture): void {
 
 export function describeRemainingContract(
   fx: OrgFixture,
-  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; aclVersions: boolean; installOrg?: () => Promise<string | null> },
+  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; aclVersions: boolean; installOrg?: () => Promise<string | null>; whileSaving?: RestFixture['whileSaving'] },
 ): void {
   const { projects, connectors, slack, delegation } = r;
 
@@ -594,6 +600,56 @@ export function describeRemainingContract(
       await projects.markDeleted(p._id, owner);
       expect(await projects.claimLinkedKb(p._id, 'k-renamed', 'late', seen!), 'deleted').to.equal(null);
     });
+
+    const whileSaving =
+      r.whileSaving ??
+      (async <T>(save: () => Promise<T>, meanwhile: () => Promise<unknown>) => (await Promise.all([save(), meanwhile()]))[0]);
+    const overlaps: Array<[string, (id: string, u: string, owner: string) => ReturnType<ProjectRepository['update']>, string | null, boolean]> = [
+      ['made private', (id) => projects.update(id, { visibility: 'private' }), 'WRITER', false],
+      ['a member removed', (id, u) => projects.removeMember(id, u, 'user'), null, true],
+      ['an editor made a viewer', (id, u, owner) => projects.upsertMembers(id, [{ principalId: u, principalType: 'user', role: 'viewer' }], owner), 'READER', true],
+    ];
+    // Not in a `describe` of their own: a suite that registers some blocks by name would leave it out.
+    for (const [label, save, roleLeft, orgLeft] of overlaps) {
+      it(`a collection linked during a save ends with the access the project gives: ${label}`, async () => {
+        const [org, owner, u] = [fx.newId(), fx.newId(), fx.newId()];
+        const p = await projects.create(org, owner, { ...base, name: 'Overlap' });
+        await projects.update(p._id, { visibility: 'org' });
+        await projects.upsertMembers(p._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner);
+        const seen = (await projects.getLive(p._id))!;
+
+        // The collection as the first upload made it: shared the way the project was read.
+        const access = new Map([[owner, 'OWNER'], [u, 'WRITER']]);
+        const teams = new Set([`all_${org}`]);
+        const connector = sinon.stub(connectorUtils, 'executeConnectorCommand').callsFake((async (_uri: string, method: string, _headers: unknown, body: any) => {
+          for (const id of body?.userIds ?? []) {
+            if (method === 'POST') access.set(id, body.role);
+            else access.delete(id);
+          }
+          for (const id of body?.teamIds ?? []) {
+            if (method === 'POST') teams.add(id);
+            else teams.delete(id);
+          }
+          const permissions = [...[...access].map(([userId, role]) => ({ id: userId, userId, role })), ...[...teams].map((id) => ({ id }))];
+          return { statusCode: 200, data: { permissions } };
+        }) as never);
+        setProjectRepository(projects);
+        try {
+          const saved = await whileSaving(
+            () => save(p._id, u, owner),
+            () => projects.claimLinkedKb(p._id, null, 'kb-overlap', seen),
+          );
+          await ProjectKnowledgeBaseService.syncMemberPermissions({ connectorBackend: 'http://connectors' } as never, {}, saved!);
+        } finally {
+          setProjectRepository();
+          connector.restore();
+        }
+
+        // Not linked: the first upload removes that collection and starts again.
+        if (!(await projects.getLive(p._id))!.linkedKnowledgeBaseId) return;
+        expect([access.get(owner), access.get(u) ?? null, teams.size === 1]).to.deep.equal(['OWNER', roleLeft, orgLeft]);
+      });
+    }
 
     it('bumps the activity time', async () => {
       const p = await projects.create(fx.newId(), fx.newId(), { ...base, name: 'T' });

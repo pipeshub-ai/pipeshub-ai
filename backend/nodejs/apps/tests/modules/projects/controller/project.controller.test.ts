@@ -19,6 +19,7 @@ import {
   removeProjectMember,
   ensureProjectKnowledgeBase,
 } from '../../../../src/modules/projects/controller/project.controller'
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import {
   ProjectKnowledgeBaseService,
@@ -106,7 +107,11 @@ function stubNoTeamMemberships(): sinon.SinonStub {
 }
 
 describe('project.controller', () => {
-  // Inside the describe: at file level, mocha applies it to every file in a serial (--no-parallel) run.
+  // Inside the describe: at file level, mocha applies them to every file in a serial (--no-parallel) run.
+  beforeEach(() => {
+    // Every change of the sharing reads the stored project again.
+    sinon.stub(MongoProjectRepository.prototype, 'getLive').resolves(null)
+  })
   afterEach(() => {
     sinon.restore()
   })
@@ -401,7 +406,7 @@ describe('project.controller', () => {
       expect(revokeStub.called).to.be.false
     })
 
-    it('skips visibility sync when the project has no linked KB yet', async () => {
+    it('syncs also when the saved project carries no linked KB: one may have been linked meanwhile', async () => {
       stubNoTeamMemberships()
       const updated = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: null })
       sinon.stub(ProjectService, 'update').resolves(updated)
@@ -414,7 +419,7 @@ describe('project.controller', () => {
 
       await updateProject(createMockAppConfig())(req, res, next)
 
-      expect(syncStub.called).to.be.false
+      expect(syncStub.calledOnce).to.be.true
       expect(revokeStub.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
     })
@@ -1077,7 +1082,7 @@ describe('project.controller', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
-    it('skips the KB sync call when the project has no linked KB', async () => {
+    it('syncs also when the saved project carries no linked KB: one may have been linked meanwhile', async () => {
       stubExistingUsers(VALID_OID2)
       const updated = makeProjectDoc({
         members: [{ principalType: 'user', principalId: new mongoose.Types.ObjectId(VALID_OID2), role: 'viewer' }],
@@ -1095,7 +1100,7 @@ describe('project.controller', () => {
 
       await handler(req, res, next)
 
-      expect(syncStub.called).to.be.false
+      expect(syncStub.calledOnce).to.be.true
     })
 
     it('forwards ForbiddenError from the service (non-owner caller) to next', async () => {

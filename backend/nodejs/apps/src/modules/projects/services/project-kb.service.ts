@@ -34,10 +34,14 @@ export class ProjectSharingChangedError extends ConflictError {
 }
 
 /** The change is stored, the access to the files is not up to date with it. The same change again finishes it. */
-function filesNotUpToDate(project: ProjectDto, cause: unknown): Error {
+function filesNotUpToDate(
+  project: ProjectDto,
+  cause: unknown,
+  kbId = project.linkedKnowledgeBaseId,
+): Error {
   logger.error('Access to project files could not be brought up to date', {
     projectId: project._id,
-    knowledgeBaseId: project.linkedKnowledgeBaseId,
+    knowledgeBaseId: kbId,
   });
   const saved =
     'The project was saved, but access to its files may not match it yet.';
@@ -160,13 +164,12 @@ export class ProjectKnowledgeBaseService {
     }
   }
 
-  private static async grantTeams(
+  private static async grantTeam(
     appConfig: AppConfig,
     headers: Record<string, string>,
     kbId: string,
-    teamIds: string[],
+    teamId: string,
   ): Promise<void> {
-    if (teamIds.length === 0) return;
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.POST,
@@ -177,8 +180,16 @@ export class ProjectKnowledgeBaseService {
       // `_get_kb_virtual_ids`, regardless of the project's editor/viewer
       // distinction for that team. A known platform-level limitation, not
       // something this service can fix.
-      { userIds: [], teamIds, byProject: true },
+      { userIds: [], teamIds: [teamId], byProject: true },
     );
+    if (response.statusCode === 404) {
+      // A deleted team stays in the member list; it must not hold up the others.
+      logger.warn('A team of a project was not found and got no access', {
+        knowledgeBaseId: kbId,
+        teamId,
+      });
+      return;
+    }
     if (response.statusCode !== 200 && response.statusCode !== 201) {
       throw handleBackendError(
         response,
@@ -360,7 +371,7 @@ export class ProjectKnowledgeBaseService {
   /**
    * Brings access to the collection to what the *stored* project says: the
    * project owner as KB `OWNER`, editor/viewer users as `WRITER`/`READER`,
-   * every team member (regardless of role, see `grantTeams`) as a role-less
+   * every team member (regardless of role, see `grantTeam`) as a role-less
    * team PERMISSION, and the synthetic `all_{orgId}` team when `visibility` is
    * `'org'`. Every other grant is taken away. Call it after the project is
    * stored: both are read again after each write, so of two saves at once the
@@ -373,17 +384,20 @@ export class ProjectKnowledgeBaseService {
     project: ProjectDto,
     callerUserId: string = project.userId,
   ): Promise<void> {
-    const kbId = project.linkedKnowledgeBaseId;
-    if (!kbId) return;
+    let kbId: string | undefined;
     const taken = { users: 0, teams: 0, lowered: 0 };
     // Not given twice: the list leaves out the grant of a deactivated user.
     const given = new Set<string>();
     try {
       for (let pass = 1; pass <= this.SYNC_PASSES; pass++) {
         const stored = await getProjectRepository().getLive(project._id);
-        // Deleted, or on another collection: this one is no longer its own.
-        if (stored?.linkedKnowledgeBaseId !== kbId) return;
-        const has = await this.listGrants(appConfig, headers, kbId);
+        // From this read, not from `project`: the first upload may have linked
+        // the collection while the change was being stored.
+        const linked = stored?.linkedKnowledgeBaseId;
+        // Deleted, none yet, or another one since: nothing here is its own.
+        if (!stored || !linked || (kbId && linked !== kbId)) return;
+        kbId = linked;
+        const has = await this.listGrants(appConfig, headers, linked);
 
         const { editorUserIds, viewerUserIds, teamIds } =
           memberGrantBuckets(stored);
@@ -422,27 +436,32 @@ export class ProjectKnowledgeBaseService {
 
         const grant = async (role: KbRole) => {
           const ids = open.filter(([, r]) => r === role).map(([id]) => id);
-          await this.grantUsers(appConfig, headers, kbId, ids, role);
+          await this.grantUsers(appConfig, headers, linked, ids, role);
           ids.forEach((id) => given.add(`${id}:${role}`));
         };
         // The owner first: a collection keeps one. Then less access before more.
         await grant('OWNER');
-        await this.revokeGrants(appConfig, headers, kbId, close);
+        await this.revokeGrants(appConfig, headers, linked, close);
         taken.users += close.userIds.length;
         taken.teams += close.teamIds.length;
-        for (const [id, role] of lower) {
-          // One at a time: a former owner is not changed together with others.
-          await this.grantUsers(appConfig, headers, kbId, [id], role);
-          taken.lowered += 1;
+        // A former owner alone: the collection does not change them with others.
+        const wasOwner = (id: string) => has.users.get(id) === 'OWNER';
+        for (const [id, role] of lower.filter(([who]) => wasOwner(who))) {
+          await this.grantUsers(appConfig, headers, linked, [id], role);
         }
+        const toReader = lower.map(([id]) => id).filter((id) => !wasOwner(id));
+        await this.grantUsers(appConfig, headers, linked, toReader, 'READER');
+        taken.lowered += lower.length;
         await grant('READER');
-        await this.grantTeams(appConfig, headers, kbId, openTeams);
-        openTeams.forEach((id) => given.add(id));
         await grant('WRITER');
+        for (const id of openTeams) {
+          await this.grantTeam(appConfig, headers, linked, id);
+          given.add(id);
+        }
       }
       throw new Error('The access kept changing');
     } catch (error) {
-      throw filesNotUpToDate(project, error);
+      throw filesNotUpToDate(project, error, kbId);
     } finally {
       if (taken.users + taken.teams + taken.lowered > 0) {
         logger.info('Access to project files taken away', {
@@ -478,7 +497,7 @@ export class ProjectKnowledgeBaseService {
       await this.revokePrincipalPermission(
         appConfig,
         headers,
-        project,
+        stored ?? project,
         callerUserId,
         'user',
       );

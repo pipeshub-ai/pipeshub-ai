@@ -502,9 +502,61 @@ describe('ProjectKnowledgeBaseService', () => {
       });
     });
 
-    it('is a no-op when the project has no linked KB', async () => {
+    it('is a no-op when the stored project has no linked KB', async () => {
+      stored = makeProject();
       await ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, makeProject());
       expect(exec.called).to.equal(false);
+    });
+
+    it('uses the collection that was linked while the project was being saved', async () => {
+      const left = userMember('editor');
+      const saved = makeProject();
+      teams.add(ALL);
+      users.set(left.id, 'WRITER');
+
+      await ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, saved, left.id);
+      expect(users.has(left.id)).to.equal(false);
+      await ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, saved);
+      expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
+    });
+
+    it('a deleted team holds up nothing else: removals, new members and the other teams go through', async () => {
+      const editor = userMember('editor');
+      const gone = teamMember('viewer');
+      const team = teamMember('viewer');
+      stored = project({ members: [gone.member, team.member, editor.member] });
+      users.set('outsider', 'READER');
+      teams.add(ALL);
+      exec
+        .withArgs(permissionsUrl(KB), HttpMethod.POST, HEADERS, sinon.match({ teamIds: sinon.match.some(sinon.match(gone.id)) }))
+        .resolves(respond(404, { detail: 'One or more of the selected teams no longer exists' }));
+      const warn = sinon.stub(Logger.prototype, 'warn');
+
+      await sync();
+
+      expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [editor.id]: 'WRITER' }, teams: [team.id] });
+      const logged = warn.getCalls().find((c) => String(c.args[0]).includes('was not found'));
+      expect(logged?.args[1]).to.deep.equal({ knowledgeBaseId: KB, teamId: gone.id });
+    });
+
+    it('still answers an error when a team could not be given access for another reason', async () => {
+      const team = teamMember('viewer');
+      stored = project({ members: [team.member] });
+      exec.withArgs(permissionsUrl(KB), HttpMethod.POST).resolves(respond(500));
+      await expectRejection(sync(), ServiceUnavailableError);
+    });
+
+    it('lowers people in one call, and a former owner alone', async () => {
+      const [a, b, former] = [userMember('viewer'), userMember('viewer'), userMember('viewer')];
+      stored = project({ members: [a.member, b.member, former.member] });
+      users.set(a.id, 'WRITER').set(b.id, 'WRITER').set(former.id, 'OWNER');
+
+      await sync();
+
+      expect(writes().map(([, body]) => (body as any).userIds)).to.deep.equal([[former.id], [a.id, b.id]]);
+      expect(state().users).to.deep.equal({
+        [OWNER_ID]: 'OWNER', [a.id]: 'READER', [b.id]: 'READER', [former.id]: 'READER',
+      });
     });
 
     it('gives editors, viewers, teams and the organization what the project says', async () => {
@@ -553,11 +605,12 @@ describe('ProjectKnowledgeBaseService', () => {
 
     it('changes nothing of a collection the project no longer links', async () => {
       users.set('outsider', 'READER');
-      stored = project({ linkedKnowledgeBaseId: 'kb-2' });
+      after = { method: HttpMethod.DELETE, run: () => { stored = project({ linkedKnowledgeBaseId: 'kb-2' }); } };
       await sync();
+      expect(exec.callCount, 'one read and one write').to.equal(2);
       stored = null;
       await sync();
-      expect(exec.called).to.equal(false);
+      expect(exec.callCount).to.equal(2);
     });
 
     for (const [label, first, last] of [

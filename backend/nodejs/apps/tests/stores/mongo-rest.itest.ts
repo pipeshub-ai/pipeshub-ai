@@ -99,6 +99,19 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     transactional: rsAvailable,
     newId: () => new mongoose.Types.ObjectId().toString(),
     asNewOrg: (_ids, fn) => fn(),
+    whileSaving: async (save, meanwhile) => {
+      // Between the load and the save of the write.
+      const real = Project.prototype.save as (...a: unknown[]) => Promise<unknown>;
+      const stub = sinon.stub(Project.prototype, 'save').callsFake(async function (this: InstanceType<typeof Project>, ...args: unknown[]) {
+        expect(await meanwhile(), 'the other write goes through').to.not.equal(null);
+        return real.apply(this, args);
+      } as never);
+      try {
+        return await save();
+      } finally {
+        stub.restore();
+      }
+    },
     failCredentialWrites: async () => {
       const stub = sinon.stub(UserCredentials.prototype, 'save').rejects(new Error('credential write refused'));
       return async () => stub.restore();
