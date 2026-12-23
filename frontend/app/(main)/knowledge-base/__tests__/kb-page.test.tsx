@@ -1754,6 +1754,21 @@ describe('Knowledge base page — working with files', () => {
     await waitFor(() => expect(toastTexts()).toContain('Item moved successfully — "spec.pdf" has been moved'));
   });
 
+  it('takes a moved file out of the list while the server still names it there, and asks again', async () => {
+    await openEngineering();
+    api.kb.moveItem.mockResolvedValue({});
+    const before = api.hub.loadFolderData.mock.calls.length;
+
+    await chooseRowAction('spec.pdf', 'Move');
+    fireEvent.click(await screen.findByRole('button', { name: 'Move into Archive' }));
+
+    await waitFor(() => expect(api.hub.loadFolderData.mock.calls.length).toBe(before + 1));
+    await waitFor(() => expect(queryRow('spec.pdf')).toBeNull());
+    expect(queryRow('notes.txt')).toBeTruthy();
+    await waitFor(() => expect(api.hub.loadFolderData.mock.calls.length).toBe(before + 2), { timeout: 4000 });
+    expect(queryRow('spec.pdf')).toBeNull();
+  });
+
   it('replaces a file with a new version', async () => {
     await openEngineering();
     api.kb.replaceRecord.mockResolvedValue({});

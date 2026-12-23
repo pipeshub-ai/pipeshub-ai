@@ -48,6 +48,7 @@ import type {
   EnhancedFolderTreeNode,
   PageViewMode,
   AllRecordItem,
+  KnowledgeHubApiResponse,
   KnowledgeHubNode,
   RecordDetailsResponse,
   Breadcrumb,
@@ -993,6 +994,30 @@ function KnowledgeBasePageContent() {
     if (stillCurrent()) router.push('/knowledge-base');
   }, [clearTableData, refreshKbTree, router]);
 
+  // Rows just moved out of a folder. The list can still name them for a moment, so they are left out until it has caught up.
+  const movedOutRef = useRef(new Map<string, { from: string; until: number }>());
+  const withoutMovedOut = useCallback((data: KnowledgeHubApiResponse, nodeId: string): KnowledgeHubApiResponse => {
+    const { filter, searchQuery } = useKnowledgeBaseStore.getState();
+    // A search lists the folders below too, where a moved row may still belong.
+    if (movedOutRef.current.size === 0 || hasKnowledgeHubFlatteningFilters(filter, searchQuery)) return data;
+    const items = data.items.filter((item) => {
+      const moved = movedOutRef.current.get(item.id);
+      return !moved || moved.from !== nodeId || Date.now() > moved.until;
+    });
+    const gone = data.items.length - items.length;
+    if (gone === 0) return data;
+    const { pagination } = data;
+    return {
+      ...data,
+      items,
+      pagination: pagination && {
+        ...pagination,
+        totalItems: Math.max(0, pagination.totalItems - gone),
+        endIndex: pagination.endIndex && pagination.endIndex - gone,
+      },
+    };
+  }, []);
+
   // Fetch table data when node is selected
   const fetchTableData = useCallback(
     // `statusOnly`: a retry of a listing already on screen, asked again only for its rows' indexing status.
@@ -1032,19 +1057,21 @@ function KnowledgeBasePageContent() {
           currentPagination
         );
 
-        const data = await KnowledgeHubApi.loadFolderData(
+        const answer = await KnowledgeHubApi.loadFolderData(
           nodeType as NodeType,
           nodeId,
           params,
           { background: statusOnly, signal: controller.signal }
         );
         if (controller.signal.aborted || !stillSignedIn() || stale()) return;
+        const data = withoutMovedOut(answer, nodeId);
 
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
         setTableData(data);
-        // Asked again quietly while the source is being prepared or a row is still being indexed (no event says when it ends).
-        if (key) settlePreparing(key, data.preparing || hasIndexingInFlight(data.items), () => {
+        // Asked again quietly while the source is being prepared, a row is still being indexed or a moved row is still named
+        // (no event says when it ends).
+        if (key) settlePreparing(key, data.preparing || data !== answer || hasIndexingInFlight(data.items), () => {
           // Asked again only under the session that scheduled it: another account's token never reads this listing.
           if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, !data.preparing);
         });
@@ -1202,6 +1229,7 @@ function KnowledgeBasePageContent() {
       debouncedAllRecordsSearchQuery,
       settlePreparing,
       isPreparingCurrent,
+      withoutMovedOut,
     ]
   );
   useEffect(() => {
@@ -3070,6 +3098,7 @@ function KnowledgeBasePageContent() {
   const handleMoveConfirm = useCallback(
     async (newParentId: string) => {
       if (!itemToMove || !selectedKbId) return;
+      const from = searchParams.get('nodeId');
 
       setIsMoving(true);
 
@@ -3080,6 +3109,11 @@ function KnowledgeBasePageContent() {
           itemToMove.id,
           newParentId
         );
+        if (from && from !== newParentId) {
+          movedOutRef.current.set(itemToMove.id, { from, until: Date.now() + 10_000 });
+          const shown = useKnowledgeBaseStore.getState().tableData;
+          if (shown) setTableData(withoutMovedOut(shown, from));
+        }
 
         // Show success toast
         toast.success('Item moved successfully', {
@@ -3101,7 +3135,7 @@ function KnowledgeBasePageContent() {
         setIsMoving(false);
       }
     },
-    [itemToMove, selectedKbId, refreshData]
+    [itemToMove, selectedKbId, refreshData, searchParams, setTableData, withoutMovedOut]
   );
 
   // Handle replace - opens the replace file dialog
