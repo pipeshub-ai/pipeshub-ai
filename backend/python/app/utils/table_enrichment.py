@@ -69,6 +69,7 @@ from app.utils.concurrency import (
     table_row_batch_size,
 )
 from app.utils.cooperative_yield import CooperativeYield
+from app.utils.error_class import error_text
 from app.utils.indexing_metrics import (
     note_degraded_rows,
     note_rows_over_budget,
@@ -889,7 +890,7 @@ async def enrich_table_grid(
         logger.warning("Table enrichment reply ran away; the table falls back to plain text")
         return whole_table_fallback("parse")
     except Exception as e:
-        logger.warning(f"Table enrichment call failed: {e}")
+        logger.warning(f"Table enrichment call failed: {error_text(e)}")
         return whole_table_fallback("error", e)
 
     summary = ((parsed.summary if parsed else "") or "").strip()
@@ -907,7 +908,7 @@ async def enrich_table_grid(
         except _streaming.OversizedNumberError:
             extra = None  # an unusable reply, already reported, not a failed call
         except Exception as e:
-            logger.warning(f"Table summary call failed: {e}")
+            logger.warning(f"Table summary call failed: {error_text(e)}")
             extra, followup_error = None, e
         if extra is not None:
             if not summary:
@@ -1254,7 +1255,7 @@ async def _enhance_one_table(
     except NonRetryableError:
         raise
     except Exception as e:
-        logger.warning(f"Table {table_group.index} enrichment failed: {e}")
+        logger.warning(f"Table {table_group.index} enrichment failed: {error_text(e)}")
         if causes is not None:
             causes.append(e)
         enrichment = None

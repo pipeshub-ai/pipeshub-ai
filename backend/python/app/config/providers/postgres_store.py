@@ -23,6 +23,7 @@ from app.config.key_value_store import (
 )
 from app.core.db import notify
 from app.services.pg_runtime import KV_CHANNEL, PgListener, RuntimeDb, listen_dsn
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 logger = create_logger("postgres_store")
@@ -127,7 +128,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
                     is True
                 )
         except Exception as e:
-            logger.error("PostgreSQL KV health check failed: %s", e)
+            logger.error("PostgreSQL KV health check failed: %s", error_text(e))
             return False
 
     async def wait_for_connection(self, timeout: float = 60.0) -> bool:
@@ -150,7 +151,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
                 async with db.runtime_uow(write=True) as tx:
                     await tx.execute(_PURGE)
             except Exception as e:
-                logger.warning("PostgreSQL KV expired-row purge failed: %s", e)
+                logger.warning("PostgreSQL KV expired-row purge failed: %s", error_text(e))
         return res
 
     async def create_key(
@@ -293,7 +294,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             try:
                 callback(value)
             except Exception as e:
-                logger.error("Error in watcher callback: %s", e)
+                logger.error("Error in watcher callback: %s", error_text(e))
 
     async def watch_key(
         self,
@@ -342,7 +343,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             async with db.runtime_uow(write=True) as tx:
                 await notify(tx, KV_CHANNEL, payload)
         except Exception as e:
-            logger.error("Failed to publish change for %s: %s", key, e)
+            logger.error("Failed to publish change for %s: %s", key, error_text(e))
 
     async def unsubscribe_changes(self, handle: Any) -> None:  # noqa: ANN401
         lst = self._listeners.pop(id(handle), None)
