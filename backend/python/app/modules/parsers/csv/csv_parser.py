@@ -266,12 +266,11 @@ class CSVParser:
                 )
 
             if parse_pool.should_offload(len(content)):
-                tables = await self.read_tables_in_worker(text, record_name, **({"sniff": True} if private else {}))
+                tables = await self.read_tables_in_worker(text, record_name)
             else:
                 try:
                     # Sync CSV scan; keep large files off the event loop.
-                    # the sniff only in a Private mode: the cloud call stays as it was
-                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text), *((True,) if private else ()))
+                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text))
                 except Exception as e:
                     logger.warning("Could not read rows from CSV %s: %s", record_name, e)
                     all_rows = None
@@ -319,12 +318,10 @@ class CSVParser:
         """Parse CSV/TSV bytes into blocks without LLM enrichment.
 
         Assumes the first non-empty row of each detected table is a header row; ``private`` (a Private AI mode)
-        reads the header from the layout and another separator in a comma file, as indexing does.
+        reads the header from the layout, as indexing does.
         Caps data rows at ``max_rows`` across all tables to keep chat context bounded.
         """
-        all_rows = await asyncio.to_thread(
-            self.read_raw_rows, io.StringIO(decode_text(content)), *((True,) if private else ())
-        )
+        all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(decode_text(content)))
 
         if not all_rows:
             return BlocksContainer(blocks=[], block_groups=[])
@@ -333,7 +330,7 @@ class CSVParser:
         return self._build_basic_block_container_from_tables(tables, max_rows=max_rows, private=private)
 
     async def read_tables_in_worker(
-        self, content: bytes | str, record_name: str, *, sniff: bool = False,
+        self, content: bytes | str, record_name: str,
     ) -> list[dict[str, Any]] | None:
         """Rows and table boundaries, read in a parse worker process.
 
@@ -343,7 +340,7 @@ class CSVParser:
         """
         try:
             return await parse_pool.submit(
-                read_csv_tables, content, self.delimiter, self.quotechar, sniff,
+                read_csv_tables, content, self.delimiter, self.quotechar,
                 label=record_name, size=len(content), kind=ParseKind.CSV,
             )
         except DelimitedReadError as e:
@@ -556,7 +553,7 @@ class CSVParser:
 
         return [row for _, row, _ in selected_rows]
 
-    def read_raw_rows(self, file_stream: TextIO, sniff: bool = False) -> List[List[str]]:  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
+    def read_raw_rows(self, file_stream: TextIO) -> List[List[str]]:
         """
         Read CSV as raw list of lists without any processing.
 
@@ -566,7 +563,7 @@ class CSVParser:
         Returns:
             List of rows, where each row is a list of string values
         """
-        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar, sniff)
+        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar)
 
     def _is_empty_row(self, row: List[Any], start_col: Optional[int] = None, end_col: Optional[int] = None) -> bool:
         """
