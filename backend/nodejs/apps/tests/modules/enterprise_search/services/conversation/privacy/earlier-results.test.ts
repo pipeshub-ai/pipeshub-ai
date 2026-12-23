@@ -88,6 +88,14 @@ describe("someone else's later run, in a build whose answers carry no label", ()
     expect(await historyFor(CAROL, chat())).to.deep.equal(['The public Charlie plan lists three themes.', '', ''])
   })
 
+  it('is given one that keeps a whole list of what those tools read, and what follows it; any less than that and it is not', async () => {
+    const whole = { recordIds: ['rec-1'], complete: true }
+    const withList = (sourcesGiven: unknown): Row[] => chat().map((row) => (row.earlierResults === true ? { ...row, sourcesGiven } : row))
+    expect(await historyFor(CAROL, withList(whole))).to.deep.equal(['The public Charlie plan lists three themes.', 'Alpha budget 4.2M.', 'That is all I found.'])
+    for (const less of [null, {}, { ...whole, complete: false }, { ...whole, readCut: true }, { recordIds: [], readCut: true, tooMany: true, complete: false }])
+      expect(await historyFor(CAROL, withList(less)), JSON.stringify(less)).to.deep.equal(['The public Charlie plan lists three themes.', '', ''])
+  })
+
   it('her own next run is given them all', async () => {
     expect(await historyFor(DANA, chat())).to.deep.equal([
       'The public Charlie plan lists three themes.',

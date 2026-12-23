@@ -69,6 +69,7 @@ import {
   ANSWER_UNCONFIRMED,
   REDACTED,
   beforeDeadline,
+  hasUnnamedResults,
   historyForModel,
   newReadable,
   readableRecordIds,
@@ -7023,14 +7024,6 @@ const checkFailedIn = (known: Readable): boolean =>
   (known.unsettled?.size ?? 0) > 0 || (known.publishedUnread?.size ?? 0) > 0;
 
 /**
- * Whether a stored answer's run was given what earlier turns' tools returned (`earlierResults`, written when a turn is
- * given them): nothing names the records those came from, so only its asker may read it. A row written before the mark
- * was recorded carries none and is judged by its own sources alone.
- */
-const givenEarlierResults = (row: object): boolean =>
-  (row as Plain).earlierResults === true;
-
-/**
  * Whether an answer before the first of `rows` in their chat is hidden from the reader by the per-record view: `hidden`,
  * `unchecked` while one could not be checked (or the rows before are too many to read), else undefined. Rows that
  * carry no place in their chat (a page as a response gives it) are placed by their stored ids; rows the store cannot
@@ -7126,10 +7119,10 @@ async function hiddenBefore(
   viewed.forEach((view, i) => {
     const row = judged[i];
     if (!row || !isLabelledType(row)) return;
-    // Another person's answer given what earlier turns' tools returned is hidden from the reader as `withoutLabels` hides it.
+    // Another person's answer given results nothing names the sources of is hidden from the reader as `withoutLabels` hides it.
     const seen = hiddenByView(view as Plain);
     const hidden =
-      givenEarlierResults(row) &&
+      hasUnnamedResults(row) &&
       answerOfAnother(row, viewer, ctx.ownerId) &&
       !(seen === 'unchecked' && failed)
         ? 'hidden'
@@ -7145,8 +7138,8 @@ async function hiddenBefore(
  * label says what an answer's run was given, and every earlier row of its chat went to it as history, so another
  * person's answer is shown only while no answer before it is hidden from the reader: after one that is, it is hidden as
  * built on it (`parent`), or as unchecked while that one could not be checked. Another person's answer whose run was
- * given what earlier turns' tools returned is hidden as its sources are (`givenEarlierResults`), and hides what follows
- * it the same way. `before` says how the answers before the rows stand. Someone else's answer the per-record view hid says why as the label rule says it (`hiddenRowFor`): sources
+ * given what earlier turns' tools returned, with no whole list of where that came from, is hidden as its sources are
+ * (`hasUnnamedResults`), and hides what follows it the same way. `before` says how the answers before the rows stand. Someone else's answer the per-record view hid says why as the label rule says it (`hiddenRowFor`): sources
  * the reader can't open, which only its asker had and lost. Someone else's failed run says only that it failed, as the
  * label rule says it (`failedRowFor`). The reader's own answers are the per-record view's alone.
  */
@@ -7185,7 +7178,7 @@ function withoutLabels<M extends object>(
       viewed !== 'hidden' &&
       !(viewed === 'unchecked' && ctx.checkFailed)
     ) {
-      if (givenEarlierResults(row)) {
+      if (hasUnnamedResults(row)) {
         hidden = 'hidden';
       } else if (before === 'hidden' || viewed === undefined) {
         hidden = before;
@@ -7919,7 +7912,7 @@ export async function includableRows<R extends object>(
     return verdicts.get(id)?.absent !== true && !outsideTurn.has(id);
   });
   // No label rule: the history the sender's own filter built, marked, with another person's answers given as the
-  // reader's own view gives them (`withoutLabels`): never one whose run was given what earlier turns' tools returned,
+  // reader's own view gives them (`withoutLabels`): never one whose run was given results nothing names the sources of,
   // and none after an answer the sender may not read, which went to every later run as history.
   if (judged.perRecord) {
     let before = false;
@@ -7943,7 +7936,7 @@ export async function includableRows<R extends object>(
       const cut =
         !withheld &&
         answerOfAnother(row, reader, ownerId) &&
-        (before || givenEarlierResults(row));
+        (before || hasUnnamedResults(row));
       if (withheld || cut) before = true;
       return cut ? blank(m) : sealed(m);
     });

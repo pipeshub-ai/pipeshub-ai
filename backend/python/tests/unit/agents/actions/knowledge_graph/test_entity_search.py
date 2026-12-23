@@ -180,6 +180,23 @@ async def test_linked_names_are_searched_inside_their_records(wired: dict[str, A
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("shown", "read"), [("r1", ["r1"]), ("r2", ["r1", "r2"])])
+async def test_an_accepted_name_names_a_record_it_is_in_when_the_passages_show_none(
+    wired: dict[str, Any], shown: str, read: list[str],
+) -> None:
+    wired["linking"] = _linking(_result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme Corporation")]))
+    wired["scope"] = RecordScope(
+        per_name=[NameRecords("Acme", ["r1", "r2"], True)], record_ids=["r1", "r2"], virtual_record_ids=["v1", "v2"],
+    )
+    wired["shown"] = {"v": {"id": shown, "record_name": "Plan"}}
+    state = _state()
+
+    await entity_search.execute_search_by_entities(state, mentions=[{"name": "Acme", "kind": "organization"}])
+
+    assert sources_read_of_state(state) == {"recordIds": read, "complete": True}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("unlinked", [
     _result("Initech", LinkStatus.NOT_FOUND),
     _result("Initech", LinkStatus.UNVERIFIED, unchecked=[_candidate("e-i", "Initech Labs")]),

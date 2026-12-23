@@ -36,7 +36,8 @@ from app.agents.agent_loop.protocol.run_usage import (
     ENTITY_LINKING_SOURCE,
     llm_usage_reporter,
 )
-from app.modules.agents.privacy.ledger import note_unnamed
+from app.modules.agents.privacy.ledger import note_unnamed, remember_named
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import kind_family
@@ -181,6 +182,7 @@ async def execute_search_by_entities(
         state, (query or "").strip() or " ".join(names),
         scope_virtual_record_ids=scope.virtual_record_ids, preamble=preamble,
     )
+    _name_accepted(state, linking)
     in_scope = set(scope.virtual_record_ids)
     shown = state.get("virtual_record_id_to_result") or {}
     note_retrieved_by(state, "entity", [
@@ -189,6 +191,16 @@ async def execute_search_by_entities(
         if vrid not in shown_before and vrid in in_scope and isinstance(record, dict)
     ])
     return result
+
+
+def _name_accepted(state: ChatState, linking: Linking) -> None:
+    """Name a record each accepted name was found in, where the passages show none: the reply spells it in full."""
+    for candidate in (c for result in linking.results for c in result.accepted):
+        ids = [str(row["_key"]) for row in candidate.records if row.get("_key")]
+        if not ids:
+            note_unnamed(state)
+        elif not set(ids) & set((sources_read_of_state(state) or {}).get("recordIds") or []):
+            remember_named(state, ids[:1])
 
 
 def build_linker(

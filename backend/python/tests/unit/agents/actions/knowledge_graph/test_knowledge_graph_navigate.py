@@ -23,6 +23,7 @@ from app.config.constants.arangodb import Connectors, OriginTypes
 from app.connectors.sources.localKB.api.knowledge_hub_models import BreadcrumbItem
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType, Status, TicketRecord
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.record_access import InMemoryRecordAccess
 
@@ -781,6 +782,41 @@ class TestNavigateRecordWithChildren:
         assert success
         assert "PA-1801" in text
         assert "Related:" not in text
+
+
+class TestPlaceholdersInAView:
+    @pytest.mark.asyncio
+    async def test_a_placeholder_is_shown_without_its_name_and_is_not_among_what_was_read(self) -> None:
+        """Nobody can open it, so counting it would hide the answer from every reader. It can still be browsed through."""
+        state = _make_state(enable_record_id_shortening=False)
+        gp = state["graph_provider"]
+        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+        gp.get_knowledge_hub_node_access = AsyncMock(return_value={
+            "id": "rec1", "name": "Open page", "nodeType": "record", "subType": "TICKET", "connector": "JIRA",
+        })
+        gp.get_linked_records = AsyncMock(return_value=[
+            {"id": "stub-link", "name": "Secret link", "recordType": "TICKET", "webUrl": "https://x.test/secret-link"},
+        ])
+        stubs = frozenset({"stub-dir", "stub-link", "stub-row"})
+        gp.check_access = AsyncMock(side_effect=lambda _k, _o, node_ids=(), **_: AccessCheck(
+            node_ids=frozenset(node_ids), node_ids_in_scope=frozenset(node_ids), placeholder_ids=stubs & set(node_ids),
+        ))
+        stub_row = _make_node_item("stub-row", "Secret row", has_children=True)
+        stub_row.isPlaceholder = True
+        stub_row.webUrl = "https://x.test/secret-row"
+        resp = _make_knowledge_hub_response(items=[_make_node_item("child1", "Child"), stub_row], total=2)
+        resp.typed_records = None
+        resp.breadcrumbs = [BreadcrumbItem(id="stub-dir", name="Secret folder", nodeType="record", subType=None)]
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", new=AsyncMock(return_value=resp),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="rec1")
+
+        assert success
+        assert "secret" not in text.lower()
+        assert text.count("(not synced)") == 3 and "record_id=stub-row" in text
+        assert state["known_record_ids"] == {"rec1", "child1"}
+        assert not stubs & set(sources_read_of_state(state)["recordIds"])
 
 
 class TestNavigateExposesRecordMetadata:
