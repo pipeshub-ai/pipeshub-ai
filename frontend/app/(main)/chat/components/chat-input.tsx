@@ -976,6 +976,16 @@ export function ChatInput({
   const outsideProjectMentions = projectMentionScope
     ? chipsInBox.filter((node) => projectMentionPlace(node.id, projectMentionScope, collectionMetaCache) === 'outside')
     : [];
+  // With Internal search off nothing searches a source the question names or the chat has selected: the box says so,
+  // and turning it on stays the person's choice. An agent's or a project's own sources are not picks.
+  const internalSearchOff =
+    settings.queryMode === 'agent' &&
+    !isSearchMode &&
+    !plusMenuCapabilities.internalSearch &&
+    plusMenuCapabilities.agentHasInternalSearch !== false;
+  const sourcesNotSearched =
+    internalSearchOff &&
+    ((!isAgentChat && !isProjectChat && selectedKbCount > 0) || retainedMentions(message, mentions).length > 0);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -3478,6 +3488,29 @@ export function ChatInput({
                 defaultValue: 'Not in this project, so not sent: {{names}}',
               })}
             </Text>
+          ) : null}
+          {internalSearchOff && !isActionMode ? (
+            <Flex align="center" gap="3" wrap="wrap" style={{ padding: sourcesNotSearched ? 'var(--space-1)' : undefined }}>
+              {/* In place before its text, so a screen reader says the text when it comes. */}
+              <Text size="1" role="status" data-testid="sources-not-searched" style={{ color: 'var(--amber-11)' }}>
+                {sourcesNotSearched ? t('chat.atMenu.internalSearchOff') : null}
+              </Text>
+              {sourcesNotSearched ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  color="gray"
+                  size="1"
+                  onClick={() => {
+                    plusMenuCapabilities.onToggleInternalSearch(true);
+                    // The button goes with the line: focus stays in the composer, not on the page.
+                    composerRef.current?.focus();
+                  }}
+                >
+                  {t('chat.atMenu.internalSearchTurnOn')}
+                </Button>
+              ) : null}
+            </Flex>
           ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (

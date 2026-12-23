@@ -116,6 +116,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(stored).to.not.have.property('people');
     });
 
+    it('appliedFilters keep whether a project chat was narrowed, either way, and say nothing when the question did not', async () => {
+      const org = fx.newId(), user = fx.newId();
+      for (const narrowed of [true, false]) {
+        const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [], narrowed } });
+        const [row] = await repo.listMessages(s._id, { orgId: org });
+        expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [], narrowed });
+      }
+      const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [] } });
+      const [row] = await repo.listMessages(s._id, { orgId: org });
+      expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
+    });
+
     it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user, {}, userMsg('old'));

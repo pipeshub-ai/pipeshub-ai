@@ -2059,6 +2059,8 @@
       "keysHintTick": "↑ ↓ 移动 · Enter 选择 · Alt+Enter 勾选 · → 打开来源 · Esc 关闭",
       "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。",
       "projectFiles": "项目文件",
+      "internalSearchOff": "内部搜索已关闭，因此不会搜索您选择的来源。",
+      "internalSearchTurnOn": "开启内部搜索",
       "notInProject": "不在此项目中，因此不会发送：{{names}}",
       "projectSourcesFailed": "部分项目来源无法加载。",
       "someSourcesNotSearched": "部分来源未被搜索。打开某个来源即可在其中搜索。"
@@ -2097,6 +2099,8 @@
       "description": "请检查链接，或询问分享给你的人。",
       "back": "返回聊天"
     },
+    "loadOlderMessages": "加载更早的消息",
+    "loadOlderMessagesFailed": "无法加载更早的消息。请重试。",
     "latestMessages": "最新消息",
     "questionRail": "此聊天中的问题",
     "sendFeedback": "发送反馈",

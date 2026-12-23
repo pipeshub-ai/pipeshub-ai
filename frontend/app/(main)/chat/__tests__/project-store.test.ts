@@ -40,6 +40,7 @@ vi.mock('@/lib/api', () => ({
 
 const { useChatStore, selectPendingForSidebar } = await import('../store');
 const { buildStreamChatRequestForSlot } = await import('../runtime');
+const { restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 
 const initialSettings = useChatStore.getState().settings;
 
@@ -347,7 +348,38 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
     expect(request?.filters).toEqual({ apps: [], kb: [] });
     expect(request?.noSources).toBe(true);
     // Kept on the question, so a retry or a regenerate asks the same way.
-    expect(request?.appliedFilters).toEqual({ apps: [], kb: [] });
+    expect(request?.appliedFilters).toEqual({ apps: [], kb: [], narrowed: true });
+  });
+
+  describe('what a chat goes on with after a question, read back from it', () => {
+    const reopenAfter = (mentionIds: string[]) => {
+      const slotId = useChatStore.getState().createSlot(null);
+      const asked = buildStreamChatRequestForSlot(slotId, 'hello', undefined, undefined, { mentionIds });
+      // Something else in between, as a reload leaves it.
+      useChatStore.getState().setProjectKnowledgeScope({ apps: ['elsewhere'], kb: [] });
+      restoreAppliedFilters(asked?.appliedFilters, false, 'p1');
+      return buildStreamChatRequestForSlot(slotId, 'and then?');
+    };
+
+    it('the project’s own sources, when nothing was narrowed and the question named one', () => {
+      useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+      expect(reopenAfter(['kb-1'])).not.toHaveProperty('noSources');
+      expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
+    });
+
+    it('no source, when every one was off, whether or not the question named one', () => {
+      for (const named of [[], ['kb-1']]) {
+        useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+        useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: [] });
+        expect(reopenAfter(named)?.noSources).toBe(true);
+      }
+    });
+
+    it('the sources left on, when some were off', () => {
+      useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+      useChatStore.getState().setProjectKnowledgeScope({ apps: ['app-1'], kb: [] });
+      expect(reopenAfter(['kb-1'])?.filters).toEqual({ apps: ['app-1'], kb: [] });
+    });
   });
 
   it('sends the per-turn narrowed project scope when set', () => {

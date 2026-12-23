@@ -429,7 +429,15 @@ export function buildStreamChatRequestForSlot(
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
   const appliedFilters: AppliedFilters | undefined =
-    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
+    resent ??
+    (placeApplied
+      ? {
+          ...placeApplied,
+          // Named sources scope one question, so the lists alone can't tell a reopened chat what it goes on with.
+          ...(!isAgent && projectScope && !isWebSearch ? { narrowed: !unnarrowed } : {}),
+          ...composerApplied,
+        }
+      : undefined);
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })

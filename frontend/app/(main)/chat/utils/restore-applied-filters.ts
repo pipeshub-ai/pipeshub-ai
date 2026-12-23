@@ -111,6 +111,27 @@ export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledg
   };
 }
 
+/** The question holds only sources named with @, which scoped that question and say nothing about the chat's own. */
+const namesOnly = (applied: AppliedFilters): boolean => {
+  const nodes = BUCKETS.flatMap((bucket) => applied[bucket] ?? []);
+  return nodes.length > 0 && nodes.every((node) => node?.mentioned === true);
+};
+
+/**
+ * The stored filters a reopened chat goes on with, from those of its questions, oldest first: the latest question's.
+ * In a project chat an older one that only names sources does not say what the chat was on, so the latest question
+ * before it that does decides, also when that one had every source off.
+ */
+export function filtersToRestore(
+  asked: ReadonlyArray<AppliedFilters | null | undefined>,
+  inProject: boolean
+): AppliedFilters | null | undefined {
+  const latest = asked.at(-1);
+  const unclear = (applied: AppliedFilters) => applied.narrowed === undefined && namesOnly(applied);
+  if (!inProject || !latest || !unclear(latest)) return latest;
+  return [...asked].reverse().find((applied) => applied != null && !unclear(applied)) ?? latest;
+}
+
 /**
  * Put a stored message's selection back in the composer, with the names its
  * pills need. A saved-agent or project chat narrows its own apps and
@@ -136,9 +157,15 @@ export function restoreAppliedFilters(
   // switched every source off reopens with them on again. A newer row's empty lists stay a choice of none.
   const legacyRow = applied.apps != null && applied.kb != null && BELOW_APP_KEYS.some((key) => applied[key] != null);
   // Only sources named with @ in that question: the chat itself was not narrowed.
-  const namedOnly = BUCKETS.some((bucket) => (applied[bucket] ?? []).length > 0);
+  const namedOnly = namesOnly(applied);
   if (forAgentChat && !narrowed && (legacyRow || namedOnly)) {
     store.setAgentKnowledgeScope(null);
+    return;
+  }
+  // The question says whether its project chat was narrowed. An older one that only names sources does not, and no
+  // question before it did either (`filtersToRestore`): the project's own.
+  if (!forAgentChat && projectId && (applied.narrowed === false || (applied.narrowed === undefined && namedOnly))) {
+    store.setProjectKnowledgeScope(null);
     return;
   }
   if (forAgentChat || projectId) {

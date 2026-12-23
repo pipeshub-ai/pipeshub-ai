@@ -2002,6 +2002,36 @@ describe('Chat page — a project chat opens in its project', () => {
     expect(routerReplace).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps every source off when an older latest question only names one, on a load and on coming back', async () => {
+    const named = { apps: [{ id: 'kb-1', name: 'Specs', nodeType: 'app', connector: 'KB', mentioned: true }], kb: [] };
+    fetchConversation.mockResolvedValue(
+      chatIn(
+        'p-1',
+        conversationDetail({
+          messages: [
+            apiMessage({ _id: 'u1', content: 'What changed?', appliedFilters: { apps: [], kb: [] } }),
+            apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One policy.' }),
+            apiMessage({ _id: 'u2', content: 'And in @Specs?', appliedFilters: named }),
+            apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two policies.' }),
+          ],
+        }),
+      ),
+    );
+    getProject.mockResolvedValue(PROJECT);
+    const allOff = { apps: [], kb: [] };
+
+    const { rerender } = openAt('projectId=p-1&conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    await waitFor(() => expect(useChatStore.getState().projectKnowledgeScope).toEqual(allOff));
+
+    follow(rerender, '/chat/?projectId=p-1');
+    await waitFor(() => expect(screen.queryByText('Two policies.')).toBeNull());
+    act(() => useChatStore.getState().setProjectKnowledgeScope(null));
+    follow(rerender, '/chat/?projectId=p-1&conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    await waitFor(() => expect(useChatStore.getState().projectKnowledgeScope).toEqual(allOff));
+  });
+
   it('stays in the plain view for someone the project refuses, showing nothing of it', async () => {
     fetchConversation.mockResolvedValue(chatIn('p-1'));
     getProject.mockRejectedValue(httpFailure(403));
