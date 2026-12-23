@@ -2083,6 +2083,24 @@ describe('ChatInput — @ in agent and project chats', () => {
       expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
     });
 
+    it('says it for the sources left on in a project chat, not for the project’s own or for none', () => {
+      useChatStore.setState({ projectScope: projectScope({ apps: ['app-1', 'app-2'], kb: [] }) });
+      useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey('p1'), { internalSearch: false });
+      renderInput();
+      const notice = () => screen.getByTestId('sources-not-searched').textContent;
+      const leaveOn = (scope: { apps: string[]; kb: string[]; records?: string[] } | null) =>
+        act(() => useChatStore.getState().setProjectKnowledgeScope(scope));
+      expect(notice()).toBe('');
+      leaveOn({ apps: ['app-1'], kb: [] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [], records: ['folder-1'] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [] });
+      expect(notice()).toBe('');
+      leaveOn(null);
+      expect(notice()).toBe('');
+    });
+
     it('turns on a project chat’s own switch, not the general one', () => {
       useChatStore.setState({ projectScope: projectScope({ apps: ['app-1'], kb: [] }) });
       const key = projectCapabilitiesKey('p1');
