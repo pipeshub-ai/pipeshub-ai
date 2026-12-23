@@ -1330,6 +1330,7 @@ describe('project.controller', () => {
       expect(revokeStub.called).to.be.false
       // A repeat by the owner finishes what an earlier removal left.
       expect(closeStub.calledOnce).to.be.true
+      expect(closeStub.firstCall.args.slice(3)).to.deep.equal([VALID_OID, VALID_OID2, 'user'])
       expect(res.json.firstCall.args[0].removed).to.equal(false)
     })
 

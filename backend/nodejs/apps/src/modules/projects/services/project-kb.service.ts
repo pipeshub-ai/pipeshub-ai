@@ -33,6 +33,10 @@ export class ProjectSharingChangedError extends ConflictError {
   }
 }
 
+/** The collection refuses a whole request for one person it can't find, or for its last owner. */
+const isRefusal = (error: unknown): error is BaseError =>
+  error instanceof BaseError && error.statusCode === 400;
+
 /** The change is stored, the access to the files is not up to date with it. The same change again finishes it. */
 function filesNotUpToDate(
   project: ProjectDto,
@@ -42,6 +46,12 @@ function filesNotUpToDate(
   logger.error('Access to project files could not be brought up to date', {
     projectId: project._id,
     knowledgeBaseId: kbId,
+    // The connector service's own words for a refusal; they name nobody.
+    ...(cause instanceof BaseError &&
+      cause.statusCode < 500 && {
+        statusCode: cause.statusCode,
+        reason: cause.message,
+      }),
   });
   const saved =
     'The project was saved, but access to its files may not match it yet.';
@@ -367,7 +377,8 @@ export class ProjectKnowledgeBaseService {
    * `'org'`. Every other grant is taken away. Call it after the project is
    * stored: both are read again after each write, so of two saves at once the
    * one stored last decides. Only a KB owner may do this; a caller who is not
-   * the project owner keeps their own grant, which they need to finish.
+   * the project owner keeps their own grant, which they need to finish. Somebody
+   * whose access can't be taken away does not hold up the others.
    */
   static async syncMemberPermissions(
     appConfig: AppConfig,
@@ -385,8 +396,26 @@ export class ProjectKnowledgeBaseService {
       raised: new Set<string>(),
       teamIds: new Set<string>(),
     };
+    // Whose access could not be taken away or lowered in the last pass, and why.
+    const left = new Map<string, unknown>();
+    /** All in one request; when that is refused, each alone. */
+    const each = async (
+      ids: string[],
+      send: (some: string[]) => Promise<void>,
+    ): Promise<void> => {
+      if (ids.length === 0) return;
+      try {
+        await send(ids);
+      } catch (error) {
+        if (!isRefusal(error)) throw error;
+        if (ids.length === 1) left.set(ids[0] as string, error);
+        else for (const id of ids) await each([id], send);
+      }
+    };
+    let ownerRefused: BaseError | undefined;
     try {
       for (let pass = 1; pass <= this.SYNC_PASSES; pass++) {
+        left.clear();
         const stored = await getProjectRepository().getLive(project._id);
         // From this read, not from `project`: the first upload may have linked
         // the collection while the change was being stored.
@@ -443,18 +472,60 @@ export class ProjectKnowledgeBaseService {
           ids.forEach((id) => given.add(`${id}:${role}`));
         };
         // The owner first: a collection keeps one. Then less access before more.
-        await grant('OWNER');
-        await this.revokeGrants(appConfig, headers, linked, close);
-        taken.users += close.userIds.length;
-        taken.teams += close.teamIds.length;
-        // A former owner alone: the collection does not change them with others.
-        const wasOwner = (id: string): boolean => has.users.get(id) === 'OWNER';
-        for (const [id, role] of lower.filter(([who]) => wasOwner(who))) {
-          await this.grantUsers(appConfig, headers, linked, [id], role);
+        try {
+          await grant('OWNER');
+        } catch (error) {
+          if (!isRefusal(error)) throw error;
+          // The connector service doesn't know them yet, as while an account is restored. They get it
+          // there, or at the next sync; the others' access is still taken away.
+          ownerRefused = error;
+          given.add(`${stored.userId}:OWNER`);
+          logger.warn('A project owner got no access to the project files yet', {
+            projectId: project._id,
+            knowledgeBaseId: linked,
+            reason: error.message,
+          });
         }
-        const toReader = lower.map(([id]) => id).filter((id) => !wasOwner(id));
-        await this.grantUsers(appConfig, headers, linked, toReader, 'READER');
-        taken.lowered += lower.length;
+        const wasOwner = (id: string): boolean => has.users.get(id) === 'OWNER';
+        const take = (userIds: string[]): Promise<void> =>
+          this.revokeGrants(appConfig, headers, linked, {
+            userIds,
+            teamIds: [],
+          });
+        const setReader = (ids: string[]): Promise<void> =>
+          this.grantUsers(appConfig, headers, linked, ids, 'READER');
+        await each(
+          close.userIds.filter((id) => !wasOwner(id)),
+          take,
+        );
+        await each(close.teamIds, (ids) =>
+          this.revokeGrants(appConfig, headers, linked, {
+            userIds: [],
+            teamIds: ids,
+          }),
+        );
+        await each(
+          lower.map(([id]) => id).filter((id) => !wasOwner(id)),
+          setReader,
+        );
+        // Former owners last and alone, and only once another owner stands: the collection keeps one.
+        for (const id of close.userIds.filter(wasOwner)) {
+          if (ownerRefused) left.set(id, ownerRefused);
+          else await each([id], take);
+        }
+        for (const [id, role] of lower.filter(([who]) => wasOwner(who))) {
+          if (ownerRefused) left.set(id, ownerRefused);
+          else {
+            await each([id], (ids) =>
+              this.grantUsers(appConfig, headers, linked, ids, role),
+            );
+          }
+        }
+        const done = (ids: string[]): number =>
+          ids.filter((id) => !left.has(id)).length;
+        taken.users += done(close.userIds);
+        taken.teams += done(close.teamIds);
+        taken.lowered += done(lower.map(([id]) => id));
         await grant('READER');
         await grant('WRITER');
         for (const id of openTeams) {
@@ -463,7 +534,7 @@ export class ProjectKnowledgeBaseService {
           given.add(id);
         }
       }
-      throw new Error('The access kept changing');
+      throw [...left.values()].pop() ?? new Error('The access kept changing');
     } catch (error) {
       if (kbId) {
         await this.takeBackAdded(appConfig, headers, project._id, kbId, added);
@@ -536,14 +607,18 @@ export class ProjectKnowledgeBaseService {
 
   /**
    * After a removal is stored, since a sync that was under way may have given
-   * the access back. Somebody who left may only take their own grant, and keeps
-   * it when they were added again.
+   * the access back. A caller who is not the project's owner, as they left or
+   * the project went back to its former owner meanwhile, closes it to the
+   * removed member only, never to themselves for having been the owner. A member
+   * who was added again keeps the access.
    */
   static async closeToRemovedMember(
     appConfig: AppConfig,
     headers: Record<string, string>,
     project: ProjectDto,
     callerUserId: string,
+    memberId: string,
+    memberType: 'user' | 'team',
   ): Promise<void> {
     if (callerUserId === project.userId) {
       await this.syncMemberPermissions(appConfig, headers, project);
@@ -552,15 +627,17 @@ export class ProjectKnowledgeBaseService {
     try {
       const stored = await getProjectRepository().getLive(project._id);
       const isMember = stored?.members.some(
-        (m) => m.principalType !== 'team' && m.principalId === callerUserId,
+        (m) =>
+          (m.principalType === 'team') === (memberType === 'team') &&
+          m.principalId === memberId,
       );
-      if (isMember) return;
+      if (isMember || stored?.userId === memberId) return;
       await this.revokePrincipalPermission(
         appConfig,
         headers,
         stored ?? project,
-        callerUserId,
-        'user',
+        memberId,
+        memberType,
       );
     } catch (error) {
       throw filesNotUpToDate(project, error);

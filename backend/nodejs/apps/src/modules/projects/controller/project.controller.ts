@@ -861,6 +861,8 @@ export const removeProjectMember =
           req.headers as Record<string, string>,
           project,
           userId,
+          memberUserId,
+          effectivePrincipalType,
         );
       }
 

@@ -461,6 +461,13 @@ describe('ProjectKnowledgeBaseService', () => {
     let teams: Set<string>;
     /** Runs once, right after the next request of that method was answered. */
     let after: { method: HttpMethod; run: () => Promise<void> | void } | undefined;
+    /** The connector service answers 400 to these people, and to losing its last owner. */
+    let unknown: Set<string>;
+    const refused = (method: HttpMethod, body: any): boolean =>
+      body.userIds.some((id: string) => unknown.has(id)) ||
+      ((method === HttpMethod.DELETE || body.role !== 'OWNER') &&
+        body.userIds.some((id: string) => users.get(id) === 'OWNER') &&
+        [...users].every(([id, role]) => role !== 'OWNER' || body.userIds.includes(id)));
 
     const project = (overrides: Record<string, any> = {}) =>
       makeProject({ linkedKnowledgeBaseId: KB, ...overrides });
@@ -475,6 +482,7 @@ describe('ProjectKnowledgeBaseService', () => {
       users = new Map([[OWNER_ID, 'OWNER']]);
       teams = new Set();
       after = undefined;
+      unknown = new Set();
       sinon.stub(Project, 'findOne').callsFake((async () => stored) as any);
       exec.callsFake(async (_uri: string, method: HttpMethod, _headers: unknown, body: any) => {
         let answer = respond(200);
@@ -485,6 +493,8 @@ describe('ProjectKnowledgeBaseService', () => {
               ...[...teams].map((id) => ({ id, type: 'TEAM', userId: null, role: null })),
             ],
           });
+        } else if (refused(method, body)) {
+          answer = respond(400, { detail: 'refused by the collection' });
         } else if (method === HttpMethod.POST) {
           body.userIds.forEach((id: string) => users.set(id, body.role));
           body.teamIds.forEach((id: string) => teams.add(id));
@@ -513,7 +523,7 @@ describe('ProjectKnowledgeBaseService', () => {
       teams.add(ALL);
       users.set(left.id, 'WRITER');
 
-      await ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, saved, left.id);
+      await ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, saved, left.id, left.id, 'user');
       expect(users.has(left.id)).to.equal(false);
       await ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, saved);
       expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
@@ -552,7 +562,7 @@ describe('ProjectKnowledgeBaseService', () => {
 
       await sync();
 
-      expect(writes().map(([, body]) => (body as any).userIds)).to.deep.equal([[former.id], [a.id, b.id]]);
+      expect(writes().map(([, body]) => (body as any).userIds)).to.deep.equal([[a.id, b.id], [former.id]]);
       expect(state().users).to.deep.equal({
         [OWNER_ID]: 'OWNER', [a.id]: 'READER', [b.id]: 'READER', [former.id]: 'READER',
       });
@@ -594,6 +604,55 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(logged?.args[1]).to.deep.equal({
         projectId: PROJECT_ID, knowledgeBaseId: KB, users: 2, teams: 2, lowered: 1,
       });
+    });
+
+    it('one person who is gone does not keep the access of the others open, and is tried again', async () => {
+      const lowered = userMember('viewer');
+      stored = project({ members: [lowered.member] });
+      users.set('gone', 'READER').set('viewer', 'READER').set('former', 'OWNER').set(lowered.id, 'WRITER');
+      teams.add('team-x');
+      unknown.add('gone');
+      const error = sinon.stub(Logger.prototype, 'error');
+
+      await expectRejection(sync(), ServiceUnavailableError);
+
+      expect(state()).to.deep.equal({
+        users: { [OWNER_ID]: 'OWNER', gone: 'READER', [lowered.id]: 'READER' }, teams: [],
+      });
+      const logged = error.getCalls().find((c) => c.args[0].includes('could not be brought up to date'));
+      expect(logged?.args[1]).to.deep.equal({
+        projectId: PROJECT_ID, knowledgeBaseId: KB, statusCode: 400, reason: 'refused by the collection',
+      });
+
+      unknown.clear();
+      await sync();
+      expect(state().users).to.not.have.property('gone');
+    });
+
+    it('is done when the one who was gone is no longer listed at the next look', async () => {
+      users.set('gone', 'READER').set('viewer', 'READER');
+      unknown.add('gone');
+      after = { method: HttpMethod.DELETE, run: () => { users.delete('gone'); } };
+      await sync();
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+    });
+
+    it('takes the others off while the owner is being restored, and leaves the caller\'s grant to the restore', async () => {
+      stored = project({ userId: 'restored' });
+      users.set('viewer', 'READER');
+      unknown.add('restored');
+
+      await sync();
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+
+      // A former owner whose access nobody could take is still an error.
+      users.set('former', 'OWNER');
+      await expectRejection(sync(), ServiceUnavailableError);
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', former: 'OWNER' });
+
+      unknown.clear();
+      await sync();
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', restored: 'OWNER' });
     });
 
     it('writes nothing when nothing changed', async () => {
@@ -869,8 +928,8 @@ describe('ProjectKnowledgeBaseService', () => {
     });
 
     describe('closeToRemovedMember', () => {
-      const close = (callerUserId: string) =>
-        ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, project(), callerUserId);
+      const close = (callerUserId: string, memberId = callerUserId, saved = project()) =>
+        ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, saved, callerUserId, memberId, 'user');
 
       it('brings all access up to date for the owner', async () => {
         users.set('outsider', 'READER');
@@ -886,6 +945,30 @@ describe('ProjectKnowledgeBaseService', () => {
 
         expect(writes()).to.deep.equal([[HttpMethod.DELETE, { userIds: [left.id], teamIds: [], byProject: true }]]);
         expect(exec.calledOnce).to.equal(true);
+      });
+
+      it('takes only the removed member when the project went back to a restored owner meanwhile', async () => {
+        // The project is back with them; their grant follows when the restore gets to the collection.
+        stored = project({ userId: 'restored' });
+
+        await close(OWNER_ID, 'viewer', stored);
+        expect(state().users, 'already gone').to.deep.equal({ [OWNER_ID]: 'OWNER' });
+
+        users.set('viewer', 'READER');
+        await close(OWNER_ID, 'viewer', stored);
+        expect(state().users, 'given back by a sync under way').to.deep.equal({ [OWNER_ID]: 'OWNER' });
+        expect(writes().every(([, body]) => !(body as any).userIds.includes(OWNER_ID))).to.equal(true);
+
+        users.delete(OWNER_ID);
+        users.set('restored', 'OWNER');
+        await ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, stored);
+        expect(state().users).to.deep.equal({ restored: 'OWNER' });
+      });
+
+      it('leaves the access of a removed person who is the owner now', async () => {
+        stored = project({ userId: 'restored' });
+        await close(OWNER_ID, 'restored', stored);
+        expect(exec.called).to.equal(false);
       });
 
       it('leaves the access of somebody who was added again', async () => {
