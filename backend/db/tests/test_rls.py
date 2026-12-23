@@ -56,6 +56,8 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
         stored |= {f"kg.{t}": "org" for t in ("node_keys", "records", "links", "scope_members", "principal_closure", "scope_classes", "class_literals", "graph_changes", "projection_state", "restamp_queue", "scopes", "counts", "analyze_requests")}
         stored |= {f"platform.{t}": "org" for t in ("notifications", "mail_log", "connectors_config", "outbox", "docstore_changes", "docstore_keymap")}
         stored |= {"platform.docstore_keymap_deployment": "internal", "platform.docstore_refused": "internal"}
+        stored |= {"migration.graph_capture": "org",                                                             # migration_0001
+                   **{f"migration.{t}": "internal" for t in ("capture_control", "capture_heartbeat", "capture_marker", "capture_cursor")}}
         harness = {f"harness.{t}": "org" for t in (
             "admission_quotas", "admission_receipts", "agent_erasures", "audit_anchors", "audit_chain_checks", "audit_heads", "audit_pending",
             "audit_records", "budget_accounts", "budget_reservations", "command_receipts", "cp_bindings",
