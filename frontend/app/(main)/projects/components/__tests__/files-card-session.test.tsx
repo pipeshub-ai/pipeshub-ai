@@ -109,6 +109,45 @@ describe('a list that lags behind the upload', () => {
   });
 });
 
+describe('an editor who may not change the files', () => {
+  const REASON = /editor through a team/;
+  const show = (kbId: string | null, isDirectEditor: boolean) =>
+    render(
+      <Theme>
+        <FilesCard projectId="p1" linkedKnowledgeBaseId={kbId} canEdit isDirectEditor={isDirectEditor} onKbCreated={vi.fn()} />
+      </Theme>,
+    );
+
+  it('gets the reason instead of upload and remove when the collection refuses them', async () => {
+    hubApi.getNodeChildren.mockResolvedValue({
+      items: [{ id: 'rec-1', name: 'plan.pdf' }],
+      permissions: { canUpload: false },
+    });
+    show('kb-1', false);
+
+    expect(await screen.findByText(REASON)).toBeTruthy();
+    expect(screen.getByText('plan.pdf')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Upload files' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove file' })).toBeNull();
+  });
+
+  it('keeps the upload when the collection allows it, however the role was given', async () => {
+    hubApi.getNodeChildren.mockResolvedValue({ items: [], permissions: { canUpload: true } });
+    show('kb-1', false);
+    await act(async () => {});
+
+    expect(screen.getByRole('button', { name: 'Upload files' })).toBeTruthy();
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
+
+  it('shows the reason while the project has no collection yet', () => {
+    show(null, false);
+
+    expect(screen.getByText(REASON)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Upload files' })).toBeNull();
+  });
+});
+
 describe('removing a file the server refuses to remove', () => {
   it("says the removal failed and why: the delete is quiet, so this toast is the only one", async () => {
     useToastStore.getState().clearAll();

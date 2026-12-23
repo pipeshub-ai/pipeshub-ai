@@ -1619,6 +1619,7 @@
         "noDescription": "Bez popisu",
         "filesTitle": "Soubory",
         "filesSubtitle": "Soubory zde se prohledávají pouze v rámci tohoto projektu.",
+        "filesTeamEditorOnly": "Úpravy máte povolené přes tým, soubory proto můžete jen číst. Chcete-li je přidávat nebo odebírat, požádejte vlastníka projektu, aby vás přidal přímo jako editora.",
         "uploadFiles": "Nahrát soubory",
         "uploading": "Nahrávání…",
         "noFiles": "Zatím žádné soubory",

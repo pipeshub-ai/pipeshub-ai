@@ -9,6 +9,7 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { formatFileSize } from '@/app/components/file-preview/utils';
 import type { AppliedFilters } from '@/chat/types';
 import type { ProjectDetail, ProjectKnowledgeScope } from '@/chat/project-types';
+import { useUserStore } from '@/lib/store/user-store';
 import { CharCount, PROJECT_INSTRUCTIONS_MAX } from '@/chat/sidebar/dialogs/project-form-fields';
 import { ConnectorsCard } from './connectors-card';
 import { CollectionsCard } from './collections-card';
@@ -237,6 +238,11 @@ export function ProjectSettingsPanel({
 }: ProjectSettingsPanelProps) {
   const { t } = useTranslation();
   const instructionsFieldId = useId();
+  const myUserId = useUserStore((s) => s.profile?.userId);
+  const isDirectEditor =
+    isOwner ||
+    !myUserId ||
+    project.members.some((m) => m.principalType === 'user' && m.principalId === myUserId && m.role === 'editor');
 
   // `FilesCard` stays mounted regardless of `expandedSection` (see `SetupRow`)
   // so this keeps reporting a live count/size for the collapsed-row status text.
@@ -389,6 +395,7 @@ export function ProjectSettingsPanel({
             projectId={project._id}
             linkedKnowledgeBaseId={project.linkedKnowledgeBaseId}
             canEdit={canEdit}
+            isDirectEditor={isDirectEditor}
             onKbCreated={onKbCreated}
             onSummaryChange={setFileSummary}
           />

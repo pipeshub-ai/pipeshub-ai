@@ -47,6 +47,8 @@ interface FilesCardProps {
   projectId: string;
   linkedKnowledgeBaseId: string | null | undefined;
   canEdit: boolean;
+  /** False when the editor role comes only from a team. The collection then goes by the person's role inside that team, and a plain team member may only read. */
+  isDirectEditor?: boolean;
   /** Called once the first upload lazily creates the project's hidden KB, so the parent's `project` state stays in sync. */
   onKbCreated: (kbId: string) => void;
   /** Reports the current file count + total size so the parent's "Project setup" row can show them without a second fetch. */
@@ -86,6 +88,7 @@ export function FilesCard({
   projectId,
   linkedKnowledgeBaseId,
   canEdit,
+  isDirectEditor = true,
   onKbCreated,
   onSummaryChange,
 }: FilesCardProps) {
@@ -94,6 +97,7 @@ export function FilesCard({
   const [items, setItems] = useState<KnowledgeHubNode[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [canUpload, setCanUpload] = useState<boolean | undefined>();
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<{ id: string; name: string } | null>(null);
 
@@ -113,8 +117,10 @@ export function FilesCard({
       const res = await KnowledgeHubApi.getNodeChildren('app', kbId, {
         onlyContainers: false,
         limit: FILES_LIST_LIMIT,
+        include: 'permissions',
       });
       setItems(res.items ?? []);
+      setCanUpload(res.permissions?.canUpload);
       return res.items?.length ?? 0;
     } catch {
       setLoadError(true);
@@ -207,6 +213,9 @@ export function FilesCard({
     [linkedKnowledgeBaseId, pendingRemove, t],
   );
 
+  // Through a team the collection decides, once it exists.
+  const canChangeFiles = canEdit && (isDirectEditor || (Boolean(linkedKnowledgeBaseId) && canUpload !== false));
+
   return (
     <Flex direction="column" gap="2">
       <Flex align="center" justify="between">
@@ -215,7 +224,7 @@ export function FilesCard({
             defaultValue: 'Files here are searched only within this project.',
           })}
         </Text>
-        {canEdit && (
+        {canChangeFiles && (
           <>
             <input
               ref={fileInputRef}
@@ -241,6 +250,11 @@ export function FilesCard({
           </>
         )}
       </Flex>
+      {canEdit && !canChangeFiles && (
+        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          {t('chat.projects.workspace.filesTeamEditorOnly')}
+        </Text>
+      )}
 
       {loadError ? (
         <Text size="2" style={{ color: 'var(--red-11)' }}>
@@ -288,7 +302,7 @@ export function FilesCard({
                   </Text>
                 )}
               </Flex>
-              {canEdit && (
+              {canChangeFiles && (
                 <button
                   type="button"
                   className="touch-hit"

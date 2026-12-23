@@ -1601,6 +1601,7 @@
         "noDescription": "Nessuna descrizione",
         "filesTitle": "File",
         "filesSubtitle": "I file qui vengono cercati solo all'interno di questo progetto.",
+        "filesTeamEditorOnly": "Sei editor tramite un team, quindi puoi solo visualizzare i file. Per aggiungere o rimuovere file, chiedi al proprietario del progetto di aggiungerti direttamente come editor.",
         "uploadFiles": "Carica file",
         "uploading": "Caricamento…",
         "noFiles": "Ancora nessun file",
