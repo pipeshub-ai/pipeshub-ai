@@ -81,6 +81,17 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
   });
 
+  it("what another person's run read counts for the forker, whoever it read as; their own copy keeps it as stored", () => {
+    const sourcesRead = { recordIds: ['rec-1'], complete: true, asAgent: true };
+    const answered = (senderId: string | null): ForkSourceMessage[] => [
+      message('user_query', senderId, 'q'),
+      { ...message('bot_response', senderId, 'a'), fields: { sourcesRead } },
+    ];
+    const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']))[1]!.fields.sourcesRead;
+    expect(read(null)).to.deep.equal({ recordIds: ['rec-1'], complete: true });
+    expect(read(BOB)).to.deep.equal(sourcesRead);
+  });
+
   describe('the people a turn was filtered to', () => {
     const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }];
     const asked = (senderId: string | null): ForkSourceMessage[] =>

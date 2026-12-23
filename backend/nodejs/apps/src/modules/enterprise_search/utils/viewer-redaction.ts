@@ -1255,9 +1255,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   };
 
   // What the viewer's own answer that shows no source is judged by (`readUnshown`).
-  const brought = broughtByAsker(messages);
+  const fromAsker = broughtByAsker(messages);
   const unshownOf = (m: M): string[] =>
-    isOthers(m) ? [] : readUnshown(m, brought, opts.agentChat === true);
+    isOthers(m) ? [] : readUnshown(m, fromAsker, opts.agentChat === true);
 
   // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
   // no access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it
@@ -1427,8 +1427,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const namedDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
     { ids: [], urls: [], denied: false },
   ];
-  // The turns whose question picked a source: any, and one its asker named.
-  const picked = { any: new Set<number>(), named: new Set<number>() };
   let turn = 0;
   const addTo = (
     into: typeof turnDeps,
@@ -1454,8 +1452,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       });
       addTo(turnDeps, all);
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
-      if (picksSource(m, false)) picked.any.add(turn);
-      if (picksSource(m, true)) picked.named.add(turn);
     }
     turnOf.push(turn);
   }
@@ -1474,11 +1470,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const deps = (named ? namedDeps : turnDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
+    const unshown = unshownOf(m);
     const byAsker = opts.agentChat === true || readsAsAgent(m);
-    if (!(byAsker ? picked.named : picked.any).has(t))
-      ids.push(
-        ...unshownOf(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
-      );
+    if (
+      unshown.length > 0 &&
+      !messages.some((q, i) => turnOf[i] === t && picksSource(q, byAsker))
+    )
+      ids.push(...unshown.filter((id) => !(clearedWhole(m) && gone.has(id))));
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
@@ -2750,12 +2748,13 @@ const namesPlace = (e: RefEntry | null): boolean =>
 
 /** Whether a question picked a source: a file, a reference or a filter, of the filters only what its asker named if `named`. */
 const picksSource = (m: ViewerMessage, named: boolean): boolean =>
-  attachedIds(m).length > 0 ||
-  (m.referenceData ?? []).some(namesPlace) ||
-  filterLists(
-    (named ? namedByAsker(m.appliedFilters) : m.appliedFilters) as
-      object | undefined,
-  ).some(([, list]) => list.length > 0);
+  m.messageType === 'user_query' &&
+  (attachedIds(m).length > 0 ||
+    (m.referenceData ?? []).some(namesPlace) ||
+    filterLists(
+      (named ? namedByAsker(m.appliedFilters) : m.appliedFilters) as
+        object | undefined,
+    ).some(([, list]) => list.length > 0));
 
 /** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
 const readsAsAgent = (m: ViewerMessage): boolean =>

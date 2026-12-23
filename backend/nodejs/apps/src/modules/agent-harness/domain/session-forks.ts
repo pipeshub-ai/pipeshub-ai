@@ -81,6 +81,14 @@ export interface ForkedMessage {
   passed?: boolean;
 }
 
+/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
+const readByOther = (sourcesRead: unknown): unknown => {
+  if (typeof sourcesRead !== 'object' || sourcesRead === null)
+    return sourcesRead;
+  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
+  return read;
+};
+
 const stubPair = (): ForkedMessage[] =>
   (['user_query', 'bot_response'] as const).map((messageType) => ({
     messageType,
@@ -101,7 +109,7 @@ function copiedFields(
   ownerId: string,
 ): ForkedMessageFields {
   const senderId = message.senderId ?? ownerId;
-  const { appliedFilters, sourcesGiven } = message.fields;
+  const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
   return {
     ...message.fields,
     ...(appliedFilters !== undefined && {
@@ -111,6 +119,8 @@ function copiedFields(
       senderId !== forkerId && {
         sourcesGiven: sourcesGivenToOthers(sourcesGiven),
       }),
+    ...(sourcesRead !== undefined &&
+      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
   };
 }
 
