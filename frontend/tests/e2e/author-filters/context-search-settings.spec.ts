@@ -37,7 +37,7 @@ test('Context key instructions follow the selected language', async ({ page }, t
 test('saving Context beside an existing default discloses fallback queries', async ({ page }, testInfo) => {
   const { providers, posted } = await setup(page, 'en-US');
   await page.getByRole('button', { name: 'Configure: Context.dev' }).click();
-  await expect(page.getByText('Saving Context.dev allows it to receive search queries as a fallback when web search is enabled.')).toBeVisible();
+  await expect(page.getByText('If this is the first configured search provider, Context.dev becomes the default. Saving it also permits fallback searches while web search is enabled.')).toBeVisible();
   await page.getByPlaceholder('Enter your Context.dev API key').fill('synthetic-context-browser-key');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Context.dev is configured and may receive search queries as a fallback. Set it as default to try it first.')).toBeVisible();
@@ -52,7 +52,7 @@ test('Context German configuration addresses administrators formally', async ({ 
   await page.getByRole('button', { name: /Context.dev/ }).click();
   await expect(page.getByPlaceholder('Geben Sie Ihren Context.dev-API-Schlüssel ein')).toBeVisible();
   await expect(page.getByText('Ihren API-Schlüssel finden Sie unter https://www.context.dev/dashboard/api-keys')).toBeVisible();
-  await expect(page.getByText('Wenn Sie Context.dev speichern, kann es bei aktivierter Websuche Suchanfragen als Ersatzanbieter erhalten.')).toBeVisible();
+  await expect(page.getByText('Wenn Context.dev der erste konfigurierte Suchanbieter ist, wird es zum Standardanbieter. Durch das Speichern erlauben Sie außerdem Suchanfragen als Ersatzanbieter, solange die Websuche aktiviert ist.')).toBeVisible();
   await page.getByPlaceholder('Geben Sie Ihren Context.dev-API-Schlüssel ein').fill('synthetic-context-browser-key');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Context.dev ist eingerichtet und kann Suchanfragen als Ersatzanbieter erhalten. Legen Sie es als Standard fest, um es zuerst abzufragen.')).toBeVisible();
