@@ -13,6 +13,7 @@ import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import { buildConnectorsUrl } from '@/app/(main)/workspace/connectors/utils/build-connectors-url';
 import { useKnowledgeBaseStore } from '../store';
 import { loadMoreRootAppList, loadMoreAppChildPage } from '../utils/sidebar-paginated-fetch';
+import { retryRootAppList } from '../utils/root-app-list';
 import { fetchAppDirectChildren } from '../utils/fetch-app-direct-children';
 import { useTranslation } from 'react-i18next';
 import { CollectionsMode } from './collections-mode';
@@ -177,6 +178,7 @@ function KBSidebarContent({
     setAllRecordsSidebarSelection,
     toggleSection,
     appRootListPagination,
+    appRootListFailed,
     appChildrenPagination,
     loadingRootAppListMore,
   } = useKnowledgeBaseStore();
@@ -538,6 +540,8 @@ function KBSidebarContent({
           collectionsRootLoadMoreHasNext={collectionsRootLoadMoreHasNext}
           onCollectionsRootLoadMore={handleCollectionsRootLoadMore}
           collectionsRootLoadMoreLoading={loadingRootAppListMore}
+          loadFailed={appRootListFailed}
+          onRetryLoad={() => void retryRootAppList()}
         />
       ) : (
         <AllRecordsMode

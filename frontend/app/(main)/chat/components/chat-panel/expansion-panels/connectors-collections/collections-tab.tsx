@@ -327,7 +327,7 @@ export function CollectionsTab({
     !hasAnyFilter(selection) &&
     (filterMode === 'all' || filterMode === 'connectors');
 
-  // Roots match by name in the loaded list; everything below them is searched on the server.
+  // Loaded roots match by name here; the rest of the roots and everything below them are searched on the server.
   const serverQuery = useDebouncedSearch(searchQuery.trim(), 300);
   const restricted = Boolean(restrictToKbIds && restrictToKbIds.length > 0);
   const searchScope = useMemo<KnowledgeSearchScope>(

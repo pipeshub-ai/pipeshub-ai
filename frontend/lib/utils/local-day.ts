@@ -13,6 +13,15 @@ export function startOfLocalDay(time: number | Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
+/**
+ * Local midnight of a date picker value (`YYYY-MM-DD`, optionally followed by a time). `new Date('YYYY-MM-DD')` is
+ * midnight UTC, which west of UTC is still the day before.
+ */
+export function startOfPickedDay(day: string): number {
+  const [year, month, date] = day.slice(0, 10).split('-').map(Number);
+  return new Date(year, month - 1, date).getTime();
+}
+
 /** The start of the local day `days` calendar days after the day `time` falls in (before it when negative). */
 export function addLocalDays(time: number | Date, days: number): number {
   const date = new Date(startOfLocalDay(time));

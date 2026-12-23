@@ -2150,6 +2150,125 @@ describe('Knowledge base page — uploading', () => {
   });
 });
 
+describe('Knowledge base page — a collection past the first page of the list, opened by link', () => {
+  const firstPage = hubResponse([SALES], {
+    pagination: { page: 1, limit: 20, totalItems: 21, totalPages: 2, hasNext: true, hasPrev: false },
+  });
+  /** The list has only Sales loaded; asked for one collection by id, the server answers `row`. */
+  function listWithout(row: KnowledgeHubNode | null) {
+    api.hub.getNavigationNodes.mockImplementation(async ({ connectorIds }: { connectorIds?: string }) =>
+      connectorIds ? hubResponse(row && connectorIds === row.id ? [row] : []) : firstPage,
+    );
+  }
+  const lookups = () => api.hub.getNavigationNodes.mock.calls.filter(([params]) => params?.connectorIds);
+  const inDesigns = () =>
+    folderResponse(
+      { id: 'folder-designs', name: 'Designs', nodeType: 'folder' },
+      [...ENGINEERING_TRAIL, { id: 'folder-designs', name: 'Designs', nodeType: 'folder' }],
+      [hubNode({ id: 'rec-logo', name: 'logo.png', parentId: 'folder-designs' })],
+    );
+
+  it('gives its owner sharing, upload, and the row actions, after one lookup', async () => {
+    listWithout(ENGINEERING);
+    api.hub.loadFolderData.mockResolvedValue(engineeringContents());
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    expect(await screen.findByRole('complementary', { name: 'Share collection' })).toBeTruthy();
+    expect(sidebarIds().sort()).toEqual(['kb-eng', 'kb-sales']);
+    expect(lookups()).toEqual([
+      [expect.objectContaining({ connectorIds: 'kb-eng', nodeTypes: 'app', origins: 'COLLECTION', flattened: false, limit: 1 })],
+    ]);
+
+    await chooseFromNewMenu('Upload data');
+    expect(await screen.findByRole('button', { name: 'Upload chosen files' })).toBeTruthy();
+    const menu = await openRowMenu('spec.pdf');
+    for (const action of ['Rename', 'Move', 'Delete']) {
+      expect(within(menu).getByRole('menuitem', { name: new RegExp(`${action}$`) })).toBeTruthy();
+    }
+  });
+
+  it('uploads into the collection, not into the folder as if it were one', async () => {
+    listWithout(ENGINEERING);
+    api.hub.loadFolderData.mockResolvedValue(inDesigns());
+    api.kb.streamUpload.mockResolvedValue(undefined);
+    const file = new File(['x'], 'readme.txt', { type: 'text/plain' });
+    upload.items = [{ id: 'u1', name: file.name, size: file.size, type: 'file', file }];
+    openAt('/knowledge-base?nodeType=folder&nodeId=folder-designs');
+    await screen.findByRole('row', { name: 'logo.png' });
+    await waitFor(() => expect(sidebarIds()).toContain('kb-eng'));
+
+    await chooseFromNewMenu('Upload data');
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload chosen files' }));
+
+    await waitFor(() => expect(api.kb.streamUpload).toHaveBeenCalled());
+    expect(api.kb.streamUpload.mock.calls[0].slice(0, 2)).toEqual(['kb-eng', 'folder-designs']);
+  });
+
+  it('offers no sharing when the server does not list it for this person, and asks once', async () => {
+    listWithout(null);
+    api.hub.loadFolderData.mockResolvedValue(engineeringContents());
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByRole('row', { name: 'spec.pdf' });
+    await waitFor(() => expect(lookups()).toHaveLength(1));
+    await act(async () => {});
+
+    expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+    expect(sidebarIds()).toEqual(['kb-sales']);
+    expect(lookups()).toHaveLength(1);
+  });
+
+  it('offers a reader no sharing once it is listed: the server said they may not', async () => {
+    listWithout(ENGINEERING);
+    api.hub.loadFolderData.mockResolvedValue({
+      ...engineeringContents(),
+      permissions: { ...OWNER_PERMISSIONS, role: 'READER', canManagePermissions: false, canUpload: false, canEdit: false, canDelete: false },
+    });
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByRole('row', { name: 'spec.pdf' });
+    await waitFor(() => expect(sidebarIds()).toContain('kb-eng'));
+
+    expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+  });
+
+  it('asks for nothing more when the open collection is loaded already', async () => {
+    await openEngineering();
+    await waitFor(() => expect(sidebarIds()).toContain('kb-eng'));
+
+    expect(lookups()).toHaveLength(0);
+  });
+});
+
+describe('Knowledge base sidebar — the collections list cannot be read', () => {
+  it('says so with a way to retry, not that there are no collections, and the retry lists them', async () => {
+    api.hub.getNavigationNodes.mockRejectedValue(new Error('socket hang up'));
+    nav.current!.reset('/knowledge-base');
+    const view = renderInTheme(
+      <>
+        <div data-testid="sidebar-slot">
+          <KnowledgeBaseSidebarSlot />
+        </div>
+        <KnowledgeBasePage />
+      </>,
+    );
+    const sidebar = within(within(view.container).getByTestId('sidebar-slot'));
+
+    expect((await sidebar.findByRole('alert')).textContent).toBe(
+      "We couldn't load your collections. Check your connection, then select Try again.",
+    );
+    expect(sidebar.queryByText('No private files or folders have been added yet')).toBeNull();
+
+    // A second failure keeps saying it.
+    fireEvent.click(sidebar.getByRole('button', { name: /Try again/ }));
+    expect(await sidebar.findByRole('alert')).toBeTruthy();
+
+    withCollections();
+    fireEvent.click(sidebar.getByRole('button', { name: /Try again/ }));
+    expect(await sidebar.findByText('Engineering')).toBeTruthy();
+    expect(sidebar.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('Knowledge base page — folders and sharing', () => {
   it('creates a sub-folder inside the open folder', async () => {
     withCollections();

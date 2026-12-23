@@ -15,6 +15,7 @@ import type {
 import { KB_SECTION_HEADER_MARGIN_BOTTOM } from '@/app/components/sidebar/constants';
 import { SidebarListShimmerRows } from './sidebar-list-shimmer';
 import { SidebarLoadMoreButton } from './sidebar-load-more-button';
+import { SidebarLoadError } from './sidebar-load-error';
 import { useFittedTreeIndent } from './use-fitted-tree-indent';
 
 /**
@@ -48,6 +49,9 @@ interface CollectionsModeProps {
   collectionsRootLoadMoreHasNext?: boolean;
   onCollectionsRootLoadMore?: () => void;
   collectionsRootLoadMoreLoading?: boolean;
+  /** The list could not be read: said with a way to retry, never as empty sections. */
+  loadFailed?: boolean;
+  onRetryLoad?: () => void;
 }
 
 // ========================================
@@ -222,6 +226,8 @@ export function CollectionsMode({
   collectionsRootLoadMoreHasNext = false,
   onCollectionsRootLoadMore,
   collectionsRootLoadMoreLoading = false,
+  loadFailed = false,
+  onRetryLoad,
 }: CollectionsModeProps) {
   const { t } = useTranslation();
 
@@ -240,8 +246,8 @@ export function CollectionsMode({
     autoLoadedPages.current += 1;
     onCollectionsRootLoadMore();
   }, [isLoading, collectionsRootLoadMoreLoading, collectionsRootLoadMoreHasNext, onCollectionsRootLoadMore, aSectionIsEmpty]);
-  // A later page may still hold an empty section's collections.
-  const emptyMessageFor = (message: string) => (collectionsRootLoadMoreHasNext ? null : message);
+  // A later page, or a list that could not be read, may still hold an empty section's collections.
+  const emptyMessageFor = (message: string) => (collectionsRootLoadMoreHasNext || loadFailed ? null : message);
 
   // Show a full-sidebar spinner only on the initial fetch (before any tree
   // data exists). Once trees are populated, subsequent loads (e.g. auto-expand)
@@ -268,6 +274,8 @@ export function CollectionsMode({
 
   return (
     <>
+      {loadFailed && !isLoading && onRetryLoad ? <SidebarLoadError onRetry={onRetryLoad} /> : null}
+
       {/* Shared section */}
       <CollectionTreeSection
         title={t('nav.shared')}
