@@ -221,10 +221,15 @@ describe('scripts/remove-plugin-deps.mjs', () => {
       const lock = JSON.parse(
         readFileSync(join(APP, 'package-lock.json'), 'utf8'),
       ).packages;
+      // OpenTelemetry packages another feature declares for itself stay: only the ones telemetry brought must go.
+      const ownOtel = Object.keys(declared.dependencies).some((name) =>
+        name.startsWith('@opentelemetry/'),
+      );
+      const gone = ownOtel
+        ? /node_modules\/prom-client$/
+        : /node_modules\/(prom-client|@opentelemetry\/[^/]+)$/;
       const left = Object.keys(lock).filter(
-        (path) =>
-          !result.removedFromLock.includes(path) &&
-          /node_modules\/(prom-client|@opentelemetry\/[^/]+)$/.test(path),
+        (path) => !result.removedFromLock.includes(path) && gone.test(path),
       );
       expect(left).to.deep.equal([]);
     });

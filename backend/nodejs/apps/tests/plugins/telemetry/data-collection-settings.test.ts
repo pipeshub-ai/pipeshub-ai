@@ -11,6 +11,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { ConfigurationManagerContainer } from '../../../src/modules/configuration_manager/container/cm_container'
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor'
+import { COLLECTION_NEEDS_CONSENT } from '../../../src/edition'
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
 import { PluginHost } from '../../../src/libs/plugins'
 import * as capabilities from '../../../src/libs/plugins/capabilities'
@@ -189,7 +190,8 @@ describe('Data Collection settings routes', function () {
       )
       const read = await served!.send('GET', '/metricsCollection')
       expect(read.status).to.equal(200)
-      expect(read.body).to.deep.equal({ enableMetricCollection: 'true' })
+      const shown = { enableMetricCollection: 'true' }
+      expect(read.body).to.deep.equal(COLLECTION_NEEDS_CONSENT ? { ...shown, telemetryEnabled: true } : shown)
     })
 
     it('lets a service switch collection off through the internal route', async () => {
