@@ -1259,6 +1259,7 @@
     "agentNameLoading": "Caricamento…",
     "sharedAgentChat": "Chat con agente condivisa",
     "sharedAgentChatNotice": "Le persone con cui condividi questa chat possono leggerla, ma non possono aprire l'agente a meno che tu non condivida anche l'agente con loro.",
+    "sharedChatNotice": "Le persone vedono una risposta solo se possono aprire tutte le fonti che ha utilizzato.",
     "moreAgents": "Altri agenti",
     "agentHeaderMenuAria": "Opzioni agente",
     "agentMenuNewChat": "Nuova chat",

@@ -140,7 +140,7 @@ export function createChatShareAdapter(
     supportsTeams: false,
     // The agent itself is not shared with the chat: a recipient reads the chat but cannot open the agent.
     get notice() {
-      return agentId ? i18next.t('chat.sharedAgentChatNotice') : undefined;
+      return i18next.t(agentId ? 'chat.sharedAgentChatNotice' : 'chat.sharedChatNotice');
     },
 
     async getSharedMembers(): Promise<SharedMember[]> {
