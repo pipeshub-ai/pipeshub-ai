@@ -32,6 +32,9 @@ export const inMemoryCollaborators = (
     unshare: async (orgId, sessionId, userId) => {
       store.unshareSession(orgId, sessionId, userId);
     },
+    openToProject: async (orgId, sessionId) => {
+      store.openSessionToProject(orgId, sessionId);
+    },
     dispatches: async (orgId, runId) =>
       store.dispatches
         .filter((item) => item.orgId === orgId && item.runId === runId)

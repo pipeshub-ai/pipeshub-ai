@@ -17,6 +17,7 @@ import { DocumentModel } from '../../../src/modules/storage/schema/document.sche
 import { StorageVendor } from '../../../src/modules/storage/types/storage.service.types'
 import LocalStorageAdapter from '../../../src/modules/storage/providers/local-storage.provider'
 import { AuthenticatedServiceRequest } from '../../../src/libs/middlewares/types'
+import { withTokenOrg } from '../../helpers/request-org-context'
 
 type Row = Record<string, unknown>
 
@@ -57,7 +58,7 @@ describe('E7 storage purge (ST-1)', () => {
     }) as never)
     // The storage config names the vendor (main reads it before taking the local-storage lock).
     const kv = { get: sinon.stub().resolves(JSON.stringify({ storageType: 's3' })) }
-    controller = new StorageController({ endpoint: 'http://cm' } as never, { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() } as never, kv as never, 'test-scoped-secret')
+    controller = withTokenOrg(new StorageController({ endpoint: 'http://cm' } as never, { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() } as never, kv as never, 'test-scoped-secret'))
     adapter = { deleteObject: sinon.stub().resolves(), deleteTree: sinon.stub().resolves({ statusCode: 200 }) }
     sinon.stub(controller, 'initializeStorageAdapter').resolves(adapter as never)
   })
@@ -156,7 +157,7 @@ describe('purge of a document whose write was cut short', () => {
       return Promise.resolve({ deletedCount: 1 })
     }) as never)
     const kv = { get: sinon.stub().resolves(JSON.stringify({ storageType: 's3' })) }
-    const controller = new StorageController({ endpoint: 'http://cm' } as never, { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() } as never, kv as never, 'test-scoped-secret')
+    const controller = withTokenOrg(new StorageController({ endpoint: 'http://cm' } as never, { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() } as never, kv as never, 'test-scoped-secret'))
     sinon.stub(controller, 'initializeStorageAdapter').resolves(adapter as never)
     expect(await adapter.objectExistsAtPath(file)).to.equal(true)
 

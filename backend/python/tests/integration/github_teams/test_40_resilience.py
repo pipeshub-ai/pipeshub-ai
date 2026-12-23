@@ -172,3 +172,50 @@ async def test_config_store_failure_does_not_widen_the_scope(world, org) -> None
     world.config_service.fail_reads = 2  # the token refresh check and the filter load
     await world.sync(expect_error=True)
     assert "Salaries 2026" not in await world.names("TICKET")
+
+
+async def test_a_repository_whose_issues_keep_failing_in_a_full_sync_keeps_its_records(world, org, monkeypatch) -> None:
+    """Repository B's issues fail on two full runs in a row (the run, then the one retry the
+    platform owes). Nothing of B is unlinked; the
+    retry is the last one owed; the checkpoint of A survives; the next incremental sync
+    reads on; and once B works again, a full sync removes what is really gone."""
+    from app.connectors.core.sync import full_sync_delete
+    from app.services.janitor.switches import DEFAULTS, FULL_SYNC_DELETE
+
+    async def deletes_on(*_: object, **__: object) -> dict:  # the default is dry-run, which unlinks nothing and proves nothing
+        return {**DEFAULTS[FULL_SYNC_DELETE], "dryRun": False}
+
+    monkeypatch.setattr(full_sync_delete, "load_switches", deletes_on)
+    gh, a = world.gh, org["repo"]
+    b = gh.add_repo(org["org"], "gadgets", files={"g.py": "g"})
+    world.configure([a, b])
+    gone, b_gone = gh.add_issue(a, "Gone"), gh.add_issue(b, "B gone")
+    gh.add_issue(a, "Stay")
+    gh.add_issue(b, "B stays")
+    await world.sync()
+    assert await world.names("TICKET") == ["B gone", "B stays", "Gone", "Stay"]
+
+    gh.delete_issue(gone)
+    gh.delete_issue(b_gone)
+    gh.add_issue(a, "Fresh")
+    fail(world, issues_listing(b), 500)
+    await world.sync(full=True, expect_error=True)
+    assert "B stays" in await world.names("TICKET"), "B is not unlinked by the run that failed on it"
+    assert world.pending_full_sync, "the platform owes one retry"
+    # Checked before the retry: the retry is a full sync too and would write a new checkpoint.
+    assert await world.checkpoint(f"{a.id}-work-items"), "A's checkpoint survives the failed run"
+    await world.sync(expect_error=True)  # the retry
+    assert not world.pending_full_sync, "no more than one retry is owed"
+    # A was read in full (its deleted issue goes); nothing of B is unlinked.
+    assert await world.names("TICKET") == ["B gone", "B stays", "Fresh", "Stay"]
+
+    gh.faults.clear()
+    start = len(gh.calls)
+    await world.sync()  # incremental: resumes from the checkpoints
+    listing = [c for c in world.api_calls(since=start) if f"{c.host}{c.path}" == f"api.github.com/repos/{a.full_name}/issues"]
+    assert listing and "since" in listing[0].query, "A reads on from its checkpoint"
+
+    await world.sync(full=True)  # a complete full sync unlinks what GitHub no longer has
+    assert await world.names("TICKET") == ["B stays", "Fresh", "Stay"]
+    diff = await world.diff()
+    assert diff.clean(), diff

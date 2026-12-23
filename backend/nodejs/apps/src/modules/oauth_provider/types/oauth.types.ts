@@ -76,7 +76,7 @@ export interface GenerateTokensOptions {
   accessTokenLifetimeOverrideSeconds?: number;
   name?: string;
   // User grants only: PAT and service pseudo-apps store allowedScopes once
-  // and validate against MCP_SCOPES instead.
+  // and validate each request themselves (the caller's role, and MCP_SCOPES).
   recheckAppScopes?: boolean;
   /** Stamps the token with the agent registration (`reg_…`) it was issued under. */
   agentRegistrationId?: string;
@@ -96,6 +96,10 @@ export interface GenerateTokensOptions {
   grantedKnowledgeLimit?: KnowledgeLimit | null;
   /** The resource (RFC 8707) the tokens are for; see `OAuthTokenService.audienceFor`. */
   audience?: string;
+  /** A refresh: what the new refresh token carries, when the access token was asked for with less (RFC 6749 §6). */
+  refreshScopes?: string[];
+  /** A refresh: the sign-in the tokens go on with; left out, a new refresh token starts one. */
+  signInId?: string;
 }
 
 // Token Response (RFC 6749 compliant)
@@ -105,7 +109,6 @@ export interface TokenResponse {
   expires_in: number;
   refresh_token?: string;
   scope: string;
-  id_token?: string;
   /** RFC 8693 section 2.2.1: required on a token-exchange response. */
   issued_token_type?: string;
 }

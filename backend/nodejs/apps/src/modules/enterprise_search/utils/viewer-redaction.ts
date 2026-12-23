@@ -11,6 +11,11 @@
  * as unconfirmed too, since free text can quote a record it never cited.
  * Known limit: a record an answer used but did not cite is not detected.
  *
+ * A reader whose token is limited to some knowledge is held closer: an answer
+ * is judged by everything its run read, their own included, and one that names
+ * no source is hidden, since nothing says it came from inside the limit. Only
+ * answers asked for with the same limit are read as a session reads them.
+ *
  * A shared conversation or search is also rendered for the person looking at
  * it: every structured reference to a record the viewer cannot read (citation,
  * attachment, reference data, applied filter, search hit) in another user's
@@ -27,10 +32,15 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
 import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  madeWithin,
+  parseSourcesRead,
+  readAsAgent,
+} from '../../agent-harness/domain/sources-read';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -38,7 +48,7 @@ import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.c
 import { Logger } from '../../../libs/services/logger.service';
 import { apiStoredRecords } from './internal-record-fields';
 import {
-  accessCheckBreaker,
+  accessCheckBreakers,
   CheckOutcome,
   timeoutOutcome,
 } from './access-check-breaker';
@@ -53,7 +63,9 @@ import {
   cardStubsOf,
   holdsSteps,
   idOf as idOfValue,
+  namedByAsker,
   othersTextPart,
+  readAsServiceAgent,
   readerView,
   rowAuthorOf,
   unlabelledAnswers,
@@ -76,8 +88,12 @@ export const ANSWER_UNCONFIRMED = {
   redacted: true,
   reason: 'access_check_unavailable',
 } as const;
-const ANSWER_LOST_TEXT = 'This answer used content you can no longer access.';
-const ANSWER_UNCONFIRMED_TEXT = "We couldn't confirm your access. Try again.";
+const ANSWER_LOST_TEXT =
+  "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const SEARCH_OUTSIDE_LIMIT_TEXT =
+  "This search is hidden because this token can't reach everything it found.";
+const ANSWER_UNCONFIRMED_TEXT =
+  "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 // One request asks for every record id of a read, up to this many: the query service resolves the
 // reader and their grants once and splits the ids itself.
 export const ACCESS_CHECK_BATCH = 10_000;
@@ -88,6 +104,10 @@ export const ACCESS_CHECK_URL_BATCH = 500;
 const ACCESS_CHECK_PARALLEL = 4;
 // When the service gives no `validUntil`, an answer is relied on this long at most.
 const ACCESS_ANSWER_TTL_MS = 30_000;
+// How much sooner than the read's deadline a provenance ask asks the query service to answer.
+export const PROVENANCE_REPLY_MARGIN_MS = 250;
+// The longest answer time the query service accepts (its access check's own budget).
+const PROVENANCE_ANSWER_MAX_MS = 5000;
 /** `metadata.origin` of a citation that is a web page found by web search. */
 const WEB_SEARCH_ORIGIN = 'WEB_SEARCH';
 /** `metadata.origin` of a file of a public repository a run fetched: stored as a web page is. */
@@ -98,6 +118,22 @@ class AccessCheckDeadline extends Error {
   constructor() {
     super('the read ran past its deadline');
     this.name = 'AccessCheckDeadline';
+  }
+}
+
+/** The query service answered that the check is unavailable (503): it ran out of its own budget, or its graph failed. */
+class AccessCheckUnavailable extends Error {
+  constructor() {
+    super('record access returned 503');
+    this.name = 'AccessCheckUnavailable';
+  }
+}
+
+/** The query service refused this request (a 4xx): about this reader or request, not the service's health. */
+class AccessCheckRefused extends Error {
+  constructor(status: number) {
+    super(`record access returned ${String(status)}`);
+    this.name = 'AccessCheckRefused';
   }
 }
 
@@ -180,12 +216,55 @@ export const beforeDeadline = async <T>(
   }
 };
 
-type Viewer = { userId: string; orgId: string };
+/** What a connected app (an OAuth app or a personal access token) may see. */
+export interface ConnectionLimit {
+  apps: string[];
+  recordGroups: string[];
+  records: string[];
+}
 
-export const viewerOf = (userId: unknown, orgId: unknown): Viewer => ({
+/**
+ * `connectionLimit`: the limit of the connected app the viewer reads through, `null` for none (a session, or an
+ * app given no limit). Left unset, the limit is unknown and no provenance is asked for: a folder trail could name
+ * folders outside it.
+ */
+type Viewer = {
+  userId: string;
+  orgId: string;
+  connectionLimit?: ConnectionLimit | null;
+};
+
+export const viewerOf = (
+  userId: unknown,
+  orgId: unknown,
+  connectionLimit?: ConnectionLimit | null,
+): Viewer => ({
   userId: String(userId),
   orgId: String(orgId),
+  ...(connectionLimit !== undefined && { connectionLimit }),
 });
+
+const idList = (v: unknown): string[] =>
+  Array.isArray(v)
+    ? v.filter((i): i is string => typeof i === 'string' && i !== '')
+    : [];
+
+/**
+ * The connected-app limit of an authenticated request's user: a personal access token's or an OAuth app's, `null`
+ * when there is none. A limit of the wrong shape limits to nothing, never to everything.
+ */
+export const connectionLimitOf = (user: unknown): ConnectionLimit | null => {
+  const u = user as
+    { knowledgeLimit?: unknown; oauthAppKnowledgeLimit?: unknown } | undefined;
+  const limit = u?.knowledgeLimit ?? u?.oauthAppKnowledgeLimit;
+  if (limit === undefined || limit === null) return null;
+  const l = (typeof limit === 'object' ? limit : {}) as Record<string, unknown>;
+  return {
+    apps: idList(l.apps),
+    recordGroups: idList(l.recordGroups),
+    records: idList(l.records),
+  };
+};
 
 /**
  * What the query service said about records and addresses. Kept across the
@@ -212,9 +291,40 @@ export interface Readable {
   unsettled?: Set<string>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
+  /**
+   * Display provenance of readable records (source dates, folder trail, Author, Last modified by), as the query
+   * service worked it out for this viewer in the same reader-checked call. Never stored.
+   */
+  provenance: Map<string, Provenance>;
+  /** Records whose provenance was already put to the query service. */
+  provenanceAsked: Set<string>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
+
+/** What a result's metadata gains when it is read: worked out per viewer, never stored. */
+export type Provenance = Record<string, unknown>;
+/** The metadata keys provenance sets; they are left out of anything stored. */
+export const PROVENANCE_FIELDS = [
+  'sourceCreatedAtTimestamp',
+  'sourceLastModifiedTimestamp',
+  'location',
+  'author',
+  'lastModifiedBy',
+] as const;
+
+/** `meta` without the per-viewer provenance keys, for storing a hit or citation. */
+export const withoutProvenance = <T extends Record<string, unknown>>(
+  meta: T,
+): T => {
+  const dropped: ReadonlySet<string> = new Set(PROVENANCE_FIELDS);
+  return Object.fromEntries(
+    Object.entries(meta).filter(([key]) => !dropped.has(key)),
+  ) as T;
+};
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export const newReadable = (): Readable => ({
   ids: new Set(),
@@ -223,6 +333,8 @@ export const newReadable = (): Readable => ({
   asked: new Set(),
   names: new Map(),
   deleted: new Set(),
+  provenance: new Map(),
+  provenanceAsked: new Set(),
 });
 
 const isStringList = (value: unknown): value is string[] =>
@@ -241,6 +353,8 @@ interface AccessAnswer {
   names: Record<string, string>;
   deleted: string[];
   validUntil?: number;
+  /** Display provenance the query service answered for the records it found readable, when asked for. */
+  provenance: Record<string, Provenance>;
 }
 
 /** One chunk of a read's check, given only what is left of the read's deadline. */
@@ -251,11 +365,19 @@ const askAccess = async (
     recordIds: string[];
     webUrls: string[];
     knowledgeLimit?: KnowledgeLimitClaim;
+    include?: ['provenance'];
+    connectionLimit?: ConnectionLimit;
   },
   deadline: number,
 ): Promise<AccessAnswer> => {
   const left = deadline - Date.now();
   if (left <= 0) throw new AccessCheckDeadline();
+  // A provenance ask tells the query service when to answer by, with room for the reply to arrive: past that it
+  // answers without provenance rather than not at all.
+  const answerWithinMs =
+    chunk.include !== undefined ? left - PROVENANCE_REPLY_MARGIN_MS : undefined;
+  if (answerWithinMs !== undefined && answerWithinMs <= 0)
+    throw new AccessCheckDeadline();
   const response = await new AIServiceCommand<{
     accessible?: string[];
     accessibleUrls?: string[];
@@ -263,6 +385,7 @@ const askAccess = async (
     names?: Record<string, string>;
     deleted?: string[];
     validUntil?: number;
+    provenance?: unknown;
   }>({
     uri: `${appConfig.aiBackend}/api/v1/chat/records/access`,
     method: HttpMethod.POST,
@@ -270,9 +393,21 @@ const askAccess = async (
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
-    body: chunk,
+    body:
+      answerWithinMs === undefined
+        ? chunk
+        : {
+            ...chunk,
+            answerWithinMs: Math.min(
+              Math.floor(answerWithinMs),
+              PROVENANCE_ANSWER_MAX_MS,
+            ),
+          },
     timeoutMs: left,
   }).execute();
+  if (response.statusCode === 503) throw new AccessCheckUnavailable();
+  if (response.statusCode >= 400 && response.statusCode < 500)
+    throw new AccessCheckRefused(response.statusCode);
   if (response.statusCode !== 200) {
     throw new Error(`record access returned ${String(response.statusCode)}`);
   }
@@ -298,6 +433,13 @@ const askAccess = async (
   ) {
     throw new Error('record access returned a malformed body');
   }
+  // Display data only: a malformed answer gives none, never fails the check.
+  const rawProvenance: unknown = response.data?.provenance;
+  const provenance: Record<string, Provenance> = {};
+  if (chunk.include !== undefined && isPlainObject(rawProvenance)) {
+    for (const [id, entry] of Object.entries(rawProvenance))
+      if (isPlainObject(entry)) provenance[id] = entry;
+  }
   return {
     accessible,
     accessibleUrls,
@@ -305,6 +447,7 @@ const askAccess = async (
     names,
     deleted,
     ...(validUntil !== undefined && { validUntil }),
+    provenance,
   };
 };
 
@@ -315,8 +458,18 @@ const askAccess = async (
  * time, asking only what `known` has not already settled (and adding the answer to
  * it), with the ids that are deleted said apart and how long the answers hold.
  * `timeoutMs` is one deadline for the whole read, never one per query. Fails closed:
- * an error, the deadline, or the breaker (`accessCheckBreaker`) leaves the new ones
+ * an error, the deadline, or the viewer's org's breaker (`accessCheckBreakers`) leaves the new ones
  * unknown, which nothing treats as readable.
+ *
+ * With `provenance`, this is a display pass, never a verdict: run only after the
+ * read's verdicts are settled, on a copy of what they settled (`withShownProvenance`).
+ * Its calls ask for the provenance of the records they find readable; a record
+ * `known` settled as readable but whose provenance was not asked goes through the
+ * call again for it, and the query service answers provenance only if it is still
+ * readable. It asks only while the breaker is closed and never records on it, and
+ * the query service answers by the read's deadline less a margin, without
+ * provenance if that is all the time allows. A failed or slow pass leaves
+ * provenance out. A record settled as unreadable is not asked.
  */
 export const readableRecordIds = async (
   appConfig: AppConfig,
@@ -325,6 +478,7 @@ export const readableRecordIds = async (
   webUrls: string[] = [],
   known: Readable = newReadable(),
   timeoutMs = 15000,
+  opts: { provenance?: boolean } = {},
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
   // is not asked again; the other waits for its answer, but no longer than its own deadline.
@@ -357,6 +511,7 @@ export const readableRecordIds = async (
     notPending.filter((k) => k.startsWith('u:')).map((k) => k.slice(2)),
     known,
     timeoutMs,
+    opts,
   );
   for (const k of mine) pending.set(k, asking);
   try {
@@ -401,17 +556,29 @@ const askReadable = async (
   webUrls: string[],
   known: Readable,
   timeoutMs: number,
+  opts: { provenance?: boolean },
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
   known.unsettled = unsettled;
+  const wantedIds = [...new Set(recordIds.filter(Boolean))];
   const wanted = [
-    ...[...new Set(recordIds.filter(Boolean))].map((i) => `i:${i}`),
+    ...wantedIds.map((i) => `i:${i}`),
     ...[...new Set(webUrls.filter(Boolean))].map((u) => `u:${u}`),
   ];
   const fresh = wanted.filter((k) => !known.asked.has(k) && !unsettled.has(k));
   const ids = fresh.filter((k) => k.startsWith('i:')).map((k) => k.slice(2));
   const urls = fresh.filter((k) => k.startsWith('u:')).map((k) => k.slice(2));
-  if (ids.length === 0 && urls.length === 0) {
+  // Settled readable earlier, provenance never asked: asked again for provenance only.
+  const provenanceOnly =
+    opts.provenance === true
+      ? wantedIds.filter(
+          (i) =>
+            known.asked.has(`i:${i}`) &&
+            known.ids.has(i) &&
+            !known.provenanceAsked.has(i),
+        )
+      : [];
+  if (ids.length === 0 && urls.length === 0 && provenanceOnly.length === 0) {
     return { ...known, failed: wanted.some((k) => unsettled.has(k)) };
   }
   /** What this read leaves unknown: never asked again in it, so it can't wait out a second deadline. */
@@ -424,8 +591,11 @@ const askReadable = async (
     known.deadline ?? Number.POSITIVE_INFINITY,
   );
   if (known.askNoOne === true || deadline <= Date.now()) return giveUp();
-  const ticket = accessCheckBreaker.allow();
-  if (ticket === undefined) {
+  const display = opts.provenance === true;
+  const breaker = accessCheckBreakers.for(viewer.orgId);
+  if (display && !breaker.isClosed()) return giveUp();
+  const ticket = display ? undefined : breaker.allow();
+  if (!display && ticket === undefined) {
     logger.debug(
       'Viewer access check not asked while it keeps failing; redacting every source',
     );
@@ -433,6 +603,7 @@ const askReadable = async (
   }
   let outcome: CheckOutcome = 'failed';
   let leftAtSend = 0;
+  const askIds = [...ids, ...provenanceOnly];
   try {
     const token = new AuthTokenService(
       appConfig.jwtSecret,
@@ -452,14 +623,16 @@ const askReadable = async (
       recordIds: string[];
       webUrls: string[];
       knowledgeLimit?: KnowledgeLimitClaim;
+      include?: ['provenance'];
+      connectionLimit?: ConnectionLimit;
     }> = [];
     const count = Math.max(
-      Math.ceil(ids.length / ACCESS_CHECK_BATCH),
+      Math.ceil(askIds.length / ACCESS_CHECK_BATCH),
       Math.ceil(urls.length / ACCESS_CHECK_URL_BATCH),
     );
     for (let n = 0; n < count; n += 1) {
       chunks.push({
-        recordIds: ids.slice(
+        recordIds: askIds.slice(
           n * ACCESS_CHECK_BATCH,
           (n + 1) * ACCESS_CHECK_BATCH,
         ),
@@ -468,6 +641,12 @@ const askReadable = async (
           (n + 1) * ACCESS_CHECK_URL_BATCH,
         ),
         ...(knowledgeLimit !== undefined && { knowledgeLimit }),
+        ...(opts.provenance === true && {
+          include: ['provenance'] as ['provenance'],
+          ...(viewer.connectionLimit && {
+            connectionLimit: viewer.connectionLimit,
+          }),
+        }),
       });
     }
     leftAtSend = deadline - Date.now();
@@ -481,6 +660,8 @@ const askReadable = async (
     const deletedIds = known.deleted ?? new Set<string>();
     known.deleted = deletedIds;
     let validUntil = known.validUntil ?? Date.now() + ACCESS_ANSWER_TTL_MS;
+    const askedIds = new Set(ids);
+    const foundProvenance = new Map<string, Provenance>();
     for (const {
       accessible,
       accessibleUrls,
@@ -488,10 +669,20 @@ const askReadable = async (
       names,
       deleted,
       validUntil: until,
+      provenance,
     } of answers) {
       for (const id of deleted) deletedIds.add(id);
       if (until !== undefined) validUntil = Math.min(validUntil, until);
+      // Provenance of a record this very answer found readable, and nothing else.
+      if (opts.provenance === true) {
+        const readableNow = new Set(accessible);
+        for (const [id, entry] of Object.entries(provenance)) {
+          if (readableNow.has(id)) foundProvenance.set(id, entry);
+        }
+      }
       for (const id of accessible) {
+        // A provenance-only ask re-checked a settled record: its answer is not an access verdict.
+        if (!askedIds.has(id)) continue;
         known.ids.add(id);
         const name = Object.prototype.hasOwnProperty.call(names, id)
           ? names[id]
@@ -504,20 +695,34 @@ const askReadable = async (
     for (const id of ids) known.asked.add(`i:${id}`);
     for (const u of urls) known.asked.add(`u:${u}`);
     known.validUntil = validUntil;
+    if (opts.provenance === true) {
+      for (const id of askIds) known.provenanceAsked.add(id);
+      for (const [id, entry] of foundProvenance)
+        if (known.ids.has(id)) known.provenance.set(id, entry);
+    }
     outcome = 'ok';
     return { ...known, failed: false };
   } catch (error: unknown) {
     // A timeout is seen in the turn of the event loop its timer fired in: this is how late it fired.
     outcome = isTimeout(error)
       ? timeoutOutcome(leftAtSend, Date.now() - deadline)
-      : 'failed';
+      : error instanceof AccessCheckUnavailable
+        ? 'unavailable'
+        : error instanceof AccessCheckRefused
+          ? 'refused'
+          : 'failed';
+    if (display) {
+      logger.info('Viewer provenance read skipped', { outcome });
+      return giveUp();
+    }
     logger.error('Viewer access check failed; redacting every source', {
       error: error instanceof Error ? error.message : String(error),
       outcome,
     });
     return giveUp();
   } finally {
-    const change = accessCheckBreaker.record(ticket, outcome);
+    const change =
+      ticket === undefined ? undefined : breaker.record(ticket, outcome);
     if (change === 'opened') {
       logger.warn(
         'Viewer access check keeps failing; reads hide sourced answers without asking for 15 s',
@@ -531,6 +736,7 @@ const askReadable = async (
 /** What a check reads of a cited document's metadata. */
 interface CitedMeta {
   recordId?: string;
+  recordDeleted?: boolean;
   webUrl?: string;
   origin?: string;
   sourceKind?: string;
@@ -577,6 +783,16 @@ interface PartEntry {
  */
 const isJobCard = (part: PartEntry | null): boolean =>
   part?.type === 'sub_agent' && !!part.runId && part.parentRunId !== undefined;
+/** A job card as anyone but its asker reads it: that it ran and how it ended, never the task its run gave it. */
+const jobCardOf = (part: PartEntry): PartEntry => {
+  const {
+    goal: _goal,
+    codeTaskGoal: _codeTaskGoal,
+    codeTaskHandoff: _handoff,
+    ...card
+  } = part as PartEntry & Record<string, unknown>;
+  return { ...card, parts: [] };
+};
 export interface ViewerMessage {
   _id?: unknown;
   messageType?: string;
@@ -600,6 +816,7 @@ export const messageActor = (message: unknown, owner: string): string => {
 };
 export interface ViewerSearch {
   userId?: unknown;
+  query?: unknown;
   citationIds?: unknown[];
   records?: Map<string, string> | Record<string, string>;
   toObject?: () => ViewerSearch;
@@ -695,7 +912,149 @@ export interface RedactOptions<M> {
   citationsDecided?: (message: M) => boolean;
   /** The harness's check could not be made: another person's answers are unconfirmed, as when this one's cannot. */
   checkFailed?: boolean;
+  /**
+   * Add display provenance to each shown citation of a record the viewer can read, in the response only (a
+   * conversation being read). Never for the history sent to the model.
+   */
+  provenance?: boolean;
+  /**
+   * Judge the viewer's own answer a service agent's run wrote as any other: with what the run read as the agent, and
+   * the agent's own knowledge in its turn's question filters. The history sent to the model does, where such an answer
+   * goes by its label (`unemptiedServiceAnswers`). A deleted source among the question's filters counts there too.
+   */
+  agentReadsCount?: boolean;
+  /**
+   * The rows are an agent's or a project's chat: what its questions' filters name that their asker did not name with @
+   * is the agent's (the project's) own knowledge (`namedByAsker`), which the run only narrowed its search to. The viewer's own answer is judged without
+   * it, as a service agent's is: a run never read past what its asker (or the agent) could open, so the asker has lost
+   * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
+   */
+  agentChat?: boolean;
 }
+
+/**
+ * A shown citation with this viewer's provenance of its record in a copy of its metadata, and with no provenance
+ * key the stored citation carried: what another viewer was shown, or a raw hit's, never reaches this one. The
+ * stored document is never changed; a bare id is returned as it is.
+ */
+const withCitationProvenance = <C extends CitationEntry | null>(
+  c: C,
+  provenance: Map<string, Provenance>,
+): C => {
+  if (c === null || alreadyWithheld(c)) return c;
+  const key =
+    typeof c.citationData === 'object' && c.citationData !== null
+      ? 'citationData'
+      : 'citationId';
+  const doc = c[key] as unknown;
+  if (!isPlainObject(doc) && !(typeof doc === 'object' && doc !== null))
+    return c;
+  const toObject = (doc as { toObject?: () => Record<string, unknown> })
+    .toObject;
+  const plainDoc: Record<string, unknown> =
+    typeof toObject === 'function'
+      ? toObject.call(doc)
+      : { ...(doc as Record<string, unknown>) };
+  const meta = plainDoc.metadata;
+  if (!isPlainObject(meta)) return c;
+  const entry =
+    typeof meta.recordId === 'string'
+      ? provenance.get(meta.recordId)
+      : undefined;
+  if (entry === undefined && !PROVENANCE_FIELDS.some((k) => k in meta))
+    return c;
+  return {
+    ...c,
+    [key]: {
+      ...plainDoc,
+      metadata: { ...withoutProvenance(meta), ...(entry ?? {}) },
+    },
+  };
+};
+
+/** The longest a provenance pass after the reader check may take when the read set no deadline. */
+const PROVENANCE_PASS_TIMEOUT_MS = 5000;
+
+/** The record a shown citation names, for its provenance: none for a page, a live file or a bare id. */
+const citedRecordId = (c: CitationEntry | null): string | undefined => {
+  if (c === null || alreadyWithheld(c)) return undefined;
+  const doc =
+    typeof c.citationData === 'object' && c.citationData !== null
+      ? c.citationData
+      : c.citationId;
+  if (typeof doc !== 'object' || doc === null) return undefined;
+  const meta = doc.metadata;
+  if (meta === undefined || isPage(meta)) return undefined;
+  const id = meta.recordId;
+  return typeof id === 'string' &&
+    id !== '' &&
+    !id.startsWith(LIVE_RECORD_ID_PREFIX)
+    ? id
+    : undefined;
+};
+
+/**
+ * Rows the reader check has already decided, with display provenance on the citations they show. A label decides
+ * some answers without the per-record view, so their citations get it here. The query service answers provenance only
+ * for records it finds readable for this viewer, in the same call that checks them, so nothing new is read. It runs
+ * after every verdict, on its own copy of what was settled, and within the read's deadline: a slow or failed pass
+ * leaves the rows as they are and never hides an answer. A viewer whose connection limit is unknown gets none.
+ */
+export const withShownProvenance = async <M extends object>(
+  appConfig: AppConfig,
+  viewer: Viewer,
+  rows: M[],
+  known?: Readable,
+): Promise<M[]> => {
+  const shownCitations = (m: M): Array<CitationEntry | null> =>
+    (m as { answerHidden?: unknown }).answerHidden === undefined
+      ? ((m as { citations?: Array<CitationEntry | null> }).citations ?? [])
+      : [];
+  /** The rows with this viewer's provenance on their shown citations, and none they were stored with. */
+  const shownWith = (provenance: Map<string, Provenance>): M[] =>
+    rows.map((m) => {
+      const shown = shownCitations(m);
+      const citations = shown.map((c) => withCitationProvenance(c, provenance));
+      return citations.every((c, i) => c === shown[i])
+        ? m
+        : { ...m, citations };
+    });
+  if (viewer.connectionLimit === undefined) return shownWith(new Map());
+  const ids = [
+    ...new Set(
+      rows.flatMap((m) =>
+        shownCitations(m).flatMap((c) => {
+          const id = citedRecordId(c);
+          return id === undefined ? [] : [id];
+        }),
+      ),
+    ),
+  ];
+  if (ids.length === 0) return shownWith(new Map());
+  // A copy: what this pass asks never changes what the read settled, nor leaves anything unsettled in it.
+  const probe: Readable = {
+    ...newReadable(),
+    ids: new Set(known?.ids ?? []),
+    asked: new Set(known?.asked ?? []),
+    provenance: new Map(known?.provenance ?? []),
+    provenanceAsked: new Set(known?.provenanceAsked ?? []),
+    deadline: known?.deadline ?? Date.now() + PROVENANCE_PASS_TIMEOUT_MS,
+  };
+  try {
+    await readableRecordIds(
+      appConfig,
+      viewer,
+      ids,
+      [],
+      probe,
+      PROVENANCE_PASS_TIMEOUT_MS,
+      { provenance: true },
+    );
+  } catch {
+    return shownWith(new Map());
+  }
+  return shownWith(probe.provenance);
+};
 
 // A classified failure is stored as the turn's answer with type `error`, and still carries what it said.
 type HiddenMarker = typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED;
@@ -782,6 +1141,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 ): Promise<M[]> => {
   const { known, timeoutMs, fresh } = opts;
   const isOthers = (m: M): boolean => ownerOf(m) !== viewer.userId;
+  // The reader's token is limited to some knowledge, and this is not an answer that same limit gave them.
+  const limit = knowledgeLimitOf(viewer.userId);
+  const beyondLimit = (m: M): boolean =>
+    limit !== undefined &&
+    (isOthers(m) ||
+      !madeWithin((m as { sourcesRead?: unknown }).sourcesRead, limit));
+  // Judged by all its run read, cited or not.
+  const judgedWhole = (m: M): boolean => isOthers(m) || beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
   const decided = (m: M): boolean =>
     isOthers(m) && opts.citationsDecided?.(m) === true;
@@ -845,7 +1212,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 
   // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
   const readOf = (m: M): { ids: string[]; unknown: boolean } => {
-    if (!isAnswer(m) || !isOthers(m)) return { ids: [], unknown: false };
+    if (!isAnswer(m) || !judgedWhole(m)) return { ids: [], unknown: false };
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
     if (stored === undefined || stored === null)
       return { ids: [], unknown: false };
@@ -861,7 +1228,38 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     };
   };
 
-  // One batched check for every record the viewer is shown a reference to.
+  // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
+  // no access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it
+  // read) and the store must both say so; a redaction still pending, or not yet finished, still hides the answer.
+  // Each row qualifies only its own ids, and only with proof in the text it returns: another row, or this row as read
+  // before a pass rewrote it, still holds the record and is judged as before.
+  const removedFrom = (m: M): boolean =>
+    (m as { sourceRemoved?: unknown }).sourceRemoved === true;
+  const clearedWhole = (m: M): boolean =>
+    removedFrom(m) && (m.content ?? '') === '';
+  const goneAsked = new Set<string>();
+  for (const m of checked) {
+    for (const c of m.citations ?? [])
+      if (metaOf(c)?.recordDeleted === true) {
+        const id = recordIdOf(c);
+        if (id !== undefined) goneAsked.add(id);
+      }
+    if (removedFrom(m)) for (const id of readOf(m).ids) goneAsked.add(id);
+  }
+  const gone = new Set(
+    goneAsked.size === 0
+      ? []
+      : await getConversationRepository().listRedactedRecordIds(
+          viewer.orgId,
+          [...goneAsked],
+          {
+            finished: true,
+          },
+        ),
+  );
+
+  // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
+  // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
   const readable = await readableRecordIds(
     appConfig,
     viewer,
@@ -883,6 +1281,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     timeoutMs,
   );
   const ok = (id?: string): boolean => id !== undefined && readable.ids.has(id);
+  const shownProvenance =
+    opts.provenance === true && viewer.connectionLimit !== undefined
+      ? readable.provenance
+      : new Map<string, Provenance>();
+  const addProvenance = (
+    cs: Array<CitationEntry | null>,
+  ): Array<CitationEntry | null> =>
+    cs.map((c) => withCitationProvenance(c, shownProvenance));
   // An address no record is stored at is a plain web reference, shown as it is.
   const okUrl = (u?: string): boolean =>
     u !== undefined && (readable.urls.has(u) || readable.unmatched.has(u));
@@ -891,6 +1297,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // citation that cannot be read at all (its row is gone) is unknown, never "record-free".
   const usedBy = (
     m: M,
+    // What a service agent's run read as the agent (`readAsServiceAgent`): not the viewer's to have lost.
+    agentRead?: ReadonlySet<string>,
   ): { ids: string[]; urls: string[]; unknown: boolean; denied: boolean } => {
     const ids: string[] = [];
     const urls: string[] = [];
@@ -917,13 +1325,17 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (decided(m) && !alreadyWithheld(c) && !isPage(metaOf(c))) continue;
       // The owner's own live reads are theirs, as C-6 leaves them; another reader's are unconfirmed without the harness's check.
       if (isLive(c)) {
-        if (isOthers(m)) unknown = true;
+        if (judgedWhole(m)) unknown = true;
         continue;
       }
       const id = recordIdOf(c);
       const url = webUrlOf(c);
-      if (id !== undefined) ids.push(id);
-      else if (url !== undefined) {
+      if (id !== undefined && agentRead?.has(id) === true) continue;
+      if (id !== undefined) {
+        const removed =
+          metaOf(c)?.recordDeleted === true && gone.has(id) && clearedWhole(m);
+        if (!removed) ids.push(id);
+      } else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
       } else if (metaOf(c) === undefined) unknown = true;
     }
@@ -932,6 +1344,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const e of m.referenceData ?? []) {
       if (!e) continue;
       const id = e.recordId ?? refMeta(e) ?? '';
+      if (id !== '' && agentRead?.has(id) === true) continue;
       if (id !== '') ids.push(id);
       else if (
         (e.webUrl ?? '') !== '' &&
@@ -942,7 +1355,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const [, l] of filterLists(m.appliedFilters))
       ids.push(...l.flatMap(refIds));
     const read = readOf(m);
-    ids.push(...read.ids);
+    // A record only read is proved gone by the answer cleared whole.
+    ids.push(...read.ids.filter((id) => !(clearedWhole(m) && gone.has(id))));
     if (read.unknown) unknown = true;
     return { ids, urls, unknown, denied };
   };
@@ -952,30 +1366,96 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
     { ids: [], urls: [], denied: false },
   ];
+  // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
+  const namedDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
+    { ids: [], urls: [], denied: false },
+  ];
+  // The same as `turnDeps`, without the sources picked as a filter that were deleted since.
+  const ownDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
+    { ids: [], urls: [], denied: false },
+  ];
+  // A source its asker picked that no longer exists is no access they lost: it does not hide their own answer, which is
+  // still judged by every record it cites. For another reader, and for what a model is told, it counts as before.
+  const withoutDeleted = (filters: unknown): object =>
+    Object.fromEntries(
+      filterLists(filters as object | undefined).map(([k, l]) => [
+        k,
+        l.filter(
+          (e) =>
+            opts.agentReadsCount === true ||
+            refIds(e).every((id) => readable.deleted?.has(id) !== true),
+        ),
+      ]),
+    );
   let turn = 0;
+  const addTo = (
+    into: typeof turnDeps,
+    { ids, urls, denied }: (typeof turnDeps)[number],
+  ): void => {
+    const deps = into[turn] ?? { ids: [], urls: [], denied: false };
+    deps.ids.push(...ids);
+    deps.urls.push(...urls);
+    deps.denied ||= denied;
+    into[turn] = deps;
+  };
   for (const m of messages) {
     if (startsTurn(m)) {
       turn += 1;
       turnDeps[turn] = { ids: [], urls: [], denied: false };
+      namedDeps[turn] = { ids: [], urls: [], denied: false };
+      ownDeps[turn] = { ids: [], urls: [], denied: false };
     }
     if (m.messageType === 'user_query') {
-      const { ids, urls, denied } = usedBy(m);
-      const deps = turnDeps[turn] ?? { ids: [], urls: [], denied: false };
-      deps.ids.push(...ids);
-      deps.urls.push(...urls);
-      deps.denied ||= denied;
-      turnDeps[turn] = deps;
+      const all = usedBy(m);
+      const named = usedBy({
+        ...m,
+        appliedFilters: withoutDeleted(namedByAsker(m.appliedFilters)),
+      });
+      addTo(turnDeps, all);
+      addTo(
+        ownDeps,
+        usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
+      );
+      addTo(namedDeps, { ...named, denied: named.denied || all.denied });
     }
     turnOf.push(turn);
   }
+  // What the asker brought to the chat themselves, with @ or as a file, counts whoever a later run read it as.
+  const brought = new Set(namedDeps.flatMap((deps) => deps.ids));
+  const readForAsker = (m: M): ReadonlySet<string> | undefined => {
+    if (judgedWhole(m)) return undefined;
+    const byLabel = readAsServiceAgent(m);
+    // The label's own check decides such an answer for a model's history (`agentReadsCount`).
+    if (byLabel !== undefined)
+      return opts.agentReadsCount === true ? undefined : byLabel;
+    const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+    return read && new Set([...read].filter((id) => !brought.has(id)));
+  };
+  // An answer that says nothing of where it came from. A bare error is the product's own words.
+  const namesNoSource = (m: M): boolean =>
+    (m.citations ?? []).length === 0 &&
+    (parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.recordIds
+      .length ?? 0) === 0 &&
+    !(m.messageType === 'error' && (m.parts ?? []).length === 0);
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
-    const own = usedBy(m);
-    const ids = [...own.ids, ...(turnDeps[t]?.ids ?? [])];
-    const urls = [...own.urls, ...(turnDeps[t]?.urls ?? [])];
+    // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
+    // judged without what its label, or its `sourcesRead`, says the run read as the agent. In an agent's chat
+    // (`agentChat`), or on a service agent's answer, the viewer's own answer is judged without the agent's own
+    // knowledge in its turn's question filters. Sources the asker named with @, files, and anything else the answer
+    // names still count.
+    const agentRead = readForAsker(m);
+    const own = usedBy(m, agentRead);
+    const named =
+      agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
+    const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
+    const deps = (named ? namedDeps : askerDeps)[t];
+    const ids = [...own.ids, ...(deps?.ids ?? [])];
+    const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked.
     if (
+      (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
       own.denied ||
-      turnDeps[t]?.denied === true ||
+      deps?.denied === true ||
       ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)) ||
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
@@ -1023,7 +1503,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const v = turnVerdict.get(turnOf[i] ?? 0);
       if (v !== undefined) return hiddenFor(m, v);
     }
-    if (!isOthers(m)) return m;
+    if (!isOthers(m)) {
+      if (!m.citations) return m;
+      return Object.assign({}, m, { citations: addProvenance(m.citations) });
+    }
     const view: Record<string, unknown> = { ...(m as object) };
     if (m.citations)
       view.citations = m.citations.map((c, index) => {
@@ -1032,7 +1515,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         const visible =
           (decided(m) && !isPage(metaOf(c))) ||
           (id !== undefined ? ok(id) : okUrl(webUrlOf(c)));
-        return visible ? c : withheldCitation(index, citedDocOrData(c));
+        return visible
+          ? withCitationProvenance(c, shownProvenance)
+          : withheldCitation(index, citedDocOrData(c));
       });
     // Dropped, not replaced: the chat UI renders every attachment as a file chip.
     if (m.attachments)
@@ -1041,9 +1526,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       view.referenceData = m.referenceData.map((e) =>
         refVisible(e, ok, okUrl) ? e : restrictedRef(),
       );
-    if (m.appliedFilters)
+    if (m.appliedFilters) {
+      const shown = appliedFiltersFor(
+        m.appliedFilters,
+        ownerOf(m) ?? '',
+        viewer.userId,
+      );
       view.appliedFilters = {
-        ...m.appliedFilters,
+        ...shown,
         ...Object.fromEntries(
           filterLists(m.appliedFilters).map(([k, l]) => [
             k,
@@ -1051,6 +1541,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
           ]),
         ),
       };
+    }
     // The views extension gets the row with its steps cut, and what it gives back is cut again: no extension shows
     // another person's steps.
     const viewed = conversationExtensions().views.viewOthersRow(
@@ -1072,9 +1563,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
  * Of an answer, it says that steps were left out (`activityWithheld`) when the stored row had any, before they are
  * cut. A call that waited on its asker's approval card is the card's line (`cardStubsOf`), never the line its run closed
  * with for the asker alone (`withoutWaitingLine`), and its text names no run of the asker's. The tools the asker could
- * not use, with the offer to connect them, are the asker's (`unavailableTools`).
+ * not use, with the offer to connect them, are the asker's (`unavailableTools`). A copy of the row for anyone else (a
+ * fork, a Compare branch) is cut by it too: the copy is its reader's own chat, which no later read cuts. It changes `view`.
  */
-const withoutOthersSteps = (
+export const withoutOthersSteps = (
   view: Record<string, unknown>,
   messageType: string | undefined,
   stored: object = view,
@@ -1099,7 +1591,7 @@ const withoutOthersSteps = (
         )
         .flatMap((part) =>
           isJobCard(part)
-            ? [{ ...part, parts: [] }]
+            ? [jobCardOf(part as PartEntry)]
             : (othersTextPart(stored, part) as Array<PartEntry | null>).map(
                 (text) =>
                   text && 'notFound' in text
@@ -1117,7 +1609,7 @@ const withoutOthersSteps = (
 const TURN_READ_ROWS = 50;
 const TURN_READ_STEPS = 10;
 /** How long a read that names no deadline of its own waits for the turns it reads: as long as a read's access check. */
-const TURN_READ_TIMEOUT_MS = 2_500;
+const TURN_READ_TIMEOUT_MS = 5_500;
 
 /** Rows of a chat before a place in it, newest first. */
 export type RowsBefore = (
@@ -1150,6 +1642,10 @@ export interface TurnViewOptions {
    * else `TURN_READ_TIMEOUT_MS` from now. A turn not read by then is not read.
    */
   deadline?: number;
+  /** Add the viewer's display provenance to the shown citations (`RedactOptions.provenance`): a read, never history. */
+  provenance?: boolean;
+  /** The rows are an agent's or a project's chat (`RedactOptions.agentChat`). */
+  agentChat?: boolean;
 }
 
 const turnReadDeadline = (opts: TurnViewOptions): number =>
@@ -1273,6 +1769,8 @@ export const redactWithTurns = async <M extends object>(
       known: opts.known,
       ...(opts.fresh && { fresh: opts.fresh }),
       ...(leadUnknown && { leadUnknown }),
+      ...(opts.provenance === true && { provenance: true }),
+      ...(opts.agentChat === true && { agentChat: true }),
     });
   const placed = msgs.every(
     (m) => seqOf(m) !== undefined && sessionOf(m) !== undefined,
@@ -1608,6 +2106,7 @@ export const historyForModel = async <M extends ViewerMessage>(
     await redactMessagesFor(appConfig, viewer, messages, () => viewer.userId, {
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
+      agentReadsCount: true,
     })
   ).map((m) =>
     (m as { answerHidden?: unknown }).answerHidden !== undefined
@@ -1650,6 +2149,8 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
     idOfValue((conversation as { _id?: unknown })._id) ??
     idOfValue((conversation as { id?: unknown }).id) ??
     undefined;
+  // One settled read for the check and the provenance pass after it, so nothing is asked twice.
+  const settled = opts.known ?? newReadable();
   const { rows } = await readerView(
     {
       ...viewer,
@@ -1662,12 +2163,17 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
       member: true,
       appConfig,
       ownerId,
-      ...(opts.known && { known: opts.known }),
+      known: settled,
       ...(opts.freshIds && { freshIds: opts.freshIds }),
       // The answers no label decided alone pass the per-record view, each with its turn (its question's sources
       // count); questions, notes and cards are shaped for the reader where the frame is built.
       perRecordFor: unlabelledAnswers,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        view: { agentChat: boolean },
+      ) =>
         redactWithTurns(
           appConfig,
           viewer,
@@ -1681,12 +2187,22 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
             fresh: (m) =>
               m._id !== undefined &&
               fresh.has((m._id as { toString(): string }).toString()),
+            provenance: true,
+            ...view,
           },
         ),
     },
   );
   // A row the viewer is given none of (the reader check's `absent`) leaves the frame.
-  return { ...conversation, messages: withoutAbsent(rows) };
+  return {
+    ...conversation,
+    messages: await withShownProvenance(
+      appConfig,
+      viewer,
+      withoutAbsent(rows),
+      settled,
+    ),
+  };
 };
 
 const plain = (s: ViewerSearch): ViewerSearch =>
@@ -1712,7 +2228,9 @@ const recordEntries = (s: ViewerSearch): Array<[string, string]> =>
  * bare id is dropped) the placeholder is `no_access`. On the viewer's own, a
  * hit with no record to check and a bare id (no text) stay, and the placeholder
  * says why: `no_longer_accessible`, or `access_check_unavailable` if the check
- * could not answer.
+ * could not answer. A token limited to some knowledge also gets a notice in
+ * place of the search text, unless the search found something and the token can
+ * reach all of it.
  */
 export const redactSearchesFor = async <S extends ViewerSearch>(
   appConfig: AppConfig,
@@ -1731,11 +2249,23 @@ export const redactSearchesFor = async <S extends ViewerSearch>(
     ]) as string[],
   );
   const verdict = readable.failed === true ? ANSWER_UNCONFIRMED : ANSWER_LOST;
+  const limited = knowledgeLimitOf(viewer.userId) !== undefined;
+  const outsideLimit = (o: ViewerSearch): boolean => {
+    // A list's hits are bare ids: there the records say what was found.
+    const found = [
+      ...(o.citationIds ?? []).filter(isHit).map(hitRecord),
+      ...recordEntries(o).map(([k]) => keyToRecordId(k)),
+    ];
+    return (
+      found.length === 0 || !found.every((id) => readable.ids.has(id ?? ''))
+    );
+  };
   return searches.map((s) => {
     const o = plain(s);
     const others = isOthers(s);
     const view: Record<string, unknown> = {
       ...o,
+      ...(limited && outsideLimit(o) && { query: SEARCH_OUTSIDE_LIMIT_TEXT }),
       // The spec types the history's `citationIds` as id strings, so another user's bare id (it
       // cannot be checked) is left out; a populated hit the viewer cannot read becomes a placeholder.
       citationIds: (o.citationIds ?? []).flatMap((h) => {

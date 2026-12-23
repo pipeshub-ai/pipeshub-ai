@@ -27,6 +27,8 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -38,6 +40,7 @@ def _make_processor():
     logger = MagicMock()
     data_store_provider = MagicMock()
     config_service = AsyncMock()
+    config_service.get_config.return_value = None    # no saved connector state
     proc = DataSourceEntitiesProcessor(logger, data_store_provider, config_service)
     proc.org_id = "org-1"
     proc.messaging_producer = AsyncMock()
@@ -1000,7 +1003,11 @@ class TestOnRecordDeleted:
         ctx = AsyncMock()
         ctx.__aenter__ = AsyncMock(return_value=tx_store)
         ctx.__aexit__ = AsyncMock(return_value=False)
-        proc.data_store_provider.transaction.return_value = ctx
+        # its own reads and its write take a connection, so they come before the delete's transaction opens
+        proc.data_store_provider.transaction.side_effect = lambda **_: order.append("transaction") or ctx
+        proc.data_store_provider.graph_provider.get_nodes_by_field_in = AsyncMock(
+            return_value=[existing, {**existing, "_key": "rec-2", "orgId": "org-of-someone-else"}],
+        )
 
         with patch(
             "app.connectors.core.base.data_processor.data_source_entities_processor.deleted_files.remember",
@@ -1008,7 +1015,7 @@ class TestOnRecordDeleted:
         ):
             await proc.on_record_deleted("rec-1")
 
-        assert order == [("remember", [existing]), "delete"]
+        assert order == [("remember", [existing]), "transaction", "delete"]
 
     @pytest.mark.asyncio
     async def test_a_cascade_reads_its_roots_and_keeps_their_names_first(self) -> None:

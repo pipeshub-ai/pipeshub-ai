@@ -174,6 +174,9 @@ class AgentContext(BaseModel):
     # triggers a `ScopedSkillManager` wrap that narrows the catalog/search/
     # activation surface to exactly this allowlist.
     agent_skills: list[str] | None = None
+    # Graph user key of the agent's owner. An assigned skill is loaded only while this
+    # person can still see it (`manager_factory._agent_grant_owners`).
+    agent_owner_key: str | None = None
     connector_configs: dict[str, Any] | None = None
     filters: dict[str, Any] | None = None
     has_sql_connector: bool = False
@@ -232,6 +235,8 @@ class AgentContext(BaseModel):
     project_tools_selected: bool = False
     timezone: str | None = None
     current_time: str | None = None
+    # The UTC day a durable run was admitted, the same for every attempt of it; None outside one.
+    admitted_on: str | None = None
     # G-52: the person's locale (BCP 47), which sets the answer's language unless they write in another.
     locale: str | None = None
 
@@ -265,7 +270,9 @@ class AgentContext(BaseModel):
 
     # Populated by `PipesHubToolLoader.load()`: toolset registry name ->
     # `"not_authenticated"` (configured, `ToolsetAuthError`/auth-flavored
-    # `ValueError` from `ToolInstanceCreator`) | `"error"` (any other load
+    # `ValueError` from `ToolInstanceCreator`) | `"misconfigured"`
+    # (`ClientConfigError`, e.g. `ToolsetMisconfiguredError`: settings a retry
+    # cannot fix, its message in `toolset_misconfigurations`) | `"error"` (any other load
     # failure). Read by `PipesHubGlobalCatalogFallback` (auth-aware
     # `search_tools` reasons) and `capability_summary.py` (proactive
     # "needs authentication" flagging) — see `tool_loader.py`'s per-toolset
@@ -274,6 +281,12 @@ class AgentContext(BaseModel):
     # `_seed_tool_state`) so `build_capability_summary(state)` can read it
     # without a hard dependency on `AgentContext`.
     toolset_load_failures: dict[str, str] = Field(default_factory=dict)
+    # Toolset registry name -> the admin-facing fix, for each `"misconfigured"`
+    # entry above. Mirrored onto `tool_state` the same way.
+    toolset_misconfigurations: dict[str, str] = Field(default_factory=dict)
+    # Toolset registry name -> `ClientConfigError.fix` (code-written words for the person) for each
+    # `"misconfigured"` entry that has one: what a run that cannot start without the toolset tells them.
+    toolset_config_fixes: dict[str, str] = Field(default_factory=dict)
 
     # Populated by `MCPToolProvider.load_into()` (`mcp_tool_loader.py`): one
     # entry per attached MCP instance whose runtime discovery/registration
@@ -286,6 +299,8 @@ class AgentContext(BaseModel):
     # MCP servers whose sign-in lacked a scope this request, for the reply's sign-in card
     # (`mcp_sign_in.py`).
     mcp_sign_in_needed: list[dict[str, Any]] = Field(default_factory=list)
+    # The agent's MCP servers this reply goes without, as the `notice` parts that say so (`mcp_tool_loader.py`).
+    mcp_unused_notices: list[dict[str, Any]] = Field(default_factory=list)
     # A durable run started in the web app: Node draws the card, so the run has no client name of its own.
     durable_web_app: bool = False
 
@@ -375,6 +390,11 @@ class AgentContext(BaseModel):
     # storage credentials can accidentally enter a checkpoint.
     virtual_filesystem: Any = Field(default=None, exclude=True)
     workspace_manifest: Any = Field(default=None, exclude=True)
+
+    # Files of every skill `load_skill` loaded in this run (`skills/<name>/<path>` -> bytes). Each tool call runs in
+    # its own task, so a skill loaded in one call reaches a later `run_code` only through this run-wide map, which
+    # `sandbox_bridge.coding_sandbox_skill_staging` stages into each code run.
+    skill_sandbox_files: dict[str, bytes] = Field(default_factory=dict, exclude=True)
 
     # Flipped to True by `sandbox_bridge.py::coding_sandbox_artifact_bridge`
     # the moment ANY `run_code` call (top-level or from a spawned
@@ -598,6 +618,7 @@ class AgentContext(BaseModel):
             kb=state.get("kb"),
             agent_knowledge=state.get("agent_knowledge"),
             agent_skills=state.get("agent_skills"),
+            agent_owner_key=state.get("agent_owner_key"),
             connector_configs=state.get("connector_configs"),
             filters=state.get("filters"),
             has_sql_connector=bool(state.get("has_sql_connector", False)),
@@ -618,6 +639,7 @@ class AgentContext(BaseModel):
             project_tools_selected=bool(state.get("project_tools_selected", False)),
             timezone=state.get("timezone"),
             current_time=state.get("current_time"),
+            admitted_on=state.get("admitted_on"),
             locale=state.get("locale"),
             conversation_id=state.get("conversation_id"),
             durable_run_id=state.get("harness_run_id"),
@@ -830,6 +852,7 @@ class AgentContext(BaseModel):
             "kb": self.kb,
             "agent_knowledge": self.agent_knowledge,
             "agent_skills": self.agent_skills,
+            "agent_owner_key": self.agent_owner_key,
             "connector_configs": self.connector_configs,
             "filters": self.filters,
             "has_sql_connector": self.has_sql_connector,
@@ -853,6 +876,7 @@ class AgentContext(BaseModel):
             "project_tools_selected": self.project_tools_selected,
             "timezone": self.timezone,
             "current_time": self.current_time,
+            "admitted_on": self.admitted_on,
             "locale": self.locale,
             "previous_conversations": self.previous_conversations,
             **get_chat_extension().tool_state_fields(self.extensions),
@@ -872,6 +896,7 @@ class AgentContext(BaseModel):
             "all_tool_results": [],
             "web_records": [],
             "toolset_load_failures": self.toolset_load_failures,
+            "toolset_misconfigurations": self.toolset_misconfigurations,
             # record_escalation stash — retrieval.py writes these after each
             # search call for observability/debugging.
             "fetch_coverage": {},

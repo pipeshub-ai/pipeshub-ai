@@ -23,6 +23,7 @@ import json
 from typing import TYPE_CHECKING, Any, cast
 
 from app.models.citation_source import is_live_record_id
+from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
 from harness_core.contracts import canonical_digest
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
@@ -295,8 +296,11 @@ class CitationJournal:
         *,
         registry: Any = None,  # noqa: ANN401 - the run's ToolRegistry
         log: HarnessLog | None = None,
+        names_reader: bool = False,
     ) -> None:
+        """``names_reader``: the claim's journal accepts ``asAgent`` (``AGENT_READS``), whose records these are."""
         self._context = context
+        self._names_reader = names_reader
         self._registry = registry
         self._log = log or HarnessLog.named("app.harness.citations")
         self._refs = 0
@@ -305,6 +309,7 @@ class CitationJournal:
         self._blocks = 0
         self._tool_records = 0
         self._known: set[str] = set()
+        self._named: set[str] = set()
         self._web = 0
         self._web_links = 0
         self._names: list[tuple[str, str]] = []
@@ -396,9 +401,22 @@ class CitationJournal:
         if isinstance(known, set) and known - self._known:
             data["knownRecordIds"] = sorted(str(k) for k in known - self._known)
             self._known |= {str(k) for k in known}
+        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+
+        named = state.get(NAMED_STATE_KEY)
+        if isinstance(named, set) and named - self._named:
+            # What a listing named by name alone (folders, record groups, apps), for the run's label: today's ledger
+            # names them too (``note_named``). The access check reads a container's id as it reads a record's.
+            # shortcut: a resumed run restores them as surfaced record ids, so its fetch may be asked for one (the
+            # reader's access check still decides); give them their own field when the event's contract next changes.
+            fresh = {str(k) for k in named} - self._named
+            data["knownRecordIds"] = sorted({*cast("list[str]", data.get("knownRecordIds") or []), *fresh})
+            self._named |= fresh
         self._request_state_delta(state, data)
         if not data:
             return None
+        if self._names_reader and read_as_agent(state):
+            data["asAgent"] = True
         if call_id is not None:
             data["callId"] = call_id
         if bounded:
@@ -406,7 +424,7 @@ class CitationJournal:
         self._log.debug(
             "citations.recorded",
             callId=call_id,
-            **{field: len(value) for field, value in data.items() if field != "callId"},
+            **{field: len(value) for field, value in data.items() if field not in ("callId", "asAgent")},
         )
         return cast("dict[str, JsonValue]", data)
 

@@ -43,12 +43,13 @@ import { openTurnSse, TurnStreamPump } from '../utils/turn-stream';
 import {
   conversationForViewer,
   extractModelInfo,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   RunReservation,
   streamFrameOf,
 } from '../utils/utils';
-import { viewerOf } from '../utils/viewer-redaction';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
@@ -167,7 +168,11 @@ export const followUpStream = (
         finalView: (conversation, answerId) =>
           conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(
+              userId,
+              orgId,
+              'user' in req ? connectionLimitOf(req.user) : undefined,
+            ),
             conversation,
             {
               freshIds: [answerId],
@@ -226,14 +231,19 @@ export const followUpStream = (
         body: { ...aiRequest.payload, protocol: AGUI_PROTOCOL },
       };
 
-      const stream = await streamRun.open(() =>
-        startAIStream(
-          aiCommandOptions,
-          responder.target.kind === 'agent'
-            ? 'Add Message Agent Stream'
-            : 'Add Message Stream',
-          upstreamAbort.signal,
+      const stream = await aliveDuring(
+        streamRun.open(() =>
+          startAIStream(
+            aiCommandOptions,
+            responder.target.kind === 'agent'
+              ? 'Add Message Agent Stream'
+              : 'Add Message Stream',
+            upstreamAbort.signal,
+          ),
         ),
+        turn.conversation._id,
+        reservation?.runId,
+        gate.lease,
       );
       if (!stream) {
         // The lost-lease or abandon path already ended the turn.

@@ -2,6 +2,7 @@ import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import { NextFunction, Response } from 'express';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
+import { logMessageOf } from '../../../libs/errors/base.error';
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import {
   AuthenticatedServiceRequest,
@@ -9,6 +10,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import { logLevelFor } from '../../../libs/utils/error.middleware.utils';
+import { abortOnClientClose } from '../../../libs/utils/release-on-close';
 import {
   validateNoFormatSpecifiers,
   validateNoXSS,
@@ -21,6 +23,7 @@ import { refuseRunWhileShuttingDown } from '../utils/active-runs';
 import { StoredId, TurnSession } from '../types/conversation.interfaces';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
 import {
+  ClientLeftError,
   completeTurn,
   CONVERSATION_ID_HEADER,
 } from '../utils/non-streaming-chat';
@@ -35,7 +38,7 @@ import {
   searchDegradedMeta,
 } from '../utils/utils';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
-import { viewerOf } from '../utils/viewer-redaction';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { withoutSourcesRead } from '../services/conversation/privacy/label';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 import {
@@ -65,6 +68,7 @@ import {
 } from '../services/conversation/turn/turn-lifecycle';
 import { TurnRun } from '../services/conversation/turn/turn-run';
 import { RUN_ID_HEADER } from '../utils/turn-stream';
+import { readSessionOf } from '../services/conversation/http/conversation-context';
 import { givesEarlierResults } from '../utils/earlier-turns';
 
 const logger = Logger.getInstance({ service: 'Non-streaming chat' });
@@ -153,6 +157,7 @@ const nonStreamingTurn =
       let run: TurnRun;
       if (mode === 'create') {
         const link = await resolveProjectLink(
+          target,
           String(orgId),
           String(userId),
           body,
@@ -262,6 +267,7 @@ const nonStreamingTurn =
         requestId,
         run,
         answer: turns.streamFor(req, deps).answer,
+        signal: abortOnClientClose(res),
       });
       outcome = outcomeForStatus(turn.conversation.status as string);
       // Release before replying: a client that sends again on seeing the answer must not meet our lease.
@@ -291,13 +297,19 @@ const nonStreamingTurn =
           .find((m) => m.messageType === 'bot_response')?._id;
         const conversation = await conversationForViewer(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
           turn.conversation as Record<string, unknown> & {
             messages?: unknown;
           },
           {
             freshIds: [freshId],
             identity: callerIdentityOf(req as AuthenticatedUserRequest),
+            // As its guard reads it: a thread's rows as its room's, whose people say since when each reads it.
+            session: readSessionOf(req),
           },
         );
         res.status(HTTP_STATUS.OK).json({
@@ -311,11 +323,17 @@ const nonStreamingTurn =
         requestId,
         mode,
         conversationId: req.params.conversationId,
-        error: error instanceof Error ? error.message : String(error),
+        // A refusal written for the reader can name people: its log sentence names nobody.
+        error:
+          error instanceof Error
+            ? (logMessageOf(error) ?? error.message)
+            : String(error),
         duration: Date.now() - startTime,
       });
       const ended = outcomeForError(error);
       await gate?.settle(ended === 'failed' ? outcome : ended);
+      // Nobody is waiting for an answer: a turn its client abandoned is not a server error.
+      if (error instanceof ClientLeftError) return;
       next(error instanceof LeaseLostError ? new RunLostError() : error);
     } finally {
       await gate?.settle(outcome);

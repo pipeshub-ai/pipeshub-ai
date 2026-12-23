@@ -39,6 +39,10 @@ from msgraph.generated.models.group import Group  # type: ignore
 from msgraph.generated.models.item_body import ItemBody  # type: ignore
 from msgraph.generated.models.location import Location  # type: ignore
 from msgraph.generated.models.mail_folder import MailFolder  # type: ignore
+from msgraph.generated.models.exchange_id_format import ExchangeIdFormat  # type: ignore
+from msgraph.generated.users.item.translate_exchange_ids.translate_exchange_ids_post_request_body import (  # type: ignore
+    TranslateExchangeIdsPostRequestBody,
+)
 from msgraph.generated.models.message import Message  # type: ignore
 from msgraph.generated.models.patterned_recurrence import PatternedRecurrence
 from msgraph.generated.models.post import Post  # type: ignore
@@ -86,6 +90,7 @@ from msgraph.generated.users.item.messages.item.reply_all.reply_all_post_request
 from msgraph.generated.users.item.messages.messages_request_builder import (  # type: ignore
     MessagesRequestBuilder,
 )
+from app.utils.error_class import error_text
 
 
 # Outlook-specific response wrapper
@@ -450,7 +455,7 @@ class OutlookCalendarContactsDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling Outlook response: {e}")
+            logger.error(f"Error handling Outlook response: {error_text(e)}")
             return OutlookCalendarContactsResponse(success=False, error=str(e))
 
     def _handle_mail_folders_response(self, response: object) -> OutlookMailFoldersResponse:
@@ -476,7 +481,7 @@ class OutlookCalendarContactsDataSource:
             )
 
         except Exception as e:
-            logger.error(f"Error handling mail folders response: {e}")
+            logger.error(f"Error handling mail folders response: {error_text(e)}")
             return OutlookMailFoldersResponse(success=False, error=str(e))
 
     def get_data_source(self) -> 'OutlookCalendarContactsDataSource':
@@ -7395,7 +7400,7 @@ class OutlookCalendarContactsDataSource:
 
             return self._handle_outlook_response(response)
         except AttributeError as ae:
-            logger.error(f"Attribute error in me_list_messages: {str(ae)}")
+            logger.error(f"Attribute error in me_list_messages: {error_text(ae)}")
             return OutlookCalendarContactsResponse(
                 success=False,
                 error=f"Outlook client configuration error: {str(ae)}. Please verify the client is properly initialized for delegated authentication.",
@@ -9860,6 +9865,19 @@ class OutlookCalendarContactsDataSource:
                 success=False,
                 error=f"Outlook API call failed: {str(e)}",
             )
+
+    async def users_translate_exchange_ids(self, user_id: str, input_ids: list[str]) -> OutlookCalendarContactsResponse:
+        """The MAPI entry ids of up to 1000 Graph (REST) item or folder ids of one mailbox.
+        Outlook operation: POST /users/{user-id}/translateExchangeIds
+        """
+        try:
+            body = TranslateExchangeIdsPostRequestBody(
+                input_ids=input_ids, source_id_type=ExchangeIdFormat.RestId, target_id_type=ExchangeIdFormat.EntryId,
+            )
+            response = await self.client.users.by_user_id(user_id).translate_exchange_ids.post(body)
+            return self._handle_outlook_response(response)
+        except Exception as e:
+            return OutlookCalendarContactsResponse(success=False, error=f"Outlook API call failed: {str(e)}")
 
     async def users_update_mail_folders(
         self,
@@ -15714,6 +15732,7 @@ class OutlookCalendarContactsDataSource:
         top: Optional[int] = None,
         skip: Optional[int] = None,
         headers: Optional[Dict[str, str]] = None,
+        next_url: str | None = None,
         **kwargs
     ) -> OutlookCalendarContactsResponse:
         """Get messages from users.
@@ -15728,6 +15747,7 @@ class OutlookCalendarContactsDataSource:
             select (optional): Select specific properties to return
             expand (optional): Expand related entities (e.g., attachments, calendar)
             filter (optional): Filter the results using OData syntax
+            next_url (str, optional): Full URL from @odata.nextLink for pagination
             orderby (optional): Order the results by specified properties
             search (optional): Search for messages, events, or contacts by content
             top (optional): Limit number of results returned
@@ -15739,6 +15759,17 @@ class OutlookCalendarContactsDataSource:
         """
         # Build query parameters including OData for Outlook
         try:
+            if next_url:
+                # next_url carries the query; only the headers (e.g. Prefer) are passed again.
+                next_config = MessagesRequestBuilder.MessagesRequestBuilderGetRequestConfiguration()
+                if headers:
+                    next_config.headers = HeadersCollection()  # a fresh one: the default is shared
+                    for key, value in headers.items():
+                        next_config.headers.add(key, value)
+                response = await self.client.users.by_user_id(user_id).messages.with_url(next_url).get(
+                    request_configuration=next_config
+                )
+                return self._handle_outlook_response(response)
             # Use typed query parameters
             query_params = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters()
 
@@ -22919,7 +22950,7 @@ class OutlookCalendarContactsDataSource:
                         original_end_date = end_obj.date_time[:10]
 
             except Exception as lookup_err:
-                logger.warning(f"Could not verify event type before update: {lookup_err}")
+                logger.warning(f"Could not verify event type before update: {error_text(lookup_err)}")
 
             # 3. Fix Payload Dates (CRITICAL for recurring events)
             if isinstance(body_dict, dict) and is_series_master:
@@ -23003,7 +23034,7 @@ class OutlookCalendarContactsDataSource:
                             )
 
                     except Exception as rec_err:
-                        logger.warning(f"Could not preserve recurrence data: {rec_err}")
+                        logger.warning(f"Could not preserve recurrence data: {error_text(rec_err)}")
 
             config = RequestConfiguration()
             config.headers.try_add("Prefer", "outlook.allow-unsafe-updates")

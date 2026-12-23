@@ -24,6 +24,11 @@ export interface UserPurgeState {
   handedOverProjects?: string[];
   /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
   deleteData?: boolean;
+  /**
+   * The `at` of an answer without `requestedAt` (from a service that does not echo it) that a later request was sent
+   * after: it answers that earlier request, never this one. 0 for an answer without `at`.
+   */
+  retriedAnswerAt?: number;
 }
 
 export interface UserDto {
@@ -84,11 +89,13 @@ export interface DirectoryQuery {
   hasLoggedIn?: boolean;
   /** `true`: only blocked people (or, with `hasLoggedIn`, either); `false`: only the unblocked. */
   blocked?: boolean;
+  /** `true`: only deactivated people (or, with the filters above, either); `false`: only the others. */
+  disabled?: boolean;
   groupIds?: string[];
   /** Joined in `[from, to)`; either bound may be left out. */
   createdAt?: TimeRange;
-  /** Last updated (shown as last active) in `[from, to)`. */
-  updatedAt?: TimeRange;
+  /** Last signed in or used their sign-in in `[from, to)`; a person who never did matches no range. */
+  lastActive?: TimeRange;
 }
 
 export interface TimeRange {
@@ -331,6 +338,19 @@ export interface UserRepository {
     },
   ): Promise<UserDto | null>;
   /**
+   * One organisation's accounts removed at or after `since` (when: the row's last change), `limit` per page in id order after the
+   * cursor `after` (null for the first page); `next` is the cursor for the page after, null at the end. Reads that organisation only.
+   */
+  listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }>;
+  /**
    * Brings removed accounts at these addresses back as members, clearing `deletedAt` and `purge`; returns every live
    * account at them, restored now or already live. An account whose erasure has started stays removed.
    */
@@ -347,12 +367,17 @@ export interface UserRepository {
     limit: number,
     after?: { deletedAt: Date; id: string },
   ): Promise<UserDto[]>;
-  /** Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. */
+  /**
+   * Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. With
+   * `whileRequestedAt`, only while the stored request is still the one sent at that time.
+   */
   setPurgeState(
     orgId: string,
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
+    tx?: Tx,
+    opts?: { whileRequestedAt?: number },
   ): Promise<boolean>;
   /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
   hardDeleteIfStillDeleted(
@@ -400,8 +425,15 @@ export interface UserRepository {
     ids: string[],
     disabled: boolean,
   ): Promise<number>;
-  /** Moves the account to this address; null when it does not exist. */
-  changeEmail(id: string, email: string): Promise<UserDto | null>;
+  /**
+   * Moves the account to this address; null when it does not exist, and with `onlyLive` when it is removed at the
+   * moment of the write (a removal that lands first wins).
+   */
+  changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null>;
   /** Rewrites an address without validation of ownership (token-verified UPN fix). */
   correctEmail(id: string, email: string): Promise<void>;
 

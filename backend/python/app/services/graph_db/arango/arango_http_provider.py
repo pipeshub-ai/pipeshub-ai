@@ -24,11 +24,11 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from logging import Logger
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, TypeVar, override
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, TypeVar, override
 
-from fastapi import Request
+from fastapi import Request  # noqa: TC002
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
@@ -54,11 +54,14 @@ from app.config.constants.arangodb import (
     ProgressStatus,
     RecordTypes,
 )
+from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
+from app.core.db import writes_refused
 from app.core.org_context import (
     MissingOrgContext,
+    current_org_id,
     org_optional,
     require_system,
     system_unscoped,
@@ -153,6 +156,7 @@ from app.schema.arango.documents import (
     pull_request_record_schema,
     record_group_schema,
     record_schema,
+    source_account_schema,
     sql_column_record_schema,
     sql_table_record_schema,
     sql_view_record_schema,
@@ -196,6 +200,7 @@ from app.schema.arango.edges import (
     user_drive_relation_schema,
 )
 from app.schema.arango.graph import EDGE_DEFINITIONS
+from app.schema.node_schema_registry import added_edge_schemas
 from app.services.graph_db import edge_effects
 from app.services.graph_db.arango.arango_http_client import (
     ARANGO_CONFLICT,
@@ -219,7 +224,11 @@ from app.services.graph_db.common.chunk_budget import (
     chunk_keys,
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
-from app.services.graph_db.common.name_match import aql_name_key, name_query_params
+from app.services.graph_db.common.name_match import (
+    aql_file_name,
+    aql_name_key,
+    name_query_params,
+)
 from app.services.graph_db.common.org_scope import (
     aql_app_in_org,
     aql_app_org,
@@ -229,6 +238,14 @@ from app.services.graph_db.common.org_scope import (
     aql_team_of_org,
     aql_user_in_org,
     request_org,
+)
+from app.services.graph_db.common.query_shape import check_max_generation_text_inputs
+from app.services.graph_db.common.record_filter_indexes import (
+    ARANGO_RECORD_FILTER_INDEXES,
+)
+from app.services.graph_db.common.record_people_summary import (
+    check_people_summary_args,
+    pick_people_summary,
 )
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
@@ -255,6 +272,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     aql_holds_vrid,
     aql_live_record,
+    aql_placeholder_filter,
     aql_record_visibility,
     aql_searchable_record,
     indexed_copy_fields,
@@ -275,9 +293,11 @@ from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
     CONTAINER_INHERIT_MAX_DEPTH,
     CONTAINMENT_MAX_DEPTH,
+    EMAIL_NODES_MAX,
     ENTITY_CANDIDATE_SCAN_CAP,
     KB_LIST_FOLDERS_CAP,
     KB_MAX_FOLDER_DEPTH,
+    KH_DATES_RECORDS_ONLY,
     PERSON_ENTITY_TYPE,
     RECORD_UPDATE_DROPPED_FIELDS,
     ROLE_CARRIERS_CLAIM_TTL_MS,
@@ -288,16 +308,24 @@ from app.services.graph_db.common.utils import (
     AncestorChainLimitError,
     EntityCandidateRows,
     PermittedEntityRows,
+    agent_refs_by_id,
     ancestor_chain_rows,
     build_connector_stats_response,
+    check_records_matching_ids,
+    check_window_mode,
     collapse_repeated_records,
     decode_agent_json_fields,
     dedupe_agents_by_id,
     deleted_record_taxonomy_refs,
     empty_soft_delete_result,
     encode_agent_json_fields,
+    file_extension_key,
     is_full_address,
     jira_issue_browse_url_regex,
+    kh_author_edges,
+    kh_modifier_edges,
+    linked_people_args,
+    people_param,
     person_query_ref,
     record_created_at_insert_only,
     record_insert_doc,
@@ -330,10 +358,16 @@ from app.services.graph_db.conditions import (
     EdgeSpec,
     check_conditions,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.dated_scope import (
+    READ_BUDGET_FACTOR,
     DatedRow,
+    ReadBudgetExceeded,
+    bounded_vrids,
+    copies_of,
     frozen_filters,
     read_within,
+    rows_within,
     scope_for,
 )
 from app.services.graph_db.entity_index_queries import (
@@ -356,8 +390,13 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
+    EXTRACTION_WAITING_KINDS,
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     MAX_INDEXED_COPIES_PER_ITEM,
+    OWED_FIELDS,
+    OWED_MARKER_FIELDS,
+    OWED_SINCE_FIELD,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -371,8 +410,18 @@ from app.services.graph_db.interface.graph_db_provider import (
     WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
+    gate_opens_every_record,
+    next_reconcile_token,
+    other_owed_marker,
+    record_filter_scope,
+    refuse_key_field,
     requested_scope_ids,
+)
+from app.services.graph_db.property_projection_queries import (
+    CHANGE_INDEX_FIELDS,
+    build_records_needing_projection_aql,
+    build_records_updated_since_aql,
 )
 from app.services.graph_db.push_claim import (
     KB_DELETING_STATUS,
@@ -380,6 +429,7 @@ from app.services.graph_db.push_claim import (
     PushExpect,
     PushSet,
 )
+from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
 from app.services.graph_db.taxonomy import (
     CATEGORY_HIERARCHY_PARENTS,
     MAX_TAXONOMY_ALIASES,
@@ -416,14 +466,25 @@ from app.services.graph_db.vector_membership_queries import (
 )
 from app.utils import error_class
 from app.utils.db_query_log import expecting
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_seconds
+from app.utils.logging_fields import shown_id
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import action_failed, folder_in_trash
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Collection,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
+    from app.services.graph_db.common.record_filter_spec import PeopleSpec
+    from app.services.graph_db.copy_fence import CopyFence
 
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"
@@ -441,6 +502,7 @@ NODE_COLLECTIONS = [
     (CollectionNames.COMMENTS.value, comment_record_schema),
     (CollectionNames.PEOPLE.value, people_schema),
     (CollectionNames.USERS.value, user_schema),
+    (CollectionNames.SOURCE_ACCOUNTS.value, source_account_schema),
     (CollectionNames.GROUPS.value, None),
     (CollectionNames.ROLES.value, app_role_schema),
     (CollectionNames.ORGS.value, orgs_schema),
@@ -491,16 +553,31 @@ NODE_COLLECTIONS = [
 #: Retired collection roles, which read as READER.
 _RETIRED_ROLES_AQL = "[" + ", ".join(f'"{r}"' for r in sorted(RETIRED_ROLES)) + "]"
 
+#: The roles a knowledge base grant can carry; any other direct role is no access.
+_KB_ROLES_AQL = "[" + ", ".join(f'"{r}"' for r in TEAM_GRANT_ROLES) + "]"
+
+
+def _aql_kb_edge_role_ok(edge: str) -> str:
+    """AQL predicate: the direct grant ``edge`` on a knowledge base carries a KB role, as Neo4j's ``_kb_edge_role_ok``."""
+    return f'(({edge}.role IN {_RETIRED_ROLES_AQL} ? "READER" : {edge}.role) IN {_KB_ROLES_AQL})'
+
 # What a member gets from a team's grant; the loops name the edges team_grant and team_member.
 _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 
 _WRITE_CONFLICT_ATTEMPTS = 6
+# What a duplicate copy and its twin's reconcile bookkeeping write that an older release's record schema does not declare.
+_OWED_SCHEMA_FIELDS = (*sorted(OWED_MARKER_FIELDS), DUPLICATE_RECONCILE_TOKEN_FIELD)
 # Candidates per permitted-records query; see _walk_permitted_windows.
 _PERMITTED_WALK_CHUNK = 100
 _RECORDS_ORG_KEY_INDEX = "records_org_key"
 # At 1000 groups a pass, far more duplicates than a race leaves.
 _DEDUPE_MAX_PASSES = 10_000
 _RECORDS_ORG_EXTRACTION_INDEX = "records_org_extraction_status"
+def _sync_point_document_key(sync_point_key: str) -> str:
+    """The ``_key`` a sync point is inserted under: one per ``syncPointKey``, so two writers that both find it missing cannot both create it."""
+    return "sp_" + hashlib.sha1(sync_point_key.encode()).hexdigest()
+
+
 _WRITE_CONFLICT_RE = re.compile(r'"errorNum":\s*1200|\[1200\]')
 _LOCK_TIMEOUT_RE = re.compile(r'"errorNum":\s*18\b|\[18\]')
 _DEADLOCK_RE = re.compile(r'"errorNum":\s*29\b|\[29\]')
@@ -598,6 +675,9 @@ EDGE_COLLECTIONS = [
     (CollectionNames.SOLD_IN.value, sold_in_schema),
     (CollectionNames.MEMBER_OF.value, member_of_schema),
 ]
+# Edge collections this build adds (``app.edition.extra_edge_schemas``): ``ensure_schema`` creates them as edge collections.
+ADDED_EDGE_COLLECTIONS = added_edge_schemas(name for name, _ in EDGE_COLLECTIONS)
+EDGE_COLLECTIONS.extend(ADDED_EDGE_COLLECTIONS.items())
 
 
 _HIERARCHY_AQL = '["PARENT_CHILD", "ATTACHMENT"]'
@@ -615,6 +695,11 @@ _KH_V3_BATCH = 50_000
 # flatten statements: the same results and execution time without it.
 _KH_V3_QUERY_OPTIONS = {"maxRuntime": 120.0, "optimizer": {"rules": ["-move-calculations-up", "-move-calculations-up-2"]}}
 
+# The permitted-records walk runs one statement per window, each a new plan. Its per-record role check is large enough
+# that comparing alternative plans is nearly all of a statement's time (about 0.55 s of planning to 8 ms of execution
+# for a 100-record window over 1,000 candidates); the first plan answers the same rows in the same time.
+_PERMITTED_WALK_QUERY_OPTIONS = {"maxNumberOfPlans": 1}
+
 # How much longer than the server's own limit the client waits for a statement of the access check:
 # a statement the server stops fails with the server's error, and a server that stops answering still
 # lets the check go.
@@ -626,6 +711,11 @@ def _kh_check_limits(timeout: float | None) -> dict[str, float]:
     if timeout is None:
         return {}
     return {"max_runtime": timeout, "client_timeout": timeout + _KH_CHECK_CLIENT_GRACE_SECONDS}
+
+
+def _aql_shown_weburl(v: str) -> str:
+    """``v``'s webUrl, or null unless ``hideWeburl`` is absent or false, as ``entities.shown_weburl`` reads a document."""
+    return f"({v}.hideWeburl ? null : {v}.webUrl)"
 
 
 def _aql_access_rule(v: str) -> str:
@@ -658,6 +748,33 @@ def _aql_granted_hop(child: str, parent: str, tag: str, *, navigation: bool) -> 
 
 
 # Whether the App opens everything to whoever is gated in; `kh_app` must be in scope.
+_APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
+_PINNED_INDEX_FIELDS = ["virtualRecordId", "orgId"]  # the index a pinned connector read finds its records by
+# check_access's open-app-member arm (``_kh_v3_accessible_rows``) for a ``record`` of the app ``@connectorId`` with the request's orgId, which the
+# user passes the gate of: live, not deleted at the source, not a placeholder, and filed under the app. Such a record needs no check.
+_AQL_APP_PLAIN = '(record.isDeleted != true AND record.isDeletedAtSource != true AND record.isPlaceholder != true)'
+_AQL_APP_MEMBER = (
+    f'({_AQL_APP_PLAIN}'
+    f' AND LENGTH(FOR kh_ab IN {CollectionNames.BELONGS_TO.value} FILTER kh_ab._from == record._id'
+    f' AND kh_ab._to == CONCAT("{CollectionNames.APPS.value}/", @connectorId) LIMIT 1 RETURN 1) > 0)'
+)
+# Of non-members of the app ``@connectorId`` by key (``@keys``), read only for them: the hierarchy parents (the walk from the App reaches the
+# record when one of them is in ``_app_reach``), and whether a grant on the record alone could admit it. No arm of check_access but the seed
+# starts from a record with no hierarchy parent that belongs to no record group (the walk from the App, a declared group and below a seed all
+# do), and one that is not live, deleted at the source or a placeholder it never admits.
+_AQL_APP_NON_MEMBERS = f"""
+FOR kh_k IN @keys
+    LET record = DOCUMENT("{CollectionNames.RECORDS.value}", kh_k)
+    FILTER record != null AND record.connectorId == @connectorId AND record.orgId == @orgId
+    LET kh_parents = (FOR kh_rp IN {CollectionNames.NODE_RELATIONS.value}
+        FILTER kh_rp._to == record._id AND kh_rp.relationshipType IN {_HIERARCHY_AQL} RETURN kh_rp._from)
+    LET kh_grouped = LENGTH(FOR kh_rg IN {CollectionNames.BELONGS_TO.value} FILTER kh_rg._from == record._id
+        AND IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", kh_rg._to) LIMIT 1 RETURN 1) > 0
+    RETURN {{key: record._key, parents: kh_parents, plain: {_AQL_APP_PLAIN}, onlyByGrant: NOT {_AQL_APP_PLAIN} OR (LENGTH(kh_parents) == 0 AND NOT kh_grouped)}}
+"""
+# The non-members a whole read of an app-level app holds before it reads the app's hierarchy as one set (``_app_reach``); fewer are asked of
+# check_access in one call, which costs less than reading the hierarchy.
+_APP_REACH_MIN = _APP_CHECK_CHUNK
 _AQL_APP_OPENS = 'kh_app.permissionModel == "APP_LEVEL" OR kh_app.type == "KB"'
 
 
@@ -710,8 +827,9 @@ def _aql_read_by_app(v: str) -> str:
     """Whether ``v`` is read by this App's rules (``@app_id``). A record or group of another connector that a
     group edge, a hierarchy edge or an app-level filing joins to this App is read by its own connector's
     rules (the batch check decides a node in its own App), so every listing arm ends in this test, once. A group that carries
-    access only (``accessOnly``) is never a row: what hangs under it is listed under its other parents."""
-    return f"({v}.connectorId == @app_id AND {v}.accessOnly != true)"
+    access only (``accessOnly``) is never a row: what hangs under it is listed under its other parents. Nor is a group the source deleted that is kept
+    only while trashed records belong to it (``isDeletedAtSource``)."""
+    return f"({v}.connectorId == @app_id AND {v}.accessOnly != true AND {v}.isDeletedAtSource != true)"
 
 
 def _aql_in_scope(c: str, p: str) -> str:
@@ -1288,6 +1406,8 @@ _STAGE_STATE_INDEXES: tuple[tuple[str, ...], ...] = (
     ("virtualRecordId", "rev"),
     ("connectorId",),
 )
+# The coordinator republishes follower jobs of terminal states whose ``followersDue`` still stands.
+_STAGE_STATE_FOLLOWERS_FIELDS = ["followersDue", "updatedAtMs"]
 # A stage retry pages a connector's states in one status by key; named, so the query can
 # hint it over the primary index, which would also serve `_key > @after` but scan every
 # connector's states.
@@ -1299,23 +1419,75 @@ _STAGE_STATE_PAGE_INDEX = "stage_state_connector_stage_status_key"
 # otherwise takes and then filters every completed record of the connector.
 _INDEXED_SINCE_INDEX = "records_connector_status_indexed_at"
 _STAGE_STATE_PAGE_FIELDS = ["connectorId", "stage", "status", "_key"]
+
+
+def owed_due_index_name(due_field: str) -> str:
+    """Named, so the page query can hint it over the ``(orgId, connectorId, indexingStatus, _key)`` index the optimizer prefers."""
+    return f"records_{due_field.lower()}_page"
+
+
+EXTRACTION_WAITING_INDEXES = {
+    "queued": ("records_extraction_waiting", ["orgId", "indexingStatus", "extractionStatus", "_key"]),
+    "deferred": ("records_extraction_deferred_waiting", ["orgId", "indexingStatus", "extractionDeferred", "extractionStatus", "_key"]),
+}
+
+
+def _extraction_waiting_aql(kind: str) -> str:
+    """The keyset page of ``get_extraction_waiting_page``: one range seek of the set's persistent index (every attribute but the key bound by an
+    equality), read in its order."""
+    name, fields = EXTRACTION_WAITING_INDEXES[kind]
+    state = "doc.extractionStatus == 'QUEUED'" if kind == "queued" else "doc.extractionDeferred == true AND doc.extractionStatus == 'NOT_STARTED'"
+    sort = ", ".join(f"doc.{f}" for f in fields)
+    return f"""
+            FOR doc IN @@collection OPTIONS {{ indexHint: "{name}", forceIndexHint: true }}
+                FILTER doc.orgId == @org AND doc.indexingStatus == 'COMPLETED' AND {state} AND doc._key > @after
+                SORT {sort}
+                LIMIT @limit
+                RETURN doc
+            """
+
+
+def _owed_due_aql(due_field: str) -> str:
+    """The keyset page of owed copies whose due time has come: one range seek on the sparse ``(orgId, dueAt)`` index (a sparse index is used only while every indexed attribute has a bound, so the key is not part of it)."""
+    return f"""
+            FOR doc IN @@collection OPTIONS {{ indexHint: "{owed_due_index_name(due_field)}", forceIndexHint: true }}
+                FILTER doc.orgId == @org AND doc.{due_field} >= @after_due AND doc.{due_field} <= @due
+                    AND [doc.{due_field}, doc._key] > [@after_due, @after_key]
+                SORT doc.{due_field}, doc._key
+                LIMIT @limit
+                RETURN doc
+            """
+
+
 # Blocks per batch when deleting a connector's or a record set's blocks.
 BLOCK_DELETE_BATCH_SIZE = 1000
 
 
 # The dates a time range bounds, read beside each pair of a shared timeline
-# walk (``dated_scope``). Such a walk keeps every pair, in walk order, and the
-# first in range wins per virtual id once the range is applied, where the live
-# read keeps the first pair of each virtual id that passed its own bounds.
+# walk (``dated_scope``). Such a walk keeps every pair; the smallest record id in
+# range wins per virtual id once the range is applied, as in the live read.
 _AQL_DATED_FIELDS = (
     ", created: record.sourceCreatedAtTimestamp, updated: record.sourceLastModifiedTimestamp,"
     f" origin: record.{SOURCE_TIMESTAMP_ORIGIN_FIELD}"
 )
-_AQL_DEDUPED_RETURN = """COLLECT virtualRecordId = pair.virtualRecordId INTO groups
-                LET recordId = FIRST(groups).pair.recordId
-                FILTER recordId != null
-                RETURN {virtualRecordId: virtualRecordId, recordId: recordId}"""
+# Every distinct pair; the smallest record id per virtual id is taken in Python (`_smallest_record_per_virtual_id`), by the same code-point
+# comparison `check_access` uses. AQL's `MIN` compares strings by the server's collation, which differs for mixed-case keys.
+_AQL_DEDUPED_RETURN = "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}"
 _AQL_DATED_RETURN = "RETURN pair"
+
+
+def _aql_row_limit(bind_vars: dict[str, Any], limit: int | None) -> str:
+    """A bounded walk's cut, inside the loop: only rows the walk returns count toward it (a record without a virtual
+    record id is dropped after the loop), so a walk that returns fewer than ``limit`` rows was not cut."""
+    if limit is None:
+        return ""
+    bind_vars["rowLimit"] = int(limit)
+    return "FILTER record.virtualRecordId != null\n                        LIMIT @rowLimit"
+
+
+def _smallest_record_per_virtual_id(results: list[dict] | None) -> dict[str, str]:
+    """``virtualRecordId -> recordId`` over the pair rows, the smallest record id winning."""
+    return smallest_per_virtual_id((r.get("virtualRecordId"), r.get("recordId")) for r in results or () if r)
 
 
 def _dated_rows(results: list[dict] | None) -> list[DatedRow]:
@@ -1352,6 +1524,22 @@ _DELETE_EDGES_TO_AQL = """
                 FILTER edge._to IN @node_ids
                 REMOVE edge IN @@edge_collection
             """
+
+
+# Whether record ``kh_n`` has an Author-facet edge (``@kh_author_edges``) to one of ``@kh_author_ids``, a user or a person
+# node of ``@org_id``: what the Knowledge listing's Author filter reads (`_kh_v2_filters_aql`).
+# Every Author read keeps to the same records: no placeholder, no internal record (as the options and the limited root's people probe).
+_KH_PEOPLE_AQL = (
+    "kh_n.isPlaceholder != true AND kh_n.isInternal != true AND "
+    f"LENGTH(FOR kh_ap, kh_ae IN 1..1 OUTBOUND kh_n {CollectionNames.ENTITY_RELATIONS.value}"
+    " FILTER kh_ae.edgeType IN @kh_<facet>_edges AND kh_ap._key IN @kh_<facet>_ids AND kh_ap.orgId == @org_id"
+    f' AND (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", kh_ap) OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", kh_ap))'
+    " LIMIT 1 RETURN 1) > 0"
+)
+_KH_AUTHOR_AQL = _KH_PEOPLE_AQL.replace("<facet>", "author")
+# The same read for the Last modified by facet: its own edges and ids, so a record must match each facet sent.
+_KH_MODIFIER_AQL = _KH_PEOPLE_AQL.replace("<facet>", "modifier")
+
 
 
 class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider):
@@ -1529,7 +1717,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bool: True if connection successful
         """
         try:
-            self.logger.info("🚀 Connecting to ArangoDB via HTTP API...")
+            self.logger.info("Connecting to ArangoDB via HTTP API...")
 
             # Get ArangoDB configuration
             arangodb_config = await self.config_service.get_config(
@@ -1584,11 +1772,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             # Ensure database exists
             if not await self.http_client.database_exists(arango_db):
+                if writes_refused():  # a read-only process (the Knowledge Hub read service) never sets a database up
+                    raise RuntimeError("the database does not exist yet; the connectors service creates it")
                 self.logger.info(f"Database '{arango_db}' does not exist, creating it...")
                 if not await self.http_client.create_database(arango_db):
                     raise Exception(f"Failed to create database '{arango_db}'")
 
-            self.logger.info("✅ ArangoDB HTTP provider connected successfully")
+            self.logger.info("ArangoDB HTTP provider connected successfully")
 
 
             # Check if collections exist
@@ -1598,6 +1788,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="connect")
             await self._stop_schema_guards()
@@ -1623,12 +1815,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bool: True if disconnection successful
         """
         try:
-            self.logger.info("🚀 Disconnecting from ArangoDB via HTTP API")
+            self.logger.info("Disconnecting from ArangoDB via HTTP API")
             await self._stop_schema_guards()
             if self.http_client:
                 await self.http_client.disconnect()
             self.http_client = None
-            self.logger.info("✅ Disconnected from ArangoDB via HTTP API")
+            self.logger.info("Disconnected from ArangoDB via HTTP API")
             return True
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="disconnect")
@@ -1683,14 +1875,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return False
 
         try:
-            self.logger.info("🚀 Ensuring ArangoDB schema (collections, graph, departments)...")
+            self.logger.info("Ensuring ArangoDB schema (collections, graph, departments)...")
 
             # Build a lookup: collection name → schema (None means no validation schema)
-            schema_by_collection: Dict[str, Any] = {}
+            schema_by_collection: dict[str, Any] = {}
             for col_name, col_schema in NODE_COLLECTIONS:
-                schema_by_collection[col_name] = col_schema
+                schema_by_collection[col_name] = col_schema  # noqa: PERF403
             for col_name, col_schema in EDGE_COLLECTIONS:
-                schema_by_collection[col_name] = col_schema
+                schema_by_collection[col_name] = col_schema  # noqa: PERF403
 
             # 1. Create all collections (node + edge)
             required_schemas_applied = True
@@ -1699,8 +1891,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             reported = {
                 CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
             }
-            edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS}
-            for name in [*(col.value for col in CollectionNames), *extra_node_collections()]:
+            edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)
+            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *ADDED_EDGE_COLLECTIONS]):
                 is_edge = name in edge_collection_names
                 col_schema = schema_by_collection.get(name)
                 if not await self.http_client.has_collection(name):
@@ -1754,7 +1946,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             self.start_record_schema_poll()
             if required_schemas_applied:
-                self.logger.info("✅ ArangoDB schema ensured successfully")
+                self.logger.info("ArangoDB schema ensured successfully")
             return required_schemas_applied
 
         except Exception as e:
@@ -1782,6 +1974,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             stages, _STAGE_STATE_PAGE_FIELDS, name=_STAGE_STATE_PAGE_INDEX
         ):
             raise RuntimeError(f"could not ensure the index {_STAGE_STATE_PAGE_FIELDS} on '{stages}'")
+        if not await client.ensure_persistent_index(stages, _STAGE_STATE_FOLLOWERS_FIELDS, sparse=True):
+            raise RuntimeError(f"could not ensure the index {_STAGE_STATE_FOLLOWERS_FIELDS} on '{stages}'")
 
     async def _ensure_edge_definitions_up_to_date(self, graph_name: str) -> None:
         """Ensure existing graph edge definitions include all declared vertex collections.
@@ -1887,6 +2081,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if not await self.http_client.ensure_persistent_index(collection, list(fields)):
                     # Not fatal for the schema (it would hold every service's start for one feature's index); the next start retries it.
                     self.logger.error("The index %s on collection '%s' was not created", list(fields), collection)
+        # Owed-enrichment due times of duplicate copies: keyset pages by (dueAt, key), owed rows only (a sparse index leaves out a settled
+        # copy, which has no due time); and indexed records whose classification has not run: keyset pages by (org, indexing status,
+        # extraction state, key), the deferred one sparse. Built in the background: a foreground build holds the collection's exclusive
+        # lock, so every record write would wait for it on the first start after an upgrade. Their reads hint the index, so one that was
+        # not built is an error (the next start builds it again).
+        record_indexes = [(["orgId", due], True, owed_due_index_name(due)) for _marker, due in OWED_FIELDS.values()] + [
+            (fields, kind == "deferred", name) for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items()
+        ]
+        for fields, sparse, name in record_indexes:
+            if not await self.http_client.ensure_persistent_index(
+                CollectionNames.RECORDS.value, fields, sparse=sparse, name=name, in_background=True,
+            ):
+                self.logger.error("The index %s on collection '%s' was not created", name, CollectionNames.RECORDS.value)
         # The link of a connector is found, repointed and removed by its connector id.
         await self.http_client.ensure_persistent_index(CollectionNames.AUTHENTICATED_AS.value, ["connectorId"])
         # ==================== TAXONOMY INDEXES ====================
@@ -1917,12 +2124,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # ==================== ENTITY INDEX SOURCES ====================
         # The entity index rebuild pages each source by scope, then key; without
         # _key trailing the scope every page re-sorts the whole scope. Records'
-        # (connectorId, _key) is created below.
+        # (connectorId, _key) is created below. In the background: a source added
+        # later (namedEntities) arrives on a collection that already holds data.
         for spec in ENTITY_INDEX_SOURCES.values():
             if spec.collection != CollectionNames.RECORDS.value:
                 await self.http_client.ensure_persistent_index(
-                    spec.collection, [spec.scope_field, "_key"],
+                    spec.collection, [spec.scope_field, "_key"], in_background=True,
                 )
+
+        # The record filters' candidate pages and the vertex-centric person edges (``common.record_filter_indexes``). In the
+        # background: an org with millions of records keeps writing while they build, and a filtered search stays on the
+        # enumeration until they are all present (``record_filter_indexes_ready``).
+        for collection, fields in ARANGO_RECORD_FILTER_INDEXES:
+            if not await self.http_client.ensure_persistent_index(collection, list(fields), in_background=True):
+                self.logger.error("The index %s on collection '%s' was not created", list(fields), collection)
 
         # ==================== RECORD INDEXES (Highest Priority) ====================
         # Records are the most queried entity, especially in permission checks
@@ -1949,6 +2164,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             await self.http_client.ensure_persistent_index(CollectionNames.USER_APP_RELATION.value, fields)
         await self.http_client.ensure_persistent_index(
             CollectionNames.STAGE_STATES.value, _STAGE_STATE_PAGE_FIELDS, name=_STAGE_STATE_PAGE_INDEX
+        )
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.STAGE_STATES.value, _STAGE_STATE_FOLLOWERS_FIELDS, sparse=True
         )
         # SPARSE: recordLinks.recordGroupId, the late-write sweep's lookup of a deleted
         # connector's links (the edge index covers only _from and _to).
@@ -1986,6 +2204,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         await self.http_client.ensure_persistent_index(
             CollectionNames.RECORDS.value,
             ["externalParentId", "connectorId"],
+        )
+
+        # SINGLE: externalRevisionId and codeFiles.fileHash. The GitLab git cache looks stored records and code files up by
+        # blob id alone (repos._blob_state, repos._holders); unindexed, each batch scans the whole collection. In the
+        # background: an upgraded install builds them over every record while ingestion keeps writing.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, ["externalRevisionId"], in_background=True,
+        )
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.CODE_FILES.value, ["fileHash"], in_background=True,
         )
 
         # SINGLE: orgId (queried independently and with other fields)
@@ -2378,6 +2606,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             CollectionNames.PEOPLE.value, ["orgId", "sourceKey"], unique=True, sparse=True,
         )
 
+        # One source account per (org, connector, source user id); its key is derived from the same three. By address for
+        # linking, by connector for deletion.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.SOURCE_ACCOUNTS.value, ["orgId", "connectorId", "sourceUserId"], unique=True,
+        )
+        await self.http_client.ensure_persistent_index(CollectionNames.SOURCE_ACCOUNTS.value, ["email"])
+        await self.http_client.ensure_persistent_index(CollectionNames.SOURCE_ACCOUNTS.value, ["connectorId"])
+
         # UNIQUE: entityRelations (_from, _to, edgeType) closes the UPSERT race of
         # _upsert_entity_relations. Not sparse: edgeType is required by the schema.
         # A unique index on a sharded collection must contain the shard key (_key
@@ -2432,12 +2668,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ]
 
             if new_departments:
-                self.logger.info(f"🚀 Inserting {len(new_departments)} department(s)")
+                self.logger.info(f"Inserting {len(new_departments)} department(s)")
                 await self.batch_upsert_nodes(
                     new_departments,
                     CollectionNames.DEPARTMENTS.value,
                 )
-                self.logger.info("✅ Departments seed completed")
+                self.logger.info("Departments seed completed")
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_ensure_departments_seed", step="departments_seed")
@@ -2445,7 +2681,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     # ==================== Transaction Management ====================
 
     async def begin_transaction(
-        self, read: list[str], write: list[str], explicit: bool | None = None,
+        self, read: list[str], write: list[str], explicit: bool | None = None,  # noqa: FBT001
     ) -> str:
         """
         Begin a database transaction - FULLY ASYNC.
@@ -2459,9 +2695,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             str: Transaction ID (e.g., "123456789")
         """
         try:
-            return await self.http_client.begin_transaction(read, write)
+            # Every edge cleanup names the collections a build adds (``_get_all_edge_collections``), so the transaction must
+            # declare them or the statement fails ("unregistered collection used in transaction"). Only ones that exist:
+            # naming a missing collection fails the transaction at begin. None are added in a default build.
+            declared = await self._with_added(read, write)
+            try:
+                return await self.http_client.begin_transaction(*declared)
+            except Exception as error:
+                # An added collection that was seen and then dropped is named by the begin's error (1203, collection not found):
+                # forget what was seen, look again, and begin once more with the ones that still exist.
+                missing = [c for c in ADDED_EDGE_COLLECTIONS if c in str(error)] if "1203" in str(error) else []
+                if not missing:
+                    raise
+                self.__dict__.setdefault("_added_edge_collections_seen", set()).difference_update(missing)
+                return await self.http_client.begin_transaction(*await self._with_added(read, write))
         except Exception:
             raise
+
+    async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
+        """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all)."""
+        added = await self._existing_added_edge_collections()
+        return [*read, *(c for c in added if c not in read)], [*write, *(c for c in added if c not in write)]
 
     async def commit_transaction(self, transaction: str) -> None:
         """
@@ -3684,7 +3938,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars,
             )
             if updated:
-                self.logger.debug("✅ Updated %s record(s) indexing status to %s", len(updated), status)
+                self.logger.debug("Updated %s record(s) indexing status to %s", len(updated), status)
         except Exception as e:
             if isinstance(e, RecordSchemaNarrowError) or fields:
                 raise        # with ``fields`` (a Force reindex's request) a lost write must not be read as a request that was made
@@ -3910,7 +4164,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             updated = await self.http_client.execute_aql(query, bind_vars, transaction)
             updated_keys = [k for k in (updated or []) if isinstance(k, str)]
             self.logger.debug(
-                "✅ %s/%s record(s) swapped %s -> %s",
+                "%s/%s record(s) swapped %s -> %s",
                 len(updated_keys), len(unique_ids), expected, new_status,
             )
             return updated_keys
@@ -4259,6 +4513,49 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return found[:limit]
 
     @override
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        patch = "{ followersDue: null, followersAfterKey: null }" if clear_due else "{ followersAfterKey: @after_key }"
+        try:
+            rows = await self._stage_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.attempt == @attempt AND doc.followersDue == true
+                        AND doc.followersAfterKey == @expected_after
+                    UPDATE doc WITH {patch} IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": key, "attempt": expected_attempt, "expected_after": expected_after_key,
+                 **({} if clear_due else {"after_key": after_key})},
+            )
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                return False
+            raise
+        return bool(rows)
+
+    @override
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        rows = await self._stage_aql(
+            """
+            FOR doc IN @@collection
+                FILTER doc.followersDue == true AND doc.updatedAtMs < @before
+                SORT doc.updatedAtMs ASC
+                LIMIT @limit
+                RETURN doc
+            """,
+            {"before": updated_before_ms, "limit": limit},
+        )
+        return [self._stage_doc_from_arango(row) for row in rows]
+
+    @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:
         ids = sorted({vrid for vrid in virtual_record_ids if vrid})
         if not ids:
@@ -4481,7 +4778,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     @override
     async def compare_and_set_record_fields(
-        self, record_ids: list[str], content_rev: str, fields: dict[str, Any]
+        self,
+        record_ids: list[str],
+        content_rev: str,
+        fields: dict[str, Any],
+        *,
+        if_searchable: dict[str, Any] | None = None,
     ) -> list[str]:
         keys = [rid for rid in dict.fromkeys(record_ids) if rid]
         if not keys:
@@ -4500,6 +4802,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if patch != "{}":
             binds.update(status=status, now=get_epoch_timestamp_in_ms())
             written = f"MERGE(@fields, {patch})"
+        if if_searchable:
+            binds.update(if_searchable=if_searchable, searchable=ProgressStatus.COMPLETED.value)
+            written = f"MERGE({written}, doc.indexingStatus == @searchable ? @if_searchable : {{}})"
         rows = await self.http_client.execute_aql(
             f"""
             FOR doc IN @@collection
@@ -4511,6 +4816,132 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             binds,
         )
         return [key for key in rows if isinstance(key, str)]
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @staticmethod
+    def _owed_fields(stage: str) -> tuple[str, str]:
+        try:
+            return OWED_FIELDS[stage]
+        except KeyError:
+            raise ValueError(f"unknown enrichment stage {stage!r}") from None
+
+    async def _owed_aql(self, query: str, bind_vars: dict[str, Any]) -> list[Any]:
+        if self.http_client is None:
+            raise RuntimeError("ArangoDB client is not connected")
+        return await self.http_client.execute_aql(query, {"@collection": CollectionNames.RECORDS.value, **bind_vars})
+
+    @override
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        marker, _due = self._owed_fields(stage)
+        rows = await self._owed_aql(
+            f"""
+            FOR doc IN @@collection
+                FILTER doc.virtualRecordId == @vrid AND doc.orgId == @org AND doc.contentRev == @rev
+                    AND doc.{marker} == true AND doc._key > @after
+                SORT doc._key
+                LIMIT @limit
+                RETURN doc
+            """,
+            {"vrid": virtual_record_id, "org": org_id, "rev": rev, "after": after_key, "limit": limit},
+        )
+        return list(rows or [])
+
+    @override
+    async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        rows = await self._owed_aql(_extraction_waiting_aql(kind), {"org": org_id, "after": after_key or "", "limit": limit})
+        return list(rows or [])
+
+    @override
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        _marker, due = self._owed_fields(stage)
+        after_due, after_key = after if after is not None else (-1, "")
+        rows = await self._owed_aql(
+            _owed_due_aql(due),
+            {"org": org_id, "due": due_at_or_before_ms, "after_due": after_due, "after_key": after_key, "limit": limit},
+        )
+        return list(rows or [])
+
+    @override
+    async def settle_owed_copy(
+        self, record_id: str, rev: str, stage: str, fields: dict[str, Any], *, keep_marker: bool = False,
+        expected_due_ms: int | None = None, fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        removed = {due: None} if keep_marker else {marker: None, due: None}
+        # FILTER + UPDATE in one statement; a concurrent writer of the same document fails with a write-write conflict. That is retried: a
+        # conflict is not a fence mismatch (a copy left with its marker and no due time is never visited again), and one that outlasts the
+        # retries raises, so the caller defers the copy. The removal needs keepNull false.
+        try:
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org AND doc.indexingStatus == 'COMPLETED'
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)) AND doc.{marker} == true AND (!@fence_due OR doc.{due} == @expected_due)
+                    UPDATE doc WITH MERGE(@fields, @removed, (!@keep AND doc.{other_owed_marker(stage)} == null) ? {{ {OWED_SINCE_FIELD}: null }} : {{}})
+                        IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "fields": waiting_marked(CollectionNames.RECORDS.value, fields), "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due,
+                 "keep": keep_marker},
+            ), None)
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
+            raise
+        return bool(rows)
+
+    @override
+    async def set_owed_due_time(
+        self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        try:
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)) AND doc.{marker} == true
+                        AND (!@fence_due OR doc.{due} == @expected_due)
+                    UPDATE doc WITH {{ {due}: @due }} IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "due": due_at_ms, "expected_due": expected_due_ms, "fence_due": fence_due},
+            ), None)
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
+            raise
+        return bool(rows)
+
+    @override
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        names = [name for pair in OWED_FIELDS.values() for name in pair]
+        has_any = " OR ".join(f"doc.{name} != null" for name in names)
+        try:
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org AND ({has_any})
+                        AND doc.indexingStatus != 'COMPLETED'
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null))
+                    UPDATE doc WITH @removed IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "removed": dict.fromkeys([*names, OWED_SINCE_FIELD])},
+            ), None)
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
+            raise
+        return bool(rows)
 
     async def get_existing_record_keys(
         self,
@@ -4627,20 +5058,21 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not user_key:
                 return {"success": False, "code": 404, "reason": "User key not found"}
             user_role = None
+            # No access answers as a missing record does, so the answer does not tell that the id exists.
             if origin == OriginTypes.UPLOAD.value:
                 kb_context = await self._get_kb_context_for_record(record_id)
                 if not kb_context:
                     return {
                         "success": False,
                         "code": 404,
-                        "reason": f"Knowledge base context not found for record {record_id}",
+                        "reason": f"Record not found: {record_id}",
                     }
                 user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key, org_id=org_id)
                 if not user_role:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "Insufficient KB permissions. Required: OWNER, WRITER, READER",
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}",
                     }
             elif origin == OriginTypes.CONNECTOR.value:
                 # Anyone who may access the record may reindex it: connector
@@ -4650,8 +5082,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )).node_ids:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "You do not have access to this record",
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}",
                     }
                 if connector_id:
                     connector_doc = await self.get_document(connector_id, CollectionNames.APPS.value)
@@ -4774,6 +5206,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         try:
             if not nodes:
                 return True
+            nodes = [await self._owed_fields_only_if_accepted(collection, node) for node in nodes]
 
             # Translate nodes from generic format to ArangoDB format
             arango_nodes = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
@@ -4992,6 +5425,40 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception:
             raise
 
+    _OWED_SCHEMA_RECHECK_S = 15.0
+    _owed_schema_accepted = False
+    _owed_schema_recheck_at = 0.0
+
+    def has_owed_copy_schema_gate(self) -> bool:
+        return True
+
+    async def accepts_owed_copy_fields(self) -> bool:
+        """See the interface. Read from the live ``records`` schema (not this process's own): a yes is kept, a no is read again after a few seconds,
+        so a replica that started before the schema was widened starts writing the fields once it is. Only a schema that was read and does not
+        declare the fields answers no; a read that fails raises (the caller's attach or promotion is retried), because a copy written without its
+        owed markers is never settled."""
+        if self._owed_schema_accepted:
+            return True
+        now = time.monotonic()
+        if now < self._owed_schema_recheck_at:
+            return False
+        schema = await self.http_client.get_collection_schema(CollectionNames.RECORDS.value)
+        rule = schema.get("rule") if isinstance(schema, dict) else None
+        properties = rule.get("properties") if isinstance(rule, dict) else None
+        # No validation schema, or one that does not name properties, refuses nothing.
+        accepted = not isinstance(properties, dict) or all(name in properties for name in _OWED_SCHEMA_FIELDS)
+        if accepted:
+            self._owed_schema_accepted = True
+        else:
+            self._owed_schema_recheck_at = now + self._OWED_SCHEMA_RECHECK_S
+        return accepted
+
+    async def _owed_fields_only_if_accepted(self, collection: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """``fields`` without the reconcile token while the live schema does not declare it (the bookkeeping the token fences is then as before)."""
+        if collection != CollectionNames.RECORDS.value or DUPLICATE_RECONCILE_TOKEN_FIELD not in fields or await self.accepts_owed_copy_fields():
+            return fields
+        return {k: v for k, v in fields.items() if k != DUPLICATE_RECONCILE_TOKEN_FIELD}
+
     _RECORD_GROUP_WALK_FIELDS = ["orgId", "recordGroupId", "_key"]
 
     async def ensure_record_group_walk_index(self) -> None:
@@ -5024,6 +5491,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             bool: True if successful
         """
+        updates = await self._owed_fields_only_if_accepted(collection, updates)
         try:
             updates = waiting_marked(collection, updates)
             if collection == CollectionNames.RECORDS.value and _scope_changed_keys([{**updates, "_key": key}]):
@@ -5097,7 +5565,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         collection: str,
         node: dict,
         match_field: str,
-        match_value: Any,
+        match_value: Any,  # noqa: ANN401
         transaction: str | None = None,
         *,
         expected: dict[str, Any] | None = None,
@@ -5194,7 +5662,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 successful_updates = [r for r in result if r is not None]
                 if len(successful_updates) != len(arango_nodes):
                     self.logger.warning(
-                        f"⚠️ Batch update failed: {len(successful_updates)}/{len(arango_nodes)} nodes updated. "
+                        f"Batch update failed: {len(successful_updates)}/{len(arango_nodes)} nodes updated. "
                         f"{len(arango_nodes) - len(successful_updates)} nodes may not exist in the database."
                     )
                     return False  # Return False if not all updates succeeded
@@ -5251,7 +5719,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not edges:
                 return 0 if count_created else True
 
-            self.logger.debug(f"🚀 Batch creating edges: {collection}")
+            self.logger.debug(f"Batch creating edges: {collection}")
 
             # Translate edges from generic format to ArangoDB format
             arango_edges = self._keyed(collection, self._translate_edges_to_arango(edges))
@@ -5271,7 +5739,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     transaction,
                 )
                 made = _created_ends(results, collection) if report else results or []
-                self.logger.debug(f"✅ Successfully created {len(made)} edges in collection '{collection}'.")
+                self.logger.debug(f"Successfully created {len(made)} edges in collection '{collection}'.")
                 return len(made) if count_created else True
 
             # A link goes to recordLinks and is keyed on its type too, so a BLOCKS
@@ -5314,7 +5782,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     txn_id=transaction,
                 )
                 created += len(_created_ends(done, CollectionNames.RECORD_LINKS.value)) if report else 0
-            self.logger.debug(f"✅ Created {len(hierarchy)} hierarchy edge(s) and {len(links)} link(s).")
+            self.logger.debug(f"Created {len(hierarchy)} hierarchy edge(s) and {len(links)} link(s).")
             return created if count_created else True
 
         except Exception:
@@ -5476,7 +5944,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not edges:
                 return True
 
-            self.logger.debug("🚀 Batch creating entity relation edges")
+            self.logger.debug("Batch creating entity relation edges")
 
             # Translate edges from generic format to ArangoDB format
             arango_edges = self._translate_edges_to_arango(edges)
@@ -5488,7 +5956,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             results = await self._upsert_entity_relations(arango_edges, "UPDATE edge", transaction)
 
             self.logger.debug(
-                f"✅ Successfully created {len(results)} entity relation edges."
+                f"Successfully created {len(results)} entity relation edges."
             )
             return True
 
@@ -5501,6 +5969,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: Optional[str] = None,
         *,
         count_created: bool = False,
+        keep_newer: bool = False,
     ) -> bool | int:
         """
         Batch upsert record relation edges - FULLY ASYNC. With ``count_created`` it returns how many edges the call created.
@@ -5522,14 +5991,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not edges:
                 return 0 if count_created else True
 
-            self.logger.debug("🚀 Batch upserting record relation edges")
+            self.logger.debug("Batch upserting record relation edges")
 
             arango_edges = self._translate_edges_to_arango(edges)
             batch_query = f"""
             FOR edge IN @edges
                 UPSERT {{ _from: edge._from, _to: edge._to, relationshipType: edge.relationshipType, constraintName: edge.constraintName }}
                 INSERT edge
-                UPDATE UNSET(edge, "createdAtTimestamp")
+                UPDATE (((@keepNewer AND (OLD.buildGeneration || 0) > (edge.buildGeneration || 0)) ? {{}} : UNSET(edge, "createdAtTimestamp")))
                 IN @@collection
                 {"RETURN OLD == null ? [NEW._from, NEW._to] : null" if report else "RETURN NEW"}
             """
@@ -5541,11 +6010,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ):
                 if group:
                     results = await self.http_client.execute_aql(
-                        batch_query, {"edges": group, "@collection": target}, txn_id=transaction,
+                        batch_query, {"edges": group, "@collection": target, "keepNewer": keep_newer}, txn_id=transaction,
                     )
                     upserted += len(_created_ends(results, target)) if report else len(results or [])
 
-            self.logger.debug(f"✅ Created {upserted} record relation edges.")
+            self.logger.debug(f"Created {upserted} record relation edges.")
             return upserted if count_created else True
 
         except Exception:
@@ -5823,7 +6292,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> int:
         """Delete all edges connected to a node (both incoming and outgoing)"""
         try:
-            self.logger.debug(f"🚀 Deleting all edges for node: {node_key} in collection: {collection}")
+            self.logger.debug(f"Deleting all edges for node: {node_key} in collection: {collection}")
 
             # Ensure node_key is in full ID format (collection/key)
             if "/" not in node_key:
@@ -5847,9 +6316,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 count += len(results) if results else 0
 
             if count > 0:
-                self.logger.debug(f"✅ Successfully deleted {count} edges for node: {node_key}")
+                self.logger.debug(f"Successfully deleted {count} edges for node: {node_key}")
             else:
-                self.logger.warning(f"⚠️ No edges found for node: {node_key}")
+                self.logger.warning(f"No edges found for node: {node_key}")
 
             return count
 
@@ -5899,7 +6368,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 total_deleted += deleted_count
 
                 if deleted_count > 0:
-                    self.logger.debug(f"🗑️ Deleted {deleted_count} edges from {edge_collection}")
+                    self.logger.debug(f"Deleted {deleted_count} edges from {edge_collection}")
 
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -5909,10 +6378,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         if failed_collections:
             self.logger.warning(
-                f"⚠️ Failed to delete edges from {len(failed_collections)} collections: {failed_collections}"
+                f"Failed to delete edges from {len(failed_collections)} collections: {failed_collections}"
             )
         else:
-            self.logger.debug(f"✅ Deleted {total_deleted} total edges across all collections")
+            self.logger.debug(f"Deleted {total_deleted} total edges across all collections")
 
         return (total_deleted, failed_collections)
 
@@ -5964,6 +6433,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars: dict | None = None,
         transaction: str | None = None,
         timeout_seconds: float | None = None,
+        options: dict[str, Any] | None = None,
     ) -> list[dict] | None:
         """
         Execute AQL query - FULLY ASYNC.
@@ -5973,6 +6443,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars: Query bind variables
             transaction: Optional transaction ID
             timeout_seconds: Server-side limit (cursor ``maxRuntime``)
+            options: Cursor options for this query (optimizer settings)
 
         Returns:
             Optional[List[Dict]]: Query results
@@ -5981,6 +6452,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return await self.http_client.execute_aql(
                 query, bind_vars, txn_id=transaction,
                 **({"max_runtime": timeout_seconds} if timeout_seconds is not None else {}),
+                **({"options": options} if options else {}),
             )
         except Exception:
             raise
@@ -6569,9 +7041,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         filters: dict[str, Any] | None = None,
         transaction: str | None = None,
         exclude: dict[str, Any] | None = None,
+        older_than: dict[str, int] | None = None,
     ) -> int:
         if not source_keys:
             return 0
+        if len(older_than or {}) > 1:
+            raise ValueError("older_than takes one property")      # as on every store
         filters = filters or {}
         conditions = ["edge._from IN @source_keys"]
         bind_vars: dict[str, Any] = {"source_keys": source_keys}
@@ -6582,6 +7057,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         for field_name, value in (exclude or {}).items():
             parameter = f"exclude_{field_name}"
             conditions.append(f"edge.{field_name} != @{parameter}")
+            bind_vars[parameter] = value
+        for field_name, value in (older_than or {}).items():
+            parameter = f"older_{field_name}"
+            conditions.append(f"(edge.{field_name} == null OR edge.{field_name} < @{parameter})")
             bind_vars[parameter] = value
         query = f"""
         FOR edge IN {edge_collection}
@@ -6596,6 +7075,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return len(rows)
         except Exception:
             raise
+
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        # The collection name and the filter keys are written into the AQL text: checked here, as on Neo4j, not trusted to the caller.
+        check_max_generation_text_inputs(edge_collection, filters, (*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value))
+        conditions, bind_vars = [], {}
+        for field_name, value in (filters or {}).items():
+            conditions.append(f"edge.{field_name} == @filter_{field_name}")
+            bind_vars[f"filter_{field_name}"] = value
+        query = f"""
+        FOR edge IN {edge_collection}
+            {f"FILTER {' AND '.join(conditions)}" if conditions else ""}
+            COLLECT AGGREGATE top = MAX(edge.buildGeneration || 0)
+            RETURN top
+        """
+        rows = await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=transaction) or []
+        return int((rows[0] if rows else 0) or 0)
 
     async def count_nodes_by_filters(
         self,
@@ -6704,6 +7199,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             int: Number of nodes removed
         """
+        refuse_key_field(field)
         query = f"""
         FOR doc IN {collection}
             FILTER doc.{field} == @value
@@ -7329,7 +7825,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if result and len(result) > 0:
                 path = result[0]
-                self.logger.debug(f"✅ Found path for {record_id}: {path}")
+                self.logger.debug(f"Found path for {record_id}: {path}")
                 return path
             return None
 
@@ -7918,6 +8414,35 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception as e:
             raise GraphQueryError(f"Could not look up the record at path {path}") from e
 
+    # ERROR_QUERY_FORCED_INDEX_HINT_UNUSABLE (1577): the statement forces an index the server cannot use (it was dropped or rebuilt).
+    _FORCED_HINT_REFUSED = 1577
+    # How long "there is no such index" is believed before the indexes are read again (a provider that starts before the schema).
+    _INDEX_MISS_RECHECK_SECONDS = 30.0
+
+    async def _records_index_hint(self, fields: list[str]) -> str:
+        """``OPTIONS {...}`` that makes a records scan use the persistent index on exactly ``fields``, "" when there is none.
+
+        The index is found by its fields, not its name: one that existed before a name was asked for keeps the name the
+        server gave it. A name found is kept; "there is none" is kept for ``_INDEX_MISS_RECHECK_SECONDS`` only, so a schema
+        created after this process started is picked up. A store whose indexes cannot be read answers "" (the planner decides)."""
+        cache = self.__dict__.setdefault("_records_index_names", {})
+        key = tuple(fields)
+        entry = cache.get(key)
+        if entry is None or (entry[0] is None and time.monotonic() - entry[1] >= self._INDEX_MISS_RECHECK_SECONDS):
+            try:
+                indexes = await self.http_client.get_indexes(CollectionNames.RECORDS.value)
+            except Exception as exc:  # the listing still runs, on the planner's choice
+                error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False, level=logging.WARNING,
+                                        op="_records_index_hint", step="read_records_indexes")
+                return ""
+            name = next((i["name"] for i in indexes if i.get("type") == "persistent" and i.get("fields") == fields and i.get("name")), None)
+            entry = cache[key] = (name, time.monotonic())
+        return f'OPTIONS {{ indexHint: "{entry[0]}", forceIndexHint: true }}' if entry[0] else ""
+
+    def _forget_records_index(self, fields: list[str]) -> None:
+        """The index named for ``fields`` is gone: look for it again on the next call."""
+        self.__dict__.setdefault("_records_index_names", {}).pop(tuple(fields), None)
+
     async def get_records_by_status(
         self,
         org_id: str,
@@ -7927,7 +8452,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         offset: int = 0,
         transaction: str | None = None,
         record_group_id: str | None = None,
-        is_placeholder: bool | None = None,
+        is_placeholder: bool | None = None,  # noqa: FBT001
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
@@ -7947,9 +8472,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         self.logger.debug(f"Retrieving records for connector {connector_id} with status filters: {status_filters}, limit: {limit}, offset: {offset}, after_key: {after_key}")
 
+        if offset:
+            raise ValueError("get_records_by_status pages by after_key; an offset re-reads every earlier page")
         status_attr = record_status_field(status_field)
-        limit_clause = "LIMIT @offset, @limit" if limit else ""
-        after_key_clause = "FILTER record._key > @after_key" if after_key else ""
+        if any(x is None for x in status_filters or []):
+            raise ValueError("status_filters holds a None: pass None or [] for any status")
+        statuses = list(dict.fromkeys(status_filters or []))
+        limit_clause = "LIMIT @limit" if limit else ""
         exclude_clause = (
             "FILTER record.indexingStatus NOT IN @exclude_statuses"
             if exclude_statuses
@@ -7967,7 +8496,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars = {
             "org_id": org_id,
             "connector_id": connector_id,
-            "status_filters": status_filters,
         }
 
         record_group_clause = ""
@@ -7976,12 +8504,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars["record_group_id"] = record_group_id
 
         # `!= true` (not `== false`) so records predating the field (isPlaceholder absent) are treated as non-placeholders.
-        if is_placeholder is True:
-            placeholder_clause = "AND record.isPlaceholder == true"
-        elif is_placeholder is False:
-            placeholder_clause = "AND record.isPlaceholder != true"
-        else:
-            placeholder_clause = ""
+        placeholder_clause = aql_placeholder_filter("record", is_placeholder=is_placeholder)
 
         # Generate conditions for each collection
         for record_types in collection_to_types.values():
@@ -8014,56 +8537,101 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         else:
             type_doc_expr = "null"
 
-        query = f"""
-        FOR record IN {CollectionNames.RECORDS.value}
-            FILTER record.orgId == @org_id
-                AND record.connectorId == @connector_id
-                AND (@status_filters == null OR LENGTH(@status_filters) == 0 OR record.{status_attr} IN @status_filters)
+        # Limited in index order BEFORE the type is read: the edge and type-document lookups run on one page,
+        # not on every record of the connector. A status filter is one seek per status of
+        # [orgId, connectorId, indexingStatus, _key], united and sorted once IN the store (so the page's end and
+        # the next `_key > @after_key` use the same collation); with no filter [connectorId, _key] is read in
+        # order. The index is named in the statement: left to its statistics the planner picks the status index
+        # for a no-filter page and sorts the rest of the connector.
+        per_status = bool(statuses) and status_attr == "indexingStatus"
+        hint_fields = ["orgId", "connectorId", "indexingStatus", "_key"] if per_status else ["connectorId", "_key"]
+        hint = await self._records_index_hint(hint_fields)
+        records = CollectionNames.RECORDS.value
+        scan_filters = f"""FILTER record.connectorId == @connector_id
+                AND record.orgId == @org_id
+                <<STATUS>>
                 AND {aql_record_visibility("record", visibility)}
                 {record_group_clause}
                 {placeholder_clause}
             {exclude_clause}
-            {after_key_clause}
-
-            LET typeDoc = (
+            FILTER record._key > @after_key"""
+        typed_tail = f"""LET typeDoc = (
                 {type_doc_expr}
             )
-            FILTER typeDoc != null
-
-            SORT record._key
-            {limit_clause}
-
             RETURN {{
                 record: record,
                 typeDoc: typeDoc
-            }}
+            }}"""
+        if per_status:
+            names = [f"s{i}" for i in range(len(statuses))]
+            subqueries = "\n".join(
+                f"""LET {name} = (FOR record IN {records} {hint}
+            {scan_filters.replace("<<STATUS>>", f"AND record.indexingStatus == @status{i}")}
+            SORT record._key
+            {limit_clause}
+            RETURN record)"""
+                for i, name in enumerate(names)
+            )
+            for i, status in enumerate(statuses):
+                bind_vars[f"status{i}"] = status
+            query = f"""
+        {subqueries}
+        FOR record IN {names[0] if len(names) == 1 else "UNION(" + ", ".join(names) + ")"}
+            SORT record._key
+            {limit_clause}
+            {typed_tail}
         """
-
-        if limit:
-            bind_vars["limit"] = limit
-            bind_vars["offset"] = offset
-        if after_key:
-            bind_vars["after_key"] = after_key
+        else:
+            status_pred = f"AND record.{status_attr} IN @status_filters" if statuses else ""
+            if statuses:
+                bind_vars["status_filters"] = statuses
+            query = f"""
+        FOR record IN {records} {hint}
+            {scan_filters.replace("<<STATUS>>", status_pred)}
+            SORT record._key
+            {limit_clause}
+            {typed_tail}
+        """
         if exclude_statuses:
             bind_vars["exclude_statuses"] = exclude_statuses
 
-        try:
-            results = await self.http_client.execute_aql(query, bind_vars, transaction)
-        except Exception as e:
-            raise GraphQueryError(
-                f"Could not list records for connector {connector_id}"
-            ) from e
-
-        # Convert raw DB results to properly typed Record instances
-        typed_records = []
-        for result in results:
-            record = self._create_typed_record_from_arango(
-                result["record"],
-                result.get("typeDoc")
+        base = dict(bind_vars)
+        base["after_key"] = after_key or ""
+        if limit:
+            base["limit"] = limit
+        # A record whose type cannot be read (no edge, or the edge points at a deleted document) is not listed. It is
+        # left out after the limit, so a chunk may come back short of the limit with records still to read: the next
+        # chunk starts after the last record scanned, until the page is full or the records run out.
+        typed_records: list[Record] = []
+        chunk = dict(base)
+        while True:
+            try:
+                try:
+                    results = await self.http_client.execute_aql(query, chunk, transaction)
+                except Exception as refused:
+                    # The forced index was dropped after its name was found: read without the hint, look the index up again later.
+                    if hint and getattr(refused, "error_num", None) == self._FORCED_HINT_REFUSED:
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", refused, include_error_text=False,
+                                                level=logging.WARNING, op="get_records_by_status", step="forced_index_hint_refused")
+                        self._forget_records_index(hint_fields)
+                        query, hint = query.replace(hint, ""), ""
+                        results = await self.http_client.execute_aql(query, chunk, transaction)
+                    else:
+                        raise
+            except Exception as e:
+                raise GraphQueryError(
+                    f"Could not list records for connector {connector_id}"
+                ) from e
+            typed_records.extend(
+                self._create_typed_record_from_arango(result["record"], result["typeDoc"])
+                for result in results if result.get("typeDoc") is not None
             )
-            typed_records.append(record)
+            if not limit or len(results) < chunk["limit"] or len(typed_records) >= limit:
+                break
+            chunk["after_key"] = results[-1]["record"]["_key"]
+            chunk["limit"] = limit - len(typed_records)
 
-        self.logger.debug(f"✅ Successfully retrieved {len(typed_records)} typed records for connector {connector_id}")
+        self.logger.debug(f"Successfully retrieved {len(typed_records)} typed records for connector {connector_id}")
         return typed_records
 
     async def get_entity_index_candidate(
@@ -8123,6 +8691,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """See :meth:`IGraphDBProvider.update_node_fields_if_match`."""
         if not expected:
             raise ValueError("update_node_fields_if_match needs an expectation")
+        updates = await self._owed_fields_only_if_accepted(collection, updates)
         if clock_at_most is not None and transaction is not None:
             raise ValueError("update_node_fields_if_match: clock_at_most is checked in a transaction of its own on ArangoDB, not in the caller's")
         bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(waiting_marked(collection, updates))}
@@ -8479,6 +9048,71 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return await self.update_node_fields_if(
             key, CollectionNames.RECORDS.value, {"recordProps": dict(values), **controls}, conditions,
             transaction, replace_objects=True,
+        )
+
+    async def get_records_updated_since(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        since: int | float,
+        after_id: str,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_records_updated_since`."""
+        rows = await self.http_client.execute_aql(
+            build_records_updated_since_aql(),
+            bind_vars={
+                "connector_id": connector_id, "org_id": org_id, "since": since, "after_id": after_id,
+                "props_hash": props_hash, "props_gen": props_gen, "limit": max(1, int(limit)),
+            },
+            txn_id=transaction,
+        )
+        return [dict(row) for row in rows or []]
+
+    async def get_records_needing_projection(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        after_key: str | None,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_records_needing_projection`."""
+        bind_vars: dict[str, Any] = {
+            "connector_id": connector_id, "org_id": org_id, "props_hash": props_hash,
+            "props_gen": props_gen, "limit": max(1, int(limit)),
+        }
+        if after_key:
+            bind_vars["after_key"] = after_key
+        rows = await self.http_client.execute_aql(
+            build_records_needing_projection_aql(has_after_key=bool(after_key)),
+            bind_vars=bind_vars,
+            txn_id=transaction,
+        )
+        return [dict(row) for row in rows or []]
+
+    async def ensure_record_change_index(self) -> None:
+        """See :meth:`IGraphDBProvider.ensure_record_change_index`. Built in the background: a foreground build
+        of an index over every record holds writes to the collection for as long as it takes."""
+        if not await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, list(CHANGE_INDEX_FIELDS), in_background=True,
+        ):
+            raise RuntimeError("Could not create the record change index")
+
+    async def record_change_index_online(self) -> bool:
+        """See :meth:`IGraphDBProvider.record_change_index_online`."""
+        indexes = await self.http_client.get_indexes(CollectionNames.RECORDS.value)
+        return any(
+            index.get("type") == "persistent" and index.get("fields") == list(CHANGE_INDEX_FIELDS)
+            and not index.get("isBuilding") and not index.get("sparse")
+            for index in indexes
         )
 
     async def create_node_if_absent(
@@ -8883,7 +9517,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 typed_records.append(record)
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(typed_records)} typed records "
+                f"Successfully retrieved {len(typed_records)} typed records "
                 f"for record group {record_group_id}, connector {connector_id}"
             )
             return typed_records
@@ -9058,7 +9692,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 typed_records.append(record)
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(typed_records)} typed records "
+                f"Successfully retrieved {len(typed_records)} typed records "
                 f"for parent record {parent_record_id} with depth {depth}"
             )
             return typed_records
@@ -9200,9 +9834,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER edge._to == vertex._id
                                 AND edge.role == 'OWNER'
                                 AND edge.type == 'USER'
-                            LET user_key = SPLIT(edge._from, '/')[1]
-                            LET user = DOCUMENT('{CollectionNames.USERS.value}', user_key)
-                            FILTER user.userId == @user_id
+                            // the owner is the user, or a source account the user is linked to in this connector
+                            LET holder = DOCUMENT(edge._from)
+                            FILTER holder != null AND (
+                                (IS_SAME_COLLECTION('{CollectionNames.USERS.value}', holder) AND holder.userId == @user_id)
+                                OR (IS_SAME_COLLECTION('{CollectionNames.SOURCE_ACCOUNTS.value}', holder) AND holder.state != 'withdrawn' AND LENGTH(
+                                    FOR l IN {CollectionNames.AUTHENTICATED_AS.value}
+                                        FILTER l._to == holder._id AND l.connectorId == @connector_id
+                                        LET me = DOCUMENT(l._from)
+                                        FILTER me != null AND me.userId == @user_id
+                                        LIMIT 1
+                                        RETURN 1) > 0))
                             LIMIT 1
                         RETURN record
             """
@@ -9246,7 +9888,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                "🚀 Retrieving record for Jira issue key %s %s", connector_id, issue_key
+                "Retrieving record for Jira issue key %s %s", connector_id, issue_key
             )
 
             # Joins the tickets collection for the type field (Epic detection).
@@ -9275,14 +9917,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 ticket_doc = result.get("ticket")
 
                 self.logger.debug(
-                    "✅ Successfully retrieved record for Jira issue key %s %s", connector_id, issue_key
+                    "Successfully retrieved record for Jira issue key %s %s", connector_id, issue_key
                 )
 
                 # Use the typed record factory to get a TicketRecord with the type field
                 return self._create_typed_record_from_arango(record_dict, ticket_doc)
             else:
                 self.logger.warning(
-                    "⚠️ No record found for Jira issue key %s %s", connector_id, issue_key
+                    "No record found for Jira issue key %s %s", connector_id, issue_key
                 )
                 return None
 
@@ -9310,7 +9952,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Optional[Record]: First non-LinkRecord found, None otherwise
         """
         try:
-            self.logger.debug("🚀 Retrieving record by weburl: %s", weburl)
+            self.logger.debug("Retrieving record by weburl: %s", weburl)
 
             # Get all records with this weburl (not just one)
             query = f"""
@@ -9338,14 +9980,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         continue
 
                     # Return first non-LinkRecord found
-                    self.logger.debug("✅ Successfully retrieved record by weburl: %s", weburl)
+                    self.logger.debug("Successfully retrieved record by weburl: %s", weburl)
                     return Record.from_arango_base_record(record_data)
 
                 # All records were LinkRecords
-                self.logger.debug("⚠️ Only LinkRecords found for weburl: %s", weburl)
+                self.logger.debug("Only LinkRecords found for weburl: %s", weburl)
                 return None
             else:
-                self.logger.warning("⚠️ No record found for weburl: %s", weburl)
+                self.logger.warning("No record found for weburl: %s", weburl)
                 return None
 
         except Exception as e:
@@ -9546,7 +10188,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                "🚀 Retrieving child records for parent %s %s (record_type: %s)",
+                "Retrieving child records for parent %s %s (record_type: %s)",
                 connector_id, parent_external_record_id, record_type or "all"
             )
 
@@ -9577,7 +10219,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ]
 
             self.logger.debug(
-                "✅ Successfully retrieved %d child record(s) for parent %s %s",
+                "Successfully retrieved %d child record(s) for parent %s %s",
                 len(records), connector_id, parent_external_record_id
             )
             return records
@@ -9720,21 +10362,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
-        org_id: str | None = None,
+        org_id: str,
     ) -> dict[str, User]:
         """See :meth:`IGraphDBProvider.get_users_by_emails`."""
         wanted = list(dict.fromkeys(e.lower() for e in emails if e))
         if not wanted:
             return {}
-        scoped = org_id is not None
-        org_filter = "FILTER user.orgId == @org_id" if scoped else ""
-        bind_vars = {"emails": wanted, **({"org_id": org_id} if scoped else {})}
+        bind_vars = {"emails": wanted, "org_id": org_id}
         # LOWER(user.email) keeps matching case-insensitive, which no index on
         # users.email can serve; one scan per call instead of one per address.
         query = f"""
         FOR user IN {CollectionNames.USERS.value}
             FILTER LOWER(user.email) IN @emails
-            {org_filter}
+            FILTER user.orgId == @org_id
             RETURN user
         """
         try:
@@ -9813,7 +10453,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Retrieving user by source_id {source_user_id} for connector {connector_id}"
+                f"Retrieving user by source_id {source_user_id} for connector {connector_id}"
             )
 
             user_query = f"""
@@ -9846,11 +10486,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             if results:
-                self.logger.debug(f"✅ Successfully retrieved user by source_id {source_user_id}")
+                self.logger.debug(f"Successfully retrieved user by source_id {source_user_id}")
                 user_data = self._translate_node_from_arango(results[0])
                 return User.from_arango_user(user_data)
             else:
-                self.logger.warning(f"⚠️ No user found for source_id {source_user_id}")
+                self.logger.warning(f"No user found for source_id {source_user_id}")
                 return None
 
         except Exception as e:
@@ -9867,6 +10507,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        transaction: str | None = None,
     ) -> dict | None:
         """
         Get user by user ID; with ``org_id``, only the user's own node in that organisation (``aql_user_in_org``):
@@ -9887,7 +10528,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
             result = await self.http_client.execute_aql(
                 query,
-                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})}
+                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
+                txn_id=transaction,
             )
             return result[0] if result else None
         except Exception as e:
@@ -10195,7 +10837,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of user documents with their details
         """
         try:
-            self.logger.debug("🚀 Fetching all users from database")
+            self.logger.debug("Fetching all users from database")
 
             query = f"""
                 FOR edge IN {CollectionNames.BELONGS_TO.value}
@@ -10213,7 +10855,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars={"org_id": org_id, "active": active}
             )
 
-            self.logger.debug(f"✅ Successfully fetched {len(results)} users")
+            self.logger.debug(f"Successfully fetched {len(results)} users")
             return results if results else []
 
         except Exception as e:
@@ -10305,7 +10947,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of user documents with their details and sourceUserId
         """
         try:
-            self.logger.debug(f"🚀 Fetching users connected to {connector_id} app")
+            self.logger.debug(f"Fetching users connected to {connector_id} app")
 
             query = f"""
                 // First find the app
@@ -10346,7 +10988,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 }
             )
 
-            self.logger.debug(f"✅ Successfully fetched {len(results)} users for {connector_id}")
+            self.logger.debug(f"Successfully fetched {len(results)} users for {connector_id}")
             return results if results else []
 
         except Exception as e:
@@ -10364,7 +11006,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER edge.sourceUserId != null
                 LET user = DOCUMENT(edge._from)
                 FILTER user != null AND user.orgId == @org_id
-                RETURN {{ id: user._key, sourceUserId: edge.sourceUserId }}
+                RETURN {{ id: user._key, sourceUserId: edge.sourceUserId, email: user.email }}
         """
         return await self.http_client.execute_aql(
             query, bind_vars={"connector_id": connector_id, "org_id": org_id}, txn_id=transaction
@@ -10441,6 +11083,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         LET linked = caller == null ? [] : (
             FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER link._from == caller._id
+                FILTER DOCUMENT(link._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                 FOR g, edge IN 1..1 OUTBOUND link._to {CollectionNames.PERMISSION.value}
                     FILTER edge.type == 'USER'
                     FILTER IS_SAME_COLLECTION("{CollectionNames.GROUPS.value}", g)
@@ -10492,7 +11135,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Retrieving user groups for connector {connector_id} and org {org_id}"
+                f"Retrieving user groups for connector {connector_id} and org {org_id}"
             )
 
             query = f"""
@@ -10511,7 +11154,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             groups = [AppUserGroup.from_arango_base_user_group(self._translate_node_from_arango(group_data_item)) for group_data_item in groupData]
 
             self.logger.debug(
-                f"✅ Successfully retrieved {len(groups)} user groups for connector {connector_id}"
+                f"Successfully retrieved {len(groups)} user groups for connector {connector_id}"
             )
             return groups
 
@@ -11355,7 +11998,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 # Get the configuration for the current record type
                 record_type = record.record_type
                 if record_type not in record_type_config:
-                    self.logger.error(f"❌ Unsupported record type: {record_type}")
+                    self.logger.error(f"Unsupported record type: {record_type}")
                     continue
 
                 config = record_type_config[record_type]
@@ -11406,7 +12049,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             code_keys = [r.id for r in records if getattr(r.record_type, "value", r.record_type) == "CODE_FILE"]
             if code_keys:
                 await self._stamp_repo_keys_of(code_keys, transaction)
-            self.logger.debug("✅ Successfully upserted records")
+            self.logger.debug("Successfully upserted records")
             return True
 
         except Exception:
@@ -11571,7 +12214,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of all documents in the collection
         """
         try:
-            self.logger.debug(f"🚀 Getting all documents from collection: {collection}")
+            self.logger.debug(f"Getting all documents from collection: {collection}")
             query = """
             FOR doc IN @@collection
                 RETURN doc
@@ -11658,6 +12301,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="get_documents_paginated", collection=collection)
             return []
 
+    async def _linked_app_org(self, connector_id: str, transaction: str | None = None) -> str | None:
+        """The organisation of app ``connector_id`` as ``aql_app_org`` reads it: its ``orgId``, else the one organisation
+        linked to it. None when it has neither."""
+        rows = await self.http_client.execute_aql(
+            f"FOR app IN {CollectionNames.APPS.value} FILTER app._key == @key LIMIT 1 RETURN {aql_app_org('app')}",
+            bind_vars={"key": connector_id}, txn_id=transaction,
+        )
+        org = rows[0] if rows else None
+        return org if isinstance(org, str) and org else None
+
     async def get_app_creator_user(
         self,
         connector_id: str,
@@ -11674,9 +12327,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             created_by=app_doc.get("createdBy")
             if not created_by:
                 return None
-            user_doc = await self.get_user_by_user_id(
-                user_id=created_by
-            )
+            # An app the orgId backfill has not reached stores none: its organisation is the one linked to it
+            # (``aql_app_org``). An app of no single organisation has no creator here.
+            org_id = app_doc.get("orgId") or await self._linked_app_org(connector_id, transaction)
+            if not org_id:
+                return None
+            user_doc = await self.get_user_by_user_id(user_id=created_by, org_id=org_id)
             if not user_doc:
                 return None
             # NOTE: This class of type can be removed once get_user_by_user_id returns User object
@@ -11698,6 +12354,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         app_type: str | None = None,
         raise_on_error: bool = False,
         app_ids: list[str] | None = None,
+        transaction: str | None = None,
     ) -> list[dict]:
         """
         Get organization apps. No organization has none (a blank start vertex is an error in AQL).
@@ -11723,7 +12380,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if app_ids is not None:
                 bind_vars["app_ids"] = app_ids
 
-            results = await self.http_client.execute_aql(query, bind_vars=bind_vars)
+            results = await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=transaction)
             return results if results else []
         except Exception as e:
             if raise_on_error:
@@ -11995,7 +12652,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             if not owner_check:
                 self.logger.warning(
-                    f"⚠️ Migrated KB {kb_key} has no OWNER permission edge (degenerate legacy data)"
+                    f"Migrated KB {kb_key} has no OWNER permission edge (degenerate legacy data)"
                 )
 
             await self.commit_transaction(txn_id)
@@ -12052,7 +12709,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             safety = safety_results[0] if safety_results else {}
             if safety.get("belongs_to_refs") or safety.get("permission_refs"):
                 self.logger.error(
-                    f"❌ Refusing to delete legacy KB hub app {hub_app_key}: still referenced by belongsTo/permission edges"
+                    f"Refusing to delete legacy KB hub app {hub_app_key}: still referenced by belongsTo/permission edges"
                 )
                 return False
 
@@ -12100,7 +12757,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return False
 
     @staticmethod
-    def _extract_legacy_record_group_ids(raw_filters: Any) -> list[str] | None:
+    def _extract_legacy_record_group_ids(raw_filters: Any) -> list[str] | None:  # noqa: ANN401
         """Parse a legacy KB knowledge entry's `filters` (stringified JSON or
         dict) and return its `recordGroups` id list, or None if absent/empty
         (meaning "no restriction — search every KB", the pre-migration
@@ -12277,6 +12934,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -12287,17 +12947,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             new_indexing_status (str): The new indexing status to set
             virtual_record_id (Optional[str]): The virtual record ID to set on duplicates
             transaction (Optional[str]): Optional transaction ID
+            promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
 
         Returns:
             int: Number of records updated
         """
         try:
             self.logger.debug(
-                f"🔍 Finding QUEUED duplicate records for record {record_id}"
+                f"Finding QUEUED duplicate records for record {record_id}"
             )
 
             # First get the record info for the reference record. Only a live one
-            # promotes: a reference in the trash is losing its vectors.
+            # promotes: a reference in the trash is headed for the purge, which takes its vectors.
             record_query = f"""
             FOR record IN {CollectionNames.RECORDS.value}
                 FILTER record._key == @record_id
@@ -12338,16 +12999,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
                 return 0
 
-            extraction_status = promoted_duplicate_extraction_status(
-                new_indexing_status, ref_record
-            )
-            if extraction_status is None:
-                self.logger.info(
-                    "Record %s is indexed but its enrichment has not ended; its queued duplicates wait",
-                    record_id,
-                )
-                return 0
-
             # Find all queued duplicate records directly from RECORDS collection
             query = f"""
             FOR record IN {CollectionNames.RECORDS.value}
@@ -12385,11 +13036,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             queued_records = list(results) if results else []
 
             if not queued_records:
-                self.logger.debug("✅ No QUEUED duplicate records found")
+                self.logger.debug("No QUEUED duplicate records found")
                 return 0
 
             self.logger.info(
-                f"✅ Found {len(queued_records)} QUEUED duplicate record(s) to update"
+                f"Found {len(queued_records)} QUEUED duplicate record(s) to update"
             )
 
             # Update all queued records
@@ -12404,6 +13055,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 ),
             )
 
+            owed_markers = await self.accepts_owed_copy_fields()
             for queued_record in queued_records:
                 doc = dict(queued_record)
                 record_key = doc.get("_key") or doc.get("id")
@@ -12417,7 +13069,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
-                    "extractionStatus": extraction_status,
+                    # The status and the owed-enrichment markers are one write: a copy is searchable
+                    # as soon as its twin is indexed, and carries what it still owes from then on.
+                    **copy_enrichment_fields(
+                        new_indexing_status, ref_record, current_timestamp, entities_owed=entities_owed,
+                        owed_markers=owed_markers,
+                    ),
                     **run_reference({}, WriteKind.STATUS_VAR, current_timestamp, status=new_indexing_status),
                     **(parser_plan or {}).get(record_key, {}),
                 }
@@ -12431,30 +13088,38 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # The reference's bookkeeping goes first: a crash between the two writes leaves a pending marker that finds no
             # copies, never copies promoted with nothing to trigger their taxonomy. Only an indexed primary has anything to copy.
             if new_indexing_status in _RECONCILED_STATUSES:
+                # The token only while the live schema declares it, by the same answer the copies' payload was built with (a write that
+                # carried it against a narrow schema would be refused, or widen the schema mid-call and leave the payload without markers).
                 bookkeeping_ok = await self.batch_update_nodes([{
                     "id": record_id,
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
+                    **({DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record)} if owed_markers else {}),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: current_timestamp + DUPLICATE_RECONCILE_GRACE_MS,
                 }], CollectionNames.RECORDS.value, transaction)
                 if not bookkeeping_ok:
                     return -1
 
-            promoted = await self._promote_queued_copies(updated_records, transaction)
+            promoted = await self._promote_queued_copies(updated_records, transaction, promoted_ids)
             self.logger.debug(
-                f"✅ Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
+                f"Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
             )
 
             return promoted
 
+        except RecordSchemaNarrowError:
+            raise        # the schema was narrower than the payload at the write: its owner runs the promotion again, a -1 would leave the copies QUEUED
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="update_queued_duplicates_status")
             return -1
 
-    async def _promote_queued_copies(self, updates: list[dict], transaction: str | None) -> int:
+    async def _promote_queued_copies(
+        self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
+    ) -> int:
         """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written."""
+        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
+        ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         rows = await self.http_client.execute_aql(
@@ -12463,7 +13128,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR cur IN @@collection
                     FILTER cur._key == doc._key AND cur.indexingStatus == "QUEUED" AND cur.refreshIntentId == null
                     UPDATE cur WITH UNSET(doc, "_key") IN @@collection
-                    RETURN 1
+                    RETURN cur._key
             """,
             {
                 "nodes": [waiting_marked(CollectionNames.RECORDS.value, n) for n in self._translate_nodes_to_arango(updates)],
@@ -12471,7 +13136,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             },
             txn_id=transaction,
         )
-        return len(rows or [])
+        written = rows or []
+        if promoted_ids is not None:
+            promoted_ids.extend(written)
+        return len(written)
 
     async def batch_upsert_record_permissions(
         self,
@@ -12518,15 +13186,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR vertex IN 0..8 OUTBOUND @node_key @@inherit_collection
                 FOR edge IN @@edge_collection
                     FILTER edge._to == vertex._id
-                    FOR user IN @@user_collection
-                        FILTER user._id == edge._from
-                        LIMIT 1
-                        RETURN user
+                    // a source account the connector acts as holds a grant like a synced user
+                    LET user = DOCUMENT(edge._from)
+                    FILTER user != null AND (IS_SAME_COLLECTION("users", user) OR (IS_SAME_COLLECTION("sourceAccounts", user) AND user.state != "withdrawn"))
+                    LIMIT 1
+                    RETURN user
             """
             bind_vars = {
                 "@inherit_collection": CollectionNames.INHERIT_PERMISSIONS.value,
                 "@edge_collection": CollectionNames.PERMISSION.value,
-                "@user_collection": CollectionNames.USERS.value,
                 "node_key": node_key
             }
 
@@ -12568,14 +13236,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR vertex IN 0..8 OUTBOUND @node_key @@inherit_collection
                 FOR edge IN @@edge_collection
                     FILTER edge._to == vertex._id
-                    FOR user IN @@user_collection
-                        FILTER user._id == edge._from
-                        RETURN DISTINCT user
+                    LET user = DOCUMENT(edge._from)
+                    FILTER user != null AND (IS_SAME_COLLECTION("users", user) OR (IS_SAME_COLLECTION("sourceAccounts", user) AND user.state != "withdrawn"))
+                    RETURN DISTINCT user
             """
             bind_vars = {
                 "@inherit_collection": CollectionNames.INHERIT_PERMISSIONS.value,
                 "@edge_collection": CollectionNames.PERMISSION.value,
-                "@user_collection": CollectionNames.USERS.value,
                 "node_key": node_key
             }
 
@@ -12640,8 +13307,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER edge._to == vertex._id
                     FILTER edge.role == 'OWNER'
                     FILTER edge.type == 'USER'
-                    LET user_key = SPLIT(edge._from, '/')[1]
-                    LET user = DOCUMENT('{CollectionNames.USERS.value}', user_key)
+                    LET user = DOCUMENT(edge._from)
+                    FILTER user != null AND (IS_SAME_COLLECTION('{CollectionNames.USERS.value}', user)
+                        OR IS_SAME_COLLECTION('{CollectionNames.SOURCE_ACCOUNTS.value}', user))
                     LIMIT 1
                     RETURN user.email
             """
@@ -12720,6 +13388,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         Upsert sync point by syncPointKey field. A field given as None is removed, as on Neo4j and PostgreSQL.
         """
+        if not await self._upsert_sync_point_once(sync_point_key, sync_point_data, collection, transaction):
+            # another first writer inserted the point between the read and the insert: the second pass finds it and merges into it
+            await self._upsert_sync_point_once(sync_point_key, sync_point_data, collection, transaction)
+        return True
+
+    async def _upsert_sync_point_once(
+        self, sync_point_key: str, sync_point_data: dict, collection: str, transaction: str | None
+    ) -> bool:
+        """One read and one write of ``upsert_sync_point``; False when the insert met another writer's insert of the same point."""
         try:
             # First check if document exists
             # Raising: a read that failed must not answer "no row here", which
@@ -12756,12 +13433,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "@collection": collection,
                     "doc": {
                         **{k: v for k, v in sync_point_data.items() if v is not None},
+                        # the key ``create_sync_point_if_absent`` inserts under: two first writers of one point meet on one primary key
+                        "_key": _sync_point_document_key(sync_point_key),
                         "syncPointKey": sync_point_key,
                         "updatedAtTimestamp": get_epoch_timestamp_in_ms()
                     }
                 }
 
-            await self.http_client.execute_aql(query, bind_vars, transaction)
+            try:
+                with expecting(ARANGO_UNIQUE_CONSTRAINT_VIOLATED):
+                    await self.http_client.execute_aql(query, bind_vars, transaction)
+            except ArangoQueryError as exc:
+                if exc.error_num != ARANGO_UNIQUE_CONSTRAINT_VIOLATED or existing or transaction is not None:
+                    raise
+                return False
             return True
 
         except Exception:
@@ -12936,6 +13621,29 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         result = await self.http_client.execute_aql(query, bind_vars)
         return bool(result)
 
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict, collection: str) -> bool:
+        """Create a sync point only when none exists; see the interface.
+
+        The document's ``_key`` is derived from the sync point key, so two first claims insert the same primary key: the server lets one
+        in and answers the other with errorNum 1210. Points written by ``upsert_sync_point`` carry a generated key, which the lookup
+        on ``syncPointKey`` sees."""
+        document = {**{k: v for k, v in sync_point_data.items() if v is not None},
+                    "_key": _sync_point_document_key(sync_point_key),
+                    "syncPointKey": sync_point_key, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}
+        query = """
+        FILTER LENGTH(FOR d IN @@collection FILTER d.syncPointKey == @key LIMIT 1 RETURN 1) == 0
+        INSERT @doc INTO @@collection
+        RETURN 1
+        """
+        try:
+            with expecting(ARANGO_UNIQUE_CONSTRAINT_VIOLATED):
+                rows = await self.http_client.execute_aql(query, {"@collection": collection, "key": sync_point_key, "doc": document})
+        except ArangoQueryError as exc:
+            if exc.error_num in (ARANGO_UNIQUE_CONSTRAINT_VIOLATED, ARANGO_CONFLICT):
+                return False
+            raise
+        return bool(rows)
+
     async def remove_sync_point(
         self,
         key: str,
@@ -13103,7 +13811,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return
 
             users_sorted = sorted(users, key=lambda u: u.get("createdAtTimestamp", 0))
-            self.logger.debug(f"📊 Found {len(users_sorted)} active users for org {org_id}")
+            self.logger.debug(f"Found {len(users_sorted)} active users for org {org_id}")
 
             # 3. Get current team members to determine if team is empty
             team_with_users = await self.get_team_with_users(
@@ -13116,7 +13824,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             existing_member_count = len((team_with_users or {}).get("members", []))
             owner_assigned = existing_member_count > 0
 
-            self.logger.debug(f"📊 All team for org {org_id}: existing_member_count={existing_member_count}, owner_assigned={owner_assigned}")
+            self.logger.debug(f"All team for org {org_id}: existing_member_count={existing_member_count}, owner_assigned={owner_assigned}")
 
             # 4. Add each user without a PERMISSION edge
             for user in users_sorted:
@@ -13135,7 +13843,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     continue
 
                 role = "OWNER" if not owner_assigned else "READER"
-                self.logger.debug(f"📊 Assigning role {role} to user {user_key} (owner_assigned={owner_assigned})")
+                self.logger.debug(f"Assigning role {role} to user {user_key} (owner_assigned={owner_assigned})")
 
                 if not owner_assigned:
                     owner_assigned = True
@@ -13145,7 +13853,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             CollectionNames.TEAMS.value,
                             {"createdBy": user_key, "updatedAtTimestamp": ts},
                         )
-                        self.logger.debug(f"✅ Updated team createdBy to {user_key}")
+                        self.logger.debug(f"Updated team createdBy to {user_key}")
                     except Exception as e:
                         error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                                 op="ensure_all_team_with_users", step="team_created_by")
@@ -13163,7 +13871,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 await self.batch_create_edges(      # a team membership: under the org's lock
                     [permission_edge], CollectionNames.PERMISSION.value, lock_grants=[(e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]) for e in [permission_edge]]
                 )
-                self.logger.debug(f"✅ Added user {user_key} to All team with role {role}")
+                self.logger.debug(f"Added user {user_key} to All team with role {role}")
 
         except Exception:
             raise
@@ -13301,42 +14009,99 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         connector_id: str,
         org_id: str,
         transaction: str | None = None,
+        *,
+        target_collection: str = CollectionNames.USERS.value,
     ) -> None:
-        # _key = connector_id keeps exactly one link per connector instance; UPSERT repoints on re-auth.
+        # _key = connector_id keeps exactly one link per connector instance; UPSERT repoints on re-auth. A directory link
+        # has a key of its own, so neither this nor remove_authenticated_as touches one. The empty update writes the user, so a
+        # concurrent delete conflicts instead of being missed: a deactivated user (isActive false; a missing field is a live user)
+        # keeps no authenticator link and gets none.
         ts = get_epoch_timestamp_in_ms()
-        # One link per connector: a copy an older absorb left under a random key would keep pointing at the old
-        # source account, and every access read finds links by connectorId. The drop comes first, so a failure
-        # between the two statements leaves no stale link rather than two.
+        users = CollectionNames.USERS.value
+        # One authenticator link per connector: a copy an older absorb left under a random key would keep pointing at
+        # the old source account, and every access read finds links by connectorId. Directory links (a ``via`` other
+        # than the authenticator's) are not copies and stay. The drop comes first, so a failure between the two
+        # statements leaves no stale link rather than two.
         await self.execute_query(
             f"""
             FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER link.connectorId == @connectorId AND link._key != @connectorId
+                    AND (link.via == null OR link.via == "authenticator")
                 REMOVE link IN {CollectionNames.AUTHENTICATED_AS.value}
             """,
             bind_vars={"connectorId": connector_id},
             transaction=transaction,
         )
+        # One statement: the user stays written until the link write commits, so a delete between the two cannot be missed.
         query = f"""
-        UPSERT {{ connectorId: @connectorId }}
-        INSERT {{
-            _key: @connectorId, _from: @from, _to: @to,
-            connectorId: @connectorId, orgId: @orgId,
-            createdAtTimestamp: @ts, updatedAtTimestamp: @ts
-        }}
-        UPDATE {{ _from: @from, _to: @to, orgId: @orgId, updatedAtTimestamp: @ts }}
-        IN {CollectionNames.AUTHENTICATED_AS.value}
+        LET user = FIRST(FOR x IN {users} FILTER x._key == @creatorKey UPDATE x WITH {{}} IN {users} RETURN NEW)
+        LET live = user == null OR user.isActive != false
+        FOR i IN (live ? [1] : [])
+            UPSERT {{ _key: @connectorId }}
+            INSERT MERGE({{
+                _key: @connectorId, _from: @from, _to: @to,
+                connectorId: @connectorId, orgId: @orgId,
+                createdAtTimestamp: @ts, updatedAtTimestamp: @ts
+            }}, @via == null ? {{}} : {{ via: @via }})
+            UPDATE {{ _from: @from, _to: @to, orgId: @orgId, via: @via, updatedAtTimestamp: @ts }}
+            IN {CollectionNames.AUTHENTICATED_AS.value} OPTIONS {{ keepNull: false }}
+        RETURN live
         """
-        await self.execute_query(
+        written = await self.execute_query(
             query,
             bind_vars={
+                "creatorKey": creator_key,
                 "connectorId": connector_id,
                 "from": f"{CollectionNames.USERS.value}/{creator_key}",
-                "to": f"{CollectionNames.USERS.value}/{source_user_key}",
+                "to": f"{target_collection}/{source_user_key}",
+                "via": "authenticator" if target_collection == CollectionNames.SOURCE_ACCOUNTS.value else None,
                 "orgId": org_id,
                 "ts": ts,
             },
             transaction=transaction,
         )
+        if not written:      # a deactivated user: no row, and its authenticator link goes
+            await self.remove_authenticated_as(connector_id, transaction=transaction)
+
+    async def set_directory_link(
+        self,
+        user_key: str,
+        connector_id: str,
+        email: str,
+        org_id: str,
+        transaction: str | None = None,
+    ) -> None:
+        # The empty updates write the user and the accounts, so a concurrent withdrawal or delete conflicts with this one instead of being
+        # missed. Directory links only: the authenticator link (keyed by the connector) and links without via are never touched.
+        links, users, accounts = CollectionNames.AUTHENTICATED_AS.value, CollectionNames.USERS.value, CollectionNames.SOURCE_ACCOUNTS.value
+        frm = f"{users}/{user_key}"
+        rows = await self.execute_query(f"""
+        LET user = FIRST(FOR x IN {users} FILTER x._key == @userKey AND x.orgId == @orgId UPDATE x WITH {{}} IN {users} RETURN NEW)
+        LET live = (FOR s IN {accounts}
+            FILTER s.orgId == @orgId AND s.connectorId == @connectorId AND s.email == @email
+            UPDATE s WITH {{}} IN {accounts}
+            FILTER NEW.state != 'withdrawn'
+            RETURN NEW._id)
+        // a user whose address changed since the caller read it is left as it is: the relink of its new address decides
+        LET holds = user != null AND LOWER(user.email) == LOWER(@email)
+        LET want = (holds AND user.isActive != false AND LENGTH(live) == 1) ? live[0] : null
+        LET gone = (FOR link IN {links}
+            FILTER holds AND link._from == @from AND link.connectorId == @connectorId AND link.via == 'directory' AND link._to != want
+            REMOVE link IN {links} RETURN 1)
+        RETURN want
+        """, bind_vars={"userKey": user_key, "orgId": org_id, "connectorId": connector_id, "email": email, "from": frm},
+            transaction=transaction)
+        want = rows[0] if rows else None
+        if not want:
+            return
+        ts = get_epoch_timestamp_in_ms()
+        await self.execute_query(f"""
+        UPSERT {{ _from: @from, _to: @to, connectorId: @connectorId, via: 'directory' }}
+        INSERT {{ _from: @from, _to: @to, connectorId: @connectorId, via: 'directory', orgId: @orgId,
+                  createdAtTimestamp: @ts, updatedAtTimestamp: @ts }}
+        UPDATE {{ updatedAtTimestamp: @ts }}
+        IN {links}
+        """, bind_vars={"from": frm, "to": want, "connectorId": connector_id, "orgId": org_id, "ts": ts}, transaction=transaction)
 
     async def remove_authenticated_as(
         self,
@@ -13346,6 +14111,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         query = f"""
         FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
             FILTER link._key == @connectorId OR link.connectorId == @connectorId
+            FILTER link.via == null OR link.via == "authenticator"
             REMOVE link IN {CollectionNames.AUTHENTICATED_AS.value}
             RETURN OLD._key
         """
@@ -13359,6 +14125,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # keeps it to one pass over the links.
         query = f"""
         FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
+            FILTER link.via == null OR link.via == "authenticator"
             LET app = DOCUMENT('{CollectionNames.APPS.value}', link.connectorId)
             FILTER app != null AND app.type IN @appTypes
             LET listed = LENGTH(
@@ -13557,7 +14324,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return {}
 
         try:
-            self.logger.debug(f"🚀 Bulk getting Entity Keys for {len(emails)} emails")
+            self.logger.debug(f"Bulk getting Entity Keys for {len(emails)} emails")
 
             result_map = {}
 
@@ -13582,7 +14349,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         CollectionNames.USERS.value,
                         "USER"
                     )
-                self.logger.debug(f"✅ Found {len(users)} users")
+                self.logger.debug(f"Found {len(users)} users")
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                         op="bulk_get_entity_ids_by_email", step="users_lookup")
@@ -13607,7 +14374,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             CollectionNames.GROUPS.value,
                             "GROUP"
                         )
-                    self.logger.debug(f"✅ Found {len(groups)} groups")
+                    self.logger.debug(f"Found {len(groups)} groups")
                 except Exception as e:
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                             op="bulk_get_entity_ids_by_email", step="groups_lookup")
@@ -13632,13 +14399,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             CollectionNames.PEOPLE.value,
                             "USER"
                         )
-                    self.logger.debug(f"✅ Found {len(people)} people")
+                    self.logger.debug(f"Found {len(people)} people")
                 except Exception as e:
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                             op="bulk_get_entity_ids_by_email", step="people_lookup")
 
             self.logger.debug(
-                f"✅ Bulk lookup complete: found {len(result_map)}/{len(unique_emails)} entities"
+                f"Bulk lookup complete: found {len(result_map)}/{len(unique_emails)} entities"
             )
 
             return result_map
@@ -13658,7 +14425,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """Delete a node and its edges from all edge collections (Records, Files)."""
         try:
             self.logger.debug(
-                f"🚀 Deleting node {node_key} from collection Records, Files (hard_delete={hard_delete})"
+                f"Deleting node {node_key} from collection Records, Files (hard_delete={hard_delete})"
             )
 
             record = await self.http_client.get_document(
@@ -13668,7 +14435,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             if not record:
                 self.logger.warning(
-                    f"⚠️ Record {node_key} not found in Records collection"
+                    f"Record {node_key} not found in Records collection"
                 )
                 return False
 
@@ -13724,7 +14491,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result = await self.http_client.execute_aql(delete_query, bind_vars, txn_id=transaction)
 
             self.logger.debug(
-                f"✅ Node {node_key} and its edges {'hard' if hard_delete else 'soft'} deleted: {result}"
+                f"Node {node_key} and its edges {'hard' if hard_delete else 'soft'} deleted: {result}"
             )
             return True
 
@@ -13757,7 +14524,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Dict: Result with success status and reason
         """
         try:
-            self.logger.debug(f"🚀 Starting record deletion for {record_id} by user {user_id}")
+            self.logger.debug(f"Starting record deletion for {record_id} by user {user_id}")
 
             # Get record to determine connector type
             record = await self.http_client.get_document(
@@ -13829,7 +14596,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             The ``delete_record`` result, or None when there is no such record.
         """
         try:
-            self.logger.debug(f"🗂️ Deleting record {external_id} from {connector_id}")
+            self.logger.debug(f"Deleting record {external_id} from {connector_id}")
 
             # Get record
             record = await self.get_record_by_external_id(
@@ -13839,7 +14606,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 visibility=RecordVisibility.LIVE if soft_delete else RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found in {connector_id}")
+                self.logger.warning(f"Record {external_id} not found in {connector_id}")
                 return None
 
             # Delete record using the record's internal ID and user_id
@@ -13853,11 +14620,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             # Check if deletion was successful
             if deletion_result.get("success"):
-                self.logger.debug(f"✅ Record {external_id} deleted from {connector_id}")
+                self.logger.debug(f"Record {external_id} deleted from {connector_id}")
                 return deletion_result
             else:
                 error_reason = deletion_result.get("reason", "Unknown error")
-                self.logger.error(f"❌ Failed to delete record {external_id}: {error_reason}")
+                self.logger.error(f"Failed to delete record {external_id}: {error_reason}")
                 raise Exception(f"Deletion failed: {error_reason}")
 
         except Exception:
@@ -13881,7 +14648,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             transaction: Optional transaction ID
         """
         try:
-            self.logger.debug(f"🔄 Removing user access: {external_id} from {connector_id} for user {user_id}")
+            self.logger.debug(f"Removing user access: {external_id} from {connector_id} for user {user_id}")
 
             # Get record
             record = await self.get_record_by_external_id(
@@ -13891,7 +14658,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 visibility=RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found in {connector_id}")
+                self.logger.warning(f"Record {external_id} not found in {connector_id}")
                 return
 
             # Remove user's permission edges
@@ -13915,9 +14682,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             removed_permissions = result if result else []
 
             if removed_permissions:
-                self.logger.debug(f"✅ Removed {len(removed_permissions)} permission(s) for user {user_id} on record {record.id}")
+                self.logger.debug(f"Removed {len(removed_permissions)} permission(s) for user {user_id} on record {record.id}")
             else:
-                self.logger.debug(f"ℹ️ No permissions found for user {user_id} on record {record.id}")
+                self.logger.debug(f"No permissions found for user {user_id} on record {record.id}")
 
         except Exception:
             raise
@@ -13941,34 +14708,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         result = await self.http_client.execute_aql(
             query=query,
             bind_vars={"user": f"users/{user_id}", "connector_id": connector_id,
-                       "targets": [CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value,
-                                   CollectionNames.GROUPS.value, CollectionNames.ROLES.value]},
-            txn_id=transaction,
-        )
-        return len(result or [])
-
-    async def remove_unlinked_user_access_to_connector(
-        self,
-        connector_id: str,
-        transaction: str | None = None,
-    ) -> int:
-        """Delete every user's own PERMISSION edges to the connector's records, record groups, user groups and roles
-        when the user has no USER_APP_RELATION edge to the connector, checked in the same query."""
-        query = """
-        FOR perm IN permission
-            FILTER IS_SAME_COLLECTION(@users, perm._from)
-            FILTER PARSE_IDENTIFIER(perm._to).collection IN @targets
-            LET target = DOCUMENT(perm._to)
-            FILTER target != null AND target.connectorId == @connector_id
-            FILTER LENGTH(FOR rel IN @@relation FILTER rel._from == perm._from AND rel._to == @app LIMIT 1 RETURN 1) == 0
-            REMOVE perm IN permission
-            RETURN 1
-        """
-        result = await self.http_client.execute_aql(
-            query=query,
-            bind_vars={"users": CollectionNames.USERS.value, "connector_id": connector_id,
-                       "app": f"{CollectionNames.APPS.value}/{connector_id}",
-                       "@relation": CollectionNames.USER_APP_RELATION.value,
                        "targets": [CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value,
                                    CollectionNames.GROUPS.value, CollectionNames.ROLES.value]},
             txn_id=transaction,
@@ -14233,7 +14972,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         result["all_node_ids"].append(f"apps/{connector_id}")
 
         self.logger.debug(
-            f"📊 Collected entities for connector {connector_id}: "
+            f"Collected entities for connector {connector_id}: "
             f"records={len(result['record_keys'])}, "
             f"recordGroups={len(result['record_group_keys'])}, "
             f"roles={len(result['role_keys'])}, "
@@ -14263,9 +15002,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             raise Exception(f"Graph '{GraphNames.KNOWLEDGE_GRAPH.value}' has no edge collections defined")
 
         edge_collections = list(dict.fromkeys(
-            c for listed in edge_collections for c in self._logical_edge_collections(listed)
+            c for listed in await self._with_added_edge_collections(GraphNames.KNOWLEDGE_GRAPH.value, edge_collections)
+            for c in self._logical_edge_collections(listed)
         ))
-        self.logger.debug(f"📊 Found {len(edge_collections)} edge collections from graph")
+        self.logger.debug(f"Found {len(edge_collections)} edge collections from graph")
         return edge_collections
 
     async def _delete_edges_by_connector_id(
@@ -14389,7 +15129,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
                 total_deleted += collection_deleted
                 if collection_deleted > 0:
-                    self.logger.debug(f"🗑️ Deleted {collection_deleted} edges from {edge_collection}")
+                    self.logger.debug(f"Deleted {collection_deleted} edges from {edge_collection}")
 
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -14398,9 +15138,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 # Continue with other collections
 
         if failed_collections:
-            self.logger.warning(f"⚠️ Failed to delete edges from {len(failed_collections)} collections: {failed_collections}")
+            self.logger.warning(f"Failed to delete edges from {len(failed_collections)} collections: {failed_collections}")
         else:
-            self.logger.debug(f"✅ Deleted {total_deleted} total edges across all collections for connector {connector_id}")
+            self.logger.debug(f"Deleted {total_deleted} total edges across all collections for connector {connector_id}")
 
         return (total_deleted, failed_collections)
 
@@ -14498,7 +15238,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 txn_id=transaction
             )
             targets = results or []
-            self.logger.debug(f"📊 Collected {len(targets)} isOfType targets before edge deletion")
+            self.logger.debug(f"Collected {len(targets)} isOfType targets before edge deletion")
             return (targets, True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -14623,7 +15363,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             deleted += len(results or [])
         if deleted:
             self.logger.info(
-                f"🧹 Swept {deleted} orphan type document(s) for org {org_id}"
+                f"Swept {deleted} orphan type document(s) for org {org_id}"
             )
         return deleted
 
@@ -14725,7 +15465,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 f"Expected {total_expected} but deleted {total_deleted}. Transaction will be rolled back."
             )
 
-        self.logger.debug(f"✅ Deleted {total_deleted} isOfType target documents")
+        self.logger.debug(f"Deleted {total_deleted} isOfType target documents")
         return (total_deleted, [])
 
     async def _delete_nodes_by_keys(
@@ -14785,11 +15525,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         if failed_batches > 0:
             self.logger.warning(
-                f"⚠️ Failed to delete {failed_batches}/{total_batches} batches from {collection}. "
+                f"Failed to delete {failed_batches}/{total_batches} batches from {collection}. "
                 f"Deleted {total_deleted}/{len(keys)} documents."
             )
         elif total_deleted > 0:
-            self.logger.debug(f"🗑️ Deleted {total_deleted} documents from {collection}")
+            self.logger.debug(f"Deleted {total_deleted} documents from {collection}")
 
         return (total_deleted, failed_batches)
 
@@ -14818,7 +15558,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             deleted = len(results or [])
             if deleted > 0:
-                self.logger.debug(f"🗑️ Deleted {deleted} documents from {collection}")
+                self.logger.debug(f"Deleted {deleted} documents from {collection}")
             return (deleted, True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -15089,7 +15829,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         created_transaction = False
         destructive_started = False
         try:
-            self.logger.info(f"🗑️ Starting connector instance deletion for {connector_id}")
+            self.logger.info(f"Starting connector instance deletion for {connector_id}")
 
             # Step 1: Verify connector exists
             connector = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
@@ -15139,7 +15879,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # tried once more; if it still fails no node is deleted (the delete is partial and runs
             # again), so no edge outlives its node. An edge a straggling sync writes after this pass
             # is removed by the sweep after the node transaction commits.
-            self.logger.debug(f"🗑️ Deleting edges for connector {connector_id} (non-transactional)")
+            self.logger.debug(f"Deleting edges for connector {connector_id} (non-transactional)")
             # Even a caller's transaction cannot roll these edges back.
             destructive_started = True
             deleted_edges, failed_edge_collections = await self._delete_edges_by_connector_id(
@@ -15194,6 +15934,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 CollectionNames.SOLD_IN.value,
                 CollectionNames.MEMBER_OF.value,
                 CollectionNames.AGENT_KNOWLEDGE.value,
+                CollectionNames.SOURCE_ACCOUNTS.value,
             ]
 
             # Blocks are the bulk of a code connector. Deleted inside the
@@ -15303,6 +16044,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         transaction=transaction,
                     )
 
+                    # The connector's source accounts name it by connectorId; their grants and links go with them.
+                    account_keys = await self.http_client.execute_aql(
+                        f"""
+                        FOR a IN {CollectionNames.SOURCE_ACCOUNTS.value}
+                            FILTER a.connectorId == @connector_id
+                            RETURN a._key
+                        """,
+                        bind_vars={"connector_id": connector_id},
+                        txn_id=transaction,
+                    )
+                    await self.delete_nodes_and_edges(
+                        account_keys or [], CollectionNames.SOURCE_ACCOUNTS.value, transaction=transaction,
+                    )
+
                     # Step 13: Delete the app itself. Gone is gone, whoever removed it.
                     _, failed_app_batches = await self._delete_nodes_by_keys(
                         transaction, [connector_id], CollectionNames.APPS.value, raise_on_error=True
@@ -15395,7 +16150,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                                     connector_id=connector_id)
 
                     self.logger.debug(
-                        f"✅ Connector instance {connector_id} deleted successfully. "
+                        f"Connector instance {connector_id} deleted successfully. "
                         f"Records: {deleted_records}/{len(collected['record_keys'])}, "
                         f"RecordGroups: {deleted_rg}/{len(collected['record_group_keys'])}, "
                         f"Roles: {deleted_roles}/{len(collected['role_keys'])}, "
@@ -15523,7 +16278,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete a Knowledge Base record - handles uploads and KB-specific logic."""
         try:
-            self.logger.debug(f"🗂️ Deleting Knowledge Base record {record_id}")
+            self.logger.debug(f"Deleting Knowledge Base record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -15609,7 +16364,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete a Google Drive record - handles Drive-specific permissions and logic."""
         try:
-            self.logger.debug(f"🔌 Deleting Google Drive record {record_id}")
+            self.logger.debug(f"Deleting Google Drive record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -15660,7 +16415,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete a Gmail record - handles Gmail-specific permissions and logic."""
         try:
-            self.logger.debug(f"📧 Deleting Gmail record {record_id}")
+            self.logger.debug(f"Deleting Gmail record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -15711,7 +16466,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict:
         """Delete an Outlook record - handles email and its attachments."""
         try:
-            self.logger.debug(f"📧 Deleting Outlook record {record_id}")
+            self.logger.debug(f"Deleting Outlook record {record_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -15778,7 +16533,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         aborted the whole sync (Neo4j applies no such gate to connector records).
         """
         try:
-            self.logger.debug(f"📁 Deleting Local FS record {record_id}")
+            self.logger.debug(f"Deleting Local FS record {record_id}")
 
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
@@ -15872,7 +16627,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Local FS record {record_id}")
+            self.logger.debug(f"Deleted Local FS record {record_id}")
 
             try:
                 payload = await self._create_deleted_record_event_payload(record, file_record)
@@ -15933,7 +16688,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Getting messageIdHeader for record {record_key} in collection {collection}"
+                f"Getting messageIdHeader for record {record_key} in collection {collection}"
             )
 
             query = f"""
@@ -15950,12 +16705,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if results and results[0] is not None:
                 self.logger.debug(
-                    f"✅ Found messageIdHeader for record {record_key}"
+                    f"Found messageIdHeader for record {record_key}"
                 )
                 return results[0]
             else:
                 self.logger.warning(
-                    f"⚠️ No messageIdHeader found for record {record_key}"
+                    f"No messageIdHeader found for record {record_key}"
                 )
                 return None
 
@@ -15963,6 +16718,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_message_id_header_by_key", record_id=record_key)
             return None
+
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        # The persistent index on indexingStatus is not sparse, so it holds every record (a missing status as null) and
+        # the sorted COLLECT reads it alone, never a document.
+        rows = await self.http_client.execute_aql(
+            "FOR r IN @@records COLLECT status = r.indexingStatus WITH COUNT INTO n RETURN [status, n]",
+            bind_vars={"@records": CollectionNames.RECORDS.value},
+            max_runtime=timeout,
+        )
+        counts: dict[str, int] = {}
+        for status, n in rows:
+            key = "unknown" if status is None else str(status)
+            counts[key] = counts.get(key, 0) + n
+        return counts
 
     async def count_connector_instances_by_scope(
         self,
@@ -15987,7 +16756,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             int: Count of connector instances
         """
         try:
-            self.logger.debug(f"🚀 Counting connector instances for scope {scope}")
+            self.logger.debug(f"Counting connector instances for scope {scope}")
 
             query = f"""
             FOR doc IN {collection}
@@ -16012,7 +16781,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             count = results[0] if results else 0
-            self.logger.debug(f"✅ Found {count} connector instances for scope {scope}")
+            self.logger.debug(f"Found {count} connector instances for scope {scope}")
             return count
 
         except Exception as e:
@@ -16047,7 +16816,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Checking name uniqueness for '{instance_name}' with scope {scope}"
+                f"Checking name uniqueness for '{instance_name}' with scope {scope}"
             )
 
             normalized_name = instance_name.strip().lower()
@@ -16093,7 +16862,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             is_unique = len(existing) == 0
 
             self.logger.debug(
-                f"✅ Name uniqueness check: '{instance_name}' is {'unique' if is_unique else 'not unique'}"
+                f"Name uniqueness check: '{instance_name}' is {'unique' if is_unique else 'not unique'}"
             )
             return is_unique
 
@@ -16133,7 +16902,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🚀 Getting connector instances with filters: scope={scope}, search={search}, page={page}"
+                f"Getting connector instances with filters: scope={scope}, search={search}, page={page}"
             )
 
             # Build base query
@@ -16191,7 +16960,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             documents = list(results) if results else []
 
-            self.logger.debug(f"✅ Found {len(documents)} connector instances (total: {total_count})")
+            self.logger.debug(f"Found {len(documents)} connector instances (total: {total_count})")
             return documents, total_count
 
         except Exception as e:
@@ -16221,7 +16990,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             List[Dict]: List of connector instance documents
         """
         try:
-            self.logger.debug(f"🚀 Getting connector instances for user {user_id}")
+            self.logger.debug(f"Getting connector instances for user {user_id}")
 
             query = f"""
             FOR doc IN {collection}
@@ -16246,7 +17015,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             documents = list(results) if results else []
-            self.logger.debug(f"✅ Found {len(documents)} connector instances")
+            self.logger.debug(f"Found {len(documents)} connector instances")
             return documents
 
         except Exception as e:
@@ -16409,7 +17178,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             if not drives:
-                self.logger.warning(f"⚠️ Drive not found: {drive_id}")
+                self.logger.warning(f"Drive not found: {drive_id}")
                 return
 
             drive_key = drives[0].get("_key")
@@ -16466,7 +17235,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 }
             )
 
-            self.logger.debug("✅ Page token stored successfully")
+            self.logger.debug("Page token stored successfully")
             return results[0] if results else None
 
         except Exception as e:
@@ -16497,7 +17266,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars["user_email"] = user_email
 
             if not filters:
-                self.logger.warning("⚠️ No filter params provided for page token query")
+                self.logger.warning("No filter params provided for page token query")
                 return None
 
             filter_clause = " OR ".join(filters)
@@ -16513,10 +17282,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             results = await self.http_client.execute_aql(query, bind_vars)
 
             if results:
-                self.logger.debug("✅ Found token for channel")
+                self.logger.debug("Found token for channel")
                 return results[0]
 
-            self.logger.warning("⚠️ No token found for channel")
+            self.logger.warning("No token found for channel")
             return None
 
         except Exception as e:
@@ -16589,7 +17358,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def organization_exists(
         self,
         organization_name: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
     ) -> bool:
         """Check if organization exists"""
         try:
@@ -16640,7 +17409,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Construct ArangoDB-specific _from value
             from_key = f"{from_collection}/{from_id}"
 
-            self.logger.debug(f"🚀 Deleting edges from {from_key} to groups/roles collection in {collection}")
+            self.logger.debug(f"Deleting edges from {from_key} to groups/roles collection in {collection}")
 
             query = """
             FOR edge IN @@collection
@@ -16662,9 +17431,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             count = len(results) if results else 0
 
             if count > 0:
-                self.logger.debug(f"✅ Successfully deleted {count} edges from {from_key} to groups")
+                self.logger.debug(f"Successfully deleted {count} edges from {from_key} to groups")
             else:
-                self.logger.warning(f"⚠️ No edges found from {from_key} to groups in collection: {collection}")
+                self.logger.warning(f"No edges found from {from_key} to groups in collection: {collection}")
 
             return count
 
@@ -16699,7 +17468,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             from_key = f"{from_collection}/{from_id}"
 
             self.logger.debug(
-                f"🚀 Deleting edges from {from_key} to {to_collection} collection in {edge_collection}"
+                f"Deleting edges from {from_key} to {to_collection} collection in {edge_collection}"
             )
 
             query = """
@@ -16724,11 +17493,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if count > 0:
                 self.logger.debug(
-                    f"✅ Successfully deleted {count} edges from {from_key} to {to_collection}"
+                    f"Successfully deleted {count} edges from {from_key} to {to_collection}"
                 )
             else:
                 self.logger.warning(
-                    f"⚠️ No edges found from {from_key} to {to_collection} in collection: {edge_collection}"
+                    f"No edges found from {from_key} to {to_collection} in collection: {edge_collection}"
                 )
 
             return count
@@ -16770,7 +17539,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         cached = self._edge_collections_by_graph.get(graph_name)
         if cached:
-            return cached
+            return await self._with_added_edge_collections(graph_name, cached)
 
         graph_info = await self.http_client.get_graph(graph_name)
         if not graph_info:
@@ -16782,7 +17551,25 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not edge_collections:
             raise Exception(f"Graph '{graph_name}' has no edge collections defined")
         self._edge_collections_by_graph[graph_name] = edge_collections
-        return edge_collections
+        return await self._with_added_edge_collections(graph_name, edge_collections)
+
+    async def _existing_added_edge_collections(self) -> list[str]:
+        """The edge collections a build adds (``ADDED_EDGE_COLLECTIONS``) that exist. They join the knowledge graph's nodes
+        without being edge definitions of the graph, so every cleanup names them itself. One ``ensure_schema`` has not
+        created yet is left out: it holds no edge to remove, and naming it would fail the statement and its transaction.
+        A collection seen once is remembered; a missing one is looked for again on the next call. A check that fails
+        raises: an outage is not a missing collection, and a delete that left one out would leave its edges behind."""
+        found: set[str] = self.__dict__.setdefault("_added_edge_collections_seen", set())
+        for name in ADDED_EDGE_COLLECTIONS:
+            if name not in found and await self.http_client.has_collection(name, raise_on_error=True):
+                found.add(name)
+        return [name for name in ADDED_EDGE_COLLECTIONS if name in found]
+
+    async def _with_added_edge_collections(self, graph_name: str, edge_collections: list[str]) -> list[str]:
+        """``edge_collections`` and, for the knowledge graph, the added edge collections that exist."""
+        if graph_name != GraphNames.KNOWLEDGE_GRAPH.value or not ADDED_EDGE_COLLECTIONS:
+            return edge_collections
+        return [*edge_collections, *(c for c in await self._existing_added_edge_collections() if c not in edge_collections)]
 
     async def delete_nodes_and_edges(
         self,
@@ -16819,7 +17606,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         deleting_records = collection == CollectionNames.RECORDS.value
         type_collections = self._record_type_collections() if deleting_records else []
         try:
-            self.logger.debug(f"🚀 Starting deletion of nodes {keys} from '{collection}' and their edges in graph '{graph_name}'.")
+            self.logger.debug(f"Starting deletion of nodes {keys} from '{collection}' and their edges in graph '{graph_name}'.")
 
             edge_collections = await self._edge_collections_of_graph(graph_name)
             # recordLinks is not always its own graph edge definition on a database
@@ -16848,7 +17635,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 txn_id=txn,
             )
 
-            self.logger.debug(f"🔥 Successfully ran edge cleanup for nodes: {keys}")
+            self.logger.debug(f"Successfully ran edge cleanup for nodes: {keys}")
 
             if deleting_records:
                 if isoftype_targets:
@@ -16864,7 +17651,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 await self.commit_transaction(txn)
                 txn = None
 
-            self.logger.debug(f"✅ Successfully deleted {len(keys)} nodes and their associated edges from '{collection}'")
+            self.logger.debug(f"Successfully deleted {len(keys)} nodes and their associated edges from '{collection}'")
 
         except Exception:
             if owns_transaction and txn is not None:
@@ -16977,13 +17764,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         user_key: str,
         transaction: str | None = None
     ) -> str | None:
-        """Check user's permission role on a record."""
+        """Check user's permission role on a record: their own grant, or that of a source account they are linked to in the record's connector."""
         try:
             query = f"""
+            LET rec = DOCUMENT(@record_to)
+            LET principals = APPEND([@user_from], (
+                FOR l IN {CollectionNames.AUTHENTICATED_AS.value}
+                    FILTER l._from == @user_from AND rec != null AND l.connectorId == rec.connectorId
+                        AND STARTS_WITH(l._to, "{CollectionNames.SOURCE_ACCOUNTS.value}/")
+                    FILTER DOCUMENT(l._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
+                    RETURN l._to
+            ))
             FOR edge IN {CollectionNames.PERMISSION.value}
                 FILTER edge._to == @record_to
-                    AND edge._from == @user_from
+                    AND edge._from IN principals
                     AND edge.type == 'USER'
+                // the strongest of the user's and the linked accounts' grants, not whichever is read first
+                SORT NOT_NULL(@role_rank[UPPER(edge.role)], 0) DESC
                 LIMIT 1
                 RETURN edge.role
             """
@@ -16992,7 +17789,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 query,
                 bind_vars={
                     "record_to": f"records/{record_id}",
-                    "user_from": f"users/{user_key}"
+                    "user_from": f"users/{user_key}",
+                    "role_rank": PERMISSION_ROLE_RANK,
                 },
                 txn_id=transaction
             )
@@ -17012,18 +17810,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> str | None:
         """Check Google Drive specific permissions."""
         try:
-            self.logger.debug(f"🔍 Checking Drive permissions for record {record_id} and user {user_key}")
+            self.logger.debug(f"Checking Drive permissions for record {record_id} and user {user_key}")
 
             drive_permission_query = """
             LET user_from = CONCAT('users/', @user_key)
             LET record_from = CONCAT('records/', @record_id)
+            LET rec = DOCUMENT(record_from)
+            // the user, and a source account they are linked to in the record's connector
+            LET principals = APPEND([user_from], (
+                FOR l IN @@authenticated_as
+                    FILTER l._from == user_from AND rec != null AND l.connectorId == rec.connectorId AND STARTS_WITH(l._to, "sourceAccounts/")
+                    FILTER DOCUMENT(l._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
+                    RETURN l._to
+            ))
 
             // 1. Check direct user permissions on the record
             LET direct_permission = FIRST(
                 FOR perm IN @@permission
                     FILTER perm._to == record_from
-                    FILTER perm._from == user_from
+                    FILTER perm._from IN principals
                     FILTER perm.type == "USER"
+                    SORT NOT_NULL(@role_rank[UPPER(perm.role)], 0) DESC
                     RETURN perm.role
             )
 
@@ -17052,6 +17859,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "user_key": user_key,
                     "@permission": CollectionNames.PERMISSION.value,
                     "@belongs_to": CollectionNames.BELONGS_TO.value,
+                    "@authenticated_as": CollectionNames.AUTHENTICATED_AS.value,
+                    "role_rank": PERMISSION_ROLE_RANK,
                 },
                 txn_id=transaction
             )
@@ -17071,7 +17880,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> str | None:
         """Check Gmail specific permissions."""
         try:
-            self.logger.debug(f"🔍 Checking Gmail permissions for record {record_id} and user {user_key}")
+            self.logger.debug(f"Checking Gmail permissions for record {record_id} and user {user_key}")
 
             gmail_permission_query = """
             LET user_from = CONCAT('users/', @user_key)
@@ -17103,12 +17912,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN is_sender ? "OWNER" : "WRITER"
             ) : null
 
-            // 2. Check direct permissions
+            // 2. Check direct permissions: the user's, or a source account's they are linked to in the record's connector
+            LET rec = DOCUMENT(record_from)
+            LET principals = APPEND([user_from], (
+                FOR l IN @@authenticated_as
+                    FILTER l._from == user_from AND rec != null AND l.connectorId == rec.connectorId AND STARTS_WITH(l._to, "sourceAccounts/")
+                    FILTER DOCUMENT(l._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
+                    RETURN l._to
+            ))
             LET direct_permission = FIRST(
                 FOR perm IN @@permission
                     FILTER perm._to == record_from
-                    FILTER perm._from == user_from
+                    FILTER perm._from IN principals
                     FILTER perm.type == "USER"
+                    SORT NOT_NULL(@role_rank[UPPER(perm.role)], 0) DESC
                     RETURN perm.role
             )
 
@@ -17124,6 +17941,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "@records": CollectionNames.RECORDS.value,
                     "@is_of_type": CollectionNames.IS_OF_TYPE.value,
                     "@permission": CollectionNames.PERMISSION.value,
+                    "@authenticated_as": CollectionNames.AUTHENTICATED_AS.value,
+                    "role_rank": PERMISSION_ROLE_RANK,
                 },
                 txn_id=transaction
             )
@@ -17142,7 +17961,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict | None:
         """Get KB context for a record."""
         try:
-            self.logger.debug(f"🔍 Finding KB context for record {record_id}")
+            self.logger.debug(f"Finding KB context for record {record_id}")
 
             kb_query = """
             LET record_from = CONCAT('records/', @record_id)
@@ -17194,7 +18013,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not org:
             return None
         try:
-            self.logger.debug(f"🔍 Checking permissions for user {user_id} on KB {kb_id}")
+            self.logger.debug(f"Checking permissions for user {user_id} on KB {kb_id}")
 
             role_priority = {
                 "OWNER": 4,
@@ -17286,7 +18105,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             role = read_role(result[0]) if result else None
             role = role if role in TEAM_GRANT_ROLES else None
             if role:
-                self.logger.debug(f"✅ Found permission: user {user_id} has role '{role}' on KB {kb_id}")
+                self.logger.debug(f"Found permission: user {user_id} has role '{role}' on KB {kb_id}")
             return role
 
         except Exception:
@@ -17424,7 +18243,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER edge._to == kb._id
                         COLLECT folder_from = edge._from
                         LET folder = DOCUMENT(folder_from)
-                        FILTER folder != null && folder.mimeType IN {_FOLDER_MIMES_AQL}
+                        FILTER folder != null && folder.mimeType IN {_FOLDER_MIMES_AQL} && folder.isDeleted != true
                         SORT folder._key
                         LIMIT @folders_fetch
                         RETURN {{
@@ -17653,7 +18472,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }
 
             self.logger.debug(
-                f"✅ Found {len(kbs)} knowledge bases out of {total_count} total (including team-based access)"
+                f"Found {len(kbs)} knowledge bases out of {total_count} total (including team-based access)"
             )
             return kbs, total_count, available_filters
 
@@ -17772,7 +18591,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER relEdge._from == record._id
                             FILTER relEdge.relationshipType == "PARENT_CHILD"
                             LET child_record = DOCUMENT(relEdge._to)
-                            FILTER child_record != null
+                            FILTER child_record != null AND child_record.isDeleted != true
                             LET child_file = FIRST(
                                 FOR isEdge IN @@is_of_type
                                     FILTER isEdge._from == child_record._id
@@ -17935,7 +18754,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return {"success": False, "reason": "Knowledge base not found", "code": 404}
 
             self.logger.debug(
-                f"✅ Retrieved KB children with folders_first pagination: "
+                f"Retrieved KB children with folders_first pagination: "
                 f"{result['counts']['totalItems']} items"
             )
             return result
@@ -18030,7 +18849,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FILTER folder_file != null
             LET allSubfolders = (
                 FOR v, e, p IN 1..@level OUTBOUND folder_record._id @@node_relations
+                    PRUNE v.isDeleted == true
                     FILTER e.relationshipType == "PARENT_CHILD"
+                    FILTER v.isDeleted != true
                     LET subfolder_record = v
                     LET subfolder_file = FIRST(
                         FOR isEdge IN @@is_of_type
@@ -18047,7 +18868,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER relEdge._from == subfolder_record._id
                             FILTER relEdge.relationshipType == "PARENT_CHILD"
                             LET child_record = DOCUMENT(relEdge._to)
-                            FILTER child_record != null
+                            FILTER child_record != null AND child_record.isDeleted != true
                             LET child_file = FIRST(
                                 FOR isEdge IN @@is_of_type
                                     FILTER isEdge._from == child_record._id
@@ -18215,7 +19036,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return {"success": False, "reason": "Folder not found", "code": 404}
 
             self.logger.debug(
-                f"✅ Retrieved folder children with folders_first pagination: "
+                f"Retrieved folder children with folders_first pagination: "
                 f"{result['counts']['totalItems']} items"
             )
             return result
@@ -18249,8 +19070,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
-    ) -> set[tuple[str, str]]:
-        """Return (name_lower, mime_type_str) tuples for all non-deleted file
+    ) -> set[tuple[str, str, str]]:
+        """Return (name_lower, mime_type_str, extension_lower) tuples for all non-deleted file
         records that are immediate children of *parent_folder_id* (or KB root
         when None).  Called once before the per-file loop so duplicate-name
         detection is O(1) per file instead of one DB round-trip per file.
@@ -18268,7 +19089,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER child.isDeleted != true
                     LET file_doc = DOCUMENT(@@files_collection, child._key)
                     FILTER file_doc != null AND file_doc.isFile == true
-                    RETURN {name_lower: LOWER(child.recordName), mime_type: NOT_NULL(child.mimeType, file_doc.mimeType)}
+                    RETURN {name_lower: LOWER(child.recordName), mime_type: NOT_NULL(child.mimeType, file_doc.mimeType), extension: NOT_NULL(file_doc.extension, child.extension)}
                 """
                 bind_vars: dict[str, Any] = {
                     "parent_from": parent_from,
@@ -18295,7 +19116,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             RETURN 1
                     )
                     FILTER parent_edge == null
-                    RETURN {name_lower: LOWER(child.recordName), mime_type: NOT_NULL(child.mimeType, file_doc.mimeType)}
+                    RETURN {name_lower: LOWER(child.recordName), mime_type: NOT_NULL(child.mimeType, file_doc.mimeType), extension: NOT_NULL(file_doc.extension, child.extension)}
                 """
                 bind_vars = {
                     "parent_from": parent_from,
@@ -18305,7 +19126,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 }
             results = await self.execute_query(query, bind_vars=bind_vars, transaction=transaction)
             return {
-                (r["name_lower"], str(r.get("mime_type") or ""))
+                (r["name_lower"], str(r.get("mime_type") or ""), file_extension_key(r.get("extension")))
                 for r in (results or [])
                 if r.get("name_lower")
             }
@@ -18362,6 +19183,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         LET folder_record = DOCUMENT(edge._from)
                         FILTER folder_record != null
                         FILTER folder_record.mimeType IN @folder_mime_types
+                        FILTER folder_record.isDeleted != true
                         RETURN {
                             id: folder_record._key,
                             name: folder_record.recordName,
@@ -18397,10 +19219,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             result = results[0] if results else None
             if result and not user_role:
-                self.logger.warning(f"⚠️ User {user_id} has no access to KB {kb_id}")
+                self.logger.warning(f"User {user_id} has no access to KB {kb_id}")
                 return None
             if result:
-                self.logger.debug("✅ Knowledge base retrieved successfully")
+                self.logger.debug("Knowledge base retrieved successfully")
             return result
         except Exception:
             raise
@@ -18431,9 +19253,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             result = results[0] if results else None
             if result:
-                self.logger.debug("✅ Knowledge base updated successfully")
+                self.logger.debug("Knowledge base updated successfully")
                 return True
-            self.logger.warning("⚠️ Knowledge base not found")
+            self.logger.warning("Knowledge base not found")
             return False
         except Exception:
             raise
@@ -18566,18 +19388,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             user_key = user.get("_key") or user.get("id")
             if not user_key:
                 self.logger.error(
-                    f"❌ User record for {user_id} has no '_key' or 'id' field — "
+                    f"User record for {user_id} has no '_key' or 'id' field — "
                     f"keys present: {list(user.keys())}"
                 )
                 return {"valid": False, "success": False, "code": 500, "reason": "Internal error: user record is malformed"}
             if not await self.kb_exists(kb_id):
-                self.logger.warning(f"❌ kb_exists returned false during folder creation by user {user_id}")
+                self.logger.warning(f"kb_exists returned false during folder creation by user {user_id}")
                 return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
             user_role = await self.get_user_kb_permission(kb_id, user_key, org_id=request_org())
             if user_role not in ["OWNER", "WRITER"]:
                 if user_role is None:
                     self.logger.warning(
-                        f"❌ Permission check returned None for user {user_key} on KB {kb_id} "
+                        f"Permission check returned None for user {user_key} on KB {kb_id} "
                         f"(KB exists but no permission found or permission query failed)"
                     )
                     return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
@@ -18974,7 +19796,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if len(keys) < BLOCK_DELETE_BATCH_SIZE:
                     break
             if total:
-                self.logger.debug(f"🗑️ Deleted {total} block(s) from {blocks}")
+                self.logger.debug(f"Deleted {total} block(s) from {blocks}")
             return total
         except Exception:
             raise
@@ -19094,7 +19916,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result = await attempt()
             if result.get("success") or not self._is_write_conflict(result.get("reason")):
                 return result
-            self.logger.warning(f"⚠️ Write-write conflict while deleting records; retrying ({n + 1}/{attempts})")
+            self.logger.warning(f"Write-write conflict while deleting records; retrying ({n + 1}/{attempts})")
             await asyncio.sleep(0.2 * (n + 1))
         return result
 
@@ -19103,7 +19925,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         record_ids: list[str],
         connector_id: str,
         transaction: str | None = None,
-        cascade_children: bool = True,
+        cascade_children: bool = True,  # noqa: FBT001, FBT002
         within_folder_id: str | None = None,
         *,
         include_trashed_roots: bool = False,
@@ -19149,7 +19971,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "eventData": None,
                 }
             edge_collections = await self._get_all_edge_collections()
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -20255,7 +21077,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "eventData": None,
                 }
             edge_collections = await self._get_all_edge_collections()
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -20519,9 +21341,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
             results = await self.execute_query(query, bind_vars=bind_vars, transaction=transaction)
             if results:
-                self.logger.debug(f"✅ Removed {len(results)} permissions from KB {kb_id}")
+                self.logger.debug(f"Removed {len(results)} permissions from KB {kb_id}")
                 return True
-            self.logger.warning(f"⚠️ No permissions found to remove from KB {kb_id}")
+            self.logger.warning(f"No permissions found to remove from KB {kb_id}")
             return False
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="remove_kb_permission")
@@ -20583,7 +21405,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> dict | None:
         """Optimistically update permissions for users and teams on a knowledge base"""
         try:
-            self.logger.debug(f"🚀 Optimistic update: {len(user_ids or [])} users and {len(team_ids or [])} teams on KB {kb_id} to {new_role}")
+            self.logger.debug(f"Optimistic update: {len(user_ids or [])} users and {len(team_ids or [])} teams on KB {kb_id} to {new_role}")
 
             # Quick validation of inputs
             if not user_ids and not team_ids:
@@ -20670,7 +21492,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return {"success": False, "reason": "Query execution failed", "code": 500}
 
             # Log the raw result for debugging
-            self.logger.debug(f"🔍 Update query result: {result}")
+            self.logger.debug(f"Update query result: {result}")
 
             updated_permissions = result["updated_permissions"]
 
@@ -20688,7 +21510,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     }
                 # Teams don't have roles, so we don't update them
 
-            self.logger.debug(f"✅ Optimistically updated {len(updated_permissions)} permissions for KB {kb_id}")
+            self.logger.debug(f"Optimistically updated {len(updated_permissions)} permissions for KB {kb_id}")
 
             return {
                 "success": True,
@@ -21211,7 +22033,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Delete main record
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Outlook record {record_id} with {len(attachment_ids)} attachments")
+            self.logger.debug(f"Deleted Outlook record {record_id} with {len(attachment_ids)} attachments")
 
             connector_name = record.get("connectorName") or Connectors.OUTLOOK.value
             payload = await self._create_deleted_record_event_payload(record, mail_record)
@@ -21420,7 +22242,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Delete main record
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Gmail record {record_id} with {len(attachment_ids)} attachments")
+            self.logger.debug(f"Deleted Gmail record {record_id} with {len(attachment_ids)} attachments")
 
             # Create event payload for router to publish
             try:
@@ -21488,7 +22310,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Delete main record
             await self._delete_main_record(record_id, transaction)
 
-            self.logger.debug(f"✅ Deleted Drive record {record_id}")
+            self.logger.debug(f"Deleted Drive record {record_id}")
 
             # Create event payload for router to publish
             try:
@@ -21640,6 +22462,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         only_containers: bool = False,
         record_group_ids: list[str] | None = None,
         placeholders_prefiltered: bool = False,
+        author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """Filter conditions and their bind parameters, as ``(conditions, params)``,
         matching ``_kh_v2_filters_cypher`` condition for condition.
@@ -21656,7 +22480,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         if search_query:
             params.update(name_query_params(search_query))
-            conditions.append(f"CONTAINS({aql_name_key('node.name')}, @kh_search)")
+            named = f"CONTAINS({aql_name_key('node.name')}, @kh_search)"
+            conditions.append(f"({named} OR {aql_file_name('node.name', 'node.id')})" if "kh_ext" in params else named)
 
         if node_types:
             params["kh_node_types"] = node_types
@@ -21678,12 +22503,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not window:
                 continue
             field = "createdAt" if label == "created" else "updatedAt"
+            bounds: list[str] = []
             if window.get("gte") is not None:
                 params[f"kh_{label}_gte"] = window["gte"]
-                conditions.append(f"node.{field} >= @kh_{label}_gte")
+                bounds.append(f"node.{field} >= @kh_{label}_gte")
             if window.get("lte") is not None:
                 params[f"kh_{label}_lte"] = window["lte"]
-                conditions.append(f"node.{field} <= @kh_{label}_lte")
+                bounds.append(f"node.{field} <= @kh_{label}_lte")
+            if bounds and window.get(KH_DATES_RECORDS_ONLY):
+                conditions.append(f'(node.nodeType != "record" OR ({" AND ".join(bounds)}))')
+            else:
+                conditions.extend(bounds)
 
         if size:
             # "Unknown size" is not "zero bytes", so a record without one is
@@ -21724,6 +22554,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "(node.hasChildren == true "
                 'OR node.nodeType IN ["app", "recordGroup", "folder"])'
             )
+
+        if author_ids:
+            # `khAuthor` is read off the record (`kh_n`) when the slim map is built (`_KH_AUTHOR_AQL`); the slim map is
+            # a projection with no `_id`, and an App's row has no such field, so only a record can match.
+            params["kh_author_ids"] = list(author_ids)
+            params["kh_author_edges"] = kh_author_edges()
+            conditions.append('(node.nodeType == "record" AND node.khAuthor == true)')
+
+        if modifier_ids:
+            # Read as `khAuthor` is (`_KH_MODIFIER_AQL`); both conditions must hold when both facets are sent.
+            params["kh_modifier_ids"] = list(modifier_ids)
+            params["kh_modifier_edges"] = kh_modifier_edges()
+            conditions.append('(node.nodeType == "record" AND node.khModifier == true)')
 
         return conditions, params
 
@@ -21781,7 +22624,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "sizeInBytes": f"{node_var}.sizeInBytes",
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
-            "webUrl": f"{node_var}.webUrl",
+            "webUrl": _aql_shown_weburl(node_var),
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"NOT_NULL({node_var}.isInternal, false)",
             "isPlaceholder": f"{node_var}.isPlaceholder == true",
@@ -21825,6 +22668,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
         names_only: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), with the envelope, row shape and paging of
         ``Neo4jProvider.get_knowledge_hub_root_nodes_v2``. It also serves global
@@ -21838,8 +22683,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         conditions, bind_vars = self._kh_v2_filters_aql(
             search_query, node_types, record_types, indexing_status,
             created_at, updated_at, size, origins, connector_ids,
-            only_containers=only_containers,
+            only_containers=only_containers, author_ids=author_ids, modifier_ids=modifier_ids,
         )
+        # An App's row has no `khAuthor`: the condition rules every App out and reads neither bind (an unused bind fails the query).
+        bind_vars.pop("kh_author_ids", None)
+        bind_vars.pop("kh_author_edges", None)
+        bind_vars.pop("kh_modifier_ids", None)
+        bind_vars.pop("kh_modifier_edges", None)
         row = self._kh_v2_projection_aql(
             node_var="app",
             parent_var="parent",
@@ -22011,6 +22861,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         LET kh_linked_apps = !kh_user_ok ? [] : (
             FOR kh_link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER kh_link._from == u._id
+                FILTER DOCUMENT(kh_link._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
                 FILTER linked != null AND {aql_app_in_org("linked", org)} AND linked.accessLimit == null
                     AND {aql_app_not_deleting("linked")}
@@ -22028,6 +22879,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR app_handle IN UNION(
                     (FOR p IN {CollectionNames.PERMISSION.value}
                         FILTER p._from == g AND STARTS_WITH(p._to, "{CollectionNames.APPS.value}/")
+                        // The user's own grant on a knowledge base counts only with a knowledge base role
+                        FILTER g != u._id OR {_aql_kb_edge_role_ok("p")} OR DOCUMENT(p._to).type != "{Connectors.KNOWLEDGE_BASE.value}"
                         RETURN p._to),
                     (FOR r IN {CollectionNames.USER_APP_RELATION.value}
                         FILTER r._from == g
@@ -22119,6 +22972,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         LET linked_grants = (
             FOR kh_link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER kh_link._from == u._id
+                FILTER DOCUMENT(kh_link._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                 LET src_grantees = APPEND([kh_link._to], (
                     FOR p IN {CollectionNames.PERMISSION.value}
                         FILTER p._from == kh_link._to AND p.type == "USER"
@@ -22211,7 +23065,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         }
         rows = await self._kh_v3_check_stage(
             "targets",
-            {**bind, "kh_ids": ids, "kh_vrids": vrids, "grantee_ids": access["grantee_ids"]},
+            {**bind, "kh_ids": ids, "kh_vrids": vrids, "grantee_ids": access["grantee_ids"], "user_key": user_key},
             transaction, timeout=timeout,
         )
         admitted = await self._kh_v3_admitted_by_walks(
@@ -22400,7 +23254,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             (FOR t IN {records} FILTER t.virtualRecordId IN @kh_vrids AND t.orgId == @org_id RETURN t)
         )
         FOR t IN kh_targets
-            FILTER t.orgId == @org_id AND t.isDeleted != true
+            FILTER t.orgId == @org_id AND t.isDeleted != true AND t.isDeletedAtSource != true
                 AND (t.isPlaceholder != true OR t._key IN @kh_ids)
             LET kh_is_app = IS_SAME_COLLECTION("{apps}", t)
             LET kh_is_record = IS_SAME_COLLECTION("{records}", t)
@@ -22422,11 +23276,24 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET kh_attachment = kh_ok ? false
                 : (kh_is_record AND t.origin != null AND t.origin != "CONNECTOR"
                     ? (LENGTH(FOR kh_a IN {apps} FILTER kh_a._key == t.connectorId LIMIT 1 RETURN 1) == 0
-                       AND LENGTH(FOR kh_g IN {CollectionNames.PERMISSION.value}
-                                    FILTER kh_g._to == t._id
-                                        AND PARSE_IDENTIFIER(kh_g._from).key IN @grantee_ids
-                                        AND {_aql_grant_edge("kh_g._from", "kh_g")}
-                                    LIMIT 1 RETURN 1) > 0)
+                       AND LENGTH(
+                           // the grantees by collection and key, as the access check reads them: a holder of another
+                           // collection that shares a grantee's key (a SourceAccount) holds nothing
+                           LET kh_me = CONCAT("{CollectionNames.USERS.value}/", @user_key)
+                           LET kh_holders = APPEND([kh_me], UNION(
+                               (FOR kh_m IN {CollectionNames.PERMISSION.value}
+                                   FILTER kh_m._from == kh_me AND kh_m.type == "USER"
+                                       AND PARSE_IDENTIFIER(kh_m._to).collection IN
+                                           ["{CollectionNames.GROUPS.value}", "{CollectionNames.ROLES.value}", "{CollectionNames.TEAMS.value}"]
+                                   RETURN kh_m._to),
+                               (FOR kh_o IN {CollectionNames.BELONGS_TO.value}
+                                   FILTER kh_o._from == kh_me AND STARTS_WITH(kh_o._to, "{CollectionNames.ORGS.value}/")
+                                   RETURN kh_o._to)))
+                           FOR kh_g IN {CollectionNames.PERMISSION.value}
+                               FILTER kh_g._to == t._id AND kh_g._from IN kh_holders
+                                   AND PARSE_IDENTIFIER(kh_g._from).key IN @grantee_ids
+                                   AND {_aql_grant_edge("kh_g._from", "kh_g")}
+                               LIMIT 1 RETURN 1) > 0)
                     : false)
             LET kh_walk = kh_app != null AND NOT kh_is_app AND NOT kh_ok
             FILTER kh_ok OR kh_attachment OR kh_walk
@@ -22683,7 +23550,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
         Any connector may list them: the walks, not the connectorId, place a node."""
         found = await self._kh_v3_run("name_matches", {
-            "org_id": org_id, **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            "org_id": org_id, "kh_stem": "", "kh_ext": "", **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
         }, transaction)
         return None if len(found) > self._KH_NAME_FIRST_MAX else found
 
@@ -22889,6 +23756,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             filters.get("connector_ids"),
             only_containers=bool(filters.get("only_containers")),
             record_group_ids=filters.get("record_group_ids"),
+            author_ids=filters.get("author_ids"),
+            modifier_ids=filters.get("modifier_ids"),
             # Decided on the node in the slim query, as Neo4j's listing does.
             placeholders_prefiltered=True,
         )
@@ -23220,6 +24089,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # here, before the page is cut. Other listings never filter on it, so
         # they skip the edge reads.
         sidebar = any("node.hasChildren" in c for c in conditions)
+        # Read only when the Author filter asks for it: probed from the record, which the slim map does not carry.
+        author = f",\n                        khAuthor: ({_KH_AUTHOR_AQL})" if any("node.khAuthor" in c for c in conditions) else ""
+        author += f",\n                        khModifier: ({_KH_MODIFIER_AQL})" if any("node.khModifier" in c for c in conditions) else ""
         kid = _aql_has_child("kh_n")
         # A browse's sidebar keeps a record exactly where its arrow is on, which `sidebar_rows` reads apart (`_kh_v3_page_rows`) for the records
         # that can have one: a hierarchy child, or a record filed in it where the App opens everything (`_aql_kh_filed`). Planning, not
@@ -23277,7 +24149,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         connector: NOT_NULL(kh_n.connector, kh_app.type),
                         connectorId: NOT_NULL(kh_n.connectorId, kh_app._key),
                         isPlaceholder: kh_n.isPlaceholder == true,
-                        hasChildren: {has_children}
+                        hasChildren: {has_children}{author}
                     }}{where}
                     LET sortKey = {key_expr}
                     RETURN [kh_h, node.nodeType, sortKey{probe}]
@@ -23436,6 +24308,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR kh_n IN UNION(
                 (FOR x IN {records} FILTER x.orgId == @org_id AND x.isDeleted != true
                     FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
+                        OR {aql_file_name("NOT_NULL(x.name, x.recordName, x.groupName)", "x._key")}
                     LIMIT @kh_cap
                     RETURN x._id),
                 (FOR x IN {groups} FILTER x.orgId == @org_id AND x.isDeleted != true
@@ -23524,7 +24397,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER kh_pe.relationshipType IN {hierarchy}
                             FILTER IS_SAME_COLLECTION("{apps}", kh_p) OR IS_SAME_COLLECTION("{groups}", kh_p)
                                 OR IS_SAME_COLLECTION("{records}", kh_p)
-                            FILTER kh_p.accessOnly != true
+                            FILTER kh_p.accessOnly != true AND kh_p.isDeletedAtSource != true
                             RETURN kh_p._key
                     ),
                     ownGroups: (FOR kh_g IN {owns("kh_c")} RETURN {{id: kh_g._key, deleted: kh_g.isDeleted == true}})
@@ -24098,7 +24971,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN v._key
             ))
 
-            LET all_keys = UNIQUE(APPEND(seeds, closure_keys))
+            // Each record's own app, so a trail can start at it whatever lies between.
+            LET seed_apps = (
+                FOR seed IN seeds
+                    LET s = DOCUMENT(CONCAT(@records_col, "/", seed))
+                    FILTER s != null AND s.orgId == @org_id AND s.connectorId != null
+                    RETURN s.connectorId
+            )
+
+            LET all_keys = UNIQUE(APPEND(APPEND(seeds, closure_keys), seed_apps))
 
             FOR id IN all_keys
                 LET rec = DOCUMENT(CONCAT(@records_col, "/", id))
@@ -24153,6 +25034,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     id: id,
                     type: ntype,
                     name: nname,
+                    group_type: (rec == null AND rg != null) ? rg.groupType : null,
+                    connector_id: rec != null ? rec.connectorId : null,
                     parents: APPEND(rr_parents, bt_parents)
                 }
         """
@@ -24180,6 +25063,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "id": row_id,
                     "type": row.get("type") or "record",
                     "name": row.get("name") or row_id,
+                    **({"groupType": row["group_type"]} if row.get("group_type") else {}),
+                    **({"connectorId": str(row["connector_id"])} if row.get("connector_id") else {}),
                 }
                 parents[row_id] = row.get("parents") or []
             elapsed = time.perf_counter() - start
@@ -24287,7 +25172,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     @staticmethod
     def _in_collections(collections: tuple[str, ...], var: str) -> str:
         return "(" + " OR ".join(f'IS_SAME_COLLECTION("{c}", {var})' for c in collections) + ")"
-    _MEMBERSHIP_ENTITY_TYPES = TAXONOMY_ENTITY_TYPES | set(_LINKED_ENTITY_NODES)
+    _MEMBERSHIP_ENTITY_TYPES = TAXONOMY_ENTITY_TYPES | set(_LINKED_ENTITY_NODES) | {EntityType.NAMED_ENTITY.value}
     _ENTITY_CANDIDATE_RECORD_FIELDS: tuple[str, ...] = (
         "_key", "recordName", "recordType", "connectorId", "virtualRecordId",
         "webUrl", "hideWeburl", "sourceLastModifiedTimestamp", "updatedAtTimestamp",
@@ -24435,23 +25320,34 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN 1) == 0)"""
 
     def _entity_candidate_scan_aql(
-        self, entity_type: str, *, filter_record_types: bool, filter_within: bool = False,
+        self, entity_type: str, *, filter_record_types: bool, filter_within: bool = False, by_key: bool = False,
+        listed: bool = False, dated: str = "",
     ) -> tuple[str, str]:
         """``(scope, scan_expr)`` for a non-record entity type: ``scope``
         binds per-ref variables, ``scan_expr`` evaluates to at most
         ``@scan_cap`` candidate record documents of ``ref``. ``filter_within``
-        narrows by ``@within`` before the cap."""
+        narrows by ``@within`` before the cap. ``listed``: the records the
+        Knowledge listing shows, indexed or not, in place of the indexed ones
+        (no ``@completed``). ``dated``: the ``FILTER`` lines of a time range on ``rec``
+        (``_append_source_created_time_filters``), held before the cap like ``@within``."""
         records = CollectionNames.RECORDS.value
         record_type_filter = (
             "FILTER rec.recordType IN @record_types" if filter_record_types else ""
         )
         within_filter = f"FILTER {self._entity_within_aql('rec')}" if filter_within else ""
+        # ``by_key``: record id order after the ref's cursor, ``@window`` at a time from ``@offset``. The edges' record ids
+        # are sorted before any record is read, so the LIMIT stops the reads: no candidate count bounds the walk. The
+        # sort and the cursor compare the same string (the record's ``_id``), so the two agree under AQL's string order.
+        cut = "LIMIT @offset, @window" if by_key else "LIMIT @scan_cap"
+        after_filter = (f'FILTER ref.after == null OR rec_id > CONCAT("{records}/", ref.after)\n                        SORT rec_id'
+                        if by_key else "")
         record_filter = f"""FILTER rec != null AND rec.orgId == @org_id AND rec.isDeleted != true
-                        FILTER {aql_searchable_record("rec", "completed")}
+                        FILTER {"rec.isPlaceholder != true AND rec.isInternal != true" if listed
+                                else aql_searchable_record("rec", "completed")}
                         FILTER rec.connectorId IN ref.connectorIds
                         {record_type_filter}
-                        {within_filter}
-                        LIMIT @scan_cap
+                        {within_filter}{dated}
+                        {cut}
                         RETURN rec"""
         if entity_type == PERSON_ENTITY_TYPE:
             # Each type in both directions, the person always at the users or
@@ -24477,6 +25373,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER edge._from IN people AND edge.edgeType IN ref.inTypes
                                 AND STARTS_WITH(edge._to, "{records}/")
                             RETURN edge._to))
+                        {after_filter}
                         LET rec = DOCUMENT(rec_id)
                         {record_filter}
                 )"""
@@ -24570,7 +25467,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
 
     def _permitted_entity_records_aql(
-        self, entity_type: str, *, filter_record_types: bool
+        self, entity_type: str, *, filter_record_types: bool, by_key: bool = False, listed: bool = False,
+        dated: str = "",
     ) -> str:
         """Walk each ref's candidate window in order, keeping up to ``@limit``
         rows the user ``u`` may read, each with its position in the window.
@@ -24584,16 +25482,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             record_type_check = (
                 "AND one.recordType IN @record_types" if filter_record_types else ""
             )
+            # The time range's FILTER lines read ``rec``: the one record is held to them in a loop of its own.
+            one_hit = f"(FOR rec IN [one] {dated} RETURN rec)" if dated else "[one]"
             window = f"""
                 LET one = DOCUMENT(CONCAT("{records}/", ref.id))
                 LET win = (one != null AND @offset == 0 AND one.orgId == @org_id
                     AND one.isDeleted != true
                     AND one.connectorId IN ref.connectorIds {record_type_check}
-                    AND {self._entity_within_aql("one")}) ? [one] : []
+                    AND {self._entity_within_aql("one")}) ? {one_hit} : []
+                LET capped = false"""
+        elif by_key:
+            scope, scan_expr = self._entity_candidate_scan_aql(
+                entity_type, filter_record_types=filter_record_types, filter_within=True, by_key=True, listed=listed,
+                dated=dated,
+            )
+            window = f"""
+                {scope}
+                LET win = {scan_expr}
                 LET capped = false"""
         else:
             scope, scan_expr = self._entity_candidate_scan_aql(
-                entity_type, filter_record_types=filter_record_types, filter_within=True,
+                entity_type, filter_record_types=filter_record_types, filter_within=True, listed=listed, dated=dated,
             )
             window = f"""
                 {scope}
@@ -24612,30 +25521,72 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FILTER u != null
             FOR ref IN @refs
                 {window}
-                LET hits = (
-                    FOR pos IN (LENGTH(win) > 0 ? 0..(LENGTH(win) - 1) : [])
+                LET positions = LENGTH(win) > 0 ? 0..(LENGTH(win) - 1) : []
+                // Rows an app-level grant admits, and the rows that need the role check, are two subqueries beside each
+                // other. The role subquery sits one subquery deep, not two: ArangoDB's planning time grows with how
+                // deep the subqueries nest (the same role subquery planned in 18 ms flat and 35 ms in a second subquery).
+                // Domain, "anyone" and link shares grant no access, as in every other access check.
+                LET app_hits = (
+                    FOR pos IN positions
                         LET rec = win[pos]
-                        LET app_granted = rec.connectorId IN @app_level_connector_ids
-                        // Domain, "anyone" and link shares grant no access, as in
-                        // every other access check.
-                        LET checked = (
-                            FOR needed IN (app_granted ? [] : [1])
-                                {record_role}
-                                LET role = IS_ARRAY(permission_role)
-                                    ? (LENGTH(permission_role) > 0 ? permission_role[0] : null)
-                                    : permission_role
-                                RETURN role != null AND role != ""
-                        )
-                        FILTER app_granted OR checked[0] == true
+                        FILTER rec.connectorId IN @app_level_connector_ids
                         LIMIT @limit
                         RETURN {{pos: pos, row: {projection}}}
                 )
-                RETURN {{id: ref.id, hits: hits, window_size: LENGTH(win), capped: capped}}
+                LET checked_hits = (
+                    FOR pos IN positions
+                        LET rec = win[pos]
+                        FILTER NOT (rec.connectorId IN @app_level_connector_ids)
+                        {record_role}
+                        LET role = IS_ARRAY(permission_role)
+                            ? (LENGTH(permission_role) > 0 ? permission_role[0] : null)
+                            : permission_role
+                        FILTER role != null AND role != ""
+                        LIMIT @limit
+                        RETURN {{pos: pos, row: {projection}}}
+                )
+                // Each part is already the first @limit of its kind in window order, so the first @limit of both are the
+                // first @limit of the window.
+                LET hits = (
+                    FOR hit IN APPEND(app_hits, checked_hits)
+                        SORT hit.pos
+                        LIMIT @limit
+                        RETURN hit
+                )
+                RETURN {{id: ref.id, hits: hits, window_size: LENGTH(win), capped: capped,
+                         last: LENGTH(win) > 0 ? LAST(win)._key : null}}
             """
 
     async def get_record_people(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_people`."""
         return await self._record_linked_entities(record_id, org_id, EntityType.PERSON.value)
+
+    async def get_records_people_summary(
+        self, record_ids: Sequence[str], org_id: str, *,
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
+    ) -> dict[str, dict[str, dict[str, Any] | None]]:
+        """See :meth:`IGraphDBProvider.get_records_people_summary`."""
+        ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
+        if not ids or not edges:
+            return {}
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR key IN @ids
+                LET rec = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", key))
+                FILTER rec != null AND rec.orgId == @org_id
+                FOR p, e IN 1..1 OUTBOUND rec {CollectionNames.ENTITY_RELATIONS.value}
+                    FILTER e.edgeType IN @edges AND p != null AND p.orgId == @org_id
+                        AND (IS_SAME_COLLECTION("{users}", p) OR IS_SAME_COLLECTION("{people}", p))
+                    RETURN {{recordId: rec._key, edgeType: e.edgeType, id: p._key,
+                             collection: IS_SAME_COLLECTION("{users}", p) ? "{users}" : "{people}",
+                             fullName: p.fullName, firstName: p.firstName, lastName: p.lastName,
+                             email: p.email, sourceTimestamp: e.sourceTimestamp}}
+            """,
+            bind_vars={"ids": ids, "org_id": org_id, "edges": edges},
+        )
+        return pick_people_summary(
+            (dict(r) for r in rows or [] if r), author_edges, modifier_edges, name_from_email=name_from_email)
 
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""
@@ -24714,12 +25665,24 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         window: int = 200,
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
+        any_order: bool = False,
+        by_key: bool = False,
+        listed: bool = False,
+        time_range: Mapping[str, Any] | None = None,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
+        check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
         if not refs or not org_id or not user_key:
             return {}
 
         limit = max(1, limit_per_entity)
+        dated_vars: dict[str, Any] = {}
+        # Each FILTER on a line of its own after the within filter; undated, the statement is unchanged.
+        dated = "".join(
+            f"\n                        {line.strip()}"
+            for line in (self._append_source_created_time_filters("", dict(time_range), dated_vars, var="rec") if time_range else "").splitlines()
+            if line.strip()
+        )
         results: dict[tuple[str, str], PermittedEntityRows] = {}
         for ref_type, refs_by_id in self._entity_refs_by_type(refs).items():
             for ref_id in refs_by_id:
@@ -24734,16 +25697,21 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "user_key": user_key,
                 "app_level_connector_ids": list(app_level_connector_ids),
                 "within": within_param(within),
+                **dated_vars,
             }
-            if ref_type != EntityType.RECORD.value:
+            if ref_type != EntityType.RECORD.value and not listed:
                 bind_vars["completed"] = ProgressStatus.COMPLETED.value
             if record_types:
                 bind_vars["record_types"] = list(record_types)
-            query = self._permitted_entity_records_aql(ref_type, filter_record_types=bool(record_types))
+            query = self._permitted_entity_records_aql(
+                ref_type, filter_record_types=bool(record_types), by_key=by_key, listed=listed, dated=dated,
+            )
             for key, rows in (await self._walk_permitted_windows(
                 query, bind_vars, query_refs, ref_type,
                 offset=max(0, offset), window=max(1, window), limit=limit,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=timeout_seconds, by_key=by_key,
+                # The scan stops after the window's candidates, so it reads no more than it returns.
+                scan_cap=None if by_key else max(1, window) if any_order else ENTITY_CANDIDATE_SCAN_CAP,
             )).items():
                 results[(ref_type, key)] = rows
         return results
@@ -24759,10 +25727,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         window: int,
         limit: int,
         timeout_seconds: float | None,
+        scan_cap: int | None = ENTITY_CANDIDATE_SCAN_CAP,
+        by_key: bool = False,
     ) -> dict[str, PermittedEntityRows]:
         """Run the permitted-records query over ``window`` in chunks of
         ``_PERMITTED_WALK_CHUNK`` candidates, dropping each ref once it has
         ``limit`` rows or its candidates run out.
+
+        ``by_key``: each chunk starts after the last candidate id of the one
+        before, not at an offset, so a candidate deleted or added between two
+        chunk queries cannot shift the next chunk past one still there.
 
         AQL evaluates a subquery for every row of a block before a later
         LIMIT applies, so one query over the whole window does the full
@@ -24775,15 +25749,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         capped: dict[str, bool] = dict.fromkeys(hits, False)
         short: set[str] = set()
         pending = list(refs)
+        last: dict[str, str] = {}
         walked = 0
         single = ref_type == EntityType.RECORD.value
         while pending and walked < window:
             size = window - walked if single else min(_PERMITTED_WALK_CHUNK, window - walked)
-            binds = {**bind_vars, "refs": pending, "offset": offset + walked}
+            binds = {**bind_vars, "refs": pending, "offset": offset if by_key else offset + walked}
             # Arango rejects bind vars the query does not reference.
             if not single:
                 binds["window"] = size
-                binds["scan_cap"] = ENTITY_CANDIDATE_SCAN_CAP
+                if scan_cap is not None:
+                    binds["scan_cap"] = scan_cap
             remaining = None
             if timeout_seconds is not None:
                 remaining = timeout_seconds - (time.monotonic() - started)
@@ -24796,7 +25772,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     )
                 remaining = max(0.1, remaining)
             rows = await self.execute_query(
-                query, bind_vars=binds,
+                query, bind_vars=binds, options=_PERMITTED_WALK_QUERY_OPTIONS,
                 **({"timeout_seconds": remaining} if remaining is not None else {}),
             )
             # No row for a ref (an unknown user returns none) ends its walk.
@@ -24813,18 +25789,25 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 capped[ref_id] = capped[ref_id] or bool(row.get("capped"))
                 if got < size:
                     short.add(ref_id)
+                elif by_key:
+                    if not row.get("last"):
+                        # Fail closed: without the cursor the next chunk could only repeat or skip candidates.
+                        raise RuntimeError("permitted-records walk got a full chunk without its last candidate id")
+                    last[ref_id] = str(row["last"])
             short.update(r["id"] for r in pending if r["id"] not in answered)
             walked += size
             if single:
                 short.update(hits)
             pending = [r for r in pending if r["id"] not in short and len(hits[r["id"]]) < limit]
+            if by_key:
+                pending = [{**r, "after": last[r["id"]]} for r in pending]
         return {
             # A ref stopped by its limit has more candidates than were read;
             # only a short chunk gives the window's true size.
             ref_id: PermittedEntityRows.from_window(
                 ref_hits, limit=limit,
                 window_size=sizes[ref_id] if ref_id in short else max(sizes[ref_id], window),
-                capped=capped[ref_id],
+                capped=capped[ref_id] and scan_cap == ENTITY_CANDIDATE_SCAN_CAP,
             )
             for ref_id, ref_hits in hits.items()
         }
@@ -24989,6 +25972,352 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return [dict(row) for row in rows or [] if row and row.get("id")]
 
+    async def find_named_nodes(
+        self, org_id: str, fragment: str, *, limit: int, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_named_nodes`."""
+        wanted = (fragment or "").lower()
+        if not org_id or not wanted:
+            return []
+        match = """n.orgId == @org_id AND (CONTAINS(LOWER(NOT_NULL(n.fullName, "")), @f)
+                    OR CONTAINS(LOWER(CONCAT(NOT_NULL(n.firstName, ""), " ", NOT_NULL(n.lastName, ""))), @f)
+                    OR CONTAINS(LOWER(NOT_NULL(n.email, "")), @f))"""
+
+        def keyset(coll: str) -> str:
+            return f"(@ac == null OR @ac < @{coll} OR (@ac == @{coll} AND n._key > @aid))"
+
+        rows = await self.execute_query(
+            f"""
+            LET users = (
+                FOR n IN {CollectionNames.USERS.value}
+                    FILTER {match} AND {keyset("users")}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @users, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            LET people = (
+                FOR n IN {CollectionNames.PEOPLE.value}
+                    FILTER {match} AND {keyset("people")}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @people, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            FOR row IN APPEND(users, people)
+                SORT row.collection, row.id
+                LIMIT @limit
+                RETURN row
+            """,
+            bind_vars={
+                "org_id": org_id, "f": wanted, "limit": max(1, limit),
+                "ac": after[0] if after else None, "aid": after[1] if after else None,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [dict(row) for row in rows or [] if row and row.get("id")]
+
+    async def find_nodes_by_emails(
+        self, org_id: str, emails: Sequence[str], *, limit: int | None = None, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_nodes_by_emails`."""
+        wanted = sorted({e for e in emails or () if e})
+        if not org_id or not wanted:
+            return []
+
+        def keyset(coll: str) -> str:
+            return f"(@ac == null OR @ac < @{coll} OR (@ac == @{coll} AND n._key > @aid))"
+
+        match = 'n.orgId == @org_id AND LOWER(TRIM(NOT_NULL(n.email, ""))) IN @emails'
+        rows = await self.execute_query(
+            f"""
+            LET users = (
+                FOR n IN {CollectionNames.USERS.value}
+                    FILTER {match} AND {keyset("users")}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @users, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            LET people = (
+                FOR n IN {CollectionNames.PEOPLE.value}
+                    FILTER {match} AND {keyset("people")}
+                    SORT n._key LIMIT @limit
+                    RETURN {{id: n._key, collection: @people, fullName: n.fullName, firstName: n.firstName,
+                             lastName: n.lastName, email: n.email}}
+            )
+            FOR row IN APPEND(users, people)
+                SORT row.collection, row.id
+                LIMIT @limit
+                RETURN row
+            """,
+            bind_vars={
+                "org_id": org_id, "emails": wanted, "limit": max(1, EMAIL_NODES_MAX if limit is None else limit),
+                "ac": after[0] if after else None, "aid": after[1] if after else None,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [dict(row) for row in rows or [] if row and row.get("id")]
+
+    async def find_people_linked_to_records(
+        self,
+        org_id: str,
+        fragment: str,
+        *,
+        record_ids: Sequence[str],
+        edge_types: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_people_linked_to_records`."""
+        args = linked_people_args(org_id, fragment, record_ids, edge_types)
+        if args is None:
+            return []
+        ids, out_types, in_types, fragment = args
+        records = CollectionNames.RECORDS.value
+        relations = CollectionNames.ENTITY_RELATIONS.value
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        rows = await self.execute_query(
+            f"""
+            LET recs = (
+                FOR rid IN @record_ids
+                    LET rec = DOCUMENT(CONCAT("{records}/", rid))
+                    FILTER rec != null AND rec.orgId == @org_id
+                    RETURN rec._id
+            )
+            LET linked = UNION_DISTINCT(
+                (FOR edge IN {relations}
+                    FILTER edge._from IN recs AND edge.edgeType IN @out_types
+                    RETURN edge._to),
+                (FOR edge IN {relations}
+                    FILTER edge._to IN recs AND edge.edgeType IN @in_types
+                    RETURN edge._from))
+            FOR node_id IN linked
+                LET coll = PARSE_IDENTIFIER(node_id).collection
+                FILTER coll IN ["{users}", "{people}"]
+                LET p = DOCUMENT(node_id)
+                FILTER p != null AND p.orgId == @org_id
+                FILTER @f == ""
+                    OR CONTAINS(LOWER(NOT_NULL(p.fullName, "")), @f)
+                    OR CONTAINS(LOWER(CONCAT(NOT_NULL(p.firstName, ""), " ", NOT_NULL(p.lastName, ""))), @f)
+                    OR CONTAINS(LOWER(NOT_NULL(p.email, "")), @f)
+                SORT coll, p._key
+                RETURN {{id: p._key, collection: coll, fullName: p.fullName, firstName: p.firstName,
+                         lastName: p.lastName, email: p.email}}
+            """,
+            bind_vars={"org_id": org_id, "record_ids": ids, "out_types": out_types, "in_types": in_types, "f": fragment},
+        )
+        return [dict(row) for row in rows or [] if row and row.get("id")]
+
+    # ==================== Record filters (people) ====================
+
+    _RF_METADATA = (
+        ("departments", "BELONGS_TO_DEPARTMENT", "departmentName", "rfDepartments"),
+        ("categories", "BELONGS_TO_CATEGORY", "name", "rfCategories"),
+        ("subcategories1", "BELONGS_TO_CATEGORY", "name", "rfSubcat1"),
+        ("subcategories2", "BELONGS_TO_CATEGORY", "name", "rfSubcat2"),
+        ("subcategories3", "BELONGS_TO_CATEGORY", "name", "rfSubcat3"),
+        ("languages", "BELONGS_TO_LANGUAGE", "name", "rfLanguages"),
+        ("topics", "BELONGS_TO_TOPIC", "name", "rfTopics"),
+    )
+
+    def _rf_record_aql(self, var: str) -> str:
+        return (f"{var} != null AND {var}.orgId == @org_id AND {aql_live_record(var)} AND {aql_searchable_record(var)}"
+                f" AND {var}.virtualRecordId != null")
+
+    def _rf_metadata_aql(self, metadata_filters: Mapping[str, list[str]] | None, bind_vars: dict[str, Any], var: str) -> str:
+        """The enumeration's metadata conditions (``get_accessible_virtual_record_ids``) on record ``var``."""
+        lines: list[str] = []
+        for key, edge, prop, param in self._RF_METADATA:
+            values = (metadata_filters or {}).get(key)
+            if not values:
+                continue
+            collection = getattr(CollectionNames, edge).value
+            lines.append(f"FILTER LENGTH(FOR m IN OUTBOUND {var}._id {collection} FILTER m.{prop} IN @{param} LIMIT 1 RETURN 1) > 0")
+            bind_vars[param] = list(values)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _rf_branches(spec: PeopleSpec) -> list[tuple[str, str, str]]:
+        """One index range per node, direction and edge type: (direction, node _id, edge type), out (record -> person) first."""
+        nodes = [f"{CollectionNames.USERS.value}/{i}" for i in spec.user_ids] + [
+            f"{CollectionNames.PEOPLE.value}/{i}" for i in spec.person_ids]
+        return [(d, n, t) for d, types in (("out", spec.out_types), ("in", spec.in_types)) for n in nodes for t in types]
+
+    async def record_filter_indexes_ready(self) -> bool:
+        if getattr(self, "_rf_ready", False):
+            return True
+        try:
+            indexes = await self.http_client.get_indexes(CollectionNames.ENTITY_RELATIONS.value)
+        except Exception as exc:  # the enumeration stays exact: unknown readiness keeps the search on it
+            error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
+                                    backend="arango", op="record_filter_indexes_ready")
+            return False
+        built = {tuple(ix.get("fields") or ()) for ix in indexes if not ix.get("isBuilding")}
+        ready = all(tuple(fields) in built for _, fields in ARANGO_RECORD_FILTER_INDEXES)
+        self._rf_ready = ready
+        return ready
+
+    async def record_filter_access(self, user_key: str, org_id: str, connector_id: str) -> dict[str, Any] | None:
+        # No per-node grant probe on this store yet: the grants are read once per search and connector, not per batch.
+        return await self.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id)
+
+    def _rf_edges_aql(self, direction: str) -> tuple[str, str]:
+        """(edge filter on the person end, the record end's field) for one direction."""
+        return ("e._to == @node", "_from") if direction == "out" else ("e._from == @node", "_to")
+
+    async def record_filter_estimate(
+        self, org_id: str, spec: PeopleSpec, *, connector_ids: Sequence[str], ceiling: int,
+    ) -> int:
+        """See :meth:`IGraphDBProvider.record_filter_estimate`: the person's edges of each type, each counted up to the
+        ceiling from the vertex-centric index (hidden and other connectors' records included: it only picks the driver)."""
+        total = 0
+        relations = CollectionNames.ENTITY_RELATIONS.value
+        for direction, node, edge_type in self._rf_branches(spec):
+            person_end, record_end = self._rf_edges_aql(direction)
+            rows = await self.execute_query(
+                f"""
+                LET p = DOCUMENT(@node)
+                FILTER p != null AND p.orgId == @org_id
+                FOR e IN {relations}
+                    FILTER {person_end} AND e.edgeType == @t
+                    FILTER e.{record_end} > "{CollectionNames.RECORDS.value}/" AND e.{record_end} < "{CollectionNames.RECORDS.value}0"
+                    LIMIT @ceiling
+                    COLLECT WITH COUNT INTO n
+                    RETURN n
+                """,
+                bind_vars={"node": node, "org_id": org_id, "t": edge_type, "ceiling": max(1, ceiling)},
+            )
+            total += int((rows or [0])[0] or 0)
+            if total >= ceiling:
+                return ceiling
+        return total
+
+    async def record_filter_page(
+        self, org_id: str, spec: PeopleSpec, *, connector_ids: Sequence[str], after: object, limit: int,
+    ) -> tuple[list[tuple[str, str]], object]:
+        """See :meth:`IGraphDBProvider.record_filter_page`. One stream per (node, direction, edge type) over the
+        vertex-centric index in record order; the cursor is the last edge end each stream scanned."""
+        cursor: dict[str, str | None] = dict(after) if isinstance(after, dict) else {}
+        relations, records = CollectionNames.ENTITY_RELATIONS.value, CollectionNames.RECORDS.value
+        rows: list[tuple[str, str]] = []
+        window = max(1, int(limit))
+        for direction, node, edge_type in self._rf_branches(spec):
+            key = f"{direction}|{node}|{edge_type}"
+            if key in cursor and cursor[key] is None:
+                continue
+            person_end, record_end = self._rf_edges_aql(direction)
+            bind_vars: dict[str, Any] = {
+                "node": node, "org_id": org_id, "t": edge_type, "after": cursor.get(key) or f"{records}/",
+                "window": window, "connectors": list(connector_ids), "completedStatus": ProgressStatus.COMPLETED.value,
+            }
+            found = await self.execute_query(
+                f"""
+                LET p = DOCUMENT(@node)
+                LET scanned = p == null OR p.orgId != @org_id ? [] : (
+                    FOR e IN {relations}
+                        FILTER {person_end} AND e.edgeType == @t
+                        FILTER e.{record_end} > @after AND e.{record_end} < "{records}0"
+                        SORT e.{record_end}
+                        LIMIT @window
+                        RETURN e.{record_end}
+                )
+                LET hits = (
+                    FOR rid IN scanned
+                        LET r = DOCUMENT(rid)
+                        FILTER {self._rf_record_aql("r")} AND r.connectorId IN @connectors
+                        RETURN [r._key, r.virtualRecordId]
+                )
+                RETURN {{hits: hits, last: LAST(scanned), n: LENGTH(scanned)}}
+                """,
+                bind_vars=bind_vars,
+            )
+            out = (found or [{}])[0] or {}
+            rows.extend((str(h[0]), str(h[1])) for h in out.get("hits") or [])
+            cursor[key] = str(out["last"]) if int(out.get("n") or 0) >= window and out.get("last") else None
+        done = all(v is None for v in cursor.values())
+        return rows, (None if done else cursor)
+
+    async def record_filter_matching(self, org_id: str, spec: PeopleSpec, record_ids: Sequence[str]) -> set[str]:
+        """See :meth:`IGraphDBProvider.record_filter_matching`: each record's own edges, probed from the record."""
+        ids = sorted({i for i in record_ids if i})
+        if not ids:
+            return set()
+        rows = await self.execute_query(
+            f"""
+            FOR key IN @ids
+                LET rec = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", key))
+                FILTER rec != null AND rec.orgId == @org_id
+                {self._people_probe_aql("rec")}
+                RETURN rec._key
+            """,
+            bind_vars={"ids": ids, "org_id": org_id, "people": [spec.as_ref()]},
+        )
+        return {str(r) for r in rows or [] if r}
+
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See :meth:`IGraphDBProvider.org_node_kinds`: each id looked up by key in each collection, in order. An app is the
+        org's by the shared app rule (``aql_app_in_org``), so one the orgId backfill left unstamped still counts; a
+        record or group with no orgId is the org's when its connector is."""
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids or not org_id:
+            return {}
+        apps = CollectionNames.APPS.value
+        owned = (f'(d.orgId == @org_id OR (NOT_NULL(d.orgId, "") == "" AND IS_STRING(d.connectorId) AND LENGTH('
+                 # DOCUMENT also resolves "apps/x/<key>" to <key>: the key must be the connectorId itself, as on the other stores.
+                 f'FOR kh_nc IN [DOCUMENT(CONCAT("{apps}/", d.connectorId))] FILTER kh_nc != null AND kh_nc._key == d.connectorId'
+                 f' AND {aql_app_in_org("kh_nc", "@org_id")} RETURN 1) > 0))')
+        rows = await self.execute_query(
+            f"""
+            FOR key IN @ids
+                LET kind = FIRST(
+                    FOR coll IN @colls
+                        LET d = DOCUMENT(CONCAT(coll, "/", key))
+                        FILTER d != null AND d._key == key AND {aql_live_record("d")}
+                        FILTER coll == "{apps}" ? {aql_app_in_org("d", "@org_id")} : {owned}
+                        RETURN coll
+                )
+                FILTER kind != null
+                RETURN {{id: key, kind: kind}}
+            """,
+            bind_vars={
+                "ids": ids, "org_id": org_id,
+                "colls": [CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value],
+            },
+        )
+        return {str(r["id"]): str(r["kind"]) for r in rows or [] if isinstance(r, dict)}
+
+    async def get_vrid_copies(
+        self,
+        org_id: str,
+        vrids: Sequence[str],
+        *,
+        metadata_filters: Mapping[str, list[str]] | None,
+        time_range: Mapping[str, Any] | None,
+        after: tuple[str, str] | None,
+        limit: int,
+    ) -> list[tuple[str, str, str, str]]:
+        """See :meth:`IGraphDBProvider.get_vrid_copies`. Reads by the virtual record id index."""
+        wanted = sorted({v for v in vrids if v})
+        if not wanted:
+            return []
+        after_v, after_id = after or ("", "")
+        bind_vars: dict[str, Any] = {"vrids": wanted, "org_id": org_id, "completedStatus": ProgressStatus.COMPLETED.value,
+                                     "after_v": after_v, "after_id": after_id, "limit": max(1, int(limit))}
+        metadata = self._rf_metadata_aql(metadata_filters, bind_vars, "r")
+        dates = self._append_source_created_time_filters("", dict(time_range) if time_range else None, bind_vars, var="r")
+        rows = await self.execute_query(
+            f"""
+            FOR v IN @vrids
+                FILTER v >= @after_v
+                FOR r IN {CollectionNames.RECORDS.value}
+                    FILTER r.virtualRecordId == v AND {self._rf_record_aql("r")} AND r.isPlaceholder != true AND r.isInternal != true
+                    FILTER v > @after_v OR r._key > @after_id
+                    {metadata}
+                    {dates}
+                    SORT r.virtualRecordId, r._key
+                    LIMIT @limit
+                    RETURN [r._key, r.virtualRecordId, r.connectorId, r.origin]
+            """,
+            bind_vars=bind_vars,
+        )
+        return [(str(r[0]), str(r[1]), str(r[2] or ""), str(r[3] or "")) for r in rows or []]
+
     async def get_entity_candidate_records(
         self,
         refs: list[dict[str, Any]],
@@ -25044,6 +26373,49 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         row.get("rows") or [], capped=bool(row.get("capped")),
                     )
         return results
+
+    @staticmethod
+    def _plain_unsearchable_aql(var: str) -> str:
+        return f"{var}.isDeleted != true AND {var}.isPlaceholder != true AND {var}.isInternal != true"
+
+    @staticmethod
+    def _people_probe_aql(var: str) -> str:
+        """Every clause of ``@people`` holds on record ``var``: an entityRelations edge of the clause's types, in the
+        type's direction, to one of its user or person nodes of the org. Probed from the record."""
+        relations = CollectionNames.ENTITY_RELATIONS.value
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        node_test = (f'p.orgId == @org_id AND ((IS_SAME_COLLECTION("{users}", p) AND p._key IN ref.userIds)'
+                     f' OR (IS_SAME_COLLECTION("{people}", p) AND p._key IN ref.personIds))')
+        return f"""FILTER LENGTH(
+                    FOR ref IN @people
+                        FILTER LENGTH(FOR p, e IN 1..1 OUTBOUND {var} {relations}
+                                FILTER e.edgeType IN ref.outTypes AND {node_test} LIMIT 1 RETURN 1) == 0
+                            AND LENGTH(FOR p, e IN 1..1 INBOUND {var} {relations}
+                                FILTER e.edgeType IN ref.inTypes AND {node_test} LIMIT 1 RETURN 1) == 0
+                        LIMIT 1
+                        RETURN 1) == 0"""
+
+    async def get_record_ids_matching(
+        self,
+        record_ids: Sequence[str],
+        org_id: str,
+        *,
+        people: Sequence[dict[str, Any]] | None = None,
+    ) -> frozenset[str]:
+        """See :meth:`IGraphDBProvider.get_record_ids_matching`."""
+        ids = check_records_matching_ids(record_ids)
+        if not ids or not org_id:
+            return frozenset()
+        bind_vars: dict[str, Any] = {"ids": ids, "org_id": org_id, "people": people_param(people)}
+        query = f"""
+            FOR key IN @ids
+                LET rec = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", key))
+                FILTER rec != null AND rec.orgId == @org_id AND {self._plain_unsearchable_aql("rec")}
+                {self._people_probe_aql("rec")}
+                RETURN rec._key
+        """
+        rows = await self.execute_query(query, bind_vars=bind_vars)
+        return frozenset(str(r) for r in rows or [] if r)
 
     @staticmethod
     def _record_query_linked(loop: str, where: str, item: str, decides: str | None) -> str:
@@ -25410,6 +26782,43 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in found.get("keys") or [] if r]
         return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
                                 walk_capped=walk_capped)
+
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`."""
+        if not org_id or not connector_ids:
+            return []
+        newest = self._entity_candidate_newest("rec")
+        # Filtered, then sorted and cut by the keyset in one statement: the sort runs before the limit.
+        rows = await self.execute_query(
+            f"""
+            FOR rec IN {CollectionNames.RECORDS.value}
+                FILTER rec.orgId == @org_id AND rec.isDeleted != true
+                FILTER {aql_searchable_record("rec", "completed")}
+                FILTER rec.connectorId IN @connector_ids
+                FILTER {self._entity_within_aql("rec")}
+                LET sort_ts = {newest}
+                FILTER @after_ts == null OR sort_ts < @after_ts OR (sort_ts == @after_ts AND rec._key > @after_id)
+                SORT sort_ts DESC, rec._key ASC
+                LIMIT @limit
+                RETURN {{id: rec._key, sort_ts}}
+            """,
+            bind_vars={
+                "org_id": org_id, "connector_ids": list(connector_ids), "within": within_param(within),
+                "completed": ProgressStatus.COMPLETED.value, "limit": max(1, limit),
+                "after_ts": after[0] if after else None, "after_id": after[1] if after else None,
+            },
+            **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r]
 
     _WALK_OK = "v.orgId == @org_id AND v.isDeleted != true AND v.recordType IN @record_types"
     # The walk: the records each root links to as members (one hop),
@@ -26536,12 +27945,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result: is_record ? {{
                 id: n._key, name: n.recordName,
                 nodeType: n.mimeType IN @folder_mime_types ? "folder" : "record",
-                subType: n.recordType, connector: n.connectorName, webUrl: n.webUrl,
+                subType: n.recordType, connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: n.recordType, indexingStatus: n.indexingStatus
             }} : (is_group ? {{
                 id: n._key, name: n.groupName, nodeType: "recordGroup",
                 subType: n.connectorName == "KB" ? "COLLECTION" : NOT_NULL(n.groupType, n.connectorName),
-                connector: n.connectorName, webUrl: n.webUrl,
+                connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: null, indexingStatus: null
             }} : {{
                 id: n._key, name: n.name, nodeType: "app", subType: n.type,
@@ -26589,14 +27998,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         relation_types: list[str],
         limit: int = 10,
         transaction: str | None = None,
+        *,
+        created_at: dict[str, int | None] | None = None,
+        updated_at: dict[str, int | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Cross-reference neighbours of a record that the user may access.
 
         The neighbours are listed first and then filtered by the batch access
-        check, so the limit applies to what the user can see.
+        check, so the limit applies to what the user can see. ``created_at`` /
+        ``updated_at``: bounds on each neighbour's knowledge hub date
+        (``_aql_kh_date``), in the traversal, before the cut.
         """
         if not org_id:
             return []
+        dated, date_vars = "", {}
+        for label, source, ingest, w in (("created", "sourceCreatedAtTimestamp", "createdAtTimestamp", created_at),
+                                         ("updated", "sourceLastModifiedTimestamp", "updatedAtTimestamp", updated_at)):
+            for op, key in ((">=", "gte"), ("<=", "lte")):
+                if (w or {}).get(key) is not None:
+                    dated += f"\n                    AND {_aql_kh_date('v', source, ingest)} {op} @linked_{label}_{key}"
+                    date_vars[f"linked_{label}_{key}"] = int(w[key])
         query = f"""
         FOR source IN {CollectionNames.RECORDS.value}
             FILTER source._key == @record_id AND source.orgId == @org_id
@@ -26606,16 +28027,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER e.relationshipType IN @relation_types
                     AND e.relationshipType NOT IN ["PARENT_CHILD", "ATTACHMENT"]
                 FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
-                    AND v.orgId == @org_id AND v.isDeleted != true
+                    AND v.orgId == @org_id AND v.isDeleted != true{dated}
+                // Two records can link each other both ways (an issue and its project): one row per neighbour and type.
+                COLLECT id = v._key, relationshipType = e.relationshipType INTO found = v
                 LIMIT 500
+                LET doc = FIRST(found)
                 RETURN {{
-                    id: v._key,
-                    name: v.recordName,
-                    recordType: v.recordType,
-                    connectorName: v.connectorName,
-                    webUrl: v.webUrl,
-                    relationshipType: e.relationshipType,
-                    indexingStatus: v.indexingStatus,
+                    id: id,
+                    name: doc.recordName,
+                    recordType: doc.recordType,
+                    connectorName: doc.connectorName,
+                    webUrl: {_aql_shown_weburl("doc")},
+                    relationshipType: relationshipType,
+                    indexingStatus: doc.indexingStatus,
                     userRole: null
                 }}
         """
@@ -26623,7 +28047,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             items = [
                 item for item in await self.http_client.execute_aql(
                     query,
-                    bind_vars={"record_id": record_id, "org_id": org_id, "relation_types": relation_types},
+                    bind_vars={"record_id": record_id, "org_id": org_id, "relation_types": relation_types, **date_vars},
                     txn_id=transaction,
                 ) or []
                 if item
@@ -26811,7 +28235,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Get available filter options (connector Apps) for a user.
         Returns connector apps the user has access to. Excludes the Collection app (type='KB').
         """
-        self.logger.debug(f"🔍 Getting filter options for user_key={user_key}, org_id={org_id}")
+        self.logger.debug(f"Getting filter options for user_key={user_key}, org_id={org_id}")
         start = time.perf_counter()
         try:
             apps_raw = await self.get_gated_apps(user_key, org_id, transaction)
@@ -26889,7 +28313,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Optional[Dict]: Record details with permissions if accessible, None otherwise
         """
         try:
-            self.logger.debug(f"🚀 Checking record access for user {user_id}, record {record_id}")
+            self.logger.debug("Checking record access for user %s, record %s", user_id, shown_id(record_id))
 
             # The user node of this org: a person in two orgs has one node in each.
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -26906,7 +28330,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 record_id, CollectionNames.RECORDS.value, transaction, raise_on_error=True,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record not found: {record_id}")
+                self.logger.warning("Record not found: %s", shown_id(record_id))
                 return None
             if not is_live_record(record):
                 self.logger.info("Record %s is in the trash; no access", record_id)
@@ -26943,6 +28367,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET principals = APPEND([caller], (
                 FOR linked IN {CollectionNames.AUTHENTICATED_AS.value}
                     FILTER caller != null AND linked._from == caller._id
+                    FILTER DOCUMENT(linked._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                     FILTER linked.connectorId == recordDoc.connectorId
                     RETURN DOCUMENT(linked._to)
             ))
@@ -26986,6 +28411,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 // Hop 2: Group -> RecordGroup
                 FOR recordGroup, groupToRecordGroupEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                 FILTER groupToRecordGroupEdge.type == 'GROUP' or groupToRecordGroupEdge.type == 'ROLE'
+                FILTER userDoc._id == caller._id OR recordGroup.connectorId == recordDoc.connectorId      // a linked account's, in its connector only
 
                 // Hop 3: RecordGroup -> Record
                 FOR record, recordGroupToRecordEdge IN 1..1 INBOUND recordGroup._id {CollectionNames.INHERIT_PERMISSIONS.value}
@@ -27007,6 +28433,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 // Hop 2: Group -> Parent RecordGroup (permission)
                 FOR parentRecordGroup, groupToRgEdge IN 1..1 ANY group._id {CollectionNames.PERMISSION.value}
                     FILTER groupToRgEdge.type == 'GROUP' or groupToRgEdge.type == 'ROLE'
+                    FILTER userDoc._id == caller._id OR parentRecordGroup.connectorId == recordDoc.connectorId      // a linked account's, in its connector only
 
                 // Hop 3: Parent RecordGroup -> Child RecordGroup (inherit_permissions)
                 FOR childRecordGroup, rgToRgEdge IN 1..1 INBOUND parentRecordGroup._id {CollectionNames.INHERIT_PERMISSIONS.value}
@@ -27026,6 +28453,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 // Direct user -> record_group permission (with nested record groups support)
                 FOR recordGroup, userToRgEdge IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("recordGroups", recordGroup)
+                    FILTER userDoc._id == caller._id OR recordGroup.connectorId == recordDoc.connectorId      // a linked account's, in its connector only
 
                     // Record group -> nested record groups (0 to 5 levels) -> record
                     FOR record, edge, path IN 0..5 INBOUND recordGroup._id {CollectionNames.INHERIT_PERMISSIONS.value}
@@ -27045,6 +28473,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             LET orgAccessPermissionEdge = (
                 FOR org, belongsEdge IN 1..1 ANY userDoc._id {CollectionNames.BELONGS_TO.value}
+                FILTER userDoc._id == caller._id      // the caller's organisation only, never a linked account's
                 FOR record, permEdge IN 1..1 ANY org._id {CollectionNames.PERMISSION.value}
                 FILTER permEdge.type IN @org_share_types
                 FILTER record._key == @recordId
@@ -27057,11 +28486,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             LET orgRecordGroupAccess = (
                 FOR org, belongsEdge IN 1..1 ANY userDoc._id {CollectionNames.BELONGS_TO.value}
+                    FILTER userDoc._id == caller._id      // the caller's organisation only, never a linked account's
                     FILTER belongsEdge.entityType == 'ORGANIZATION'
 
                     FOR recordGroup, orgToRgEdge IN 1..1 ANY org._id {CollectionNames.PERMISSION.value}
                         FILTER orgToRgEdge.type == 'ORG'
                         FILTER IS_SAME_COLLECTION("recordGroups", recordGroup)
+                        FILTER userDoc._id == caller._id OR recordGroup.connectorId == recordDoc.connectorId      // a linked account's, in its connector only
 
                         FOR record, edge, path IN 0..2 INBOUND recordGroup._id {CollectionNames.INHERIT_PERMISSIONS.value}
                             FILTER record._key == @recordId
@@ -27081,6 +28512,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR permEdge IN @@permission
                     FILTER permEdge._from == userDoc._id AND permEdge._to == kb._id
                     FILTER permEdge.type == "USER"
+                    FILTER {_aql_kb_edge_role_ok("permEdge")}
                     LIMIT 1
                     LET parentFolder = FIRST(
                         FOR parent, relEdge IN 1..1 INBOUND recordDoc._id @@node_relations
@@ -27377,7 +28809,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def get_account_type(
         self,
         org_id: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None
     ) -> str | None:
         """
@@ -27392,7 +28824,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Optional[str]: Account type (e.g., "INDIVIDUAL", "ENTERPRISE") or None
         """
         try:
-            self.logger.debug(f"🚀 Getting account type for organization {org_id}")
+            self.logger.debug(f"Getting account type for organization {org_id}")
 
             if is_external:
                 external_filter = "FILTER org.isExternal == true"
@@ -27414,10 +28846,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if results:
                 account_type = results[0]
-                self.logger.debug(f"✅ Found account type: {account_type}")
+                self.logger.debug(f"Found account type: {account_type}")
                 return account_type
             else:
-                self.logger.warning(f"⚠️ Organization not found: {org_id}")
+                self.logger.warning(f"Organization not found: {org_id}")
                 return None
 
         except Exception as e:
@@ -27428,7 +28860,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         self,
         org_id: str,
         connector_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        include_entities: bool = True,
     ) -> dict:
         """
         Get connector statistics for a specific connector or KB collection.
@@ -27437,19 +28871,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             org_id (str): Organization ID
             connector_id (str): Connector ID (or KB app ID)
             transaction (Optional[str]): Optional transaction ID
+            include_entities (bool): False skips the stage state read per record; ``entitiesStatus`` is then all zero
 
         Returns:
             Dict: Statistics data with success status
         """
         statuses = [s.value for s in ProgressStatus]
         try:
-            self.logger.debug(f"🚀 Getting connector stats for org {org_id}, connector {connector_id}")
+            self.logger.debug(f"Getting connector stats for org {org_id}, connector {connector_id}")
 
             # Detect whether this id is a KB collection (records link directly to the
             # App node) or an external connector (records link via a RecordGroup).
             app_doc = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
             is_kb = bool(app_doc) and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value
-            self.logger.debug(f"📊 Computing {'KB collection' if is_kb else 'external connector'} stats for {connector_id}")
+            self.logger.debug(f"Computing {'KB collection' if is_kb else 'external connector'} stats for {connector_id}")
 
             # Only records reached from the App count: a group cut off from it and
             # its records stay out. The walk passes record groups only (PRUNE sees
@@ -27468,6 +28903,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR doc IN 1..1 INBOUND rg @@belongs_to
                     FILTER IS_SAME_COLLECTION("{records}", doc)"""
             )
+            # Named entities have no record field: their stage state on the record's revision, by key.
+            entities_status = (
+                """vrid == null || rev == null ? null
+                    : DOCUMENT(@@stage_states, CONCAT(vrid, ":", rev, ":entities")).status"""
+                if include_entities
+                else "null"
+            )
+            # ArangoDB refuses a bind variable the query does not use.
+            entities_binds = {"@stage_states": CollectionNames.STAGE_STATES.value} if include_entities else {}
             query = f"""
             {reach}
                 FILTER doc.isInternal != true
@@ -27476,9 +28920,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc.mimeType NOT IN @folder_mime_types
                 COLLECT key = doc._key, recordType = doc.recordType, indexingStatus = doc.indexingStatus,
                     extractionStatus = doc.extractionStatus, vrid = doc.virtualRecordId, rev = doc.contentRev
-                // Named entities have no record field: their stage state on the record's revision, by key.
-                LET entitiesStatus = vrid == null || rev == null ? null
-                    : DOCUMENT(@@stage_states, CONCAT(vrid, ":", rev, ":entities")).status
+                LET entitiesStatus = {entities_status}
                 COLLECT recordType2 = recordType, indexingStatus2 = indexingStatus,
                     extractionStatus2 = extractionStatus, entitiesStatus2 = entitiesStatus WITH COUNT INTO cnt
                 RETURN {{ recordType: recordType2, indexingStatus: indexingStatus2,
@@ -27491,7 +28933,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "app_handle": f"{CollectionNames.APPS.value}/{connector_id}",
                     "folder_mime_types": FOLDER_MIME_TYPES,
                     "@belongs_to": CollectionNames.BELONGS_TO.value,
-                    "@stage_states": CollectionNames.STAGE_STATES.value,
+                    **entities_binds,
                 },
                 txn_id=transaction
             )
@@ -27500,7 +28942,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             origin = "COLLECTION" if is_kb else "CONNECTOR"
             result = build_connector_stats_response(rows, statuses, org_id, connector_id, origin=origin)
 
-            self.logger.debug(f"✅ Retrieved stats for connector {connector_id}")
+            self.logger.debug(f"Retrieved stats for connector {connector_id}")
             return {
                 "success": True,
                 "data": result,
@@ -27607,6 +29049,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET principal_ids = !{aql_user_in_org(user_var, node_var + ".orgId")} ? [] : APPEND([{user_var}._id], (
                 FOR linked IN {CollectionNames.AUTHENTICATED_AS.value}
                     FILTER linked._from == {user_var}._id AND linked.connectorId == {node_var}.connectorId
+                    FILTER DOCUMENT(linked._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                     RETURN linked._to
             ), true)
 
@@ -27646,6 +29089,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             // Build permission targets: [record] + ancestor RGs/Apps
             LET permission_targets = kh_needs_own ? [{node_var}._id] : APPEND([{node_var}._id], parent_rgs_all, true)
+            // a grant held through the link counts only on a target in the link's connector (an App is its own), so not on what
+            // the node inherits from another connector
+            LET kh_in_connector = (
+                FOR kh_t IN permission_targets
+                    FILTER (IS_SAME_COLLECTION("apps", kh_t) ? PARSE_IDENTIFIER(kh_t).key : DOCUMENT(kh_t).connectorId) == {node_var}.connectorId
+                    RETURN kh_t
+            )
 
             // Step 2: Check all 10 permission paths across all targets
             // Note: All 10 paths are covered by checking paths 1,3,5,7,9 on all targets:
@@ -27664,7 +29114,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET path1_roles = (
                 FOR target_id IN permission_targets
                     FOR perm IN permission
-                        FILTER perm._from IN principal_ids
+                        FILTER perm._from IN (target_id IN kh_in_connector ? principal_ids : [{user_var}._id])
                         AND perm._to == target_id
                         AND perm.type == "USER"
                         AND perm.role != null
@@ -27672,70 +29122,50 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN perm.role
             )
 
-            // Path 3: User -> Group -> target (MIN of user->group and group->target roles)
-            LET path3_roles = (
-                FOR user_group_perm IN permission
-                    FILTER user_group_perm._from IN principal_ids
-                    AND user_group_perm.type == "USER"
-                    AND STARTS_WITH(user_group_perm._to, "groups/")
-                    AND DOCUMENT(user_group_perm._to) != null
-                    AND user_group_perm.role != null
-                    AND user_group_perm.role != ""
-                    FOR group_target_perm IN permission
-                        FILTER group_target_perm._from == user_group_perm._to
-                        AND group_target_perm._to IN permission_targets
-                        AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
-                        AND group_target_perm.role != null
-                        AND group_target_perm.role != ""
+            // Paths 3 and 5, one loop: User -> Group or Role -> target (MIN of the user's and the target grant's roles).
+            // A group's grant on the target is a GROUP or ROLE grant, a role's only a ROLE grant. Two loops that differ
+            // in that one test cost ArangoDB's planner a second copy of the whole walk.
+            LET path35_roles = (
+                FOR user_member_perm IN permission
+                    FILTER user_member_perm._from IN APPEND(principal_ids, [{user_var}._id], true)
+                    AND user_member_perm.type == "USER"
+                    AND (STARTS_WITH(user_member_perm._to, "groups/") OR STARTS_WITH(user_member_perm._to, "roles/"))
+                    AND DOCUMENT(user_member_perm._to) != null
+                    AND user_member_perm.role != null
+                    AND user_member_perm.role != ""
+                    FOR member_target_perm IN permission
+                        FILTER member_target_perm._from == user_member_perm._to
+                        AND member_target_perm._to IN permission_targets
+                        // a grant held through the link counts only on a target in the link's connector
+                        AND user_member_perm._from IN (member_target_perm._to IN kh_in_connector ? principal_ids : [{user_var}._id])
+                        AND (member_target_perm.type == "ROLE"
+                             OR (member_target_perm.type == "GROUP" AND STARTS_WITH(user_member_perm._to, "groups/")))
+                        AND member_target_perm.role != null
+                        AND member_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
-                        LET org_member_doc = DOCUMENT(user_group_perm._to)
-                        LET org_target_doc = DOCUMENT(group_target_perm._to)
+                        LET org_member_doc = DOCUMENT(user_member_perm._to)
+                        LET org_target_doc = DOCUMENT(member_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        // MIN of user->group role and group->target role
-                        RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
-                            ? user_group_perm.role
-                            : group_target_perm.role
-            )
-
-            // Path 5: User -> Role -> target (MIN of user->role and role->target roles)
-            LET path5_roles = (
-                FOR user_role_perm IN permission
-                    FILTER user_role_perm._from IN principal_ids
-                    AND user_role_perm.type == "USER"
-                    AND STARTS_WITH(user_role_perm._to, "roles/")
-                    AND DOCUMENT(user_role_perm._to) != null
-                    AND user_role_perm.role != null
-                    AND user_role_perm.role != ""
-                    FOR role_target_perm IN permission
-                        FILTER role_target_perm._from == user_role_perm._to
-                        AND role_target_perm._to IN permission_targets
-                        AND role_target_perm.type == "ROLE"
-                        AND role_target_perm.role != null
-                        AND role_target_perm.role != ""
-                        // Only a principal of the target's own organization counts. The two documents are read into
-                        // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
-                        // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
-                        LET org_member_doc = DOCUMENT(user_role_perm._to)
-                        LET org_target_doc = DOCUMENT(role_target_perm._to)
-                        FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        // MIN of user->role and role->target roles
-                        RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
-                            ? user_role_perm.role
-                            : role_target_perm.role
+                        // MIN of the user's role and the target grant's role
+                        RETURN (role_priority[user_member_perm.role] < role_priority[member_target_perm.role])
+                            ? user_member_perm.role
+                            : member_target_perm.role
             )
 
             // Path 7: User -> Team -> target, the role the team's grant gives
             LET path7_roles = (
                 FOR team_member IN permission
-                    FILTER team_member._from IN principal_ids
+                    FILTER team_member._from IN APPEND(principal_ids, [{user_var}._id], true)
                     AND team_member.type == "USER"
                     AND STARTS_WITH(team_member._to, "teams/")
                     AND DOCUMENT(team_member._to) != null
                     FOR team_grant IN permission
                         FILTER team_grant._from == team_member._to
                         AND team_grant._to IN permission_targets
+                        // a grant held through the link counts only on a target in the link's connector
+                        AND team_member._from IN (team_grant._to IN kh_in_connector ? principal_ids : [{user_var}._id])
                         AND team_grant.type == "TEAM"
                         LET org_member_doc = DOCUMENT(team_member._to)
                         LET org_target_doc = DOCUMENT(team_grant._to)
@@ -27748,7 +29178,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Path 9: User -> Org -> target (direct org permission)
             LET path9_roles = (
                 FOR belongs_edge IN belongsTo
-                    FILTER belongs_edge._from IN principal_ids
+                    // the viewer's organisation only: a linked account adds its own and its groups' grants, never its organisation's
+                    FILTER belongs_edge._from == {user_var}._id
                     AND belongs_edge.entityType == "ORGANIZATION"
                     // Only the node's own organisation's grant: a stale membership of another lends no role.
                     AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
@@ -27765,8 +29196,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Combine all roles from all paths
             LET all_roles = UNION(
                 NOT_NULL(path1_roles, []),
-                NOT_NULL(path3_roles, []),
-                NOT_NULL(path5_roles, []),
+                NOT_NULL(path35_roles, []),
                 NOT_NULL(path7_roles, []),
                 NOT_NULL(path9_roles, [])
             )
@@ -27821,6 +29251,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET principal_ids = !{aql_user_in_org(user_var, node_var + ".orgId")} ? [] : APPEND([{user_var}._id], (
                 FOR linked IN {CollectionNames.AUTHENTICATED_AS.value}
                     FILTER linked._from == {user_var}._id AND linked.connectorId == {node_var}.connectorId
+                    FILTER DOCUMENT(linked._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                     RETURN linked._to
             ), true)
 
@@ -27838,6 +29269,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // inherits from is not access to it, and never raises the role its own grants give.
             LET kh_needs_own = NOT_NULL({node_var}.accessRule, "OPEN") IN ["RESTRICTED", "PARENT_AND_GRANT"]
             LET permission_targets = kh_needs_own ? [{node_var}._id] : APPEND([{node_var}._id], parent_rgs, true)
+            // a grant held through the link counts only on a target in the link's connector (an App is its own), so not on what
+            // the node inherits from another connector
+            LET kh_in_connector = (
+                FOR kh_t IN permission_targets
+                    FILTER (IS_SAME_COLLECTION("apps", kh_t) ? PARSE_IDENTIFIER(kh_t).key : DOCUMENT(kh_t).connectorId) == {node_var}.connectorId
+                    RETURN kh_t
+            )
 
             // Step 2: Check all permission paths across all targets
             // Direct paths (1, 2, 3, 4, 5):
@@ -27845,7 +29283,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET path1_roles = (
                 FOR target_id IN permission_targets
                     FOR perm IN permission
-                        FILTER perm._from IN principal_ids
+                        FILTER perm._from IN (target_id IN kh_in_connector ? principal_ids : [{user_var}._id])
                         AND perm._to == target_id
                         AND perm.type == "USER"
                         AND perm.role != null
@@ -27856,7 +29294,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Path 2: User -> Group -> target (MIN of user->group and group->target roles)
             LET path2_roles = (
                 FOR user_group_perm IN permission
-                    FILTER user_group_perm._from IN principal_ids
+                    FILTER user_group_perm._from IN APPEND(principal_ids, [{user_var}._id], true)
                     AND user_group_perm.type == "USER"
                     AND STARTS_WITH(user_group_perm._to, "groups/")
                     AND DOCUMENT(user_group_perm._to) != null
@@ -27865,6 +29303,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FOR group_target_perm IN permission
                         FILTER group_target_perm._from == user_group_perm._to
                         AND group_target_perm._to IN permission_targets
+                        // a grant held through the link counts only on a target in the link's connector
+                        AND user_group_perm._from IN (group_target_perm._to IN kh_in_connector ? principal_ids : [{user_var}._id])
                         AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
                         AND group_target_perm.role != null
                         AND group_target_perm.role != ""
@@ -27883,7 +29323,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Path 3: User -> Role -> target
             LET path3_roles = (
                 FOR user_role_perm IN permission
-                    FILTER user_role_perm._from IN principal_ids
+                    FILTER user_role_perm._from IN APPEND(principal_ids, [{user_var}._id], true)
                     AND user_role_perm.type == "USER"
                     AND STARTS_WITH(user_role_perm._to, "roles/")
                     AND DOCUMENT(user_role_perm._to) != null
@@ -27892,6 +29332,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FOR role_target_perm IN permission
                         FILTER role_target_perm._from == user_role_perm._to
                         AND role_target_perm._to IN permission_targets
+                        // a grant held through the link counts only on a target in the link's connector
+                        AND user_role_perm._from IN (role_target_perm._to IN kh_in_connector ? principal_ids : [{user_var}._id])
                         AND role_target_perm.type == "ROLE"
                         AND role_target_perm.role != null
                         AND role_target_perm.role != ""
@@ -27910,13 +29352,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Path 4: User -> Team -> target, the role the team's grant gives
             LET path4_roles = (
                 FOR team_member IN permission
-                    FILTER team_member._from IN principal_ids
+                    FILTER team_member._from IN APPEND(principal_ids, [{user_var}._id], true)
                     AND team_member.type == "USER"
                     AND STARTS_WITH(team_member._to, "teams/")
                     AND DOCUMENT(team_member._to) != null
                     FOR team_grant IN permission
                         FILTER team_grant._from == team_member._to
                         AND team_grant._to IN permission_targets
+                        // a grant held through the link counts only on a target in the link's connector
+                        AND team_member._from IN (team_grant._to IN kh_in_connector ? principal_ids : [{user_var}._id])
                         AND team_grant.type == "TEAM"
                         LET org_member_doc = DOCUMENT(team_member._to)
                         LET org_target_doc = DOCUMENT(team_grant._to)
@@ -27929,7 +29373,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Path 5: User -> Org -> target
             LET path5_roles = (
                 FOR belongs_edge IN belongsTo
-                    FILTER belongs_edge._from IN principal_ids
+                    // the viewer's organisation only: a linked account adds its own and its groups' grants, never its organisation's
+                    FILTER belongs_edge._from == {user_var}._id
                     AND belongs_edge.entityType == "ORGANIZATION"
                     // Only the node's own organisation's grant: a stale membership of another lends no role.
                     AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
@@ -28009,6 +29454,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET linked_app_rel = FIRST(
                 FOR linked IN {CollectionNames.AUTHENTICATED_AS.value}
                     FILTER linked._from == {user_var}._id AND linked.connectorId == {node_var}._key
+                    FILTER DOCUMENT(linked._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                     RETURN linked
             )
             LET user_app_rel = own_app_rel != null ? own_app_rel : linked_app_rel
@@ -28071,9 +29517,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET app_scope = {node_var}.scope != null ? {node_var}.scope : "personal"
             LET is_creator = ({node_var}.createdBy == {user_var}._key OR {node_var}.createdBy == {user_var}.userId)
 
-            // Retired roles read as READER.
+            // Retired roles read as READER; on a knowledge base a direct grant without a knowledge base role is none.
             LET direct_role = direct_perm == null ? null
-                : (direct_perm.role IN {_RETIRED_ROLES_AQL} ? "READER" : direct_perm.role)
+                : (direct_perm.role IN {_RETIRED_ROLES_AQL} ? "READER"
+                    : ({node_var}.type != "{Connectors.KNOWLEDGE_BASE.value}" OR direct_perm.role IN {_KB_ROLES_AQL}) ? direct_perm.role : null)
             LET team_role = team_kb_role == null ? null
                 : (team_kb_role IN {_RETIRED_ROLES_AQL} ? "READER" : team_kb_role)
 
@@ -28082,7 +29529,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // A user who is not of the app's organization (its own, else the one linked to it) reaches it by no grant
             LET kh_app_org = {aql_app_org(node_var)}
             RETURN (NOT {aql_user_in_org(user_var, "kh_app_org")}) ? null
-                 : (user_app_rel == null AND team_app_rel == null AND direct_perm == null AND team_kb_role == null) ? null
+                 : (user_app_rel == null AND team_app_rel == null AND team_kb_role == null
+                    AND direct_role == null AND (direct_perm == null OR {node_var}.type == "{Connectors.KNOWLEDGE_BASE.value}")) ? null
                  : (direct_role != null AND team_role != null
                     AND NOT_NULL({role_priority_map}[team_role], 0) > NOT_NULL({role_priority_map}[direct_role], 0))
                     ? team_role
@@ -28378,7 +29826,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🔍 Finding duplicate records with MD5: {md5_checksum}"
+                f"Finding duplicate records with MD5: {md5_checksum}"
             )
 
             # Build query with optional filters
@@ -28450,7 +29898,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                f"🔍 Finding next QUEUED duplicate record for record {record_id}"
+                f"Finding next QUEUED duplicate record for record {record_id}"
             )
 
             # First get the record info for the reference record
@@ -28539,11 +29987,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if queued_record:
                 self.logger.debug(
-                    f"✅ Found QUEUED duplicate record: {queued_record.get('_key')}"
+                    f"Found QUEUED duplicate record: {queued_record.get('_key')}"
                 )
                 return dict(queued_record)
 
-            self.logger.debug("✅ No QUEUED duplicate record found")
+            self.logger.debug("No QUEUED duplicate record found")
             return None
 
         except Exception as e:
@@ -28553,11 +30001,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="find_next_queued_duplicate")
             return None
 
+    async def _copy_fence_holds(self, source_doc: str, target_doc: str, fence: CopyFence, transaction: str | None) -> bool:
+        """Both records exist and hold the revisions the fence names."""
+        rows = await self.http_client.execute_aql(
+            """
+            FOR r IN [@source_doc, @target_doc]
+                LET d = DOCUMENT(r)
+                RETURN d == null ? null : (d.contentRev || "")
+            """,
+            {"source_doc": source_doc, "target_doc": target_doc},
+            txn_id=transaction,
+        )
+        return list(rows or []) == [fence.source_rev, fence.target_rev]
+
     async def copy_document_relationships(
         self,
         source_key: str,
         target_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        fence: CopyFence | None = None,
     ) -> bool:
         """
         Copy all relationships (edges) from source document to target document.
@@ -28567,12 +30030,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             source_key: Key/ID of the source document
             target_key: Key/ID of the target document
             transaction: Optional transaction ID
+            fence: a fenced copy creates only edges the target does not have and notes the document revision of each; when
+                either record is not on the fence's revision after the writes, it removes exactly those still at that revision
+                (an edge another writer created, or rewrote since, has another one and is not touched) and raises
+                ``CopyFenceError``
 
         Returns:
             True if successful, False otherwise
         """
         try:
-            self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
+            if fence is not None:
+                return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
+            self.logger.debug(f"Copying relationships from {source_key} to {target_key}")
 
             # mentionsEntity carries mention counts and spans. The timestamp-only
             # copy below would land a thin edge that the full-payload copy then
@@ -28629,22 +30098,84 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     await self.batch_create_edges(new_edges, collection, transaction=transaction)
 
                     self.logger.debug(
-                        f"✅ Copied {len(edges)} edges from {collection}"
+                        f"Copied {len(edges)} edges from {collection}"
                     )
 
-            self.logger.debug(f"✅ Successfully copied all relationships from {source_key} to {target_key}")
+            self.logger.debug(f"Successfully copied all relationships from {source_key} to {target_key}")
             return True
 
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")
             return False
+
+    async def _copy_relationships_fenced(
+        self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence
+    ) -> bool:
+        source_doc = f"{CollectionNames.RECORDS.value}/{source_key}"
+        target_doc = f"{CollectionNames.RECORDS.value}/{target_key}"
+        edge_collections = [
+            edge for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS if edge != CollectionNames.MENTIONS_ENTITY.value
+        ]
+        stale = CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+        if not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
+            raise stale
+        created: dict[str, list[str]] = {}   # collection -> the document revision of each edge this call created
+        try:
+            for collection in edge_collections:
+                # Insert-only, and what it returns is the document revision of each edge this call made: an edge the target has (a copy
+                # that got there first, the record's own next revision) is neither rewritten nor noted. The edge schemas allow no marker
+                # field, so the revision is the marker. It names this call's edge only while no other writer matches the same edge inside
+                # the window: an UPSERT that matches an existing edge leaves its revision as it was. The record lease the settles of
+                # a copy hold (and its own stage writes hold) is what rules that out; see docs/indexing-service.md.
+                made = await self.http_client.execute_aql(
+                    f"""
+                    FOR edge IN {collection}
+                        FILTER edge._from == @source_doc
+                        UPSERT {{ _from: @target_doc, _to: edge._to }}
+                        INSERT MERGE(
+                            {{ _from: @target_doc, _to: edge._to, createdAtTimestamp: edge.createdAtTimestamp || @now }},
+                            edge.extractedName != null ? {{ extractedName: edge.extractedName }} : {{}},
+                            edge.extractedNames != null ? {{ extractedNames: edge.extractedNames }} : {{}}
+                        )
+                        UPDATE {{}}
+                        IN {collection}
+                        RETURN OLD == null ? NEW._rev : null
+                    """,
+                    {"source_doc": source_doc, "target_doc": target_doc, "now": get_epoch_timestamp_in_ms()},
+                    txn_id=transaction,
+                )
+                created[collection] = [rev for rev in made or [] if rev]
+            if not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
+                raise stale
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self._remove_created_edges(created, target_doc, transaction)
+            raise
+        return True
+
+    async def _remove_created_edges(self, created: dict[str, list[str]], target_doc: str, transaction: str | None) -> None:
+        """Remove the edges a copy created and nobody has written since (they still have the document revision they got when it wrote them)."""
+        for collection, revs in created.items():
+            if revs:
+                await self.http_client.execute_aql(
+                    f"""
+                    FOR e IN {collection}
+                        FILTER e._from == @target_doc AND e._rev IN @revs
+                        REMOVE e IN {collection}
+                    """,
+                    {"target_doc": target_doc, "revs": revs},
+                    txn_id=transaction,
+                )
 
     @staticmethod
     def _append_source_created_time_filters(
         metadata_filter_clause: str,
         time_range: dict[str, int] | None,
         bind_vars: dict,
+        var: str = "record",
     ) -> str:
         """Append AQL time filters for source creation and/or last-modification timestamps.
 
@@ -28661,7 +30192,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # An upload dated only by its upload was written at or before that
             # time: an after-bound still rules it out, a before-bound cannot.
             undated = (
-                f' OR record.{SOURCE_TIMESTAMP_ORIGIN_FIELD} == "upload"'
+                f' OR {var}.{SOURCE_TIMESTAMP_ORIGIN_FIELD} == "upload"'
                 if upload_times_undated() and not dated_only
                 else ""
             )
@@ -28676,29 +30207,29 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             if c_after is not None:
                 time_filter_lines.append(
-                    "FILTER record.sourceCreatedAtTimestamp >= @sourceCreatedAfterMs"
+                    f"FILTER {var}.sourceCreatedAtTimestamp >= @sourceCreatedAfterMs"
                 )
                 bind_vars["sourceCreatedAfterMs"] = c_after
             if c_before is not None:
                 time_filter_lines.append(
-                    before("record.sourceCreatedAtTimestamp != null AND record.sourceCreatedAtTimestamp <= @sourceCreatedBeforeMs")
+                    before(f"{var}.sourceCreatedAtTimestamp != null AND {var}.sourceCreatedAtTimestamp <= @sourceCreatedBeforeMs")
                 )
                 bind_vars["sourceCreatedBeforeMs"] = c_before
             if u_after is not None:
                 time_filter_lines.append(
-                    "FILTER record.sourceLastModifiedTimestamp >= @sourceUpdatedAfterMs"
+                    f"FILTER {var}.sourceLastModifiedTimestamp >= @sourceUpdatedAfterMs"
                 )
                 bind_vars["sourceUpdatedAfterMs"] = u_after
             if u_before is not None:
                 time_filter_lines.append(
                     before(
-                        "record.sourceLastModifiedTimestamp != null"
-                        " AND record.sourceLastModifiedTimestamp <= @sourceUpdatedBeforeMs"
+                        f"{var}.sourceLastModifiedTimestamp != null"
+                        f" AND {var}.sourceLastModifiedTimestamp <= @sourceUpdatedBeforeMs"
                     )
                 )
                 bind_vars["sourceUpdatedBeforeMs"] = u_before
             if dated_only:
-                time_filter_lines.append(f'FILTER record.{SOURCE_TIMESTAMP_ORIGIN_FIELD} != "upload"')
+                time_filter_lines.append(f'FILTER {var}.{SOURCE_TIMESTAMP_ORIGIN_FIELD} != "upload"')
 
         if not time_filter_lines:
             return metadata_filter_clause
@@ -28742,6 +30273,78 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars["anchorOrgId"] = org_id
         return f"FILTER {var}.userId == @userId FILTER {aql_user_in_org(var, '@anchorOrgId')} LIMIT 1"
 
+    async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
+        """Whether a member of this app-level connector (``_AQL_APP_MEMBER``), and a record the walk down the hierarchy from the App
+        reaches (``_app_reach``), is admitted as read, without asking check_access. Extension point: a subclass may require every candidate of a
+        connector to be checked."""
+        return True
+
+    async def _app_reach(self, connector_id: str) -> set[str]:
+        """The nodes check_access's walk from an app that opens everything (``_aql_check_from_app``) reaches a child through: the App, and the
+        records and groups it reaches within ``ACCESS_WALK_MAX_DEPTH - 1`` hops that have hierarchy children. The walk goes down the hierarchy
+        edges to records and groups, never into a deleted one, and never on below a declared group of the app (the check never walks up through
+        one). Read a level at a time, each node once."""
+        records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
+        relations = CollectionNames.NODE_RELATIONS.value
+        query = f"""
+        FOR kh_p IN @frontier
+            FOR kh_c, kh_e IN 1..1 OUTBOUND kh_p {relations}
+                FILTER kh_e.relationshipType IN {_HIERARCHY_AQL}
+                FILTER IS_SAME_COLLECTION("{records}", kh_c) OR IS_SAME_COLLECTION("{groups}", kh_c)
+                FILTER kh_c.isDeleted != true
+                FILTER NOT (IS_SAME_COLLECTION("{groups}", kh_c) AND kh_c.permissionModel == "RECORD_GROUP_LEVEL" AND kh_c.connectorId == @appKey)
+                FILTER LENGTH(FOR kh_k IN {relations} FILTER kh_k._from == kh_c._id AND kh_k.relationshipType IN {_HIERARCHY_AQL}
+                              LIMIT 1 RETURN 1) > 0
+                RETURN DISTINCT kh_c._id
+        """
+        app = f"{CollectionNames.APPS.value}/{connector_id}"
+        reach, frontier = {app}, [app]
+        for _ in range(ACCESS_WALK_MAX_DEPTH - 1):
+            below: list[str] = []
+            for start in range(0, len(frontier), _APP_CHECK_CHUNK):
+                for node in await self.execute_query(query, bind_vars={"frontier": frontier[start:start + _APP_CHECK_CHUNK], "appKey": connector_id}) or []:
+                    if node not in reach:
+                        reach.add(node)
+                        below.append(node)
+            if not below:
+                break
+            frontier = below
+        return reach
+
+    async def _app_reach_confirmed(self, connector_id: str, org_id: str, keys: list[str]) -> set[str]:
+        """Of the records the set admits (``_app_reach``), those check_access's own walk from the App (``_aql_check_from_app``) takes over the
+        hierarchy as it is now, read in one statement a chunk: the parents and the set were read in other statements, so a move in between could
+        leave a record admitted under a parent it no longer has. One the walk refuses is asked of check_access with the rest."""
+        query = f"""
+        FOR kh_k IN @keys
+            LET record = DOCUMENT("{CollectionNames.RECORDS.value}", kh_k)
+            FILTER record != null AND record.connectorId == @connectorId AND record.orgId == @orgId AND {_AQL_APP_PLAIN}
+            LET kh_app = DOCUMENT("{CollectionNames.APPS.value}", @connectorId)
+            LET kh_opens = true
+            FILTER kh_app != null AND {_aql_check_from_app("record", "rc")}
+            RETURN record._key
+        """
+        out: set[str] = set()
+        for start in range(0, len(keys), _APP_CHECK_CHUNK):
+            out.update(str(k) for k in await self.execute_query(query, bind_vars={
+                "keys": keys[start:start + _APP_CHECK_CHUNK], "connectorId": connector_id, "orgId": org_id, "granted": {}}) or [])
+        return out
+
+    async def _admitted_rows(self, user_key: str | None, org_id: str, rows: list[dict], *,
+                             access: dict[str, Any] | None = None) -> list[dict]:
+        """Of these rows, those whose ``recordId`` ``check_access`` admits ``user_key`` (a placeholder is not admitted), asked in
+        chunks; the user's grants are read once (or given as ``access``)."""
+        if not rows or not user_key:
+            return []
+        access = access if access is not None else await self.get_knowledge_hub_access_v3(user_key, org_id)
+        kept: list[dict] = []
+        for start in range(0, len(rows), _APP_CHECK_CHUNK):
+            chunk = rows[start:start + _APP_CHECK_CHUNK]
+            check = await self.check_access(user_key, org_id, node_ids=[str(r["recordId"]) for r in chunk], access=access)
+            admitted = check.node_ids - check.placeholder_ids
+            kept += [r for r in chunk if str(r["recordId"]) in admitted]
+        return kept
+
     async def _get_virtual_ids_for_connector(
         self,
         user_id: str,
@@ -28752,13 +30355,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
+        virtual_record_ids: list[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector covering all permission paths.
+        With ``with_dates`` and ``limit``, at most ``limit`` dated rows (``record_filter_readable``).
+        With ``virtual_record_ids``, only the records of those ids, each kept when a seed is among its inheritance
+        ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up.
 
         The records that inherit, at any depth, from a record or record group granted
         to the user, or from the App when the user passes its gate. A prefilter:
         ``check_access`` decides every hit, so it must not leave out what that admits.
+        Of an app-level App the user passes the gate of, exactly the records ``check_access``
+        admits: its records of the request's orgId, each decided by the check (it admits one
+        that belongs to the App, or sits under it by the hierarchy with no deleted hop or under
+        a group that declares its scope, and never a placeholder). A member, and read whole a record
+        the walk down the hierarchy from the App reaches, is admitted as read: what the check's own arms admit.
 
         Args:
             user_id: The userId field value
@@ -28863,11 +30476,66 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             live_record = aql_live_record("record")
+            row_limit_clause = _aql_row_limit(bind_vars, limit if with_dates else None)
             granted_here = (
                 f'FILTER (IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", granted)'
                 f' OR IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", granted))'
                 " AND granted.connectorId == @connectorId"
             )
+            bind_vars["appLevel"] = PermissionModel.APP_LEVEL.value
+
+            def kept_rows(cut: str, extra: str = "") -> str:
+                return f"""FILTER record.connectorId == @connectorId
+                        FILTER {aql_searchable_record("record")}
+                        FILTER {live_record}
+                        {metadata_filter_clause}
+                        {cut}
+                        RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}{extra}}}"""
+            kept = kept_rows(row_limit_clause)
+            # Of an app-level app, the candidates are its records of the request's orgId, each marked when it is a member (check_access's
+            # open-app-member arm, decided here); the others are decided by check_access below. With a row limit, at most one past it.
+            wide_cut = ""
+            if limit is not None:
+                bind_vars["wideLimit"] = int(limit) + 1
+                wide_cut = "FILTER record.virtualRecordId != null\n                        LIMIT @wideLimit"
+            wide_kept = "FILTER record.orgId == @orgId\n                        " + kept_rows(wide_cut, f", member: {_AQL_APP_MEMBER}")
+            seeds = "UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)"
+            pin_hint = ""
+            if virtual_record_ids is None:
+                # Each arm filters before it reads: a subquery of a ternary is run whichever way it goes.
+                walk = f"""LET allPairs = APPEND((
+                FILTER appWide
+                FOR record IN {CollectionNames.RECORDS.value}
+                    {wide_kept}
+            ), (
+                FILTER NOT appWide
+                FOR seed IN {seeds}
+                    FOR record IN 0..{ACCESS_WALK_MAX_DEPTH} INBOUND seed {CollectionNames.INHERIT_PERMISSIONS.value}
+                        OPTIONS {{uniqueVertices: "global", order: "bfs"}}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", record)
+                        {kept}
+            ))"""
+            else:
+                bind_vars["vrids"] = virtual_record_ids
+                # Of an app-level app, as in the whole read: each row says whether it is a member, kept as read without asking check_access.
+                pinned_kept = kept_rows(row_limit_clause, f", member: appWide AND {_AQL_APP_MEMBER}")
+                # Each id read by the (virtualRecordId, orgId) index (its prefix): left to the planner, the connector's index scans the
+                # connector. The orgId filter stays the app-level arm's alone, as the whole read's walk applies none.
+                pin_hint = await self._records_index_hint(_PINNED_INDEX_FIELDS)
+                walk = f"""LET seedIds = {seeds}
+            LET allPairs = (
+                FOR v IN @vrids
+                    FOR record IN {CollectionNames.RECORDS.value} {pin_hint}
+                        FILTER record.virtualRecordId == v
+                        FILTER appWide ? record.orgId == @orgId : LENGTH(
+                            FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                                OPTIONS {{uniqueVertices: "global", order: "bfs"}}
+                                FILTER ancestor._id IN seedIds
+                                LIMIT 1
+                                RETURN 1
+                        ) > 0
+                        {pinned_kept}
+            )"""
             query = f"""
             LET userDoc = FIRST(
                 FOR user IN @@users
@@ -28882,6 +30550,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET principal_ids = APPEND([userDoc._id], (
                 FOR linked IN {CollectionNames.AUTHENTICATED_AS.value}
                     FILTER linked._from == userDoc._id AND linked.connectorId == @connectorId
+                    FILTER DOCUMENT(linked._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                     RETURN linked._to
             ))
 
@@ -28916,7 +30585,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             LET orgGrants = (
+                // the caller's organisation only, never a linked account's
                 FOR principal_id IN principal_ids
+                FILTER principal_id == userDoc._id
                 FOR org IN 1..1 ANY principal_id {CollectionNames.BELONGS_TO.value}
                     FOR granted, orgPerm IN 1..1 ANY org._id {CollectionNames.PERMISSION.value}
                         FILTER orgPerm.type IN @org_share_types
@@ -28927,33 +30598,79 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Whatever inherits from the App, for a user who passes its gate.
             LET appGrant = @connectorId IN kh_gated_apps ? [CONCAT("{CollectionNames.APPS.value}/", @connectorId)] : []
 
+            // An app-level app admits records the walk does not reach (RULE-K01, RULE-K02): its candidates, decided by check_access.
+            LET appWide = LENGTH(appGrant) > 0 AND DOCUMENT(appGrant[0]).permissionModel == @appLevel
+
             // Domain, "anyone" and link shares grant no access, so no path reads them.
-            LET allPairs = (
-                FOR seed IN UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)
-                    FOR record IN 0..{ACCESS_WALK_MAX_DEPTH} INBOUND seed {CollectionNames.INHERIT_PERMISSIONS.value}
-                        OPTIONS {{uniqueVertices: "global", order: "bfs"}}
-                        FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", record)
-                        FILTER record.connectorId == @connectorId
-                        FILTER {aql_searchable_record("record")}
-                        FILTER {live_record}
-                        {metadata_filter_clause}
-                        RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
-            )
-            FOR pair IN allPairs
-                FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
-                {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
+            {walk}
+            // One row per record, each saying whether the app-level arm ran and whose read it is: the client reads them in cursor batches.
+            FOR row IN APPEND((
+                FILTER appWide
+                FOR pair IN allPairs
+                    FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
+                    RETURN pair
+            ), (
+                FILTER NOT appWide
+                FOR pair IN allPairs
+                    FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
+                    {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
+            ))
+                RETURN MERGE(row, {{appWide, userKey: userDoc._key}})
             """
 
             query_start = time.time()
-            results = await self.execute_query(query, bind_vars=bind_vars)
+            try:
+                results = [r for r in await self.execute_query(query, bind_vars=bind_vars) or [] if r]
+            except Exception as refused:
+                # The forced index was dropped after its name was found: read without the hint, look the index up again later.
+                if not pin_hint or getattr(refused, "error_num", None) != self._FORCED_HINT_REFUSED:
+                    raise
+                self._forget_records_index(_PINNED_INDEX_FIELDS)
+                results = [r for r in await self.execute_query(query.replace(pin_hint, ""), bind_vars=bind_vars) or [] if r]
+            answer = results[0] if results else {}
+            if answer.get("appWide"):
+                # An app-level app admits a record the walk does not reach (RULE-K01, RULE-K02): its members are admitted as read,
+                # and check_access decides the other candidates, so the read is what the check admits.
+                cut = limit is not None and virtual_record_ids is None and len(results) > limit
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                members = [r for r in results if r.get("member") and trusted]
+                rest = [r for r in results if not (r.get("member") and trusted)]
+                access = None
+                # Read whole, the non-members are read again for their parents and whether only a grant on them could admit them
+                # (``_AQL_APP_NON_MEMBERS``): one only a grant could admit is left out unless the user holds that grant, and the records the
+                # walk from the App reaches (the check's from-app arm) are admitted as one set, read once ``_APP_REACH_MIN`` non-members
+                # are left to ask.
+                if trusted and limit is None and virtual_record_ids is None and rest:
+                    facts: dict[str, dict] = {}
+                    keys = [str(r["recordId"]) for r in rest]
+                    for start in range(0, len(keys), _APP_CHECK_CHUNK):
+                        facts.update({str(f["key"]): f for f in await self.execute_query(_AQL_APP_NON_MEMBERS, bind_vars={
+                            "keys": keys[start:start + _APP_CHECK_CHUNK], "connectorId": connector_id, "orgId": org_id}) or []})
+
+                    def only_by_grant(row: dict) -> bool:
+                        return bool(facts.get(str(row["recordId"]), {}).get("onlyByGrant"))
+                    if answer.get("userKey") and any(only_by_grant(r) for r in rest):
+                        access = await self.get_knowledge_hub_access_v3(answer["userKey"], org_id)
+                        if not access.get("probe"):
+                            held = {str(g) for ids in access["by_connector"].values() for g in ids}
+                            rest = [r for r in rest if not only_by_grant(r) or str(r["recordId"]) in held]
+                    if len(rest) >= _APP_REACH_MIN:
+                        reach = await self._app_reach(connector_id)
+
+                        def in_reach(row: dict) -> bool:
+                            fact = facts.get(str(row["recordId"]), {})
+                            return bool(fact.get("plain")) and any(p in reach for p in fact.get("parents") or ())
+                        sure = await self._app_reach_confirmed(connector_id, org_id, [str(r["recordId"]) for r in rest if in_reach(r)])
+                        members += [r for r in rest if str(r["recordId"]) in sure]
+                        rest = [r for r in rest if str(r["recordId"]) not in sure]
+                results = members + await self._admitted_rows(answer.get("userKey"), org_id, rest, access=access)
+                if cut and len(results) < limit:
+                    raise ReadBudgetExceeded()     # candidates left past the budget: the read cannot say it is complete
+                results = results if limit is None or not with_dates else results[:limit]
             if with_dates:
                 return _dated_rows(results)
             elapsed = time.time() - query_start
-            virtual_id_to_record_id = {
-                r["virtualRecordId"]: r["recordId"]
-                for r in results
-                if r and r.get("virtualRecordId") and r.get("recordId")
-            } if results else {}
+            virtual_id_to_record_id = _smallest_record_per_virtual_id(results)
 
             self.logger.debug(
                 f"Connector {connector_id}: found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed:.3f}s"
@@ -28977,9 +30694,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: list[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
+        With ``with_dates`` and ``limit``, at most ``limit`` dated rows from each of the direct and team paths.
+        A KB in ``exclude_app_ids`` is left out, even when named in ``kb_ids``.
+        With ``virtual_record_ids``, only the records of those ids, read by id and kept when they belong to one of the
+        collections either path reaches.
 
         Args:
             user_id: The userId field value
@@ -29005,7 +30729,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "FILTER kb._key IN @kb_ids"
                 if kb_ids
                 else "FILTER kb.isHidden != true"
-            ) + f" FILTER {aql_app_in_org('kb', '@kbOrgId')}"
+            ) + f" FILTER {aql_app_in_org('kb', '@kbOrgId')} FILTER kb._key NOT IN @exclude_app_ids"
             metadata_filter_lines = []
             if metadata_filters:
                 if metadata_filters.get("departments"):
@@ -29073,6 +30797,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "kb_type": Connectors.KNOWLEDGE_BASE.value,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "@users": CollectionNames.USERS.value,
+                "exclude_app_ids": sorted(exclude_app_ids),
             }
 
             if kb_ids:
@@ -29099,29 +30824,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             live_record = aql_live_record("record")
-            query = f"""
-            LET userDoc = FIRST(
-                FOR user IN @@users
-                {self._user_anchor_filter("user", bind_vars, org_id)}
-                RETURN user
-            )
-
-            LET directKbRecords = (
-                FOR kb IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
+            row_limit_clause = _aql_row_limit(bind_vars, limit if with_dates else None)
+            direct_kbs = f"""FOR kb, kbp IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("apps", kb)
                     FILTER kb.type == @kb_type
-                    {kb_filter_clause}
-                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
-                    FILTER IS_SAME_COLLECTION("records", record)
-                    FILTER record.origin == "UPLOAD"
-                    FILTER {aql_searchable_record("record")}
-                    FILTER {live_record}
-                    {metadata_filter_clause}
-                    RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
-            )
-
-            LET teamKbRecords = (
-                FOR team, userTeamEdge IN 1..1 OUTBOUND userDoc._id {CollectionNames.PERMISSION.value}
+                    FILTER {_aql_kb_edge_role_ok("kbp")}
+                    {kb_filter_clause}"""
+            team_kbs = f"""FOR team, userTeamEdge IN 1..1 OUTBOUND userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("teams", team)
                     FILTER userTeamEdge.type == "USER"
                 FOR kb, teamKbEdge IN 1..1 OUTBOUND team._id {CollectionNames.PERMISSION.value}
@@ -29130,17 +30839,52 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER teamKbEdge.type == "TEAM"
                     // Only a team and a collection of the request's organization count
                     FILTER {aql_team_of_org("team", "@kbOrgId")}
-                    {kb_filter_clause}
-                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
-                    FILTER IS_SAME_COLLECTION("records", record)
-                    FILTER record.origin == "UPLOAD"
+                    {kb_filter_clause}"""
+            kept = f"""FILTER record.origin == "UPLOAD"
                     FILTER {aql_searchable_record("record")}
                     FILTER {live_record}
                     {metadata_filter_clause}
-                    RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
+                    {row_limit_clause}
+                    RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}"""
+            if virtual_record_ids is None:
+                kb_reads = f"""LET directKbRecords = (
+                {direct_kbs}
+                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
+                    FILTER IS_SAME_COLLECTION("records", record)
+                    {kept}
             )
 
-            LET allKbPairs = UNION(directKbRecords, teamKbRecords)
+            LET teamKbRecords = (
+                {team_kbs}
+                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
+                    FILTER IS_SAME_COLLECTION("records", record)
+                    {kept}
+            )
+
+            LET allKbPairs = UNION(directKbRecords, teamKbRecords)"""
+            else:
+                bind_vars["vrids"] = virtual_record_ids
+                kb_reads = f"""LET kbIds = UNION_DISTINCT(({direct_kbs} RETURN kb._id), ({team_kbs} RETURN kb._id))
+            LET allKbPairs = (
+                FOR v IN @vrids
+                FOR record IN {CollectionNames.RECORDS.value}
+                    FILTER record.virtualRecordId == v
+                    FILTER LENGTH(
+                        FOR kb IN 1..1 ANY record {CollectionNames.BELONGS_TO.value}
+                            FILTER kb._id IN kbIds
+                            LIMIT 1
+                            RETURN 1
+                    ) > 0
+                    {kept}
+            )"""
+            query = f"""
+            LET userDoc = FIRST(
+                FOR user IN @@users
+                {self._user_anchor_filter("user", bind_vars, org_id)}
+                RETURN user
+            )
+
+            {kb_reads}
             FOR pair IN allKbPairs
                 FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
                 {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
@@ -29152,11 +30896,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return _dated_rows(results)
             elapsed = time.time() - query_start
             kb_filter_info = f"filtered: {len(kb_ids)} KBs" if kb_ids else "all KBs"
-            virtual_id_to_record_id = {
-                r["virtualRecordId"]: r["recordId"]
-                for r in results
-                if r and r.get("virtualRecordId") and r.get("recordId")
-            } if results else {}
+            virtual_id_to_record_id = _smallest_record_per_virtual_id(results)
 
             self.logger.debug(
                 f"KB query ({kb_filter_info}): found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed:.3f}s"
@@ -29343,13 +31083,128 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: Iterable[str] | None = None,
     ) -> dict[str, str]:
+        """See ``_accessible_virtual_ids``."""
+        pinned = None if virtual_record_ids is None else sorted({v for v in virtual_record_ids if v})
+        if pinned is not None and not pinned:
+            return {}
+        return await self._accessible_virtual_ids(
+            user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
+            exclude_app_ids=exclude_app_ids, pinned=pinned,
+        )
+
+    async def get_accessible_virtual_record_copies(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]] | None = None,
+        time_range: dict[str, int] | None = None,
+        *,
+        exclude_app_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, tuple[str, ...]]:
+        """See :meth:`IGraphDBProvider.get_accessible_virtual_record_copies`: the walks of
+        ``get_accessible_virtual_record_ids`` read live, every record they reach kept. Raises on any failure."""
+        return await self._accessible_virtual_ids(
+            user_id, org_id, filters, time_range, raise_on_error=True,
+            exclude_app_ids=exclude_app_ids, copies=True,
+        )
+
+    async def record_filter_readable(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        connector_ids: Sequence[str],
+        filters: Mapping[str, Any] | None,
+        time_range: Mapping[str, Any] | None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        ceiling: int,
+    ) -> tuple[list[str], bool]:
+        """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
+        one at a time, each cut at ``READ_BUDGET_FACTOR * ceiling + 1`` rows inside its loop, and, for every Collection
+        or app-level connector of the search the user passes the gate of (``get_gated_apps``), every record of it
+        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
+        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        if not connector_ids:
+            return [], True
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+        if not user:
+            return [], False
+        row_limit = READ_BUDGET_FACTOR * max(1, int(ceiling)) + 1
+        tr = dict(time_range) if time_range else None
+        try:
+            found = await self._accessible_virtual_ids(
+                user_id, org_id, record_filter_scope(filters, connector_ids), tr,
+                raise_on_error=True, exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
+            )
+        except ReadBudgetExceeded:
+            return [], False
+        if found is None:
+            return [], False
+        wide = gate_opens_every_record(
+            await self.get_gated_apps(str(user.get("_key") or user.get("id") or ""), org_id), connector_ids, exclude_app_ids)
+        # an app whose members must each be checked is read by the connector read above alone, which asks check_access of all of them
+        wide = [a for a in wide if await self._app_members_need_no_check(org_id, a)]
+        members = await bounded_vrids(
+            [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
+             for app_id in wide for filed in (False, True)], tr, row_limit)
+        if members is None:
+            return [], False
+        found = set(found) | members
+        if len(found) > ceiling:
+            return [], False
+        return sorted(found), True
+
+    async def _app_member_rows(self, org_id: str, app_id: str, time_range: dict[str, Any] | None, limit: int,
+                               *, filed: bool = False) -> list[DatedRow]:
+        """Every searchable record of ``app_id``, at most ``limit`` rows, with its dates: what ``check_access`` admits of an
+        app that opens every record to whoever passes its gate. Its own records (its connector id), or with ``filed`` the
+        records of other connectors filed under it (belongsTo)."""
+        bind_vars: dict[str, Any] = {"org_id": org_id, "rowLimit": int(limit), "completedStatus": ProgressStatus.COMPLETED.value}
+        dates = self._append_source_created_time_filters("", time_range, bind_vars, var="r")
+        if filed:
+            bind_vars.update({"app_handle": f"{CollectionNames.APPS.value}/{app_id}", "app_id": app_id})
+            source = f"""FOR e IN {CollectionNames.BELONGS_TO.value}
+                FILTER e._to == @app_handle AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", e._from)
+                LET r = DOCUMENT(e._from)
+                FILTER r.connectorId != @app_id"""
+        else:
+            bind_vars["app_id"] = app_id
+            source = f"FOR r IN {CollectionNames.RECORDS.value} FILTER r.connectorId == @app_id"
+        rows = await self.execute_query(
+            f"""
+            {source}
+                FILTER {self._rf_record_aql("r")}
+                {dates}
+                LIMIT @rowLimit
+                RETURN {{virtualRecordId: r.virtualRecordId, recordId: r._key, created: r.sourceCreatedAtTimestamp,
+                         updated: r.sourceLastModifiedTimestamp, origin: r.{SOURCE_TIMESTAMP_ORIGIN_FIELD}}}
+            """,
+            bind_vars=bind_vars,
+        )
+        return _dated_rows(rows)
+
+    async def _accessible_virtual_ids(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]] | None = None,
+        time_range: dict[str, int] | None = None,
+        *,
+        raise_on_error: bool = False,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        copies: bool = False,
+        row_limit: int | None = None,
+        pinned: list[str] | None = None,
+    ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
 
         Each virtualRecordId maps to the specific recordId (the _key of the record document)
         that the user has permission to access. This prevents cross-connector leakage where
         multiple connectors share the same virtualRecordId but only one is accessible.
+        With ``pinned``, only those virtual record ids, read from their records up.
 
         Args:
             user_id (str): The userId field value in users collection
@@ -29428,13 +31283,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 except Exception as e:
                     kb_types_known = False
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                            op="get_accessible_virtual_record_ids", step="kb_app_types")
+                                            op="_accessible_virtual_ids", step="kb_app_types")
 
             connector_app_ids = [cid for cid in user_apps_ids if cid not in kb_app_ids]
 
             if strict_scope and scope is None:
                 self.logger.info(
-                    "🔒 Strict scope with an empty effective apps/kb selection — "
+                    "Strict scope with an empty effective apps/kb selection — "
                     "returning no accessible records instead of the implicit "
                     "'search everything'"
                 )
@@ -29442,9 +31297,29 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             # A dated read inside a timeline takes its records from one walk
             # over the timeline's span, shared by all its searches (dated_scope).
-            shared = scope_for(time_range)
+            shared = scope_for(time_range) if pinned is None else None
 
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
+                if copies and row_limit is not None:
+                    return lambda: self._get_virtual_ids_for_connector(  # type: ignore[return-value]
+                        user_id, org_id, connector_id, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
+                if copies:
+                    return rows_within(
+                        shared,
+                        ("connector", user_id, org_id, connector_id, frozen_filters(metadata_filters)),
+                        lambda span: self._get_virtual_ids_for_connector(
+                            user_id, org_id, connector_id, metadata_filters, time_range=span,
+                            raise_on_error=True, with_dates=True,
+                        ),
+                        time_range,
+                    )
+                if pinned is not None:
+                    return self._get_virtual_ids_for_connector(
+                        user_id, org_id, connector_id, metadata_filters, time_range=time_range,
+                        raise_on_error=raise_on_error, virtual_record_ids=pinned,
+                    )
                 if shared is not None:
                     return read_within(
                         shared,
@@ -29461,17 +31336,38 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                kb_read = functools.partial(self._get_kb_virtual_ids, exclude_app_ids=exclude_app_ids)
+                if copies and row_limit is not None:
+                    return lambda: kb_read(  # type: ignore[return-value]
+                        user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
+                if copies:
+                    return rows_within(
+                        shared,
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
+                        lambda span: kb_read(
+                            user_id, org_id, kb_filter, metadata_filters, time_range=span,
+                            raise_on_error=True, with_dates=True,
+                        ),
+                        time_range,
+                    )
+                if pinned is not None:
+                    return kb_read(
+                        user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
+                        raise_on_error=raise_on_error, virtual_record_ids=pinned,
+                    )
                 if shared is not None:
                     return read_within(
                         shared,
-                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
-                        lambda: self._get_kb_virtual_ids(
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
+                        lambda: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
                             raise_on_error=True, with_dates=True,
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
                     )
-                return self._get_kb_virtual_ids(
+                return kb_read(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
                     raise_on_error=raise_on_error,
                 )
@@ -29480,8 +31376,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 tasks.extend(connector_task(cid) for cid in connector_app_ids)
                 tasks.append(kb_task(None))
             else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
                 connector_set = set(connector_app_ids)
                 connectors_to_query = [cid for cid in scope if cid in connector_set]
                 tasks.extend(connector_task(cid) for cid in connectors_to_query)
@@ -29510,12 +31404,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 self.logger.warning(f"No queries to execute for user {user_id} with filters {filters}")
                 return {}
 
+            if row_limit is not None:
+                # Bounded (record_filter_readable): one walk at a time, so at most one walk's rows are held.
+                return await bounded_vrids(tasks, time_range, row_limit)
             results = await asyncio.gather(*tasks, return_exceptions=True)
             failed = next((r for r in results if isinstance(r, Exception)), None)
             if raise_on_error and failed is not None:
                 # One source whose permissions could not be read makes the map
                 # incomplete, and nothing downstream could tell.
                 raise failed
+            if copies:
+                return copies_of([r for r in results if not isinstance(r, Exception)])
 
             virtual_id_to_record_id: dict[str, str] = {}
             for i, result in enumerate(results):
@@ -29523,9 +31422,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     self.logger.error(f"Task {i} failed: {str(result)}")
                     continue
                 if result:
-                    for vid, rid in result.items():
-                        if vid not in virtual_id_to_record_id:
-                            virtual_id_to_record_id[vid] = rid
+                    merge_smallest(virtual_id_to_record_id, result)
 
             total_time = time.time() - start_time
             self.logger.debug(
@@ -29539,7 +31436,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
-                                    op="get_accessible_virtual_record_ids")
+                                    op="_accessible_virtual_ids")
             return {}
 
     async def get_entity_access_context(
@@ -29583,6 +31480,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         LET links = (
             FOR linked IN {authenticated_as}
                 FILTER linked._from == user_from
+                FILTER DOCUMENT(linked._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                 RETURN {{ from: linked._to, connectorId: linked.connectorId }}
         )
         LET principals = APPEND([{{ from: user_from, connectorId: null }}], links, true)
@@ -29616,6 +31514,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR perm IN {permission}
                 FILTER perm._from == user_from AND perm.type == "USER"
                 FILTER STARTS_WITH(perm._to, "{apps}/")
+                FILTER {_aql_kb_edge_role_ok("perm")}
                 LET app = DOCUMENT(perm._to)
                 FILTER app != null AND userDoc.orgId == @org_id AND app.orgId == @org_id AND app.type == @kb_type
                 RETURN app
@@ -29928,7 +31827,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         try:
             self.logger.debug(
-                "🔍 Finding records with virtualRecordId: %s", virtual_record_id
+                "Finding records with virtualRecordId: %s", virtual_record_id
             )
 
             # Base query. Soft-deleted records are excluded: this answers
@@ -29961,7 +31860,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             record_keys = [result for result in results if result]
 
             self.logger.debug(
-                "✅ Found %d records with virtualRecordId %s",
+                "Found %d records with virtualRecordId %s",
                 len(record_keys),
                 virtual_record_id
             )
@@ -30807,6 +32706,28 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception:
             raise
 
+    async def get_agents_using_mcp_instance(
+        self, instance_id: str, org_id: str, transaction: str | None = None,
+    ) -> list[dict[str, str]]:
+        """The live agents of ``org_id`` with this MCP server instance attached; an agent's org is its creator's."""
+        if not org_id:
+            raise ValueError("org_id is required")
+        query = f"""
+        FOR server IN {CollectionNames.AGENT_MCP_SERVERS.value}
+            FILTER server.instanceId == @instance_id
+            FOR edge IN {CollectionNames.AGENT_HAS_MCP_SERVER.value}
+                FILTER edge._to == server._id
+                LET agent = DOCUMENT(edge._from)
+                FILTER agent != null AND agent.isDeleted != true AND agent.createdBy != null
+                LET creator = DOCUMENT("{CollectionNames.USERS.value}", agent.createdBy)
+                FILTER creator != null AND creator.orgId == @org_id
+                RETURN DISTINCT {{agentId: agent._key, agentName: agent.name}}
+        """
+        rows = await self.http_client.execute_aql(
+            query, bind_vars={"instance_id": instance_id, "org_id": org_id}, txn_id=transaction,
+        )
+        return agent_refs_by_id(rows)
+
     async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
         """
         Check if a connector is currently in use by any active agents.
@@ -31277,7 +33198,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         search: str | None = None,
         sort_by: str | None = None,
         sort_order: str | None = None,
-        is_deleted: bool = False,
+        is_deleted: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,

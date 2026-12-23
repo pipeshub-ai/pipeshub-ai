@@ -380,6 +380,19 @@ def test_the_search_term_is_matched_literally(
         assert params["kh_norm"] is True, "a spaced term compares names with separators read as spaces"
 
 
+def test_a_whole_file_name_also_matches_the_files_ending_in_both(
+    neo4j: Neo4jProvider, arango: ArangoHTTPProvider
+) -> None:
+    """A record is named without its file's ending; a term with none reads no file."""
+    for name, sigil, build in _builders(neo4j, arango):
+        conditions, params = build(search_query="Report.pdf")
+        text = " ".join(conditions)
+        assert (params["kh_stem"], params["kh_ext"]) == ("report", "pdf"), name
+        assert f"{sigil}kh_stem" in text and f"{sigil}kh_ext" in text, name
+        conditions, params = build(search_query="report")
+        assert "kh_ext" not in params and "extension" not in " ".join(conditions), name
+
+
 def test_only_containers_is_applied_by_both(
     neo4j: Neo4jProvider, arango: ArangoHTTPProvider
 ) -> None:
@@ -652,6 +665,107 @@ def test_the_dates_are_the_sources_except_in_a_collection(
     for text in (neo4j._kh_v2_projection_cypher(), arango._kh_v2_projection_aql(), slim):
         assert "sourceCreatedAtTimestamp, " in text and "sourceLastModifiedTimestamp, " in text
         assert "connectorName" in text
+
+
+def test_builders_emit_author_condition_on_both(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    """The Author filter is one condition on both backends, read off the row's ``khAuthor`` (built from the real
+    record, since the row map has no ``_id``), with the ids and the registry's Author edges bound, never inlined."""
+    from app.services.graph_db.arango.arango_http_provider import _KH_AUTHOR_AQL
+    from app.services.graph_db.neo4j.neo4j_provider import _KH_AUTHOR_CYPHER
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    ids = ["priya-1", "mei-2"]
+    for provider, expected in (
+        (neo4j._kh_v2_filters_cypher, "(node.nodeType = 'record' AND node.khAuthor = true)"),
+        (arango._kh_v2_filters_aql, '(node.nodeType == "record" AND node.khAuthor == true)'),
+    ):
+        conditions, params = provider(author_ids=ids)
+        assert expected in conditions
+        assert params["kh_author_ids"] == ids and params["kh_author_edges"] == ["AUTHORED_BY"]
+        assert not any("priya-1" in c for c in conditions)
+        bare, bare_params = provider()
+        assert not any("khAuthor" in c for c in bare) and "kh_author_ids" not in bare_params
+
+    for text in (_KH_AUTHOR_CYPHER, _KH_AUTHOR_AQL):
+        assert "kh_author_ids" in text and "kh_author_edges" in text and "org_id" in text
+    assert "kh_n" in _KH_AUTHOR_AQL and "_id ==" not in _KH_AUTHOR_AQL
+
+    p = kgl.Params(["org", 1, None])
+    where = kgl.filters_sql({"author_ids": ids}, p)
+    assert "graph.edges e" in where and "e.org_id = $1" in where and "graph.nodes n" in where
+    assert ids in p.values and ["AUTHORED_BY"] in p.values and "priya-1" not in where
+    assert "graph.edges" not in kgl.filters_sql({}, kgl.Params(["org", 1, None]))
+
+
+def test_builders_emit_modifier_condition_beside_author(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    """The Last modified by filter reads the registry's editor edge through its own ``khModifier`` and binds, so with
+    both facets sent a record must match each; one facet never leaks into the other's binds."""
+    from app.services.graph_db.arango.arango_http_provider import _KH_MODIFIER_AQL
+    from app.services.graph_db.neo4j.neo4j_provider import _KH_MODIFIER_CYPHER
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    ids = ["priya-1", "mei-2"]
+    for provider, expected in (
+        (neo4j._kh_v2_filters_cypher, "(node.nodeType = 'record' AND node.khModifier = true)"),
+        (arango._kh_v2_filters_aql, '(node.nodeType == "record" AND node.khModifier == true)'),
+    ):
+        conditions, params = provider(modifier_ids=ids)
+        assert expected in conditions and not any("khAuthor" in c for c in conditions)
+        assert params["kh_modifier_ids"] == ids and params["kh_modifier_edges"] == ["LAST_MODIFIED_BY"]
+        assert "kh_author_ids" not in params and not any("priya-1" in c for c in conditions)
+        both, both_params = provider(author_ids=["a-1"], modifier_ids=ids)
+        assert sum("khAuthor" in c for c in both) == 1 and sum("khModifier" in c for c in both) == 1
+        assert both_params["kh_author_edges"] == ["AUTHORED_BY"] and both_params["kh_modifier_edges"] == ["LAST_MODIFIED_BY"]
+
+    for text in (_KH_MODIFIER_CYPHER, _KH_MODIFIER_AQL):
+        assert "kh_modifier_ids" in text and "kh_modifier_edges" in text and "org_id" in text and "kh_author" not in text
+
+    p = kgl.Params(["org", 1, None])
+    where = kgl.filters_sql({"modifier_ids": ids}, p)
+    assert "graph.edges e" in where and ids in p.values and ["LAST_MODIFIED_BY"] in p.values and "priya-1" not in where
+    both = kgl.filters_sql({"author_ids": ["a-1"], "modifier_ids": ids}, kgl.Params(["org", 1, None]))
+    assert both.count("graph.edges e") == 2
+
+
+def test_one_rule_for_internal_and_placeholder_records_in_every_author_read() -> None:
+    """Review R1-3: the listing condition and the options' links leave out the same records on every store: no placeholder,
+    no internal record (PostgreSQL also no folder, and only rows no group hiding its children hides)."""
+    from app.services.graph_db.arango.arango_http_provider import _KH_AUTHOR_AQL
+    from app.services.graph_db.neo4j.neo4j_provider import _KH_AUTHOR_CYPHER
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    assert "isPlaceholder" in _KH_AUTHOR_CYPHER and "isInternal" in _KH_AUTHOR_CYPHER
+    assert "isPlaceholder" in _KH_AUTHOR_AQL and "isInternal" in _KH_AUTHOR_AQL
+    where = kgl.filters_sql({"author_ids": ["priya-1"]}, kgl.Params(["org", 1, None]))
+    for sql in (where, kgl.AUTHOR_ROWS):
+        assert "NOT r.placeholder" in sql and "'isInternal' = 'true'::jsonb" in sql and "NOT r.folder" in sql
+    assert kgl.not_hidden("r", "$5") in kgl.AUTHOR_ROWS
+
+
+def test_no_statement_carries_or_counts_a_set_of_hidden_rows() -> None:
+    """Review R3-1 and R3-2: the listing, the browse and the options decide what a group hiding its children hides by each row's own
+    ancestors (``kgl.hidden_row``), with no depth bound. No statement takes a list of hidden rows, the set form is gone, and no bound
+    on how many rows are hidden (a count that includes rows the reader cannot read) is left to refuse a listing."""
+    from app.services.graph_db.postgres import kh_listing
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    assert not hasattr(kgl, "HIDDEN") and not hasattr(kh_listing, "HIDDEN_MAX")
+    where = kh_listing.where_of("org", 7, {}, {}, 7)[1]
+    statements = {"where": where, "author rows": kgl.AUTHOR_ROWS, "linked": kgl.LINKED_CHILDREN,
+                  "child classes": kgl.CHILD_CLASSES, "children": kgl.children_of_sql(), "children bounded": kgl.children_of_sql(" AND r.folder", total=True),
+                  "arrows": kgl.arrows_sql("true"), "hidden of": kgl.HIDDEN_OF}
+    for name, sql in statements.items():
+        assert "<> ALL(" not in sql and "hz_h.hide_children" in sql, name
+        assert " u.h " not in sql and "< 50" not in sql, name      # no depth bound: the rule is the same at any depth
+    # the linked children of children_of_sql read the same rule on their own alias, not a renamed copy of the row's
+    assert kgl.not_hidden("c", "$4") in kgl.children_of_sql() and kgl.not_hidden("r", "$4") in kgl.children_of_sql()
+    assert kh_listing.where_of("org", 7, {}, {}, None)[1] == ""      # a connector with no hider walks nothing
+
+
+def test_the_slim_maps_build_khauthor_only_when_asked(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    conditions, _ = arango._kh_v2_filters_aql(author_ids=["priya-1"], placeholders_prefiltered=True)
+    assert "khAuthor:" in arango._kh_v3_slim_aql(tuple(conditions), "name")
+    assert "khAuthor" not in arango._kh_v3_slim_aql((), "name")
 
 
 def test_a_row_says_who_added_it(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:

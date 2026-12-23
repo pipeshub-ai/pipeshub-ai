@@ -21,7 +21,7 @@ import {
   resetHarnessMongo,
 } from './support/harness-mongo';
 import { storedManifest } from './support/workspace-repository-contract';
-import { testCipher } from './support/data-protection';
+import { testCipher, testRunKeys } from './support/data-protection';
 import { fixedMongoTime } from '../../../src/libs/repositories/agent-harness/time/mongo';
 import { agentDefinition } from './support/agent-definition';
 import { CHILD_RESULT } from './support/child-run-contract';
@@ -91,6 +91,7 @@ import * as conversationArtifacts from '../../../src/modules/artifacts/services/
 import type { AppConfig } from '../../../src/modules/tokens_manager/config/config';
 import { deleteAgentConversation } from '../../../src/modules/enterprise_search/utils/utils';
 import { OutboxEvent } from '../../../src/libs/repositories/outbox/schema/outbox.schema';
+import { expectErasedRun, namedRun } from './support/named-run';
 import { describeErasureJobMachine } from './support/erasure-job-machine';
 
 import {
@@ -258,6 +259,7 @@ describe('E7 session erasure on a MongoDB replica set', function () {
     const backend = w.harness.backend;
     const children = new ChildRunService({
       runs: backend.executionStore,
+      inputs: backend.inputs,
       children: backend.childRuns!,
       journals: new JournalService(backend.payloads, testCipher()),
     });
@@ -489,6 +491,45 @@ describe('E7 session erasure on a MongoDB replica set', function () {
     expect(erased).to.deep.equal({ manifests: 3, heads: 3, writers: 1 });
     expect((await AgentWorkspaceWriterModel.find({}).lean()).map((l) => l.workspaceId)).to.deep.equal(['ws:abc0']);
     expect((await AgentWorkspaceManifestModel.find({}).lean()).map((m) => m.workspaceId).sort()).to.deep.equal(['ws:ab', 'ws:abc0']);
+  });
+
+  it('the names and paths a person chose leave the runs, in batches; another session and another org keep theirs', async () => {
+    const eraser = new MongoSessionStoreEraser(testCipher(), testRunKeys());
+    const runs = 120;
+    await AgentRunModel.collection.insertMany([
+      ...Array.from({ length: runs }, (_, i) => namedRun('org-n', 'S', `run-${String(i)}`)),
+      namedRun('org-n', 'Q', 'run-q'),
+      namedRun('org-o', 'S', 'run-0'),
+    ]);
+    const stored = () => AgentRunModel.collection.find({ orgId: { $in: ['org-n', 'org-o'] } }, { projection: { _id: 0 } }).sort({ orgId: 1, runId: 1 }).toArray();
+
+    expect(await eraser.tombstoneJournal('org-n', 'S', [])).to.include({ runInputs: runs, runKeys: 0 });
+    const once = await stored();
+    const erased = once.filter((run) => run['orgId'] === 'org-n' && run['sessionId'] === 'S');
+    expect(erased).to.have.length(runs);
+    for (const run of erased) expectErasedRun(run);
+    for (const run of once.filter((r) => !erased.includes(r))) {
+      expect(run).to.deep.equal(namedRun(run['orgId'] as string, run['sessionId'] as string, run['runId'] as string));
+    }
+
+    expect(await eraser.tombstoneJournal('org-n', 'S', [])).to.include({ runInputs: 0, runKeys: 0 });
+    expect(await stored()).to.deep.equal(once);
+  });
+
+  it('an erasure completed earlier is listed until its runs are cleared; a pending one never', async () => {
+    const jobs = new MongoErasureJobStore();
+    const job = (orgId: string, sessionId: string, status: string) => ({ _id: `${orgId}:${sessionId}`, orgId, sessionId, status });
+    await AgentSessionErasureModel.collection.insertMany([
+      job('org-n', 'S', 'completed'),
+      job('org-n', 'T', 'pending'),
+      job('org-o', 'S', 'completed'),
+    ] as never);
+    expect(await jobs.keepingRunText(null, 10)).to.deep.equal({
+      sessions: [{ orgId: 'org-n', sessionId: 'S' }, { orgId: 'org-o', sessionId: 'S' }],
+      next: null,
+    });
+    await jobs.runTextErased('org-n', 'S');
+    expect(await jobs.keepingRunText(null, 10)).to.deep.equal({ sessions: [{ orgId: 'org-o', sessionId: 'S' }], next: null });
   });
 
   it("ER-8: a payload another session owns is never erased, even when this session's events point at it", async () => {

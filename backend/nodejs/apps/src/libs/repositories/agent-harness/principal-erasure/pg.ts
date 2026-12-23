@@ -19,6 +19,7 @@ import type {
 import { getConversationRepository } from '../../conversation';
 import { getNotificationRepository } from '../../notification';
 import { getOutboxRepository } from '../../outbox';
+import { CONVERSATION_CHANGES_TOPIC } from '../../conversation/changes';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
 import { PgPolicyStore } from '../../../../modules/control-plane';
 import { runFromDocument } from '../execution/document';
@@ -261,6 +262,7 @@ export const PG_ORG_TABLE_COVERAGE: Readonly<
   budget_reservations: 'org_stores',
   audit_chain_checks: 'org_stores',
   sandbox_snapshots: 'org_stores',
+  journal_record_refs: 'org_stores',
   personal_choices: 'org_stores',
   workspace_heads: 'org_stores',
   workspace_manifests: 'org_stores',
@@ -330,6 +332,8 @@ const ORG_BATCH_DELETES: Readonly<Record<string, string>> = {
     WHERE ctid IN (SELECT ctid FROM harness.audit_chain_checks WHERE org_id = $1 LIMIT $2)`,
   sandbox_snapshots: `/* pipeshub:harness.org_erase_sandbox_snapshots */ DELETE FROM harness.sandbox_snapshots
     WHERE ctid IN (SELECT ctid FROM harness.sandbox_snapshots WHERE org_id = $1 LIMIT $2)`,
+  journal_record_refs: `/* pipeshub:harness.org_erase_journal_record_refs */ DELETE FROM harness.journal_record_refs
+    WHERE ctid IN (SELECT ctid FROM harness.journal_record_refs WHERE org_id = $1 LIMIT $2)`,
   personal_choices: `/* pipeshub:harness.org_erase_personal_choices */ DELETE FROM harness.personal_choices
     WHERE ctid IN (SELECT ctid FROM harness.personal_choices WHERE org_id = $1 LIMIT $2)`,
   workspace_heads: `/* pipeshub:harness.org_erase_workspace_heads */ DELETE FROM harness.workspace_heads
@@ -534,6 +538,16 @@ export class PgOrgData implements OrgDataStore<Tx> {
       for (;;) {
         const removed = await getOutboxRepository().eraseDeliveredForOrg(
           orgId,
+          ORG_BATCH,
+        );
+        if (removed === 0) break;
+        add('outbox', removed);
+      }
+      // The org's conversation change rows go too, delivered or not: they name only its own conversations.
+      for (;;) {
+        const removed = await getOutboxRepository().eraseTopicForOrg(
+          orgId,
+          CONVERSATION_CHANGES_TOPIC,
           ORG_BATCH,
         );
         if (removed === 0) break;

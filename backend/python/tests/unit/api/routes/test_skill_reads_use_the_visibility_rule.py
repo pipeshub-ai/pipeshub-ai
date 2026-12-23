@@ -31,21 +31,22 @@ from app.api.routes import skills as skills_routes
 # GET route -> the manager methods through which it may read a skill.
 GET_ROUTES = {
     "list_skills": {"list_skills"},
-    "list_org_skills": {"list_skills"},
     "get_categories": {"get_categories", "get_tags"},
     "search_skills": {"search"},
     "get_skill": {"get_skill"},
     "export_skill": {"get_skill"},
     "get_skill_usage": {"get_referential_usage"},
     "list_versions": {"list_versions"},
-    "get_version": {"get_version"},
+    # Who only uses a shared skill reads its current version alone.
+    "get_version": {"get_version", "get_skill"},
     "get_resource": {"load_resource"},
     "get_pending_candidates": {"get_pending_candidates"},
 }
-# Routes that read no skill: where a command may be shared, and the names of an author and a team.
-NO_SKILL_ROUTES = {"command_share_targets", "command_provenance"}
-# Routes that may build an admin's (org-wide) manager, after asking Node for the caller's role.
-ADMIN_GET_ROUTES = {"list_org_skills"}
+# Routes that read no skill: the names of an author and a team.
+NO_SKILL_ROUTES = {"command_provenance"}
+# Routes that may build an admin's manager, after asking Node for the caller's role: none reads with one, since an
+# admin has no access of their own to members' skills.
+ADMIN_GET_ROUTES: set[str] = set()
 PROVIDER_METHODS = {
     "get_document", "get_nodes_by_filters", "get_edges_to_node", "get_edges_from_node",
     "check_agent_permission", "execute_query",
@@ -54,21 +55,34 @@ PROVIDER_METHODS = {
 # GraphSkillStore public methods, by how they decide visibility.
 STORE_NAME_READS = {
     "get_skill", "get_resource", "get_resources", "exists", "get_status", "get_provenance",
-    "list_versions", "get_version", "get_referential_usage", "sharing", "label",
+    "list_versions", "get_version", "get_referential_usage", "sharing", "label", "file_warnings",
+    # Whether the caller owns a skill they can see (a run on the host stages only those files): the visible doc only.
+    "owns",
     # Only names why `get_status` found nothing, for a log line: it reads the visible doc first and shows no field of any doc.
     "hidden_reason",
+    # Which creation holds a name, for an agent's save to tell it from one created there since: no field of the skill
+    # but its generation and creation time, which only decide whether a link the agent already has stays.
+    "creation",
 }
 STORE_LIST_READS = {"list_skills", "sharings", "labels"}
 # Reads of a run's pinned content, whatever the skill's visibility is now: never a person's read of a skill.
-STORE_PINNED_READS = {"content_files", "content_versions", "in_force"}
+STORE_PINNED_READS = {
+    "content_files", "content_versions", "in_force", "content_manifest", "content_document", "document_file_bytes",
+    # Who wrote a run's pinned skill, so a run others read withholds the asker's own.
+    "created_by",
+}
 STORE_WRITES = {
     # Decided by `_get_writable_doc`, the create's unscoped check or the bound delete.
     "create_skill", "finish_relations", "update_skill", "patch_skill", "deletion_binding", "delete_skill",
     "detach_from_agents", "write_resource", "remove_resource", "deprecate_skill",
-    "set_skill_status", "rollback", "share", "rename",
+    "set_skill_status", "rollback", "share", "rename", "ensure_name_available",
+    # The startup move of inline files to blob storage: every skill of the org, whoever can see it.
+    "move_inline_files",
 }
 # Learning-loop candidates are proposals, not skills, and have no creator today.
 STORE_CANDIDATES = {"queue_candidate", "get_pending_candidates", "remove_candidate"}
+# The rule itself, for the readers built beside the store (the usage tracker): it answers with `_sees`.
+STORE_RULE_CHECKS = {"can_see"}
 
 
 def _tree(obj: object) -> ast.AST:
@@ -113,8 +127,16 @@ def test_every_public_store_method_is_classified() -> None:
         name for name, member in vars(graph_store.GraphSkillStore).items()
         if not name.startswith("_") and inspect.isfunction(member)
     }
-    classified = STORE_NAME_READS | STORE_LIST_READS | STORE_PINNED_READS | STORE_WRITES | STORE_CANDIDATES
+    classified = (
+        STORE_NAME_READS | STORE_LIST_READS | STORE_PINNED_READS | STORE_WRITES | STORE_CANDIDATES
+        | STORE_RULE_CHECKS
+    )
     assert public == classified, f"classify: {sorted(public - classified)}; gone: {sorted(classified - public)}"
+
+
+@pytest.mark.parametrize("method", sorted(STORE_RULE_CHECKS))
+def test_a_rule_check_answers_with_the_rule(method: str) -> None:
+    assert "_sees" in {_callee(c) for c in _calls(_tree(getattr(graph_store.GraphSkillStore, method)))}
 
 
 DATA_READS = {

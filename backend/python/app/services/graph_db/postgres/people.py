@@ -17,11 +17,15 @@ from app.config.constants.arangodb import (
 )
 from app.core.org_context import current_org_id
 from app.models.entities import Person
+from app.services.graph_db.common.record_people_summary import (
+    check_people_summary_args,
+    pick_people_summary,
+)
 from app.services.graph_db.postgres.base import _VALIDATOR, _arango, _doc, _ekey, _j
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping, Sequence
 
     from app.core.db import Tx
 
@@ -31,6 +35,16 @@ _ENDS = ("_from", "_to", "from_id", "to_id", "from_collection", "to_collection")
 # before a person), as the Arango provider reads them one after the other; Neo4j's unordered match leaves the order open.
 _BY_EMAIL = ((CollectionNames.USERS.value, "USER"), (CollectionNames.GROUPS.value, "GROUP"), (CollectionNames.PEOPLE.value, "USER"))
 _BY_EMAIL_COLLS = [c for c, _ in _BY_EMAIL]
+
+# $1 org, $2 record ids, $3 edge types. Both ends belong to the org: the record and the user or person node it points at.
+_PEOPLE_SUMMARY_SQL = """/* pipeshub:graph.get_records_people_summary */ SELECT e.from_id AS record_id, e.doc->>'edgeType' AS edge_type, p.id, p.coll,
+        p.doc->>'fullName' AS full_name, p.doc->>'firstName' AS first_name, p.doc->>'lastName' AS last_name, p.doc->>'email' AS email,
+        CASE WHEN jsonb_typeof(e.doc->'sourceTimestamp') = 'number' THEN (e.doc->>'sourceTimestamp')::float8 END AS source_ts
+    FROM graph.nodes r
+    JOIN graph.edges e ON e.org_id = r.org_id AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.from_id = r.id
+    JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.to_coll AND p.id = e.to_id
+    WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
+      AND e.to_coll IN ('users', 'person') AND e.doc->>'edgeType' = ANY($3::text[]) AND p.doc->>'orgId' = $1"""
 
 
 def _relation_ends(e: dict) -> tuple[str, str, str, str] | None:
@@ -228,14 +242,29 @@ class PeopleMixin(IdentityMixin):
             rows[(fc, fi, tc, ti, k)] = {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": k, "doc": props}
         return list(rows.values())
 
+    # a failed statement aborts its transaction, so no caller retries one record's write alone (IGraphDBProvider)
+    defers_writes = True
+
     async def replace_record_entity_relations(self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
         """Replaces the record's ``entityRelations`` edges of this ``origin`` (an edge without one is INFERRED) to nodes of ``to_collections`` with ``edges``;
         no edges clears them, except those of ``keep_edge_types``. One statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
         links, in or out of a transaction, and an edge of another origin stays. Every row is scoped to the ambient org."""
-        if not record_id or not to_collections or not origin:
+        await self._replace_entity_relations({record_id: edges}, to_collections, origin, transaction, keep_edge_types)
+
+    async def replace_records_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
+        """``replace_record_entity_relations`` for every record of ``edges_by_record`` in one statement."""
+        await self._replace_entity_relations(edges_by_record, to_collections, origin, transaction, keep_edge_types)
+
+    async def _replace_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+                                        transaction: str | None, keep_edge_types: Collection[str]) -> None:
+        if not edges_by_record or not all(edges_by_record) or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
-        rows = self._entity_relation_rows(edges) if edges else []
+        rows = {}       # one row per edge across the records: an ON CONFLICT statement may not touch a row twice
+        for edges in edges_by_record.values():
+            for r in self._entity_relation_rows(edges) if edges else []:
+                rows[(r["fc"], r["fi"], r["tc"], r["ti"], r["k"])] = r
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.replace_record_entity_relations */ WITH ins AS (INSERT INTO graph.edges
                 (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'entityRelations', x.fc, x.fi, x.tc, x.ti, x.k, jsonb_strip_nulls(x.doc)
@@ -245,10 +274,11 @@ class PeopleMixin(IdentityMixin):
             ORDER BY x.fc, x.fi, x.tc, x.ti, x.k
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc
             RETURNING from_coll, from_id, to_coll, to_id, ekey),
-            gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = $3
+            gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = ANY($3::text[])
                 AND d.to_coll = ANY($4::text[]) AND coalesce(d.doc->>'origin', $5) = $6 AND NOT (coalesce(d.doc->>'edgeType', '') = ANY($7::text[]))
                 AND NOT EXISTS (SELECT 1 FROM ins i WHERE (i.from_coll, i.from_id, i.to_coll, i.to_id, i.ekey) = (d.from_coll, d.from_id, d.to_coll, d.to_id, d.ekey)))
-            SELECT count(*) FROM ins""", current_org_id(), _j(rows), record_id, list(to_collections), EntityOrigin.INFERRED.value, origin, list(keep_edge_types)),
+            SELECT count(*) FROM ins""", current_org_id(), _j(list(rows.values())), list(edges_by_record), list(to_collections),
+                                            EntityOrigin.INFERRED.value, origin, list(keep_edge_types)),
                       transaction, write=True)
 
     async def delete_record_entity_relations(self, record_id: str, to_collection: str, origin: str, transaction: str | None = None) -> int:
@@ -269,3 +299,15 @@ class PeopleMixin(IdentityMixin):
             SELECT u.id, u.doc FROM graph.nodes u JOIN linked l ON l.id = u.id WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'orgId' = $3 ORDER BY u.id COLLATE "C" """,
                                    [current_org_id(), record_id, org_id], None)
         return [{"id": r["id"], "name": (d := _doc(r["doc"])).get("fullName"), "email": d.get("email")} for r in rows]
+
+    async def get_records_people_summary(self, record_ids: Sequence[str], org_id: str, *, author_edges: Sequence[str],
+                                         modifier_edges: Sequence[str], name_from_email: bool = False) -> dict[str, dict[str, dict[str, Any] | None]]:
+        """See :meth:`IGraphDBProvider.get_records_people_summary`: one statement, the pick in ``pick_people_summary``."""
+        ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
+        if not self._named_org(org_id) or not ids or not edges:
+            return {}
+        rows = await self._id_rows(_PEOPLE_SUMMARY_SQL, [current_org_id(), ids, edges], None)
+        return pick_people_summary(({"recordId": r["record_id"], "edgeType": r["edge_type"], "id": r["id"], "collection": r["coll"],
+                                     "fullName": r["full_name"], "firstName": r["first_name"], "lastName": r["last_name"],
+                                     "email": r["email"], "sourceTimestamp": r["source_ts"]} for r in rows),
+                                   author_edges, modifier_edges, name_from_email=name_from_email)

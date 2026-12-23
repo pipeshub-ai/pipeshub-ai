@@ -20,6 +20,7 @@ import {
 } from '../agent-activity';
 import { TRAIL_FOLD_EVENT } from '../keep-on-screen';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type StatusMessage } from '../../../types';
+import { withEngineSteps, withHeldAsks } from '../../../engine-steps';
 import testI18n from '@/lib/__tests__/test-i18n';
 
 // No global RTL setup file is wired into vitest.config.ts for this
@@ -303,88 +304,175 @@ describe('AgentActivityTimeline — a step that joins the trail while it streams
     expect(opening(container)).toEqual([]);
   });
 
-  it('does not reopen a tool call that a second one joins as their group', () => {
+  it('a second call opens its own row, and leaves the first as it is', () => {
     const { container, rerender } = render(timeline([think, tool('call-1')]));
     rerender(timeline([think, tool('call-1'), tool('call-2', { toolName: 'jira.search_issues' })]));
-    expect(opening(container)).toEqual([]);
+    expect(opening(container)).toHaveLength(1);
+    expect(opening(container)[0]).not.toContain('Searched the web');
   });
 });
 
-describe('AgentActivityTimeline — tool call grouping', () => {
-  it('renders a single tool call directly, without a group summary row', () => {
-    renderTimeline([{ type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', displayName: 'Searched the web', status: 'completed' }]);
+describe('AgentActivityTimeline — every step shows what it did, unopened', () => {
+  const search = (id: string, extra: Partial<MessagePart> = {}): MessagePart => ({
+    type: 'tool_call', toolCallId: id, toolName: 'dynamic__web_search', status: 'completed', args: JSON.stringify({ query: `ipo ${id}` }), ...extra,
+  });
+  const row = (host: string) => ({ cells: [`Title of ${host}`, host], url: `https://www.${host}/a` });
 
+  it('gives each of several calls in a row its own row, with the words it searched for', () => {
+    renderTimeline([search('one'), search('two', { status: 'running' })]);
+    expect(screen.getAllByTestId('step-subject').map((el) => el.textContent)).toEqual([' · “ipo one”', ' · “ipo two”']);
     expect(screen.getByText('Searched the web')).toBeTruthy();
-    expect(screen.queryByText(/Explored \d+ searches/)).toBeNull();
+    expect(screen.getByText('Searching the web')).toBeTruthy();
   });
 
-  it('collapses consecutive search-like tool calls into an "Explored N searches" summary', () => {
+  it('links the sites a search found, five at first and the rest on a click; an unsafe link is no site', () => {
+    const hosts = ['a.com', 'b.com', 'c.com', 'd.com', 'e.com', 'f.com', 'g.com'];
     renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'jira.search_issues', status: 'completed' },
+      search('one', {
+        resultView: { kind: 'records', columns: ['Title', 'Site'], total: 8, rows: [...hosts.map(row), { cells: ['Bad', 'x'], url: 'javascript:alert(1)' }] },
+      }),
     ]);
-
-    expect(screen.getByText('Explored 2 searches')).toBeTruthy();
-    // Individual cards are collapsed by default.
-    expect(screen.queryByText('Searched the web')).toBeNull();
+    const sites = () => screen.getByTestId('step-sites').querySelectorAll('a');
+    expect(sites()).toHaveLength(5);
+    expect(sites()[0].getAttribute('href')).toBe('https://www.a.com/a');
+    expect(sites()[0].textContent).toBe('Aa.com');
+    expect(screen.getByText(/8 results/)).toBeTruthy();
+    fireEvent.click(screen.getByText('+2'));
+    expect(sites()).toHaveLength(7);
   });
 
-  it('groups tool calls the same live and saved: an empty turn between them does not split the group', () => {
-    const calls: MessagePart[] = [
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', status: 'completed' },
-      { type: 'text', content: '', runId: 'run-1' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'jira.search_issues', status: 'completed' },
+  it('names the site of a page being read, but not a citation alias', () => {
+    const fetching = (url: string): MessagePart => ({ type: 'tool_call', toolCallId: url, toolName: 'dynamic__fetch_url', status: 'running', args: JSON.stringify({ url }) });
+    renderTimeline([fetching('https://www.example.com/x'), fetching('https://ref3.xyz')]);
+    expect(screen.getAllByTestId('step-subject').map((el) => el.textContent)).toEqual([' · example.com']);
+  });
+
+  it('says why a step failed in the words the tool wrote, and counts it beside the summary', () => {
+    const parts = [search('one', { status: 'failed', errorCode: 'failed', resultPreview: 'The search took too long' }), search('two')];
+    render(h(Theme, null, h(CollapsibleActivitySection, { parts, children: h(AgentActivityTimeline, { parts }) })));
+    expect(screen.getByTestId('tool-failure').textContent).toBe('The search took too long.');
+    expect(screen.getByTestId('activity-failed-count').textContent).toContain('1 failed');
+  });
+
+  it('leaves out the agent looking through its own tools, until asked for every step', () => {
+    renderTimeline([
+      { type: 'tool_call', toolCallId: 'l', toolName: 'list_toolsets', status: 'completed' },
+      search('one'),
+    ]);
+    expect(screen.queryByText('List toolsets')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all steps' }));
+    expect(screen.getByText('List toolsets')).toBeTruthy();
+  });
+});
+
+describe('an engine step held by an ask in the reply', () => {
+  const ASK = 'ix.read';
+  const frame = (kind: string, data: Record<string, unknown>) => ({ tool: 'code_task', taskId: 'run_1', kind, text: 'web_scrape', data });
+  const parts: MessagePart[] = [
+    {
+      type: 'engine_task',
+      runId: 'run_1',
+      taskId: 'run_1',
+      frames: [
+        frame('tool', { callId: 'c1', step: { action: 'readPage', target: 'example.com' } }),
+        frame('approval', { callId: 'c1', interactionId: ASK }),
+      ],
+    } as MessagePart,
+  ];
+  const draw = (heldAsks?: { interactionId: string; status: string }[], isStreaming = true, shown: MessagePart[] = parts) =>
+    render(h(Theme, null, h(AgentActivityTimeline, { parts: shown, isStreaming, heldAsks })));
+  const withFrames = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+    { ...parts[0]!, frames: [...(parts[0]!.frames ?? []), ...more] } as MessagePart,
+  ];
+
+  it('reads as waiting on its ask, its action said as under way, while the ask is open', () => {
+    draw([{ interactionId: ASK, status: 'pending' }]);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(document.body.textContent).not.toContain('Read a page');
+    expect(screen.getAllByText(testI18n.t('chat.toolCard.needsApproval')).length).toBeGreaterThan(0);
+  });
+
+  it('runs on as the engine tells it once its ask is answered', () => {
+    draw([{ interactionId: ASK, status: 'approved' }]);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(screen.queryByText(testI18n.t('chat.toolCard.needsApproval'))).toBeNull();
+  });
+
+  it('still waits on its open ask in a saved reply, whose run is over and whose call never reported an end', () => {
+    draw([{ interactionId: ASK, status: 'pending' }], false);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(screen.getAllByText(testI18n.t('chat.toolCard.needsApproval')).length).toBeGreaterThan(0);
+  });
+
+  it('still waits on its open ask while a later call of the same run goes on', () => {
+    // Drawn, the two calls fold into one group row; the held one is what the group's status shows.
+    const live = withEngineSteps(withFrames({ ...frame('tool', { callId: 'c2' }), text: 'web_search' }), false);
+    expect(live[0]).toMatchObject({ toolCallId: 'c1', status: 'completed', endUnreported: true });
+    expect(withHeldAsks(live, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ status: 'awaiting_approval' });
+  });
+
+  it('folds a held call inside an engine helper, while it is the helper\'s last step and after the run ended', () => {
+    const inHelper = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+      {
+        type: 'engine_task',
+        runId: 'run_1',
+        taskId: 'run_1',
+        frames: [
+          frame('helper', { callId: 'h', subSessionId: 's1', task: 'Look it up' }),
+          frame('tool', { callId: 'c1', subSessionId: 's1', step: { action: 'readPage', target: 'example.com' } }),
+          frame('approval', { callId: 'c1', subSessionId: 's1', interactionId: ASK }),
+          ...more,
+        ],
+      } as MessagePart,
     ];
-    // Saved: the empty turn is kept in the transcript.
-    renderTimeline(calls);
-    expect(screen.getByText('Explored 2 searches')).toBeTruthy();
-    cleanup();
-    // Live: the same turn, still open, is not shown at all.
-    renderTimeline(calls, { isStreaming: true });
-    expect(screen.getByText('Explored 2 searches')).toBeTruthy();
+    const pending = [{ interactionId: ASK, status: 'pending' }];
+    for (const ended of [false, true]) {
+      const helper = withHeldAsks(withEngineSteps(inHelper(), ended), pending)[0]!;
+      expect(helper.type).toBe('sub_agent');
+      expect(helper.parts?.[0], `ended: ${ended}`).toMatchObject({ toolCallId: 'c1', status: 'awaiting_approval' });
+    }
+    const drawn = withHeldAsks(withEngineSteps(inHelper(), true), pending)[0]!.parts ?? [];
+    render(h(Theme, null, h(AgentActivityTimeline, { parts: drawn, isNested: true })));
+    expect(document.body.textContent).toContain('Reading a page');
+    const returned = withEngineSteps(inHelper(frame('tool_result', { callId: 'c1', subSessionId: 's1', status: 'completed' })), true);
+    expect(withHeldAsks(returned, pending)[0]!.parts?.[0]).toMatchObject({ status: 'completed' });
   });
 
-  it('expands the group summary to reveal individual tool-call cards', () => {
-    renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', displayName: 'Searched the web', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'jira.search_issues', status: 'completed' },
-    ]);
-
-    fireEvent.click(screen.getByText('Explored 2 searches'));
-
-    expect(screen.getByText('Searched the web')).toBeTruthy();
+  it('keeps a held pull request a call waiting on its ask until the engine reports its end', () => {
+    const pr = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+      {
+        type: 'engine_task',
+        runId: 'run_1',
+        taskId: 'run_1',
+        frames: [
+          { ...frame('tool', { callId: 'p1' }), text: 'github/open_pull_request' },
+          frame('approval', { callId: 'p1', interactionId: ASK }),
+          ...more,
+        ],
+      } as MessagePart,
+    ];
+    const held = withHeldAsks(withEngineSteps(pr(), true), [{ interactionId: ASK, status: 'pending' }]);
+    expect(held[0]).toMatchObject({ type: 'tool_call', toolCallId: 'p1', status: 'awaiting_approval' });
+    const opened = withEngineSteps(pr(frame('tool_result', { callId: 'p1', status: 'completed', result: 'https://github.com/o/r/pull/7' })), true);
+    expect(withHeldAsks(opened, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ type: 'engine_repo' });
   });
 
-  it('labels a non-search multi-tool burst as "Used N tools", the count the steps header uses (QA-FP4)', () => {
-    renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'run_code', displayName: 'Ran code', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'install_packages', displayName: 'Installed packages', status: 'completed' },
-    ]);
-
-    expect(screen.getByText('Used 2 tools')).toBeTruthy();
+  it('takes only its own run\'s asks: a sub-agent\'s ask with the same id never changes a root call', () => {
+    const settled = withEngineSteps(parts, true);
+    const child = { interactionId: ASK, childRunId: 'child_1' };
+    expect(withHeldAsks(settled, [{ ...child, status: 'pending' }])[0]).toMatchObject({ status: 'completed' });
+    expect(withHeldAsks(settled, [{ interactionId: ASK, status: 'pending' }, { ...child, status: 'denied' }])[0]).toMatchObject({
+      status: 'awaiting_approval',
+    });
+    expect(withHeldAsks(settled, [{ interactionId: ASK, status: 'denied' }, { ...child, status: 'pending' }])[0]).toMatchObject({
+      status: 'blocked',
+    });
   });
 
-  it('labels a burst of skill tool calls as "Used N skills", not "Explored N searches" — skill_search matches /search/i too', () => {
-    renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'skill_search', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'load_skill', status: 'completed' },
-    ]);
-
-    expect(screen.getByText('Used 2 skills')).toBeTruthy();
-    expect(screen.queryByText(/Explored \d+ searches/)).toBeNull();
-  });
-
-  it('does not group tool calls separated by a text/reasoning part', () => {
-    renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', displayName: 'Searched the web', status: 'completed' },
-      { type: 'text', content: 'Found something interesting.' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'web_scrape', displayName: 'Read a web page', status: 'completed' },
-    ]);
-
-    expect(screen.queryByText(/Explored \d+ searches/)).toBeNull();
-    expect(screen.getByText('Searched the web')).toBeTruthy();
-    // TOOLNAMES: a built-in reads its own (translated) action, whatever English the server sent.
-    expect(screen.getByText('Read a page')).toBeTruthy();
+  it('reads as the engine reported once the call ended, whatever its ask still says', () => {
+    draw([{ interactionId: ASK, status: 'pending' }], false, withFrames(frame('tool_result', { callId: 'c1', status: 'completed' })));
+    expect(document.body.textContent).toContain('Read a page');
+    expect(document.body.textContent).not.toContain('Reading a page');
   });
 });
 
@@ -401,6 +489,18 @@ describe('toolActivityLabel — derived, model-independent labels', () => {
       }),
     ).toBe('Searched the knowledge base');
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'run_code', displayName: 'Ran code' })).toBe('Ran code');
+  });
+
+  it('a built-in paused on the person’s answer says what it is about to do, and what it did only once it ran', () => {
+    const forget = { type: 'tool_call', toolName: 'pipeshub@memory/forget_memory', displayName: 'Forgot a memory' } as const;
+    expect(toolActivityLabel({ ...forget, status: 'awaiting_approval' })).toBe('Forgetting a memory');
+    expect(toolActivityLabel({ ...forget, status: 'completed' })).toBe('Forgot a memory');
+  });
+
+  it('a typed step held for approval says its action as under way, and as done once it ran', () => {
+    const read = { type: 'tool_call', toolName: 'web_scrape', step: { action: 'readPage' } } as unknown as MessagePart;
+    expect(toolActivityLabel({ ...read, status: 'awaiting_approval' })).toBe('Reading a page');
+    expect(toolActivityLabel({ ...read, status: 'completed' })).toBe('Read a page');
   });
 
   it('names a built-in by its action when displayName is absent (TOOLNAMES)', () => {
@@ -812,7 +912,8 @@ describe('ToolCallCard — a readable result', () => {
       resultSummary: 'PA-1 · ![x](https://tracker.example/pixel.png) [click](javascript:alert(1)) [docs](https://example.com/d)',
     });
 
-    expect(document.querySelector('img')).toBeNull();
+    // The app's logo on the row is ours; the summary's image is what must not load.
+    expect(document.querySelector('.trail-row-detail img')).toBeNull();
     expect(screen.queryByRole('link', { name: 'click' })).toBeNull();
     const docs = screen.getByRole('link', { name: 'docs' });
     expect(docs.getAttribute('href')).toBe('https://example.com/d');
@@ -923,8 +1024,14 @@ describe('AgentActivityTimeline — status indicator as a timeline entry', () =>
       { isStreaming: true, currentStatus: STATUS },
     );
 
-    expect(screen.getByText('Thinking')).toBeTruthy();
+    expect(screen.getByTestId('thinking-block').textContent).toContain('Thinking');
     expect(container.textContent).not.toContain('Using Jira Search...');
+  });
+
+  it('a reasoning block that ended stops saying Thinking while the run streams on', () => {
+    renderTimeline([{ type: 'reasoning', content: 'thinking about this...', settled: true }], { isStreaming: true });
+    expect(screen.getByTestId('thinking-block').textContent).not.toContain('Thinking');
+    expect(screen.getByTestId('thinking-block').textContent).toContain('Thought');
   });
 
   it('suppresses the status entry when the last visible item is a running tool call', () => {
@@ -1149,7 +1256,7 @@ describe('buildActivitySummary', () => {
 
   it('CTL-3b: lists three kinds of step, then says how many more', () => {
     const tool = (id: string, displayName: string): MessagePart => ({ type: 'tool_call', toolCallId: id, toolName: `x__${id}`, displayName });
-    expect(summary([tool('a', 'A'), tool('b', 'B'), tool('c', 'C'), tool('d', 'D'), tool('e', 'E')])).toBe('A · B · C · 2 more · Used 5 tools');
+    expect(summary([tool('a', 'A'), tool('b', 'B'), tool('c', 'C'), tool('d', 'D'), tool('e', 'E')])).toBe('A · B · C · 2 more');
   });
 
   it('CTL-3b: ends with how long the run took, from the saved answer', () => {
@@ -1630,7 +1737,7 @@ describe('ToolCallCard — web tools list what they found', () => {
       },
     });
 
-    expect(screen.getByText('news.example.com')).toBeTruthy();
+    expect(screen.getAllByText('news.example.com').length).toBeGreaterThan(0);
   });
 });
 

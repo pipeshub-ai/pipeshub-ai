@@ -190,6 +190,50 @@ describe('license core', () => {
     );
   });
 
+  it('verifies with Ed25519 only, whatever key it is handed', () => {
+    // Node's verify with no algorithm would accept RSA, ECDSA and Ed448 signatures under their own keys.
+    const pairs = {
+      // 1024 bits: a longer RSA signature is refused for its length before it is checked.
+      rsa: generateKeyPairSync('rsa', { modulusLength: 1024 }),
+      ec: generateKeyPairSync('ec', { namedCurve: 'P-256' }),
+      ed448: generateKeyPairSync('ed448'),
+    };
+    for (const [type, pair] of Object.entries(pairs)) {
+      const restore = useLicenseKeysForTesting([
+        pair.publicKey.export({ format: 'pem', type: 'spki' }),
+      ]);
+      try {
+        expect(
+          reasonOf(() => checkLicense(signed(payload(), pair.privateKey), NOW)),
+          type,
+        ).to.equal('BAD_SIGNATURE');
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it('trusts no key that is not Ed25519, built in or from env', () => {
+    const rsa = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+    }).publicKey.export({ format: 'pem', type: 'spki' }) as string;
+    const builtIn = resolveLicenseKeys({}, [rsa], false);
+    expect(builtIn.keys).to.have.length(0);
+    expect(builtIn.problems.join(' ')).to.include('not an Ed25519 public key');
+    expect(
+      resolveLicenseKeys({ [LICENSE_PUBLIC_KEY_ENV]: rsa }, [], true).keys,
+    ).to.have.length(0);
+  });
+
+  it('takes no algorithm from the file itself', () => {
+    const file = signed(payload());
+    for (const extra of [{ alg: 'none' }, { algorithm: 'RS256' }]) {
+      expect(reasonOf(() => checkLicense({ ...file, ...extra }, NOW))).to.equal(
+        'MALFORMED',
+      );
+    }
+  });
+
   it('refuses every file when no key is trusted', () => {
     const file = signed(payload());
     const restore = useLicenseKeysForTesting([]);
@@ -236,6 +280,19 @@ describe('license core', () => {
     // Time the process measured since the last check still counts.
     expect(licenseTime(setBack, lastCheck, [], 5 * 60_000).getTime()).to.equal(
       NOW.getTime() + 5 * 60_000,
+    );
+  });
+
+  it('counts on by measured time alone once the clock is set back, when the process measured it', () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const mark = { at: new Date(NOW.getTime() + 48 * HOUR_MS), clock: NOW };
+    const wall = new Date(NOW.getTime() + 46 * HOUR_MS);
+    expect(licenseTime(wall, mark, [], 1000).getTime()).to.equal(
+      NOW.getTime() + 48 * HOUR_MS + 1000,
+    );
+    // After a restart nothing was measured: the wall clock's lead over the mark's reading is all there is.
+    expect(licenseTime(wall, mark, [], null).getTime()).to.equal(
+      NOW.getTime() + 94 * HOUR_MS,
     );
   });
 

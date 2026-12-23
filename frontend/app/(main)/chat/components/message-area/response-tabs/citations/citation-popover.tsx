@@ -3,8 +3,9 @@
 import React, { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from '@/lib/navigation';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { Flex, Box, Text, Badge, Button } from '@radix-ui/themes';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { CitationSourceIcon } from './citation-source-icon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
 import { getConnectorConfig } from './utils';
@@ -36,11 +37,12 @@ function CitationPopoverContentInner({
     ? t('chat.recordActions.openInCollections')
     : t('chat.recordActions.openIn', { source: config.label });
   const isAttachment = citation.connector?.toUpperCase() === 'ATTACHMENTS';
+  const webHref = citation.hideWeburl ? undefined : safeRecordUrl(citation.webUrl);
   const canOpenSource =
     !isAttachment &&
     (isCollectionSource ||
       isLocalFsSource ||
-      (!citation.hideWeburl && !!citation.webUrl));
+      !!webHref);
 
   const handleOpenInSource = async () => {
     if (isCollectionSource) {
@@ -62,7 +64,7 @@ function CitationPopoverContentInner({
       {/* ── Header: source + action buttons ── */}
       <Flex align="center" justify="between" width="100%" gap="2">
         <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-          <ConnectorIcon type={citation.connector} size={16} />
+          <CitationSourceIcon citation={citation} size={16} />
           <Text
             size="1"
             title={config.sourceLabel}
@@ -79,10 +81,10 @@ function CitationPopoverContentInner({
         </Flex>
 
         <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-          {canOpenSource && !isLocalFsSource && !isCollectionSource && citation.webUrl && !citation.hideWeburl && (
+          {canOpenSource && !isLocalFsSource && !isCollectionSource && webHref && (
             <Button asChild size="1" variant="surface" color="gray" radius="small">
               <Link
-                href={citation.webUrl}
+                href={webHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ whiteSpace: 'nowrap' }}
@@ -175,7 +177,7 @@ function CitationPopoverContentInner({
               color="gray"
               style={{ fontWeight: 400 }}
             >
-              {t('chat.citationPopover.page', { page: p })}
+              {t(citation.slideNumber ? 'chat.citationPopover.slide' : 'chat.citationPopover.page', { page: p })}
             </Badge>
           ))}
           {citation.blockNum?.map((b) => (

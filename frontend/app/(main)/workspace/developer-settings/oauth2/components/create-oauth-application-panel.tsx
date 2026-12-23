@@ -20,6 +20,7 @@ import {
   knowledgeLimitForApi,
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
+import { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/config';
 import {
   FormField,
   FormFieldTextArea,
@@ -28,6 +29,7 @@ import {
   useFormValidation,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { useUserStore, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from '../api';
@@ -41,6 +43,7 @@ import {
   redirectUriProblemMessage,
 } from '../redirect-uri-validation';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 // ========================================
 // Constants
@@ -169,6 +172,10 @@ export function CreateOAuthApplicationPanel({
 }: CreateOAuthApplicationPanelProps) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
+  // The server refuses a client_credentials app from anyone but an administrator,
+  // and only they may list the service accounts it must name. Until the role is
+  // known (null), treat the person as a member rather than offer a refusal.
+  const isAdmin = useUserStore(selectRefreshedIsAdmin) === true;
 
   const [activeTab, setActiveTab] = useState<CreateTab>('general');
   const [knowledgeLimit, setKnowledgeLimit] = useState<KnowledgeLimitValue>(null);
@@ -414,7 +421,7 @@ export function CreateOAuthApplicationPanel({
    * what the retry button does.
    */
   useEffect(() => {
-    if (!grantTypes.has('client_credentials')) return;
+    if (!isAdmin || !grantTypes.has('client_credentials')) return;
     if (serviceAccounts !== null) return;
     if (serviceAccountsError !== null) return;
 
@@ -440,7 +447,7 @@ export function CreateOAuthApplicationPanel({
     return () => {
       cancelled = true;
     };
-  }, [grantTypes, serviceAccounts, serviceAccountsError, t]);
+  }, [isAdmin, grantTypes, serviceAccounts, serviceAccountsError, t]);
 
   const retryServiceAccounts = useCallback(() => {
     // Clearing the error is what re-arms the effect above.
@@ -448,6 +455,12 @@ export function CreateOAuthApplicationPanel({
     setServiceAccounts(null);
   }, []);
 
+
+  const usesClientCredentials = grantTypes.has('client_credentials');
+  // A pick made before choosing client_credentials is sent only as that grant allows.
+  const effectiveKnowledgeLimit = usesClientCredentials
+    ? clientCredentialsKnowledgeLimit.onCreate(knowledgeLimit)
+    : knowledgeLimit;
 
   const buildPayload = useCallback(() => {
     const redirectUrisClean = usesAuthorizationCode
@@ -463,7 +476,7 @@ export function CreateOAuthApplicationPanel({
       privacyPolicyUrl: optionalUrlOrEmpty(privacyPolicyUrl),
       termsOfServiceUrl: optionalUrlOrEmpty(termsUrl),
       isConfidential: true as const,
-      knowledgeLimit: knowledgeLimitForApi(knowledgeLimit),
+      knowledgeLimit: knowledgeLimitForApi(effectiveKnowledgeLimit),
       // Sent only where it means something; the server ignores it otherwise.
       tokenIdentityUserId: grantTypes.has('client_credentials')
         ? serviceAccountId
@@ -479,7 +492,7 @@ export function CreateOAuthApplicationPanel({
     privacyPolicyUrl,
     termsUrl,
     usesAuthorizationCode,
-    knowledgeLimit,
+    effectiveKnowledgeLimit,
     // Without this the form validates against the chosen account and then
     // submits whatever was selected at the last edit of another field —
     // an empty string, or the account chosen before.
@@ -502,7 +515,7 @@ export function CreateOAuthApplicationPanel({
       setActiveTab('scopes');
       return;
     }
-    if (!isKnowledgeLimitValid(knowledgeLimit)) {
+    if (!isKnowledgeLimitValid(effectiveKnowledgeLimit)) {
       setActiveTab('granular');
       return;
     }
@@ -533,7 +546,7 @@ export function CreateOAuthApplicationPanel({
     } finally {
       setIsCreating(false);
     }
-  }, [validateGeneral, buildPayload, addToast, t, onCreated, totalScopeCount, selectedScopeCount, knowledgeLimit]);
+  }, [validateGeneral, buildPayload, addToast, t, onCreated, totalScopeCount, selectedScopeCount, effectiveKnowledgeLimit]);
 
   const onPrimaryClick = useCallback(() => {
     if (createdCredentials) {
@@ -575,7 +588,7 @@ export function CreateOAuthApplicationPanel({
     : undefined;
 
   const primaryDisabledGranular =
-    primaryDisabledScopes || !isKnowledgeLimitValid(knowledgeLimit);
+    primaryDisabledScopes || !isKnowledgeLimitValid(effectiveKnowledgeLimit);
 
   const documentationAction = (
     <Button
@@ -793,7 +806,7 @@ export function CreateOAuthApplicationPanel({
             setActiveTab(v as CreateTab);
           }}
         >
-          <Tabs.List
+          <AnimatedTabsList
             style={{
               borderBottom: '1px solid var(--olive-3)',
               marginBottom: 'var(--space-3)',
@@ -808,7 +821,7 @@ export function CreateOAuthApplicationPanel({
             <Tabs.Trigger value="granular">
               {t('workspace.oauth2.create.tabGranular')}
             </Tabs.Trigger>
-          </Tabs.List>
+          </AnimatedTabsList>
 
           <Tabs.Content value="general">
             <Flex direction="column" gap="4">
@@ -870,19 +883,34 @@ export function CreateOAuthApplicationPanel({
                 )}
                 <Flex wrap="wrap" gap="3" style={{ marginTop: 'var(--space-2)' }}>
                   {GRANT_OPTIONS.map((opt) => (
-                    <Flex key={opt.value} align="center" gap="2">
-                      <Checkbox
-                        checked={grantTypes.has(opt.value)}
-                        onCheckedChange={(c) =>
-                          toggleGrant(opt.value, Boolean(c))
-                        }
-                      />
-                      <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                        {t(opt.labelKey)}
-                      </Text>
+                    <Flex key={opt.value} align="center" gap="2" asChild>
+                      <label style={{ cursor: 'pointer' }}>
+                        <Checkbox
+                          checked={grantTypes.has(opt.value)}
+                          // Still removable if the role was lost after it was ticked.
+                          disabled={
+                            opt.value === 'client_credentials' && !isAdmin && !grantTypes.has(opt.value)
+                          }
+                          onCheckedChange={(c) =>
+                            toggleGrant(opt.value, Boolean(c))
+                          }
+                        />
+                        <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                          {t(opt.labelKey)}
+                        </Text>
+                      </label>
                     </Flex>
                   ))}
                 </Flex>
+                {!isAdmin && (
+                  <Text
+                    as="p"
+                    size="1"
+                    style={{ color: 'var(--slate-11)', marginTop: 'var(--space-2)' }}
+                  >
+                    {t('workspace.oauth2.create.clientCredentialsAdminOnly')}
+                  </Text>
+                )}
                 {grantTypes.has('client_credentials') && (
                   <Box style={{ marginTop: 'var(--space-3)' }}>
                     <Flex direction="column" gap="1">
@@ -1207,20 +1235,22 @@ export function CreateOAuthApplicationPanel({
                       }}
                     >
                       <Flex align="center" justify="between" gap="3" wrap="wrap">
-                        <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                          <Checkbox
-                            checked={groupChecked}
-                            onCheckedChange={(c) =>
-                              toggleCategory(items, c as CheckedState)
-                            }
-                          />
-                          <Text
-                            size="2"
-                            weight="medium"
-                            style={{ color: 'var(--slate-12)' }}
-                          >
-                            {category}
-                          </Text>
+                        <Flex align="center" gap="2" style={{ minWidth: 0 }} asChild>
+                          <label style={{ cursor: 'pointer' }}>
+                            <Checkbox
+                              checked={groupChecked}
+                              onCheckedChange={(c) =>
+                                toggleCategory(items, c as CheckedState)
+                              }
+                            />
+                            <Text
+                              size="2"
+                              weight="medium"
+                              style={{ color: 'var(--slate-12)' }}
+                            >
+                              {category}
+                            </Text>
+                          </label>
                         </Flex>
                         <Text size="2" style={{ color: 'var(--slate-11)' }}>
                           {selectedInCat}/{totalInCat}
@@ -1237,35 +1267,38 @@ export function CreateOAuthApplicationPanel({
                               borderRadius: 'var(--radius-2)',
                               border: '1px solid var(--olive-4)',
                             }}
+                            asChild
                           >
-                            <Checkbox
-                              checked={selectedScopes.has(scope.name)}
-                              onCheckedChange={(c) =>
-                                toggleScope(scope.name, Boolean(c))
-                              }
-                              style={{ marginTop: 2 }}
-                            />
-                            <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                              <Text
-                                size="2"
-                                weight="medium"
-                                style={{
-                                  fontFamily:
-                                    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                                  color: 'var(--slate-12)',
-                                }}
-                              >
-                                {scope.name}
-                              </Text>
-                              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                                {scope.description}
-                              </Text>
-                              {scope.requiresUserConsent && (
-                                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                                  {t('workspace.oauth2.create.requiresConsent')}
+                            <label style={{ cursor: 'pointer' }}>
+                              <Checkbox
+                                checked={selectedScopes.has(scope.name)}
+                                onCheckedChange={(c) =>
+                                  toggleScope(scope.name, Boolean(c))
+                                }
+                                style={{ marginTop: 2 }}
+                              />
+                              <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+                                <Text
+                                  size="2"
+                                  weight="medium"
+                                  style={{
+                                    fontFamily:
+                                      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                                    color: 'var(--slate-12)',
+                                  }}
+                                >
+                                  {scope.name}
                                 </Text>
-                              )}
-                            </Flex>
+                                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                                  {scope.description}
+                                </Text>
+                                {scope.requiresUserConsent && (
+                                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                                    {t('workspace.oauth2.create.requiresConsent')}
+                                  </Text>
+                                )}
+                              </Flex>
+                            </label>
                           </Flex>
                         ))}
                       </Flex>
@@ -1277,13 +1310,23 @@ export function CreateOAuthApplicationPanel({
 
           <Tabs.Content value="granular">
             <Box style={CARD_STYLE}>
-              <KnowledgeLimitChoice
-                appName={name.trim() || t('knowledgeLimit.app.thisApp')}
-                value={knowledgeLimit}
-                onChange={setKnowledgeLimit}
-                idPrefix="oauth-app-create"
-                forApp
-              />
+              {usesClientCredentials ? (
+                <ClientCredentialsKnowledgeLimitField
+                  appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                  value={effectiveKnowledgeLimit}
+                  onChange={setKnowledgeLimit}
+                  idPrefix="oauth-app-create"
+                  serviceAccountId={serviceAccountId || undefined}
+                />
+              ) : (
+                <KnowledgeLimitChoice
+                  appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                  value={knowledgeLimit}
+                  onChange={setKnowledgeLimit}
+                  idPrefix="oauth-app-create"
+                  forApp
+                />
+              )}
             </Box>
           </Tabs.Content>
         </Tabs.Root>

@@ -9,6 +9,7 @@ Covers:
   data store, schema, run_all_team_migration, non-arangodb early return
 """
 
+import asyncio
 import os
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,6 +20,7 @@ from app.containers.connector import (
     ConnectorAppContainer,
     initialize_container,
 )
+from tests.support.platform_event_capture import event_calls
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -99,7 +101,6 @@ class TestWiringConfiguration:
             "app.connectors.api.router",
             "app.connectors.sources.localKB.api.kb_router",
             "app.connectors.sources.localKB.api.knowledge_hub_router",
-            "app.connectors.api.middleware",
             "app.core.signed_url",
         ]
         for mod in expected:
@@ -272,10 +273,9 @@ class TestInitializeContainerFailures:
     @patch("app.containers.connector.Health.system_health_check", new_callable=AsyncMock)
     @patch("app.containers.connector.run_all_team_migration", new_callable=AsyncMock)
     @patch("app.containers.connector.run_node_relation_migration", new_callable=AsyncMock)
-    @patch("app.containers.connector.record_service_activity")
     @patch("app.containers.connector.asyncio.sleep", new_callable=AsyncMock)
     async def test_a_schema_that_could_not_be_ensured_is_retried_then_reported_and_the_start_goes_on(
-        self, _sleep, counted, mock_migration, mock_all_team, mock_health,
+        self, _sleep, mock_migration, mock_all_team, mock_health,
     ) -> None:
         """OAuth, configuration and the dashboard's endpoints do not need the schema; the syncs it stops say so on their connectors."""
         container, logger, _ = _make_mock_container()
@@ -283,29 +283,30 @@ class TestInitializeContainerFailures:
         mock_all_team.return_value = {"success": True, "skipped": True}
         ensure_schema = container.data_store.return_value.graph_provider.ensure_schema = AsyncMock(return_value=False)
 
-        assert await initialize_container(container) is True
+        with event_calls("graph.schema.not_ensured") as counted:
+            assert await initialize_container(container) is True
         assert ensure_schema.await_count == 3
         mock_all_team.assert_awaited_once()
         errors = [c for c in logger.error.call_args_list if "graph schema could not be ensured" in c.args[0]]
         assert len(errors) == 1 and "update collection properties" in errors[0].args[0]
-        counted.assert_called_once_with("connector_service", "graph_schema_not_ensured", status="failed")
+        counted.assert_called_once_with()
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
     @patch("app.containers.connector.Health.system_health_check", new_callable=AsyncMock)
     @patch("app.containers.connector.run_all_team_migration", new_callable=AsyncMock)
     @patch("app.containers.connector.run_node_relation_migration", new_callable=AsyncMock)
-    @patch("app.containers.connector.record_service_activity")
     @patch("app.containers.connector.asyncio.sleep", new_callable=AsyncMock)
     async def test_a_schema_ensured_on_a_retry_is_not_reported(
-        self, _sleep, counted, mock_migration, mock_all_team, mock_health,
+        self, _sleep, mock_migration, mock_all_team, mock_health,
     ) -> None:
         container, logger, _ = _make_mock_container()
         mock_migration.return_value = {"success": True, "skipped": True}
         mock_all_team.return_value = {"success": True, "skipped": True}
         ensure_schema = container.data_store.return_value.graph_provider.ensure_schema = AsyncMock(side_effect=[False, True])
 
-        assert await initialize_container(container) is True
+        with event_calls("graph.schema.not_ensured") as counted:
+            assert await initialize_container(container) is True
         assert ensure_schema.await_count == 2
         counted.assert_not_called()
 
@@ -389,7 +390,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.info.assert_any_call("✅ All team migration already completed")
+        logger.info.assert_any_call("All team migration already completed")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
@@ -418,7 +419,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.error.assert_any_call("❌ All team migration failed: DB error")
+        logger.error.assert_any_call("All team migration failed: DB error")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
@@ -431,7 +432,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.error.assert_any_call("❌ All team migration failed: Unknown error")
+        logger.error.assert_any_call("All team migration failed: Unknown error")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
@@ -670,3 +671,120 @@ class TestBackgroundGraphMigrations:
         assert callable(seen["publish_membership"])
         await seen["publish_membership"]([{"eventType": "x"}])
         container.kafka_service.return_value.publish_events.assert_awaited_once_with(Topic.RECORD_EVENTS.value, [{"eventType": "x"}])
+
+
+class TestKhPlanKeeper:
+    """The keeper builds, for each org, what the listings keep per connector between requests (``kh_warm_classes``), on a backend that keeps it, at start and on
+    each pass; a backend that offers neither that nor plan samples starts no keeper."""
+
+    @staticmethod
+    def _store(*, classes: bool) -> object:
+        from app.core.org_context import current_org_id
+        from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+        orgs: list[str] = []
+
+        async def warm(self: object) -> int:
+            orgs.append(current_org_id())
+            return 1
+
+        attrs = {"get_knowledge_hub_warm_samples": IGraphDBProvider.get_knowledge_hub_warm_samples, "kh_refresh_plans": AsyncMock(return_value=0),
+                 "get_all_orgs": AsyncMock(return_value=[{"_key": "a" * 24}, {"_key": "b" * 24}]),
+                 "kh_warm_classes": warm if classes else IGraphDBProvider.kh_warm_classes}
+        store = type("Store", (), attrs)()
+        store.orgs = orgs
+        return store
+
+    @pytest.mark.asyncio
+    async def test_each_pass_warms_every_org_s_listing_classes(self, monkeypatch) -> None:
+        import app.containers.connector as module
+
+        store = self._store(classes=True)
+        passes = []
+
+        async def sleep(_s: float) -> None:
+            passes.append(list(store.orgs))
+            if len(passes) == 2:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(module.asyncio, "sleep", sleep)
+        with pytest.raises(asyncio.CancelledError):
+            await module._kh_plan_keeper(store, MagicMock(), MagicMock())
+        assert passes == [["a" * 24, "b" * 24], ["a" * 24, "b" * 24] * 2]
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_keeps_nothing_starts_no_keeper(self) -> None:
+        import app.containers.connector as module
+
+        store = self._store(classes=False)
+        await asyncio.wait_for(module._kh_plan_keeper(store, MagicMock(), MagicMock()), timeout=5)
+        store.get_all_orgs.assert_not_called()
+
+
+class TestKhWarmBeforeServing:
+    """Before a process takes requests it builds every org's connector class indexes, within a budget; a warm-up that fails or runs out logs one text-free
+    line and lets the process serve."""
+
+    @pytest.mark.asyncio
+    async def test_it_warms_every_org_s_classes_before_it_returns(self) -> None:
+        import app.containers.connector as module
+
+        store = TestKhPlanKeeper._store(classes=True)
+        await module.kh_warm_before_serving(store, MagicMock())
+        assert store.orgs == ["a" * 24, "b" * 24]
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_keeps_nothing_reads_nothing(self) -> None:
+        import app.containers.connector as module
+
+        store = TestKhPlanKeeper._store(classes=False)
+        await module.kh_warm_before_serving(store, MagicMock())
+        await module.kh_warm_before_serving(MagicMock(), MagicMock())
+        store.get_all_orgs.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("how", ["org_list_fails", "over_budget"])
+    async def test_a_failed_or_slow_warm_up_returns_and_logs_one_text_free_line(self, monkeypatch, caplog, how) -> None:
+        import logging
+
+        import app.containers.connector as module
+        from tests.support.log_capture import failure_line
+
+        store = TestKhPlanKeeper._store(classes=True)
+        if how == "org_list_fails":
+            store.get_all_orgs.side_effect = RuntimeError("SECRET-driver-text")
+        else:
+            monkeypatch.setattr(module, "KH_WARM_BUDGET_SECONDS", 0.05)
+
+            async def slow(**_kw: object) -> list:
+                await asyncio.sleep(30)
+                return []
+            store.get_all_orgs.side_effect = slow
+        with caplog.at_level(logging.WARNING):
+            await asyncio.wait_for(module.kh_warm_before_serving(store, logging.getLogger("test.kh_warm")), 5)
+        line = failure_line(caplog.records, "graph.provider.step_failed", "internal" if how == "org_list_fails" else "timeout", logging.WARNING, "SECRET-driver-text")
+        assert (line["op"], line["step"]) == ("kh_warm_before_serving", "classes")
+
+    @pytest.mark.asyncio
+    async def test_an_org_whose_warm_up_fails_logs_one_text_free_line_and_the_next_org_still_warms(self, caplog) -> None:
+        import logging
+
+        import app.containers.connector as module
+        from app.core.org_context import current_org_id
+        from tests.support.log_capture import failure_line
+
+        store = TestKhPlanKeeper._store(classes=True)
+        warmed: list[str] = []
+
+        async def warm() -> int:
+            if current_org_id() == "a" * 24:
+                raise RuntimeError("SECRET-driver-text")
+            warmed.append(current_org_id())
+            return 1
+        store.kh_warm_classes = warm
+        with caplog.at_level(logging.WARNING):
+            await module.kh_warm_before_serving(store, logging.getLogger("test.kh_warm"))
+        assert warmed == ["b" * 24]
+        line = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "SECRET-driver-text")
+        assert (line["op"], line["step"]) == ("kh_warm_before_serving", "classes")
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == ["graph.provider.step_failed"]

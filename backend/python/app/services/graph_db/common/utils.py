@@ -4,7 +4,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from logging import Logger
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -19,6 +19,7 @@ from app.modules.retrieval.record_fields import (
     PERSON_EDGES_TO_PERSON,
 )
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -77,6 +78,9 @@ KB_ROLE_PRIORITY: dict[str, int] = {
 # against a cycle, not a product limit: a cascade that stopped at 20 left
 # anything deeper behind.
 CONTAINMENT_MAX_DEPTH = 1000
+# A Knowledge listing's date window (``created_at``/``updated_at``, ``{"gte", "lte"}``) holding this key true bounds records only:
+# apps, record groups and folders are listed whatever their own dates, so an old folder with new files in it can still be opened.
+KH_DATES_RECORDS_ONLY = "recordsOnly"
 
 # Folders ``list_user_knowledge_bases`` returns per collection, the first by id;
 # ``foldersTruncated`` says more exist; browsing the collection pages through
@@ -89,6 +93,9 @@ KB_LIST_FOLDERS_CAP = 100
 # cap the order is newest among the first records found, and paging ends; the
 # provider reports that through ``EntityCandidateRows.capped``.
 ENTITY_CANDIDATE_SCAN_CAP = 10_000
+
+# Rows ``find_nodes_by_emails`` reads at most; a caller that gets this many cannot take them as all.
+EMAIL_NODES_MAX = 5_000
 
 # Edge types that make one record the storage/display parent of another.
 CANONICAL_PARENT_RELATION_TYPES = (
@@ -420,6 +427,24 @@ def role_carriers_version() -> str:
     return hashlib.sha256(basis.encode()).hexdigest()[:16]
 
 
+def person_edge_directions(edge_types: "Sequence[str]") -> tuple[list[str], list[str]]:
+    """``edge_types`` split by the direction each is stored in: (Record->node, node->Record). Unknown types drop out."""
+    wanted = set(edge_types or ())
+    return [t for t in PERSON_EDGES_TO_USER if t in wanted], [t for t in PERSON_EDGES_FROM_USER if t in wanted]
+
+
+def linked_people_args(
+    org_id: str, fragment: str, record_ids: "Sequence[str]", edge_types: "Sequence[str]",
+) -> tuple[list[str], list[str], list[str], str] | None:
+    """The checked arguments of ``find_people_linked_to_records``: (record ids, Record->node types, node->Record types,
+    the lower-cased fragment), or None when nothing can match (no org, no records, no known edge type)."""
+    ids = list(dict.fromkeys(str(i) for i in record_ids or () if i))
+    out_types, in_types = person_edge_directions(edge_types)
+    if not org_id or not ids or not (out_types or in_types):
+        return None
+    return ids, out_types, in_types, (fragment or "").lower()
+
+
 _FULL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")
 
 
@@ -428,7 +453,27 @@ def is_full_address(text: str) -> bool:
     return _FULL_ADDRESS.fullmatch(text) is not None
 
 
-def person_query_ref(ref: dict[str, Any]) -> dict[str, list[str]]:
+def check_window_mode(
+    refs: list[dict[str, Any]], *, offset: int, any_order: bool, by_key: bool = False, listed: bool = False,
+) -> None:
+    """The window modes of ``get_permitted_entity_records`` the stores serve alike: ``any_order`` and ``by_key`` start
+    at offset 0 and exclude each other, ``by_key`` pages person refs only, and ``listed`` takes person refs in one of
+    those two windows only.
+
+    Raises:
+        ValueError: any other combination.
+    """
+    if (any_order or by_key) and offset:
+        raise ValueError("an any-order or by-key window starts at offset 0")
+    if any_order and by_key:
+        raise ValueError("any_order and by_key exclude each other")
+    if by_key and any(ref.get("type") != PERSON_ENTITY_TYPE for ref in refs):
+        raise ValueError("a by-key window pages person refs only")
+    if listed and (not (any_order or by_key) or any(ref.get("type") != PERSON_ENTITY_TYPE for ref in refs)):
+        raise ValueError("listed records are read for person refs in an any-order or by-key window only")
+
+
+def person_query_ref(ref: dict[str, Any]) -> dict[str, Any]:
     """The person fields of a ``person`` ref as a candidate query reads them:
     its user and person node ids, and its edge types kept to the person
     allow-list. A role is one edge type whichever way a connector stored it,
@@ -454,7 +499,71 @@ def person_query_ref(ref: dict[str, Any]) -> dict[str, list[str]]:
         "personIds": person_ids,
         "outTypes": edge_types,
         "inTypes": list(edge_types),
+        # The ``by_key`` cursor of ``get_permitted_entity_records``, only when given.
+        **({"after": str(ref["after"])} if ref.get("after") else {}),
     }
+
+
+# The ids one ``get_record_ids_matching`` call may test.
+RECORDS_MATCHING_MAX_IDS = 100
+
+
+def check_records_matching_ids(record_ids: Sequence[str]) -> list[str]:
+    """The distinct non-empty ids of a ``get_record_ids_matching`` call; more than the cap is the caller's error."""
+    ids = list(dict.fromkeys(str(i) for i in record_ids if i))
+    if len(ids) > RECORDS_MATCHING_MAX_IDS:
+        raise ValueError(f"at most {RECORDS_MATCHING_MAX_IDS} record ids per call")
+    return ids
+
+
+def kh_author_edges() -> list[str]:
+    """The edge types behind the Knowledge listing's Author facet, from the role registry."""
+    from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, edge_types_for
+    return edge_types_for(AUTHOR_FACET_ROLES)
+
+
+def kh_modifier_edges() -> list[str]:
+    """The edge types behind the Knowledge listing's Last modified by facet, from the role registry."""
+    from app.modules.retrieval.person_roles import (
+        LAST_MODIFIED_FACET_ROLES,
+        edge_types_for,
+    )
+    return edge_types_for(LAST_MODIFIED_FACET_ROLES)
+
+
+def _kh_distinct_ids(filters: dict[str, Any] | None, key: str) -> list[str]:
+    return list(dict.fromkeys(str(i) for i in (filters or {}).get(key) or () if i))
+
+
+def kh_author_ids(filters: dict[str, Any] | None) -> list[str]:
+    """The listing's ``author_ids`` filter as distinct non-empty strings, in the order given."""
+    return _kh_distinct_ids(filters, "author_ids")
+
+
+def kh_modifier_ids(filters: dict[str, Any] | None) -> list[str]:
+    """The listing's ``modifier_ids`` filter as distinct non-empty strings, in the order given."""
+    return _kh_distinct_ids(filters, "modifier_ids")
+
+
+def _facet_people(ids: Sequence[str], edges: list[str]) -> list[dict[str, Any]]:
+    ids = [str(i) for i in ids if i]
+    return [{"userIds": ids, "personIds": ids, "outTypes": edges, "inTypes": []}]
+
+
+def author_people(author_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """``author_ids`` as one people clause (``get_record_ids_matching``): an Author-facet edge to any of them, as a
+    user or as a person node."""
+    return _facet_people(author_ids, kh_author_edges())
+
+
+def modifier_people(modifier_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """``modifier_ids`` as one people clause: a Last modified by edge to any of them, as a user or a person node."""
+    return _facet_people(modifier_ids, kh_modifier_edges())
+
+
+def people_param(people: Sequence[dict[str, Any]] | None) -> list[dict[str, list[str]]]:
+    """Person refs (one per clause) as the stores' people predicates read them: user and person ids, edge types."""
+    return [person_query_ref(ref) for ref in people or ()]
 
 
 def within_param(within: list[dict[str, list[str]]] | None) -> list[dict[str, list[str]]] | None:
@@ -506,6 +615,18 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
     return names
 
 
+def agent_refs_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """``{agentId, agentName}`` rows as ``{"id", "name"}`` references, one per agent id, first occurrence first."""
+    seen: set[str] = set()
+    refs: list[dict[str, str]] = []
+    for r in rows or []:
+        aid = r.get("agentId") if isinstance(r, dict) else None
+        if aid and aid not in seen:
+            seen.add(aid)
+            refs.append({"id": str(aid), "name": str(r.get("agentName") or "")})
+    return refs
+
+
 # Record-node status fields a query may select on (interpolated, so only these names).
 RECORD_STATUS_FIELDS = frozenset({"indexingStatus", "parsingStatus", "extractionStatus"})
 
@@ -514,6 +635,13 @@ def record_status_field(name: str) -> str:
     if name not in RECORD_STATUS_FIELDS:
         raise ValueError(f"not a record status field: {name!r}")
     return name
+
+
+def file_extension_key(extension: object) -> str:
+    """A stored file extension as the knowledge-base duplicate-name check compares it: no leading dot, lower case,
+    "" for none. A file's name is stored without its extension, and some extensions share a MIME type (.ts and .tsx,
+    .c and .h), so name and MIME type alone would call two different files one."""
+    return str(extension or "").lstrip(".").lower()
 
 
 def build_connector_stats_response(
@@ -730,11 +858,19 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "indexingAttempts",
     "pageCount",
     "indexedMd5",
+    "ocrLayerDocumentId",
+    "ocrLayerRev",
     "pendingTaxonomyRefs",
     "duplicateReconcilePending",
     "duplicateReconcileAttempts",
     "extractionDeferred",
     "duplicateReconcileDueAt",
+    "duplicateReconcileToken",
+    "classifyOwed",
+    "entitiesOwed",
+    "classifyOwedDueAt",
+    "entitiesOwedDueAt",
+    "owedSince",
     "pushOrigin",
     "recordProps",
     "propsSet",
@@ -742,6 +878,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "propsSrc",
     "propsVer",
     "pendingVirtualRecordId",
+    "indexedRevisionId",
     "indexedParser",
     "indexedParserAt",
     "indexedParserVrid",
@@ -827,7 +964,7 @@ def restore_items(
             fields["externalRecordId"] = external_id
             reclaims.append({"id": item["id"], "ext": external_id})
         if record_incarnation_write():
-            # every restore from the trash starts a new incarnation: the vectors went at the trash, so a run that
+            # every restore from the trash starts a new incarnation: a run that
             # began before it serves a deleted incarnation. Written in the restore's own statement, never through an upsert.
             fields["incarnationId"] = new_incarnation_id()
         items.append({"id": item["id"], "set": fields})
@@ -970,7 +1107,7 @@ def taxonomy_refs_from_links(links: Iterable[dict[str, Any]]) -> dict[str, list[
 
 
 async def record_taxonomy_refs(
-    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger,
+    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """The taxonomy entities each record links to, as ``{record key: [{"id",
     "type"}]}``, read before a delete removes the edges so the indexing service
@@ -978,24 +1115,26 @@ async def record_taxonomy_refs(
     (``EntityVectorStore.delete_unreached_entities``).
 
     A failed read returns ``{}``: the delete must not fail over a cleanup, and
-    without refs the points stay as they always did.
+    without refs the points stay as they always did. ``transaction``: the
+    caller's open one, read in it instead of on a second connection.
     """
     keys = list(dict.fromkeys(str(key) for key in record_keys if key))
     if not keys:
         return {}
     try:
-        links = await graph.get_record_taxonomy_links(keys, include_departments=True)
+        scope = {"transaction": transaction} if transaction else {}
+        links = await graph.get_record_taxonomy_links(keys, include_departments=True, **scope)
     except Exception as exc:
         logger.warning(
             "Could not read the taxonomy links of %d deleted record(s); their entity points stay: %s",
-            len(keys), exc,
+            len(keys), error_text(exc),
         )
         return {}
     return taxonomy_refs_from_links(links)
 
 
 async def deleted_record_taxonomy_refs(
-    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger,
+    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """``record_taxonomy_refs`` for the records in ``records`` that
     ``cleans_taxonomy_points``, keyed by ``_key`` (ArangoDB) or ``id`` (Neo4j)."""
@@ -1003,6 +1142,7 @@ async def deleted_record_taxonomy_refs(
         graph,
         [record.get("_key") or record.get("id") for record in records if cleans_taxonomy_points(record)],
         logger,
+        transaction=transaction,
     )
 
 

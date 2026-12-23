@@ -25,11 +25,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import functools
 import hashlib
 import math
 import random
+import sys
 import time
 from dataclasses import asdict, dataclass
+from typing import Any
 
 import numpy as np
 from aiohttp import web
@@ -116,8 +119,24 @@ class State:
         return {s: r[column] for s, r in self.timeline.items() if r[column]}
 
 
+@functools.cache
+def _encoder() -> Any:  # noqa: ANN401 - tiktoken's Encoding, or None
+    try:
+        import tiktoken
+
+        return tiktoken.get_encoding("cl100k_base")
+    except Exception as e:  # without a tokenizer the fake counts like a character estimate, and the numbers are not comparable
+        print(f"WARNING fake provider: no cl100k tokenizer ({type(e).__name__}); counting len//4", file=sys.stderr, flush=True)
+        return None
+
+
 def _tokens(item: object) -> int:
     if isinstance(item, str):
+        # A provider counts with its own tokenizer, as the client does (cl100k for the OpenAI models). len // 4 is 1.4x what that
+        # gives on this text, so a bucket that charged the client's count ran over the limit and read as a limiter fault.
+        enc = _encoder()
+        if enc is not None:
+            return max(1, len(enc.encode(item, disallowed_special=())))
         return max(1, len(item) // 4)
     if isinstance(item, list):
         return max(1, len(item))

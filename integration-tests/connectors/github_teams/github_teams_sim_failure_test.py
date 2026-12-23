@@ -96,12 +96,6 @@ GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
 }
 
 
-# Known gap, strict: under a lasting failure of the dependency reads the run still reports success, saves the issues
-# without their blocking links and deletes the stored ones, and the next incremental run does not restore them
-# (_related_from_dependencies in app/connectors/sources/github_teams/issues.py). FAIL-005 fails once the links are kept: remove this with the fix.
-LINKS_LOST_WHEN = "dependencies"
-
-
 async def missing_links(w: GithubWorld) -> list[str]:
     """Blocking links at GitHub that PipesHub lacks (the comparison with the source checks records and access only)."""
     rid, missing = w.repo_id(), []
@@ -165,16 +159,11 @@ class TestGithubSimFailure:
     async def test_tc_ghsim_fail_005_lasting_failures_per_group(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
-        failures, links_lost = [], set()
+        failures = []
 
-        async def check_links(name: str, label: str, faulted: bool) -> None:
-            # only the faulted run of the known-gap group may lose links; they stay lost in the runs after it, and any
-            # other missing link fails
-            m = await missing_links(w)
-            if faulted and name == LINKS_LOST_WHEN:
-                links_lost.update(m)
-            if new := [x for x in m if x not in links_lost]:
-                raise AssertionError(f"{name}: {label} lacks the links {new}")
+        async def check_links(name: str, label: str) -> None:
+            if m := await missing_links(w):
+                raise AssertionError(f"{name}: {label} lacks the links {m}")
 
         for name, (rules, change) in GROUPS.items():
             w.ops(*change)
@@ -186,7 +175,7 @@ class TestGithubSimFailure:
                 if succeeded(outcome):
                     # reported success: everything must have been read
                     await w.assert_matches_source(f"{name}: a run that reported success")
-                    await check_links(name, "a run that reported success", faulted=True)
+                    await check_links(name, "a run that reported success")
                 else:
                     await w.assert_holdings_kept(before, f"{name}: after the failed run", new_records_ok=True)
             except AssertionError as exc:
@@ -195,11 +184,10 @@ class TestGithubSimFailure:
             assert succeeded(await w.sync()), f"{name}: the next clean run failed"
             try:
                 await w.assert_matches_source(f"{name}: the next clean run")
-                await check_links(name, "the next clean run", faulted=False)
+                await check_links(name, "the next clean run")
             except AssertionError as exc:
                 failures.append(f"{name} (clean run after): {exc}")
         assert not failures, "\n".join(failures)
-        assert links_lost, f"the known gap is gone: {LINKS_LOST_WHEN} kept its blocking links; remove LINKS_LOST_WHEN"
 
     async def test_tc_ghsim_fail_006_collaborators_forbidden(self, github_world: GithubWorld) -> None:
         w = github_world

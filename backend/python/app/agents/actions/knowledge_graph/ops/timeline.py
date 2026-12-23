@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
@@ -71,6 +72,7 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
     shown_ids,
     wants_outside_dates,
 )
+from app.agents.actions.knowledge_graph.ops.people_args import with_people_clauses
 from app.agents.actions.knowledge_graph.ops.results import (
     _RECORD_NAME_RE,
     dedupe_append_final_results,
@@ -78,7 +80,10 @@ from app.agents.actions.knowledge_graph.ops.results import (
     search_result_summary,
     tool_output,
 )
-from app.agents.actions.knowledge_graph.ops.scope import search_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ids_by_turn_filters,
+    search_scope,
+)
 from app.agents.actions.knowledge_graph.ops.search import (
     ENTITY_SCOPE_INCOMPLETE_MESSAGE,
     SELECTION_IS_THE_SCOPE_NOTE,
@@ -91,6 +96,8 @@ from app.agents.actions.knowledge_graph.ops.search import (
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
 from app.agents.actions.util.tool_summaries import bullet_list
+from app.config.configuration_service import STORE_FAILURES
+from app.harness.knowledge.caller import caller_user_id_of
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
@@ -104,9 +111,16 @@ from app.modules.agents.qna.chat_state import (
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.source_diversity import plain_ranking
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_STATE_KEY,
+    intersect_time_ranges,
+    token_user_id_of,
+    turn_record_filters,
+)
 from app.services.graph_db.dated_scope import shared_dated_scope
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.env_utils import enabled_unless_off
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -339,6 +353,7 @@ class _Scope:
 
 async def _resolve_scope(
     state: ChatState, source_ids: list[str] | None, entity_ids: list[str] | None,
+    people: list[dict] | None = None,
 ) -> _Scope | str:
     """The same scope knowledgegraph__search would search, or an error result.
 
@@ -364,6 +379,9 @@ async def _resolve_scope(
         controls[STRICT_SCOPE_FILTER_KEY] = True
     if agent_filters.get("entityFilters"):
         controls["entityFilters"] = agent_filters["entityFilters"]
+    # The turn's people and types narrow every period's search.
+    # The tool's own people (``ops/people_args``) hold with the turn's.
+    controls.update(turn_record_filters(with_people_clauses(agent_filters, people)))
 
     if unknown:
         notes.append(f"Note: entity_ids {unknown} can scope nothing in this turn and were ignored.")
@@ -458,6 +476,8 @@ def _add_whole_span_hits(
 
 
 def _failed(result: Any, log: logging.Logger) -> bool:  # noqa: ANN401
+    if isinstance(result, STORE_FAILURES):
+        raise result  # no period can be searched: not a failed period
     if isinstance(result, BaseException):
         log.warning("knowledgegraph__search_timeline: a search failed: %s", result)
         return True
@@ -589,6 +609,7 @@ async def execute_timeline_search(
     source_ids: list[str] | None = None,
     entity_ids: list[str] | None = None,
     note: str | None = None,
+    people: list[dict] | None = None,
 ) -> str | list[Part]:
     if not query or not query.strip():
         return _json("error", "No search query provided", error_code=INVALID_CALL)
@@ -608,6 +629,12 @@ async def execute_timeline_search(
         end_ms = min(end_ms, _now_ms())
     if start_ms is not None and end_ms is not None and start_ms > end_ms:
         return _json("error", "start must be on or before end — got an inverted range.", error_code=INVALID_CALL)
+    # The turn's dates hold the span too: its periods are planned inside them, and every search below keeps them.
+    turn_time_range = state.get(TURN_TIME_RANGE_STATE_KEY) or None
+    turn_bounds = intersect_time_ranges(turn_time_range, {after_key: start_ms, before_key: end_ms}) or {}
+    start_ms, end_ms = turn_bounds.get(after_key), turn_bounds.get(before_key)
+    if start_ms is not None and end_ms is not None and start_ms > end_ms:
+        return _json("success", "No results found: this span lies outside the dates this conversation is filtered to.")
 
     log = state.get("logger", logger)
     retrieval_service = state.get("retrieval_service")
@@ -616,7 +643,7 @@ async def execute_timeline_search(
 
     outside_task: asyncio.Task[Any] | None = None
     try:
-        scope = await _resolve_scope(state, source_ids, entity_ids)
+        scope = await _resolve_scope(state, source_ids, entity_ids, people)
         if isinstance(scope, str):
             return scope
 
@@ -628,8 +655,10 @@ async def execute_timeline_search(
                     user_id=knowledge_user_id_of(state),
                     limit=limit,
                     filter_groups=filter_groups,
-                    time_range=time_range,
+                    time_range=intersect_time_ranges(turn_time_range, time_range),
                     virtual_record_ids_from_tool=scope.virtual_record_ids,
+                    caller_user_id=caller_user_id_of(state.get("user_info")),
+                    people_self_user_id=token_user_id_of(state),
                     **({"code_vector_scope": code_scope} if (code_scope := state.get("code_vector_scope")) else {}),
                 )
             return search
@@ -698,8 +727,10 @@ async def execute_timeline_search(
         return await _render_timeline(
             state, query, date_field, "".join(f"{n}\n" for n in notes), collected, tail=outside_text,
         )
+    except STORE_FAILURES as exc:
+        raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
-        log.error("knowledgegraph__search_timeline error: %s", exc, exc_info=True)
+        log.error("knowledgegraph__search_timeline error: %s", error_text(exc), exc_info=True)
         return _json("error", f"Timeline search error: {exc}")
     finally:
         if outside_task is not None and not outside_task.done():
@@ -716,6 +747,7 @@ async def automatic_timeline_search(
     modified_before: str | None = None,
     source_ids: list[str] | None = None,
     entity_ids: list[str] | None = None,
+    people: list[dict] | None = None,
 ) -> str | list[Part] | None:
     """knowledgegraph__search as this tool's search when its dates are bounds
     on one date over a span ``auto_timeline_field`` picks, or None for the
@@ -737,12 +769,15 @@ async def automatic_timeline_search(
     return await execute_timeline_search(
         state, query,
         start=bounds[after_arg], end=bounds[before_arg], date_field=date_field,
-        source_ids=source_ids, entity_ids=entity_ids,
+        source_ids=source_ids, entity_ids=entity_ids, people=people,
         note=(
             f"Note: {_AUTO_NOTE} For one ranked search instead, keep the dates to "
             f"{AUTO_TIMELINE_MIN_DAYS} days or less."
         ),
     )
+
+
+_SCOPE_NOT_READY_STATUS = "code_vector_scope_not_ready"      # ``Status.CODE_VECTOR_SCOPE_NOT_READY``: the search API's refusal of a scope still being prepared
 
 
 async def timeline_search_response(
@@ -794,6 +829,11 @@ async def timeline_search_response(
             period_limit=period_limit, on_whole_span=whole.append,
         )
     span_answer = whole[0] if whole and isinstance(whole[0], dict) else None
+    # A code-summary scope that is not ready is refused for the request, as a plain search refuses it, whichever periods happened to run
+    # before the marker was set and whatever the others found: a timeline of mixed periods would be an answer in part.
+    refused = next((r for r in responses if r.get("status") == _SCOPE_NOT_READY_STATUS), None)
+    if refused is not None:
+        return refused
     found = isinstance(collected, _Collected) and any(h.results for h in collected.hits)
     if not found and not any(r.get("status_code", 200) == 200 for r in responses):
         # A failure wins over "no accessible records": a 404 from any search
@@ -1080,15 +1120,17 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any
 
     config_service = state.get("config_service")
     graph_provider = state.get("graph_provider")
+    org_id = state.get("org_id", "")
     builder = KnowledgeContextBuilder(
         blob_store=BlobStorage(
             logger=state.get("logger", logger), config_service=config_service, graph_provider=graph_provider,
         ),
         graph_provider=graph_provider,
-        org_id=state.get("org_id", ""),
+        org_id=org_id,
         user_id=knowledge_user_id_of(state),
         config_service=config_service,
         connection_sources=connection_sources_of(state.get("filters")),
+        admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
     )
     is_multimodal_llm = bool(state.get("is_multimodal_llm", False))
     return await asyncio.gather(*(

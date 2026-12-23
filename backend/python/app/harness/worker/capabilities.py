@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 # turns as a stub through the pinned `x.pipeshub.audience` (SS2);
 # `turn_labels`: an audience listing other participants' runs whose label passed (P2.5a);
 # `governed_memory`: a spec pinning memories (`x.pipeshub.memory`) and the remember tool (P7.3);
+# `memory_unavailable`: a memory pin marked `unavailable` (the policy could not be read at admission): the run tells its
+# model memory could not be checked and its memory tools answer incomplete (check_unavailable);
 # `agent_code`: a loop run pinned `sandboxProfile: agent-code`, its `run_code` with the legacy
 # sandbox hooks and receipts (P5.11); `inherited_labels`: a child whose spec pins its parent's label,
 # `x.pipeshub.inheritedLabel`, which its source ledger starts from (UX2); `inherited_grants`: a child whose spec pins
@@ -85,6 +87,20 @@ if TYPE_CHECKING:
 # `answers_only_history`: a spec pinning `x.pipeshub.history` (a chat others read): the session's earlier turns reach
 # the model as their questions and answers' text, never their tool calls, results or reference data. Every worker of
 # this build.
+# `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
+# is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
+# journal. Every worker of this build.
+# `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types`, which every knowledge
+# search of this worker's runs holds to (its date bounds: `turn_dates`). Never guarded: run without them its searches
+# would widen.
+# Every worker of this build.
+# `turn_dates`: a run whose input carries the chat turn's date bounds, which this worker carries, validates and applies to
+# its search and to the exact record query (`find_records`). It says nothing about the other knowledge tools (listing,
+# navigation, person, entity and value lookups), which do not read the dates yet. Never guarded: a worker that predates it
+# lists records outside the dates through `find_records`. Every worker of this build.
+# `resolved_notes`: this worker folds `context.noted`, a resolved note (MEM-V2 V1.5, fold version 9). Node names the event
+# on a claim only while every live worker advertises this, so a mixed fleet never strands a session. Every worker of
+# this build.
 # Each is a name of the contract's `WorkerFeature`, which Node reads too.
 PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "agent_code",
@@ -110,17 +126,22 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "knowledge_selection",
     "mcp_carried_pins",
     "mcp_first_use",
+    "memory_unavailable",
     "model_fallback",
     "output_locale",
+    "pinned_history",
     "region_aware",
     "release_pin",
     "resolved_config",
+    "resolved_notes",
     "run_gates",
     "run_surface",
     "sandbox_command",
     "session_roles",
     "trace_content",
     "trigger_context",
+    "turn_dates",
+    "turn_filters",
     "turn_labels",
     "vendor_signin",
     "workspace_forks",

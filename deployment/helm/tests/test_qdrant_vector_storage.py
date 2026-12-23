@@ -55,8 +55,11 @@ VALUES = {
     "VECTOR_INDEXING_CONCURRENCY": "vectorDb.indexingConcurrency",
     "VECTOR_SEARCH_CONCURRENCY": "vectorDb.searchConcurrency",
     "VECTOR_SLOW_CALL_SECONDS": "vectorDb.slowCallSeconds",
+    "VECTOR_SLOW_SEARCH_MS": "vectorDb.slowSearchMs",
+    "VECTOR_SLOW_WRITE_MS": "vectorDb.slowWriteMs",
     "QDRANT_OVERSAMPLING": "vectorDb.qdrantOversampling",
     "QDRANT_WAL_CAPACITY_MB": "vectorDb.qdrantWalCapacityMb",
+    "QDRANT_MAX_SEGMENT_SIZE_KB": "vectorDb.qdrantMaxSegmentSizeKb",
     "QDRANT_DENSE_DATATYPE": "vectorDb.qdrantDenseDatatype",
 }
 
@@ -173,7 +176,7 @@ class StepImagesTest(unittest.TestCase):
 class VectorEnvTest(unittest.TestCase):
     def test_every_compose_vector_variable_has_a_value(self) -> None:
         compose = COMPOSE.read_text(encoding="utf-8")
-        passed = set(re.findall(r"- ((?:VECTOR_|QDRANT_OVERSAMPLING|QDRANT_WAL_CAPACITY_MB|QDRANT_DENSE_DATATYPE)[A-Z_]*)=\$\{\1:-\}", compose))
+        passed = set(re.findall(r"- ((?:VECTOR_|QDRANT_OVERSAMPLING|QDRANT_WAL_CAPACITY_MB|QDRANT_MAX_SEGMENT_SIZE_KB|QDRANT_DENSE_DATATYPE)[A-Z_]*)=\$\{\1:-\}", compose))
         self.assertTrue(passed)
         self.assertEqual(passed, set(VALUES))
 

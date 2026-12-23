@@ -24,6 +24,8 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, build_scope
 from sqlglot.tokens import TokenType
 
+from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY
+
 # sqlglot is a dev dependency: imported, not skipped, so the guard cannot go missing
 BACKEND = Path(__file__).resolve().parents[5]
 TABLE = "kg.records"
@@ -513,6 +515,9 @@ def listing_statements() -> list[str]:
                     out.append(kgl.page_sql(field_, sort_dir, direction, where, branches, held_twice=True))
     p = kgl.Params([None, None, None])
     where = kgl.filters_sql(filters, p)
+    # a turn's dates hold records only: a group or a folder is listed whatever its own dates
+    dated = {**filters, "created_at": {"gte": 1, "lte": 2, KH_DATES_RECORDS_ONLY: True}, "updated_at": {"lte": 2, KH_DATES_RECORDS_ONLY: True}}
+    out += [kgl.scan_sql(kgl.filters_sql(dated, kgl.Params([None, None, None])), "$4")]
     out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.count_sql(where, "$4", "$5", "$6", "$7", by_sk=True), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
     # a browse: a node's children by its own ranges, and by the keys of its linked children and chain-tops ($5)
     for links in (None, "$5"):
@@ -527,9 +532,11 @@ def listing_statements() -> list[str]:
                 kgl.browse_once_sql("name", "ASC", "next", where, None, links, ("$6", "$7", "$8"), ("$9", "$10", "$11", "$12", "$13", "$14")),
                 kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None)]
     q = kgl.Params([None, None, None])
-    out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2)),
+    out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.HELD_TWICE, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2)),
             kgl.name_sample_sql("a b", kgl.Params([None, None, None])),
             kgl.name_proof_sql("a b", kgl.Params([None, None, None]))]
+    # what a group hiding its children hides, decided by each row's own ancestors (the hidden-row rule composed into these)
+    out += [kgl.HIDDEN_OF, kgl.HIDES, kgl.AUTHOR_ROWS]
     return out
 
 
@@ -574,9 +581,10 @@ def kb_folder_statements() -> list[str]:
 
 
 def read_statements() -> list[str]:
-    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``)."""
+    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``), and the
+    epoch and the connector's classes with the drainer's read of the epoch (``kg.drainer.EPOCH_SQL``)."""
     r = importlib.import_module("app.services.graph_db.postgres.kg.read")
-    return [r.LITERALS]
+    return [r.LITERALS, r.EPOCH, r.CLASSES_AT]
 
 
 def gone_statements() -> list[str]:
@@ -585,10 +593,16 @@ def gone_statements() -> list[str]:
     return [g.PAGE_FREE, g.GONE_APPS]
 
 
+def kh_listing_statements() -> list[str]:
+    """The listing's read of a name search's classes: composed at import with the listing's read of rows by their keys (``kg.listing.keyed_rows``)."""
+    return [importlib.import_module("app.services.graph_db.postgres.kh_listing").SCOPE_CLASSES]
+
+
 READ = "python/app/services/graph_db/postgres/kg/read.py"
 GONE = "python/app/services/graph_db/postgres/kg/gone.py"
+KH_LISTING = "python/app/services/graph_db/postgres/kh_listing.py"
 RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
-            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements}
+            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements, KH_LISTING: kh_listing_statements}
 
 
 def sources() -> dict[str, tuple[list[str], list[str]]]:

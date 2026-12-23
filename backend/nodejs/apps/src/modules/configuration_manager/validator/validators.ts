@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AI_MODEL_TYPES,
+  HEALTH_CHECKED_MODEL_TYPES,
   googleWorkspaceTypes,
   storageTypes,
 } from '../constants/constants';
@@ -12,11 +13,16 @@ import {
 import { canSearch } from '../types/web-search.types';
 import { CONFIG_SECRET_PLACEHOLDER } from '../utils/maskConfigSecrets';
 import { normalizeSmtpHost } from '../../mail/utils/smtp-host';
+import {
+  LOCAL_MOUNT_NAME_RULE,
+  isValidLocalMountName,
+} from '../../storage/utils/local-mount-name';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
   integerCheck,
   urlCheck,
+  webUrlCheck,
 } from '../../../libs/utils/zod-formats';
 import {
   DATA_RETENTION_BOUNDS,
@@ -25,6 +31,11 @@ import {
   JANITOR_TASK_NAME,
   isKnownJanitorTask,
 } from '../../../libs/janitor/data-retention';
+
+const LOCAL_MODEL =
+  '"local" when calls to this model stay on this machine or a private network; its endpoint must say so';
+const LOCAL_MODEL_UPDATE =
+  '"local" marks the model local (its endpoint must be local); null removes the mark; left out keeps it while the endpoint stays local';
 
 export const baseStorageSchema = z.object({
   storageType: z.enum([
@@ -40,6 +51,17 @@ const slackBotConfigBodySchema = z.object({
   signingSecret: z.string().trim().min(1, { message: 'Signing secret is required' }),
   agentId: z.string().trim().optional().or(z.literal('')),
 });
+
+/** The placeholder stands for a stored secret: a new bot has none, so its secrets are given. */
+const newBotSecret = (required: string): z.ZodType<string, string> =>
+  z
+    .string()
+    .trim()
+    .min(1, required)
+    .refine(
+      (secret) => secret !== CONFIG_SECRET_PLACEHOLDER,
+      'Enter the real value: a new Slack Bot has no saved one to keep',
+    );
 
 export const s3ConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.S3),
@@ -118,15 +140,19 @@ export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.refine(
   },
   {
     message:
-      'You must provide either a (connection string OR all of these parameters: accountName, accountKey), and containerName',
-    path: ['body'],
+      'Enter an Azure connection string, or an account name and an account key',
+    path: ['azureBlobConnectionString'],
   },
 );
 
 export const localConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.LOCAL),
-  // You can add local storage specific fields here if needed
-  mountName: z.string().optional(),
+  mountName: z
+    .string()
+    .refine((name) => isValidLocalMountName(name), {
+      error: LOCAL_MOUNT_NAME_RULE,
+    })
+    .optional(),
   baseUrl: z.string().check(urlCheck()).optional(),
 });
 
@@ -134,7 +160,7 @@ export const storageValidationSchema = z.object({
   body: z
     .discriminatedUnion('storageType', [
       s3ConfigSchema,
-      azureBlobConfigSchema,
+      azureBlobConfigSchemaRefined,
       localConfigSchema,
     ])
     .superRefine((data, ctx) => {
@@ -144,14 +170,30 @@ export const storageValidationSchema = z.object({
     }),
 });
 
+/** `name@host` or `Display Name <name@host>`, as a From header takes it; the host may be a local name. */
+const isSender = (value: string): boolean =>
+  /^(?:[^<>]*<[^\s@<>]+@[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+)$/.test(value.trim());
+
 export const smtpConfigSchema = z.object({
   body: z
     .object({
       host: z.string().trim().min(1, { message: 'SMTP host is required' }),
-      port: z.number().min(1, { message: 'SMTP port is required' }),
+      port: z
+        .number()
+        .min(1, 'SMTP port is required')
+        .max(65535, 'SMTP port must be 65535 or lower')
+        .check(integerCheck('SMTP port must be a whole number')),
       username: z.string().optional(),
       password: z.string().optional(),
-      fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
+      // The settings form sends the placeholder back for an unchanged sender.
+      fromEmail: z
+        .string()
+        .min(1, 'SMTP from is required')
+        .refine(
+          (from) =>
+            from === '' || from === CONFIG_SECRET_PLACEHOLDER || isSender(from),
+          'SMTP from must be an email address',
+        ),
     })
     .transform((body, ctx) => {
       // The settings form sends the placeholder back for an unchanged host;
@@ -174,10 +216,16 @@ export const smtpEnabledSchema = z.object({
   }),
 });
 
+// Blank means the same as left out: the sign-in address is built from this value.
+const microsoftTenantIdSchema = z
+  .string()
+  .default('common')
+  .transform((id) => id.trim() || 'common');
+
 export const azureAdConfigSchema = z.object({
   body: z.object({
     clientId: z.string().min(1, { message: 'Azure client ID is required' }),
-    tenantId: z.string().optional().default('common'),
+    tenantId: microsoftTenantIdSchema,
     enableJit: z.boolean().optional().default(true),
   }),
 });
@@ -198,7 +246,7 @@ export const githubAuthConfigSchema = z.object({
 
 export const microsoftConfigSchema = z.object({
   clientId: z.string().min(1, { message: 'Microsoft client ID is required' }),
-  tenantId: z.string().optional().default('common'),
+  tenantId: microsoftTenantIdSchema,
   enableJit: z.boolean().optional().default(false),
 });
 
@@ -388,7 +436,10 @@ export const platformSettingsSchema = z.object({
 
 
 export const createSlackBotConfigSchema = z.object({
-  body: slackBotConfigBodySchema,
+  body: slackBotConfigBodySchema.extend({
+    botToken: newBotSecret('Bot token is required'),
+    signingSecret: newBotSecret('Signing secret is required'),
+  }),
 });
 
 export const updateSlackBotConfigSchema = z.object({
@@ -519,10 +570,10 @@ export const sharepointCredentialsSchema = z.object({
     .object({
       clientId: z.string().min(1, { message: 'Client ID is required' }),
       clientSecret: z.string().min(1, { message: 'Client Secret is required' }),
-      tenantId: z.string().min(1, { message: 'Tenant ID is required' }),
+    tenantId: z.string().min(1, { message: 'Tenant ID is required' }),
       sharepointDomain: z.string().min(1, { message: 'SharePoint Domain is required' }),
-      hasAdminConsent: adminConsentSchema,
-    }),
+    hasAdminConsent: adminConsentSchema,
+  }),
 });
 
 export const onedriveCredentialsSchema = microsoftConnectorCredentialsSchema;
@@ -556,49 +607,21 @@ export const onedriveCredentialsSchema = microsoftConnectorCredentialsSchema;
 //     ),
 // });
 
+const WEB_ADDRESS_RULE =
+  'Enter a web address that starts with http:// or https://';
+
 export const urlSchema = z.object({
   body: z.object({
-    url: z.string().check(urlCheck()),
+    url: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)),
   }),
 });
 
 export const publicUrlSchema = z.object({
   body: z.object({
-    frontendUrl: z.string().check(urlCheck()).optional(),
-    connectorUrl: z.string().check(urlCheck()).optional(),
+    frontendUrl: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)).optional(),
+    connectorUrl: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)).optional(),
   }),
 });
-
-export const metricsCollectionToggleSchema = z.object({
-  body: z
-    .object({
-      enableMetricCollection: z.boolean(),
-    })
-    .transform((data) => {
-      return {
-        enableMetricCollection: data.enableMetricCollection.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionPushIntervalSchema = z.object({
-  body: z
-    .object({
-      pushIntervalMs: z.number(),
-    })
-    .transform((data) => {
-      return {
-        pushIntervalMs: data.pushIntervalMs.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionRemoteServerSchema = z.object({
-  body: z.object({
-    serverUrl: z.string().check(urlCheck()),
-  }),
-});
-
 
 // Enum definitions. `AI_MODEL_TYPES` is the single list; Zod wants a mutable tuple.
 export const modelType = z.enum(
@@ -606,6 +629,15 @@ export const modelType = z.enum(
 );
 
 type AIModelTypeName = (typeof AI_MODEL_TYPES)[number];
+
+// Stored models of the other types stay readable and deletable; adding or
+// editing one would only reach a health check that refuses the type.
+const savableModelType = z.enum(
+  HEALTH_CHECKED_MODEL_TYPES as unknown as [
+    AIModelTypeName,
+    ...AIModelTypeName[],
+  ],
+);
 
 // Provider validation is now dynamic — the Python backend registry is the
 // source of truth.  We only enforce that a non-empty string is provided.
@@ -623,23 +655,108 @@ export const providerType = z.string().min(1, 'Provider is required');
 // the user uploaded one.
 //
 // Blank is allowed; the value is placed in a hostname, so nothing that could change the host.
+// The provider's own limit for one embedding model on one credential, as the
+// provider's dashboard shows it. Strict, so a misspelt key is a 400 rather than a
+// limit that is stored and silently ignored. Null or absent means no limit.
+export const RATE_LIMIT_MAX = 1_000_000_000;
+
+const rateLimitValue = (
+  key: 'requestsPerMinute' | 'tokensPerMinute',
+): z.ZodOptional<z.ZodNullable<z.ZodNumber>> => {
+  const error = `rateLimit.${key} must be a whole number from 1 to ${RATE_LIMIT_MAX}, or null for no limit.`;
+  return z
+    .number({ error })
+    .int({ error })
+    .min(1, { error })
+    .max(RATE_LIMIT_MAX, { error })
+    .nullable()
+    .optional();
+};
+
+export const rateLimitSchema = z
+  .strictObject(
+    {
+      requestsPerMinute: rateLimitValue('requestsPerMinute'),
+      tokensPerMinute: rateLimitValue('tokensPerMinute'),
+    },
+    {
+      error: (issue) =>
+        issue.code === 'unrecognized_keys'
+          ? `rateLimit has unknown key(s): ${issue.keys.join(', ')}. Allowed keys: requestsPerMinute, tokensPerMinute.`
+          : 'rateLimit must be an object with requestsPerMinute and/or tokensPerMinute, or null.',
+    },
+  )
+  .nullable()
+  .optional();
+
+export const RATE_LIMIT_MODEL_TYPE_MESSAGE =
+  'rateLimit is supported for embedding models only.';
+
+/** Adds an issue at `path` when a non-embedding model carries a non-null `rateLimit`. */
+const refuseRateLimitUnlessEmbedding = (
+  type: string | undefined,
+  configuration: unknown,
+  ctx: z.RefinementCtx,
+  path: (string | number)[],
+): void => {
+  if (
+    type === 'embedding' ||
+    !configuration ||
+    typeof configuration !== 'object'
+  )
+    return;
+  const limit = (configuration as Record<string, unknown>).rateLimit;
+  if (limit !== undefined && limit !== null) {
+    ctx.addIssue({
+      code: 'custom',
+      message: RATE_LIMIT_MODEL_TYPE_MESSAGE,
+      path: [...path, 'rateLimit'],
+    });
+  }
+};
+
+export const MODEL_FRIENDLY_NAME_MAX = 100;
+const modelFriendlyNameSchema = z
+  .string()
+  .max(
+    MODEL_FRIENDLY_NAME_MAX,
+    `The display name can have at most ${MODEL_FRIENDLY_NAME_MAX} characters.`,
+  );
+
 const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
-  model: z.string().optional().describe("Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')"),
-  modelFriendlyName: z.string().optional().describe("Friendly name for the model (only allowed when model contains a single model name, not comma-separated)"),
-  apiKey: z.string().optional().describe("API key for the model"),
-  endpoint: z.string().optional().describe("Endpoint URL for the model"),
+    model: z
+      .string()
+      .optional()
+      .describe(
+        "Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')",
+      ),
+    modelFriendlyName: modelFriendlyNameSchema
+      .optional()
+      .describe(
+        'Friendly name for the model (only allowed when model contains a single model name, not comma-separated)',
+      ),
+    apiKey: z.string().optional().describe('API key for the model'),
+    endpoint: z.string().optional().describe('Endpoint URL for the model'),
   organizationId: z.string().optional().describe("Organization ID"),
-  deploymentName: z.string().optional().describe("Azure deployment name"),
-  provider: z.string().optional().describe("Provider name"),
-  awsAccessKeyId: z.string().optional().describe("AWS access key ID"),
+    deploymentName: z.string().optional().describe('Azure deployment name'),
+    provider: z.string().optional().describe('Provider name'),
+    awsAccessKeyId: z.string().optional().describe('AWS access key ID'),
+    // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
+    endpoint_url: z.string().trim().nullable().optional().describe('Private endpoint for Bedrock runtime (for example an interface VPC endpoint); empty or null uses the regional endpoint'),
   awsAccessSecretKey: z.string().optional().describe("AWS secret access key"),
   region: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Region cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("AWS region"),
     // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
   location: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Location cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("Provider location"),
   model_kwargs: z.record(z.string(), z.any()).optional().describe("Additional model kwargs"),
-  encode_kwargs: z.record(z.string(), z.any()).optional().describe("Additional encoding kwargs"),
-  cache_folder: z.string().optional().describe("Cache folder for models"),
+    rateLimit: rateLimitSchema.describe(
+      'Provider rate limit for this embedding model',
+    ),
+    encode_kwargs: z
+      .record(z.string(), z.any())
+      .optional()
+      .describe('Additional encoding kwargs'),
+    cache_folder: z.string().optional().describe('Cache folder for models'),
   // Python's LLM factory treats a blank value as "no default", same as absent.
   defaultReasoningEffort: z
     .string()
@@ -667,9 +784,10 @@ export const configurationSchema = z.object({
     return true;
   },
   {
-    message: "Model friendly name can only be set when a single model name is provided (not comma-separated)",
-    path: ["modelFriendlyName"],
-  }
+      message:
+        'Model friendly name can only be set when a single model name is provided (not comma-separated)',
+      path: ['modelFriendlyName'],
+    },
 );
 
 // Add Provider Request schema
@@ -679,23 +797,61 @@ export const modelConfigurationSchema = z.object({
   isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
   isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
   isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
+  locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
   contextLength: z.number().optional().nullable().describe("Context length for the model")
 });
 
-export const updateProviderRequestSchema = z.object({
-  params: z.object({
-    modelType: modelType,
+// Every model type but embedding refuses a non-null rateLimit (the bulk route's per-key element).
+const nonEmbeddingModelConfigurationSchema =
+  modelConfigurationSchema.superRefine((model, ctx) =>
+    refuseRateLimitUnlessEmbedding(undefined, model.configuration, ctx, [
+      'configuration',
+    ]),
+  );
+
+export const updateProviderRequestSchema = z
+  .object({
+    params: z.object({
+    modelType: savableModelType,
     modelKey: z.string().min(1, { message: 'Model key is required' }),
   }),
   body: z.object({
     provider: providerType,
     configuration: configurationSchema,
-    isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
-    isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
-    isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
-    contextLength: z.number().optional().nullable().describe("Context length for the model")
+      // Left out, the stored value stays: no default here, or "not sent" would read as "false".
+      isMultimodal: z
+        .boolean()
+        .optional()
+        .describe('Whether the model supports multimodal input'),
+      isReasoning: z
+        .boolean()
+        .optional()
+        .describe('Whether the model supports reasoning'),
+      isDefault: z
+        .boolean()
+        .optional()
+        .describe('Whether this should be the default model'),
+      locality: z
+        .enum(['local'])
+        .nullable()
+        .optional()
+        .describe(LOCAL_MODEL_UPDATE),
+      contextLength: z
+        .number()
+        .optional()
+        .nullable()
+        .describe('Context length for the model'),
   }),
-});
+  })
+  .superRefine((request, ctx) =>
+    // The model type is in the params, the configuration in the body.
+    refuseRateLimitUnlessEmbedding(
+      request.params.modelType,
+      request.body.configuration,
+      ctx,
+      ['body', 'configuration'],
+    ),
+  );
 
 export const discoverModelsRequestSchema = z.object({
   body: z.object({
@@ -710,12 +866,24 @@ export const discoverModelsRequestSchema = z.object({
 
 const batchModelSchema = z.object({
   model: z.string().min(1),
-  modelFriendlyName: z.string().optional(),
+  modelFriendlyName: modelFriendlyNameSchema.optional(),
   isMultimodal: z.boolean().default(false),
   isReasoning: z.boolean().default(false),
   contextLength: z.number().optional().nullable(),
   configuration: z
     .record(z.string().max(64), z.unknown())
+    .superRefine((configuration, ctx) => {
+      if (!('rateLimit' in configuration)) return;
+      const parsed = rateLimitSchema.safeParse(configuration.rateLimit);
+      if (parsed.success) return;
+      for (const issue of parsed.error.issues) {
+        ctx.addIssue({
+          code: 'custom',
+          message: issue.message,
+          path: ['rateLimit', ...issue.path],
+        });
+      }
+    })
     .optional()
     .describe(
       'Non-secret configuration keys that differ for this model, applied over the shared ones',
@@ -733,35 +901,48 @@ const batchSharedConfigurationSchema = z.preprocess((value) => {
 
 export const batchAddModelsRequestSchema = z.object({
   body: z.object({
-    modelType: modelType,
+    modelType: savableModelType,
     provider: providerType,
     configuration: batchSharedConfigurationSchema,
     models: z.array(batchModelSchema).min(1).max(25),
     defaultModel: z.string().optional(),
     connectionId: z.string().check(guidCheck()).optional(),
+      locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
   }).superRefine((body, ctx) => {
     const seen = new Set<string>();
     for (const model of body.models) {
-      if (seen.has(model.model)) {
-        ctx.addIssue({
+        if (seen.has(model.model)) {
+          ctx.addIssue({
           code: 'custom',
-          message: `Duplicate model id ${model.model}`,
-          path: ['models'],
-        });
+            message: `Duplicate model id ${model.model}`,
+            path: ['models'],
+          });
+        }
+        seen.add(model.model);
       }
-      seen.add(model.model);
-    }
-  }),
+      refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, [
+        'configuration',
+      ]);
+      body.models.forEach((model, index) =>
+        refuseRateLimitUnlessEmbedding(
+          body.modelType,
+          model.configuration,
+          ctx,
+          ['models', index, 'configuration'],
+        ),
+      );
+    }),
 });
 
 export const rotateConnectionCredentialsSchema = z.object({
   body: z.object({
     configuration: z.object({
-      apiKey: z.string().optional(),
-      awsAccessKeyId: z.string().optional(),
-      awsAccessSecretKey: z.string().optional(),
-      serviceAccountJson: z.string().optional(),
-    }).strict(),
+        apiKey: z.string().optional(),
+        awsAccessKeyId: z.string().optional(),
+        awsAccessSecretKey: z.string().optional(),
+        serviceAccountJson: z.string().optional(),
+      })
+      .strict(),
   }),
   params: z.object({
     connectionId: z.string().min(1),
@@ -769,15 +950,35 @@ export const rotateConnectionCredentialsSchema = z.object({
 });
 
 export const addProviderRequestSchema = z.object({
-  body: z.object({
-    modelType: modelType,
-    provider: providerType,
-    configuration: configurationSchema,
-    isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
-    isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
-    isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
-    contextLength: z.number().optional().nullable().describe("Context length for the model")
-  }),
+  body: z
+    .object({
+      modelType: savableModelType,
+      provider: providerType,
+      configuration: configurationSchema,
+      isMultimodal: z
+        .boolean()
+        .default(false)
+        .describe('Whether the model supports multimodal input'),
+      isReasoning: z
+        .boolean()
+        .default(false)
+        .describe('Whether the model supports reasoning'),
+      isDefault: z
+        .boolean()
+        .default(false)
+        .describe('Whether this should be the default model'),
+      locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
+      contextLength: z
+        .number()
+        .optional()
+        .nullable()
+        .describe('Context length for the model'),
+    })
+    .superRefine((body, ctx) =>
+      refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, [
+        'configuration',
+      ]),
+    ),
 });
 
 // Updated AI Models Config schema with proper typing
@@ -785,16 +986,18 @@ export const aiModelsConfigSchema = z.object({
   body: z
     .object(
       {
-        ocr: z.array(modelConfigurationSchema).optional(),
+        ocr: z.array(nonEmbeddingModelConfigurationSchema).optional(),
         embedding: z.array(modelConfigurationSchema).optional(),
-        slm: z.array(modelConfigurationSchema).optional(),
-        llm: z.array(modelConfigurationSchema).optional(),
-        reasoning: z.array(modelConfigurationSchema).optional(),
-        multiModal: z.array(modelConfigurationSchema).optional(),
-        imageGeneration: z.array(modelConfigurationSchema).optional(),
-        tts: z.array(modelConfigurationSchema).optional(),
-        stt: z.array(modelConfigurationSchema).optional(),
-        decision: z.array(modelConfigurationSchema).optional(),
+        slm: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        llm: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        reasoning: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        multiModal: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        imageGeneration: z
+          .array(nonEmbeddingModelConfigurationSchema)
+          .optional(),
+        tts: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        stt: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        decision: z.array(nonEmbeddingModelConfigurationSchema).optional(),
       },
       {
         // Only the unknown-key issue carries this wording; every other issue
@@ -1024,6 +1227,57 @@ export const identityPolicySchema = z.object({
   body: identityPolicyBodySchema,
 });
 
+/** What a header template may name (`ALLOWED_PLACEHOLDERS` of the Python forwarding settings, which drop the rest). */
+const IDENTITY_PLACEHOLDERS = [
+  'SUBJECT',
+  'EMAIL',
+  'GROUP_IDS',
+  'ORG_ID',
+  'WORKLOAD',
+  'REQUEST_ID',
+  'CONVERSATION_ID',
+  'AGENT_ID',
+];
+/** Headers a template never sets (`FORBIDDEN_HEADER_NAMES` there): the request's framing, destination or credential. */
+const RESERVED_IDENTITY_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'host',
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'te',
+  'trailer',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'api-key',
+]);
+
+/** Why the forwarder would not send `template` under `name` as written, or null. */
+const headerTemplateProblem = (
+  name: string,
+  template: string,
+): string | null => {
+  // The masked value of a stored template: it stays as it is.
+  if (template === CONFIG_SECRET_PLACEHOLDER) return null;
+  if (RESERVED_IDENTITY_HEADERS.has(name.toLowerCase()))
+    return `The header ${name} is reserved and cannot be set by a template.`;
+  if (/\p{Cc}/u.test(template))
+    return `The template for ${name} cannot contain line breaks or control characters.`;
+  const placeholder = /\{\{\s*([A-Za-z_]+)\s*\}\}/g;
+  for (const [text, key = ''] of template.matchAll(placeholder)) {
+    if (!IDENTITY_PLACEHOLDERS.includes(key))
+      return `${text} in ${name} is not a known placeholder. Use ${IDENTITY_PLACEHOLDERS.map((p) => `{{${p}}}`).join(', ')}.`;
+  }
+  return template.replace(placeholder, '').includes('{{')
+    ? `The template for ${name} has a placeholder that is not closed or not a name.`
+    : null;
+};
+
 export const connectionIdentityForwardingSchema = z.object({
   params: z.object({ connectionId: z.string().min(1) }),
   body: z
@@ -1051,7 +1305,20 @@ export const connectionIdentityForwardingSchema = z.object({
       // Absent keeps the stored key; an empty string clears it.
       serviceApiKey: z.string().max(512).optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine(({ mode, headerTemplates }, ctx) => {
+      // Any other mode sends none of them, so one stored earlier must not block its save.
+      if (mode !== 'template') return;
+      for (const [name, template] of Object.entries(headerTemplates)) {
+        const message = headerTemplateProblem(name, template);
+        if (message !== null)
+          ctx.addIssue({
+            code: 'custom',
+            message,
+            path: ['headerTemplates', name],
+          });
+      }
+    }),
 });
 
 export const identityPreviewSchema = z.object({

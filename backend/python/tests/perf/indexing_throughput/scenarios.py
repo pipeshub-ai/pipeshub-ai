@@ -56,6 +56,10 @@ SCENARIOS: dict[str, Scenario] = {
     # One loaded process among four live ones. Before any limiter this is the same load as run4-p1 (the idle processes
     # send nothing), so it must read the same numbers; with a shared limit the loaded one must still reach the fleet target.
     "t1e": Scenario(100_000, 1_000_000, RUN4, (2, 0, 0, 0)),
+    # The product default of seven records at once in one process, against the same provider: the records supply enough batches
+    # to use the limit (P = 1, R = 2 cannot: two records hold about 75k tokens, and one record's batches cannot start before the
+    # bucket has spaced them).
+    "t1f": Scenario(100_000, 1_000_000, RUN4, (7,)),
     "low": Scenario(500, 200_000, SLOW, (4,) * 4),
     # RPM binds (short texts, large TPM); queries at 25% of the RPM limit on the same key.
     "rpm_search": Scenario(600, 10_000_000, FAST, (4, 4), query_rpm_frac=0.25),
@@ -68,7 +72,11 @@ PARITY: dict[str, Scenario] = {
                       unlimited_provider=True),
 }
 
-T1_IDS = ("a_fast-r4", "a_fast-r16", "run4-p1", "run4-p4", "a_slow-r1", "t1e")
+T1_IDS = ("a_fast-r4", "a_fast-r16", "run4-p1", "run4-p4", "a_slow-r1", "t1e", "t1f")
+
+# Rows whose number depends on how many records the process holds: also run with no ``rateLimit`` configured against a provider that
+# enforces nothing (the control), to read how much of the limit a process of that shape can supply at all.
+CONTROL_IDS = ("run4-p1", "a_slow-r1", "t1e", "t1f")
 
 
 def scaled(sc: Scenario, **changes) -> Scenario:

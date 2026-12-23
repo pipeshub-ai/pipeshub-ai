@@ -1,4 +1,4 @@
-/** Mongo documents of `chatSessions`, `chatSessionMessages` and `citations` as rows of the conversation tables. */
+/** Mongo documents of `chatSessions`, `chatSessionMessages`, `citations` and `redactedRecords` as rows of the conversation tables. */
 import type { Tx as KernelTx } from '../../db';
 import {
   ImportPlan,
@@ -11,6 +11,7 @@ import {
   sha256Hex,
   writePlan,
 } from '../import';
+import { cleanStoredCitation } from './citation-fields';
 import { shapeHarnessFields } from './pg-schema';
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -78,6 +79,8 @@ export function sessionRow(d: NeutralDoc): Row | null {
     archived_by: idText(d.archivedBy),
     is_pinned: d.isPinned === true,
     is_temporary: d.isTemporary === true,
+    // Stored only when off; absent reads as on (conversation_0016).
+    memory_on: d.memoryOn === false ? false : null,
     expires_at:
       d.expiresAt instanceof Date
         ? d.expiresAt
@@ -204,11 +207,15 @@ export function messageRow(d: NeutralDoc): Row | null {
     change_rev: typeof d.changeRev === 'number' ? d.changeRev : null,
     removed_at: d.removedAt ?? null,
     removed_by: idText(d.removedBy),
+    // The content revision as the document has it; absent on a row never rewritten (conversation_0015).
+    content_rev: typeof d.contentRev === 'number' ? d.contentRev : null,
   };
 }
 
 /** The organisation of a citation is the one inside its metadata (the document has no other). */
-export function citationRow(d: NeutralDoc): Row | null {
+export function citationRow(raw: NeutralDoc): Row | null {
+  // The rules every citation write keeps: a row a raw MongoDB write left unclean is not copied so.
+  const d = cleanStoredCitation(raw).doc;
   const id = idText(d._id);
   const meta = obj(d.metadata);
   const org = idText(meta?.orgId);
@@ -225,6 +232,24 @@ export function citationRow(d: NeutralDoc): Row | null {
     version: typeof d.__v === 'number' ? d.__v : 0,
     created_at: d.createdAt,
     updated_at: d.updatedAt ?? d.createdAt,
+  };
+}
+
+/** A record a redaction was requested for: keyed `<org>/<record>`, as the store reads it. */
+export function redactedRecordRow(d: NeutralDoc): Row | null {
+  const org = idText(d.orgId);
+  const recordId = str(d.recordId);
+  if (org === null || recordId === null || d._id !== `${org}/${recordId}`)
+    return null;
+  return {
+    org_id: org,
+    id: d._id,
+    record_id: recordId,
+    at: d.at,
+    // Absent while its redaction is unfinished (the sweep runs it again).
+    version: typeof d.version === 'number' ? d.version : null,
+    done_at: d.doneAt ?? null,
+    request: typeof d.request === 'string' ? d.request : null,
   };
 }
 
@@ -297,6 +322,18 @@ export async function importConversationDocs(
         );
     }
     plan.push({ table: 'conversation.citations', rows });
+  } else if (collection === 'redactedRecords') {
+    const rows: Row[] = [];
+    for (const d of docs) {
+      const r = redactedRecordRow(d);
+      if (r) rows.push(r);
+      else
+        skip(
+          d,
+          'redactedRecords document whose _id is not its <orgId>/<recordId>',
+        );
+    }
+    plan.push({ table: 'conversation.redacted_records', rows });
   } else
     throw new Error(
       `the conversation repository does not import '${collection}'`,

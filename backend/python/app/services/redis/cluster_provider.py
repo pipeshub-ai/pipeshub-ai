@@ -28,9 +28,24 @@ from app.services.redis.config import (
     RedisConnectionConfig,
 )
 from app.services.redis.connection_provider import IRedisConnectionProvider
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 logger = create_logger("redis_cluster_provider")
+
+
+class _InitializedCluster(RedisCluster):
+    """A ``RedisCluster`` that loads the topology before it routes a command.
+
+    redis-py's ``execute_command`` picks a command's routing before it initializes: on a client that has not
+    loaded the topology yet there is no default node, so a keyed command is sent unkeyed, comes back MOVED, and
+    the topology reload that follows closes connections that other first commands are still using. Those then
+    fail, and the retry re-sends a write (a ``SET NX``) that may already have won.
+    """
+
+    async def execute_command(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await self.initialize()      # a no-op once loaded; concurrent first callers wait on its lock
+        return await super().execute_command(*args, **kwargs)
 
 
 # Matches what a non-blocking standalone client gets: no per-node cap in practice.
@@ -80,7 +95,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             "startup_nodes": self._startup_nodes(),
             "max_connections": _UNBOUNDED_NODE_CONNECTIONS,
             "decode_responses": options.decode_responses,
-            "protocol": RESP_PROTOCOL,
+            "protocol": options.protocol or RESP_PROTOCOL,
             "socket_timeout": options.socket_timeout_seconds,
             "socket_connect_timeout": options.socket_connect_timeout_seconds,
             "read_from_replicas": self._config.scale_reads in ("slave", "all"),
@@ -91,7 +106,10 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             # Not connection_error_retry_attempts: later redis-py releases
             # dropped it, and RedisCluster raises TypeError on it. A Retry is
             # what that argument built in 5.x.
-            "retry": Retry(default_backoff(), max(1, options.retry_attempts)),
+            # Exactly the requested count, zero included: a best-effort client (``ADVISORY_OPTIONS``) must not try a timed-out command again.
+            # (``cluster_error_retry_attempts`` above is kept at one for older redis-py, whose pipeline loop needs it; redis-py 8.1 ignores it once
+            # ``retry`` is passed, so this is the count that counts.)
+            "retry": Retry(default_backoff(), options.retry_attempts),
         }
         if self._config.username:
             kwargs["username"] = self._config.username
@@ -146,13 +164,13 @@ class ClusterRedisProvider(IRedisConnectionProvider):
                     return client
                 del self._clients[thread_id]
 
-            client = RedisCluster(**self._client_kwargs(ClientOptions()))
+            client = _InitializedCluster(**self._client_kwargs(ClientOptions()))
             self._track(client)
             self._clients[thread_id] = (client, current_loop)
             return client
 
     def create_client(self, options: ClientOptions | None = None) -> RedisCluster:
-        client = RedisCluster(**self._client_kwargs(options or ClientOptions()))
+        client = _InitializedCluster(**self._client_kwargs(options or ClientOptions()))
         return self._track(client)
 
     def create_pubsub_client(self) -> Redis:
@@ -242,7 +260,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         try:
             return bool(await self.get_client().ping())
         except Exception as exc:
-            logger.debug("Redis Cluster ping failed: %s", exc)
+            logger.debug("Redis Cluster ping failed: %s", error_text(exc))
             return False
 
     async def close(self) -> None:
@@ -256,7 +274,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             try:
                 await client.aclose()
             except Exception as exc:
-                logger.debug("Error closing Redis Cluster client: %s", exc)
+                logger.debug("Error closing Redis Cluster client: %s", error_text(exc))
 
     @property
     def is_cluster(self) -> bool:

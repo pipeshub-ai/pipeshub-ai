@@ -51,7 +51,7 @@ const NO_CONVERSATION = { state: () => Promise.resolve('absent' as const) };
  */
 
 const SRC = join(__dirname, '../../src');
-const MODEL_DIRECTORIES = ['modules/enterprise_search/schema', 'modules/enterprise_search/citations'];
+const MODEL_DIRECTORIES = ['modules/enterprise_search/schema'];
 /** The harness's and the control plane's Mongo repositories: their models are in each store's `schema/`. */
 const REPOSITORY_ROOTS = ['libs/repositories/agent-harness', 'libs/repositories/control-plane'];
 const MODEL_FILES = [
@@ -137,6 +137,7 @@ const CONTROL_PLANE =
 
 const NOT_SESSION_DATA: Readonly<Record<string, string>> = {
   searches: 'semantic search history: not a conversation; deleted by its own route',
+  redactedRecords: 'the ids of records a redaction of the org removed: org-scoped record ids, no session data; erased with the org',
   agentHarnessLiveness: "each Node's and worker feature's last heartbeat, deployment-wide; no org or session data",
   agentHarnessProbes: 'one deployment-wide document the journal durability probe rewrites at start; no org or session data',
   agentAuditChainChecks: "the org's latest whole-chain check: counts, a record number and a reason, keyed by the org; no session data",

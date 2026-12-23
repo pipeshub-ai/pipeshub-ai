@@ -27,6 +27,7 @@ import {
 } from '../../../../src/ee/modules/license/license-seats';
 import {
   LICENSE_FILES_KEY,
+  publishPermissionSync,
   type LicenseStore,
 } from '../../../../src/ee/modules/license/license.service';
 import {
@@ -191,6 +192,16 @@ describe('licence seat limit', () => {
       await install(10);
       await checkSeats(store, people(11), NOW);
       const limit = await checkSeats(store, people(11), at(14 * DAY_MS));
+      expect(limit).to.deep.include({ daysLeft: 0, refusing: true });
+      expect(seatRoom(limit)).to.equal(0);
+    });
+
+    it('day 14, then the clock set back three days: new users are still refused', async () => {
+      await install(10);
+      await checkSeats(store, people(11), NOW);
+      // The periodic check at day 14 saves the clock mark the seat check then counts from.
+      await publishPermissionSync(store, () => at(14 * DAY_MS));
+      const limit = await checkSeats(store, people(11), at(11 * DAY_MS));
       expect(limit).to.deep.include({ daysLeft: 0, refusing: true });
       expect(seatRoom(limit)).to.equal(0);
     });
@@ -450,7 +461,7 @@ describe('licence seat limit', () => {
         reinvited: 1,
         refused: ['new1@example.com', 'gone@example.com'],
         refusedReason:
-          'Your licence covers 2 users. Remove users or add seats to invite more.',
+          'Your license covers 2 users. Remove users or add seats to invite more.',
       });
       expect(created).to.deep.equal([]);
       expect(restored).to.deep.equal([]);
@@ -483,7 +494,7 @@ describe('licence seat limit', () => {
       const error = next.firstCall.args[0] as Error;
       expect(error).to.be.instanceOf(ForbiddenError);
       expect(error.message).to.equal(
-        'Your licence covers 2 users. Remove users or add seats to invite more.',
+        'Your license covers 2 users. Remove users or add seats to invite more.',
       );
     });
 

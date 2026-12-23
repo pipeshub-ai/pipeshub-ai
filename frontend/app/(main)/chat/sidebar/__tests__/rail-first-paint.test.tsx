@@ -97,6 +97,22 @@ describe('the Projects row while the flags load', () => {
   });
 });
 
+describe('the Knowledge graph row', () => {
+  it('is absent while Labs has it off, code graph included, and shows once it is on', () => {
+    useFeatureFlagsStore.setState({ flags: {} } as never);
+    render(
+      <Theme>
+        <StaticNavSection />
+      </Theme>,
+    );
+    expect(screen.queryByText(/graph/i)).toBeNull();
+
+    act(() => useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_GRAPH_VIEW: true } } as never));
+
+    expect(screen.getByText('Knowledge graph')).toBeTruthy();
+  });
+});
+
 describe('Shared chats on the first load', () => {
   it('keeps the rows it showed last time, its More included, from the first frame', () => {
     remember('sharedRows', 6);

@@ -16,6 +16,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from app.utils.error_class import error_text
 from harness_core.budget.errors import BudgetRefused, BudgetUnavailable
 from harness_core.context.quarantine import (
     QuarantineFailed,
@@ -74,6 +75,7 @@ async def execute_summarize(
     source_ids: list[str] | None = None,
     modified_after: str | None = None,
     modified_before: str | None = None,
+    people: list[dict[str, Any]] | None = None,
 ) -> str:
     from app.harness.knowledge.knowledge_service import (
         KnowledgeCall,
@@ -99,6 +101,7 @@ async def execute_summarize(
             modified_after=modified_after,
             modified_before=modified_before,
             response_format="detailed",
+            people=people,
         ),
     )
     # The agent was shown none of these passages: a later search of its own shows them again.
@@ -116,7 +119,7 @@ async def execute_summarize(
     except (BudgetRefused, BudgetUnavailable):
         return _error("The run's budget does not cover summarizing these results. Nothing was summarized.")
     except QuarantineFailed as failed:
-        logger.warning("knowledgegraph__summarize: no usable summary (%s)", failed)
+        logger.warning("knowledgegraph__summarize: no usable summary (%s)", error_text(failed))
         return _error("The summary could not be made, so nothing from the results is shown. Try a narrower query.")
     return render_summary(summary, read=f'the knowledge search for "{query}"')
 

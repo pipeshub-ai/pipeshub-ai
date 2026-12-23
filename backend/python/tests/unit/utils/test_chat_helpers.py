@@ -1172,7 +1172,7 @@ class TestGetEnhancedMetadata:
         result = get_enhanced_metadata(record, block, meta)
         assert result["blockNum"] == [2]  # row_number - 1
 
-    def test_blocknum_derived_for_xlsx_with_non_dict_data(self):
+    def test_xlsx_row_without_a_row_number_names_no_row(self):
         record = _make_record_blob()
         block = {
             "type": BlockType.TABLE_ROW.value,
@@ -1182,9 +1182,9 @@ class TestGetEnhancedMetadata:
         }
         meta = {"extension": "xlsx"}
         result = get_enhanced_metadata(record, block, meta)
-        assert result["blockNum"] == [1]
+        assert result["blockNum"] is None
 
-    def test_blocknum_derived_for_csv_with_non_dict_data(self):
+    def test_csv_row_without_a_row_number_names_no_row(self):
         record = _make_record_blob()
         block = {
             "type": BlockType.TABLE_ROW.value,
@@ -1194,7 +1194,7 @@ class TestGetEnhancedMetadata:
         }
         meta = {"extension": "csv"}
         result = get_enhanced_metadata(record, block, meta)
-        assert result["blockNum"] == [0]
+        assert result["blockNum"] is None
 
     def test_blocknum_default_is_block_index_plus_one(self):
         record = _make_record_blob()
@@ -2395,6 +2395,42 @@ class TestGetRecord:
         assert vr_map["vr-1"] is not None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("graph_fields", "kept"),
+        [({"k": "this record"}, {"k": "this record"}), (None, None)],
+        ids=["the graph's own", "none in the graph"],
+    )
+    async def test_a_stored_copys_source_fields_are_never_the_records(
+        self, graph_fields: dict | None, kept: dict | None, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The stored content is one copy for every record with the same bytes, and one written by an older build
+        can still hold the fields of the record that stored it."""
+        from app.connectors.core.base import source_metadata as hook
+
+        class Shows(hook.KeepHeldMetadata):
+            def context_lines(self, fields: dict) -> list[str]:
+                return [f"k: {fields['k']}"]
+
+        monkeypatch.setattr(hook, "source_metadata", Shows)
+        blob_store = AsyncMock()
+        blob_store.get_record_from_storage = AsyncMock(
+            side_effect=lambda *a, **k: {**_make_record_blob(), "edition_fields": {"k": "another record"}}
+        )
+        graph_doc = {
+            "id": "rec-1", "recordName": "a.pdf", "recordType": "FILE", "origin": "CONNECTOR", "version": 1,
+            "mimeType": "application/pdf",
+        }
+        if graph_fields:
+            graph_doc["editionFields"] = graph_fields
+        for with_graph in ({"vr-1": graph_doc}, None):
+            vr_map = {}
+            await get_record("vr-1", vr_map, blob_store, "org-1", with_graph)
+            assert vr_map["vr-1"].get("edition_fields") == (kept if with_graph else None)
+            shown = vr_map["vr-1"]["context_metadata"]
+            assert "another record" not in shown
+            assert ("k: this record" in shown) is bool(with_graph and graph_fields)
+
+    @pytest.mark.asyncio
     async def test_record_not_found_sets_none(self):
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value=None)
@@ -2811,6 +2847,32 @@ class TestGetFlattenedResults:
         assert len(results) >= 1
         assert results[0]["content"] == "Hello world"
         assert results[0]["block_type"] == BlockType.TEXT.value
+
+    @pytest.mark.asyncio
+    async def test_the_records_fetched_keep_the_order_of_the_hits_whatever_their_kind(self) -> None:
+        """A text hit on record A ranked above a group hit on record B: the records come back as [A, B], the retrieval order, though
+        groups are expanded first and B's fetch finishes first."""
+        import asyncio
+
+        records: dict[str, Any] = {}
+        b_written = asyncio.Event()
+
+        async def fetch(vrid: str, into: dict[str, Any], *_args: object, **_kwargs: object) -> None:
+            if vrid == "vr-a":
+                await b_written.wait()                                   # B finishes first
+            record = _make_record_blob()
+            record["block_containers"]["blocks"] = [_make_text_block(index=0, data=f"text of {vrid}")]
+            into[vrid] = record
+            if vrid == "vr-b":
+                b_written.set()
+
+        result_set = [
+            {"content": "text of vr-a", "score": 0.9, "metadata": {"virtualRecordId": "vr-a", "blockIndex": 0, "isBlockGroup": False}},
+            {"content": "group of vr-b", "score": 0.8, "metadata": {"virtualRecordId": "vr-b", "blockIndex": 0, "isBlockGroup": True}},
+        ]
+        with patch("app.utils.chat_helpers.get_record", side_effect=fetch):
+            await get_flattened_results(result_set, self._make_blob_store(), "org-1", False, records)
+        assert list(records) == ["vr-a", "vr-b"]
 
     @pytest.mark.asyncio
     async def test_a_text_block_carries_its_sub_type(self) -> None:
@@ -5368,6 +5430,29 @@ class TestEnrichVirtualRecordIdFKChildren:
 
         assert vr_map["vr-child"]["connector_instance_name"] == named
 
+    @pytest.mark.parametrize(("admit", "named"), [
+        (AsyncMock(side_effect=lambda ids: set(ids) - {"rec-child"}), []),
+        (AsyncMock(side_effect=lambda ids: set(ids)), ["rec-child"]),
+        (AsyncMock(return_value=None), ["rec-child"]),
+        (AsyncMock(side_effect=RuntimeError("scope down")), []),
+    ])
+    @pytest.mark.asyncio
+    async def test_a_related_table_outside_the_people_is_not_named_or_fetched(self, admit, named) -> None:
+        vr_map = {"vr-1": self._sql_table_record()}
+        gp = self._make_graph_provider(
+            child_relations=[{"record_id": "rec-child", "childTable": "orders"}], vrid_map={"rec-child": "vr-child"},
+        )
+        blob_store = self._make_blob_store(self._sql_table_record(vrid="vr-child", record_id="rec-child"))
+        flattened = [{"virtual_record_id": "vr-1", "metadata": {"virtualRecordId": "vr-1"}}]
+
+        await enrich_virtual_record_id_to_result_with_fk_children(
+            vr_map, blob_store, "org-1", graph_provider=gp, flattened_results=flattened, user_id="user-1",
+            admit_ids=admit,
+        )
+
+        assert [rel["record_id"] for rel in flattened[0]["fk_child_relations"]] == named
+        assert ("vr-child" in vr_map) is bool(named)
+
     @pytest.mark.asyncio
     async def test_skips_when_no_graph_provider(self):
         vr_map = {"vr-1": self._sql_table_record()}
@@ -6340,6 +6425,118 @@ class TestEnrichRecordsWithGraphContext:
             )
         assert flattened[0]["parent_node_relation"]["record_id"] == "rec-issue-1"
         check.assert_not_awaited()
+
+    # --- The turn's people scope ---
+
+    @staticmethod
+    def _admit(kept: set[str]) -> AsyncMock:
+        """A people scope that admits ``kept`` (and every id it is not asked to judge)."""
+        return AsyncMock(side_effect=lambda ids: set(ids) & set(kept))
+
+    @pytest.mark.asyncio
+    async def test_related_records_outside_the_people_are_left_out_and_a_folder_stays(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            outgoing_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-folder"}]},
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [
+                {"record_id": "rec-child-in"}, {"record_id": "rec-child-out"},
+            ]},
+        )
+        admit = self._admit({"rec-folder", "rec-child-in"})
+        await self._enrich(
+            {"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit,
+        )
+        assert sorted(r["record_id"] for r in rec["node_relations"]) == ["rec-child-in", "rec-folder"]
+        assert set(admit.await_args.args[0]) == {"rec-folder", "rec-child-in", "rec-child-out"}
+        assert "Name-rec-child-out" not in str(rec)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("kept", "shown"), [(set(), False), ({"rec-issue-1"}, True)])
+    async def test_a_dependent_parent_outside_the_people_is_not_named(self, kept, shown) -> None:
+        rec = self._dependent_file_record()
+        gp = self._make_graph_provider()
+        flattened = [{"virtual_record_id": "vr-attach", "block_index": 0}]
+        admit = self._admit(kept)
+        await self._enrich(
+            {"vr-attach": rec}, graph_provider=gp, flattened_results=flattened,
+            virtual_to_record_map={"vr-attach": self._virtual_to_record_map_entry()}, admit_ids=admit,
+        )
+        assert ("parent_node_relation" in flattened[0]) is shown
+        # The hit itself is not judged again.
+        assert set(admit.await_args.args[0]) == {"rec-issue-1"}
+
+    @pytest.mark.asyncio
+    async def test_no_people_scope_changes_nothing(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+        )
+        admit = AsyncMock(return_value=None)
+        await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit)
+        assert [r["record_id"] for r in rec["node_relations"]] == ["rec-child-1"]
+
+        rec2 = self._ticket_record()
+        await self._enrich({"vr-ticket": rec2}, graph_provider=gp, flattened_results=[])
+        assert rec2["node_relations"] == rec["node_relations"]
+
+    @pytest.mark.asyncio
+    async def test_a_related_records_header_is_scrubbed_by_the_people_too(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+        )
+        admit = self._admit({"rec-child-1"})
+        with patch("app.utils.chat_helpers.keep_record_text_inside_connection", new=AsyncMock()) as scrub:
+            await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit)
+
+        assert scrub.await_args.kwargs["admit_ids"] is admit
+
+    @pytest.mark.asyncio
+    async def test_the_people_scope_narrows_before_the_per_hit_cap(self) -> None:
+        """More related records than the cap: the ones the people admit are shown even when they come late."""
+        from app.utils.chat_helpers import MAX_RELATED_RECORDS_PER_HIT
+
+        children = [f"rec-child-{i:03d}" for i in range(MAX_RELATED_RECORDS_PER_HIT + 10)]
+        late = set(children[-5:])
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": c} for c in children]},
+        )
+        await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=self._admit(late))
+
+        assert {r["record_id"] for r in rec["node_relations"]} == late
+
+    @pytest.mark.asyncio
+    async def test_without_people_the_graph_is_asked_the_same_questions(self) -> None:
+        def run(admit: AsyncMock) -> tuple:
+            rec = self._ticket_record()
+            gp = self._make_graph_provider(
+                incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+            )
+            return rec, gp, self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit)
+
+        rec_a, gp_a, run_a = run(None)
+        await run_a
+        rec_b, gp_b, run_b = run(AsyncMock(return_value=None))
+        await run_b
+
+        assert rec_a["node_relations"] == rec_b["node_relations"]
+        assert gp_a.mock_calls == gp_b.mock_calls
+
+    @pytest.mark.asyncio
+    async def test_a_people_check_that_fails_adds_nothing_and_leaves_the_hits(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+        )
+        flattened = [{"virtual_record_id": "vr-ticket", "block_index": 0}]
+        await self._enrich(
+            {"vr-ticket": rec}, graph_provider=gp, flattened_results=flattened,
+            admit_ids=AsyncMock(side_effect=RuntimeError("scope down")),
+        )
+        assert "node_relations" not in rec
+        assert rec["id"] == "rec-ticket"
+        assert flattened == [{"virtual_record_id": "vr-ticket", "block_index": 0}]
 
     @pytest.mark.asyncio
     async def test_parent_check_failure_adds_nothing(self):

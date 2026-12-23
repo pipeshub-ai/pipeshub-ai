@@ -35,6 +35,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.utils.error_class import error_text
+
 if TYPE_CHECKING:
     from app.agent_loop_lib.hooks.middleware.context import TurnContext
     from app.agent_loop_lib.hooks.middleware.pipeline import Middleware, Next
@@ -155,7 +157,7 @@ async def resolve_attachments_for_goal(
             acl_version=context.acl_version,
         )
     except Exception as exc:
-        log.warning("Failed to resolve attachments: %s", exc)
+        log.warning("Failed to resolve attachments: %s", error_text(exc))
         if own:
             state["resolved_attachment_blocks"] = []
         return "", []
@@ -163,6 +165,10 @@ async def resolve_attachments_for_goal(
     _merge_records_into_state(state, attachment_records)
     if own:
         state["resolved_attachment_blocks"] = blocks
+        # The records this turn's own attachments rendered: a citation id they show may name them in a fetch.
+        state[CURRENT_ATTACHMENT_RECORDS_KEY] = {
+            str(record["id"]) for record in attachment_records.values() if isinstance(record, dict) and record.get("id")
+        }
 
     if not blocks:
         return "", []
@@ -369,7 +375,7 @@ async def _rehydrate_citation_maps(
         except Exception as exc:
             logger.warning(
                 "Failed to rehydrate attachment %s (vrid=%s): %s",
-                att.get("recordName", "unknown"), vrid, exc,
+                att.get("recordName", "unknown"), vrid, error_text(exc),
             )
 
     return resolved_ids
@@ -405,6 +411,9 @@ def _register_fetch_tool(
 
     if run_scope is not None and getattr(run_scope, "visible_tools", None) is not None:
         run_scope.visible_tools.add(_FETCH_FULL_RECORD_TOOL_NAME)
+
+
+CURRENT_ATTACHMENT_RECORDS_KEY = "current_attachment_record_ids"
 
 
 def _merge_records_into_state(

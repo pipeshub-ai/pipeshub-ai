@@ -13,6 +13,7 @@ Commands run inside:
   Linux:  ~/.local/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   macOS:  ~/Library/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   Windows: ~/AppData/{mountName}/{orgId}/PipesHub/records/{connectorId}/
+or, with PIPESHUB_LOCAL_STORAGE_DIR set, $PIPESHUB_LOCAL_STORAGE_DIR/{mountName}/{orgId}/PipesHub/records/{connectorId}/
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import stat
 import sys
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -50,12 +52,17 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
+from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org
 from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
 from app.utils.bounded_cache import SizeBoundedCache
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterable
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -73,6 +80,8 @@ _MAX_STDERR_BYTES = 64 * 1024
 # view holding only the files they may read; this bounds the per-call work.
 _MAX_VIEW_FILES = 20_000
 _VIEW_ACCESS_CHECK_BATCH = 1_000
+# Stored files one batch of ``find_readable_records`` covers: a search cut off by its time limit keeps the finished batches.
+_READABLE_BATCH_FILES = 5_000
 _VIEWS_DIR_NAME = ".pattern_match_views"
 # A view lives for one command (30 s at most); anything much older was orphaned.
 _STALE_VIEW_SECS = 15 * 60
@@ -460,6 +469,21 @@ def _record_lines(output: str) -> list[tuple[str, str, int]]:
     return line_vrids
 
 
+def _split_by_connector(output: str, connector_ids: Iterable[str]) -> dict[str, str] | None:
+    """A command's output over ``./<connector_id>/...`` paths, as each connector's own run would print it. None when
+    a line names no connector (e.g. ``ls -R`` prints bare names under a header)."""
+    sections: dict[str, list[str]] = {cid: [] for cid in connector_ids}
+    if output.strip() != "No matches found.":
+        for line in output.splitlines():
+            if not line.strip():
+                continue
+            cid, sep, rest = line.strip().removeprefix("./").partition("/")
+            if not (sep and cid in sections):
+                return None
+            sections[cid].append("./" + rest)
+    return {cid: "\n".join(lines) for cid, lines in sections.items()}
+
+
 def _with_search_paths(command: str, paths: list[str]) -> str | None:
     """*command* with its first stage's trailing ``.`` search path replaced by
     *paths*, or None when the first stage does not end in a bare ``.``."""
@@ -515,16 +539,57 @@ def _truncate(text: str, max_len: int) -> str:
     return text[:max_len] + f"\n{_TRUNCATION_MARKER_PREFIX} ({len(text)} chars total)]"
 
 
+LOCAL_STORAGE_DIR_ENV = "PIPESHUB_LOCAL_STORAGE_DIR"
+# The whitespace stripped from the folder: ASCII only, as Node's localMountPath strips it. Python's own strip() also
+# takes U+0085 and U+001C-U+001F and JavaScript's trim() takes U+FEFF, so each would read another folder.
+_FOLDER_BLANKS = " \t\n\r\v\f"
+
+
+def _join_mount(base: str, mount_name: str) -> str:
+    """``path.join(base, mount_name)`` as Node does it for a valid mount name: one normalised path, and a leading
+    ``//`` is one ``/`` (``os.path.normpath`` keeps two)."""
+    joined = os.path.normpath(os.path.join(base, mount_name))
+    if joined.startswith("//"):
+        joined = "/" + joined.lstrip("/")
+    return joined
+
+
+def no_records_dir_error(connector_id: str) -> str:
+    return (
+        f"Error: no records directory found for connector '{connector_id}'. "
+        "Verify the connector_id is correct and records have been indexed."
+    )
+
+
 def _resolve_mount_root(mount_name: str) -> str:
-    """Return OS-specific storage mount root, mirroring local-storage.provider.ts."""
-    home = os.path.expanduser("~")
-    system = platform.system()
-    if system == "Darwin":
-        return os.path.join(home, "Library", mount_name)
-    if system == "Windows":
-        return os.path.join(home, "AppData", mount_name)
-    # Linux and everything else
-    return os.path.join(home, ".local", mount_name)
+    """Return the storage mount root, as ``localMountPath`` in local-storage.provider.ts resolves it.
+
+    With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart points it at the data volume) the root is
+    ``<dir>/<mount_name>``; unset or blank (ASCII whitespace only), it is under the home directory, by OS. A mount
+    name that is not one folder name, or a relative folder, raises ValueError, as Node refuses them. The Node test
+    cases in nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json pin that both agree.
+    """
+    if not _is_valid_mount_name(mount_name, platform.system()):
+        raise ValueError(_INVALID_MOUNT_NAME)
+    configured = os.environ.get(LOCAL_STORAGE_DIR_ENV, "").strip(_FOLDER_BLANKS)
+    if configured:
+        if not os.path.isabs(configured):
+            raise ValueError(f"{LOCAL_STORAGE_DIR_ENV} must be an absolute path")
+        base = configured
+    else:
+        home = os.path.expanduser("~")
+        system = platform.system()
+        if system == "Darwin":
+            base = os.path.join(home, "Library")
+        elif system == "Windows":
+            base = os.path.join(home, "AppData")
+        else:  # Linux and everything else
+            base = os.path.join(home, ".local")
+    root = _join_mount(base, mount_name)
+    # Defense in depth: the root is exactly the named folder inside the base folder, never anywhere else.
+    if os.path.relpath(root, base) != mount_name:
+        raise ValueError(_INVALID_MOUNT_NAME)
+    return root
 
 
 def is_local_storage(storage_cfg: dict | None) -> bool:
@@ -536,6 +601,52 @@ def is_local_storage(storage_cfg: dict | None) -> bool:
     """
     storage_type = (storage_cfg or {}).get("storageType", "local")
     return storage_type in ("local", "LOCAL")
+
+
+# The most a local filesystem holds in one folder name (NAME_MAX), in UTF-8 bytes, as Node's local-mount-name.ts.
+LOCAL_MOUNT_NAME_MAX_BYTES = 255
+_LOCAL_MOUNT_NAME_RULE = (
+    f"A mount name is one folder name of at most {LOCAL_MOUNT_NAME_MAX_BYTES} bytes: no /, \\ or :, no control "
+    "characters, not starting with a space and not ending with a space or a dot."
+)
+_INVALID_MOUNT_NAME = (
+    f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE} "
+    "Save the storage settings again with a valid mount name, then upload again the files you need: files stored "
+    "under the old name stay in their old folder and cannot be opened under the new name."
+)
+# The same characters Node refuses (isValidLocalMountName): separators, a Windows drive or stream mark, control
+# characters and lone surrogates.
+_FORBIDDEN_IN_MOUNT_NAME = re.compile("[/\\\\:\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+# Windows drops trailing dots and spaces from a folder name, and a space at either end makes two names look the same.
+# A new name is held to this everywhere; a stored one only where it opens on Windows.
+_SPACE = "[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_BAD_MOUNT_NAME_ENDS = re.compile(f"^{_SPACE}|(?:{_SPACE}|\\.)\\Z")
+
+
+def _stored_mount_name(storage_cfg: dict | None) -> object:
+    """The mount name as Node saves and reads it: inside the ``local`` JSON string (a top-level ``mountName`` is not
+    read, as Node does not). A missing, blank or unreadable one is ``PipesHub``, as Node reads it."""
+    local = (storage_cfg or {}).get("local")
+    if isinstance(local, str):
+        try:
+            local = json_mod.loads(local)
+        except ValueError:
+            local = None
+    nested = local.get("mountName") if isinstance(local, dict) else None
+    return nested or "PipesHub"
+
+
+def _is_valid_mount_name(mount_name: object, stored_on: str | None = None) -> bool:
+    """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder.
+    Without ``stored_on`` it is a new name and every rule applies; with it (``platform.system()``), a stored name about
+    to be opened there, where the space and trailing-dot rule applies only on Windows."""
+    return (
+        isinstance(mount_name, str)
+        and mount_name not in ("", ".", "..")
+        and _FORBIDDEN_IN_MOUNT_NAME.search(mount_name) is None
+        and ((stored_on is not None and stored_on != "Windows") or _BAD_MOUNT_NAME_ENDS.search(mount_name) is None)
+        and len(mount_name.encode("utf-8")) <= LOCAL_MOUNT_NAME_MAX_BYTES
+    )
 
 
 def _split_pipeline_stages(command: str) -> list[str]:
@@ -1218,11 +1329,13 @@ def _stage_env() -> dict[str, str]:
 # grep stages run through ripgrep when it is installed and can reproduce the
 # stage exactly: it searches files on several threads, ~3x faster than GNU grep
 # on one search. Anything else (or no ripgrep) runs as GNU grep, as written.
-# Threads per ripgrep run: min(GREP_THREADS, CPUs / 2), or CPUs / 2 when unset,
-# so concurrent searches leave CPU for the event loop.
+# Threads per ripgrep run: min(GREP_THREADS, CPUs / 2), or 2 when unset, so concurrent
+# searches leave CPU for the event loop. Under load 2 threads served 5-10% more chats
+# than CPUs / 2 (16) at the same latency; idle, a 1.7 GB scan takes ~50 ms instead of ~20.
 # shortcut: threads print files in no fixed order, so a search cut short by a byte
 # cap or `head` can return a different subset each run; sort output if that matters.
 _GREP_THREADS_ENV = "GREP_THREADS"
+_DEFAULT_GREP_THREADS = 2
 _CGROUP_CPU_MAX = "/sys/fs/cgroup/cpu.max"
 # grep short flags with an exact ripgrep equivalent ("" = ripgrep already does it).
 # A stage using any other flag runs as GNU grep.
@@ -1252,13 +1365,13 @@ def _available_cpus() -> int:
 
 
 def _grep_threads() -> int:
-    """Threads per ripgrep run: ``min(GREP_THREADS, CPUs // 2)``, or ``CPUs // 2`` when unset; at least 1."""
+    """Threads per ripgrep run: ``min(GREP_THREADS, CPUs // 2)``, or ``min(2, CPUs // 2)`` when unset; at least 1."""
     limit = max(_available_cpus() // 2, 1)
     try:
         wanted = int(os.environ.get(_GREP_THREADS_ENV, "").strip() or 0)
     except ValueError:
         wanted = 0
-    return min(wanted, limit) if wanted > 0 else limit
+    return min(wanted if wanted > 0 else _DEFAULT_GREP_THREADS, limit)
 
 
 @functools.cache
@@ -1945,10 +2058,23 @@ _scored_record_cache: SizeBoundedCache[_ScoredRecord] = SizeBoundedCache(
 )
 
 
+# Where a file's checked read was kept, and when it was last checked. Searches running together rank the same files: within
+# these seconds they use the text already read, without opening each file again (three system calls each, on threads that take the
+# interpreter from the event loop). Who may see a record is decided before ranking, on every search.
+_SCORED_RECHECK_SECS = 5.0
+_SCORED_CHECKED_MAX = 100_000
+_scored_checked: dict[tuple[str, str], tuple[float, tuple[str, int, int]]] = {}
+
+
 def _read_scored_record(full_path: str, confine_to: str | None = None) -> _ScoredRecord:
     """*full_path*'s search text, read for scoring. With *confine_to* (a real
     path) the file is opened once, inside it and not through a symlink, and
     read from that descriptor only if it is a regular file."""
+    now = time.monotonic()
+    if confine_to is not None and (checked := _scored_checked.get((full_path, confine_to))) is not None and now < checked[0]:
+        hit = _scored_record_cache.get(checked[1])
+        if hit is not None:
+            return hit
     if confine_to is None:
         fd = os.open(full_path, _READ_FLAGS & ~getattr(os, "O_NOFOLLOW", 0))
     else:
@@ -1960,6 +2086,10 @@ def _read_scored_record(full_path: str, confine_to: str | None = None) -> _Score
         if not stat.S_ISREG(st.st_mode):
             raise PermissionError(f"not a regular file: {full_path}")
         key = (full_path, st.st_mtime_ns, st.st_size)
+        if confine_to is not None:
+            if len(_scored_checked) >= _SCORED_CHECKED_MAX:
+                _scored_checked.clear()
+            _scored_checked[(full_path, confine_to)] = (now + _SCORED_RECHECK_SECS, key)
         hit = _scored_record_cache.get(key)
         if hit is not None:
             return hit
@@ -2113,6 +2243,28 @@ def _list_stored_files(
     return found
 
 
+# connector_dir -> (when its listing started, the listing). Searches that run together list the same folders, in Python
+# that holds the interpreter, so they share one. It holds paths only: who may read what is checked on every search.
+_LISTING_SHARED_SECS = 5.0
+_listings: dict[str, tuple[float, asyncio.Task[list[tuple[str, str]] | None]]] = {}
+
+
+async def _shared_listing(connector_dir: str) -> list[tuple[str, str]] | None:
+    """``_list_stored_files``, at most ``_LISTING_SHARED_SECS`` old."""
+    now = time.monotonic()
+    for key in [k for k, (started, task) in _listings.items() if task.done() and now - started >= _LISTING_SHARED_SECS]:
+        del _listings[key]
+    kept = _listings.get(connector_dir)
+    if (
+        kept is None or kept[1].get_loop() is not asyncio.get_running_loop()
+        or (kept[1].done() and (kept[1].cancelled() or kept[1].exception()))
+    ):
+        listing = spawn_detached(asyncio.to_thread(_list_stored_files, connector_dir), name="stored-files-listing")
+        kept = _listings[connector_dir] = (now, listing)
+    # Shielded: a search that is cancelled must not take the listing from the others.
+    return await asyncio.shield(kept[1])
+
+
 def _populate_view(connector_dir: str, view_dir: str, files: list[tuple[str, str]]) -> None:
     """Mirror (relative path, vrid) *files* into *view_dir* as ``<vrid>/<file name>``,
     hard-linked so mtimes match.
@@ -2145,8 +2297,8 @@ async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGr
     async def find_root(_org_id: str) -> None:
         storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value)
         if is_local_storage(storage_cfg):
-            mount = str((storage_cfg or {}).get("mountName") or "PipesHub")
-            if mount in (".", "..") or re.search(r"[/\\:]", mount):  # ":" is a Windows drive
+            mount = _stored_mount_name(storage_cfg)
+            if not _is_valid_mount_name(mount, platform.system()):
                 logger.warning("[storage_pattern_match] record views not swept: the mount name is not a directory name")
                 return
             roots.add(_resolve_mount_root(mount))
@@ -2251,13 +2403,16 @@ class StoragePatternMatch:
         # Path mirrors getFullDocumentPath() in Node.js: orgId/PipesHub/records/<cid>
         connector_dir = os.path.join(records_dir, connector_id)
 
-        # A real directory directly under the real records dir is inside it;
-        # anything else (a link, nothing there) takes the full check below.
+        # A real directory directly under the real records dir is inside it, and
+        # nothing there means no records (most connectors of an org have none);
+        # anything else (a link, an unreadable entry) takes the full check below.
         try:
             if stat.S_ISDIR(os.lstat(os.path.join(base_dir, connector_id)).st_mode):
                 return connector_dir, None
+        except FileNotFoundError:
+            return None, no_records_dir_error(connector_id)
         except OSError:
-            pass  # not there or unreadable: the full check below decides
+            pass  # unreadable: the full check below decides
 
         # Defense-in-depth against path traversal: even though connector_id is
         # already validated against a strict charset above, verify the resolved
@@ -2267,10 +2422,7 @@ class StoragePatternMatch:
             return None, "Error: connector path escapes base directory"
 
         if not os.path.isdir(connector_dir):
-            return None, (
-                f"Error: no records directory found for connector '{connector_id}'. "
-                "Verify the connector_id is correct and records have been indexed."
-            )
+            return None, no_records_dir_error(connector_id)
 
         return connector_dir, None
 
@@ -2288,6 +2440,8 @@ class StoragePatternMatch:
             storage_cfg = await config_service.get_config(
                 config_node_constants.STORAGE.value, use_cache=True
             )
+        except SecretUnavailable:
+            raise
         except Exception as exc:
             return None, f"Error: could not read storage config: {exc}"
 
@@ -2299,8 +2453,15 @@ class StoragePatternMatch:
                 "Use retrieval.search_internal_knowledge for cloud storage environments."
             )
 
-        mount_name = (storage_cfg or {}).get("mountName", "PipesHub")
-        records_dir = os.path.join(_resolve_mount_root(mount_name), org_id, "PipesHub", "records")
+        mount_name = _stored_mount_name(storage_cfg)
+        try:
+            mount_root = _resolve_mount_root(mount_name)
+        except ValueError as exc:
+            return None, f"Error: {exc}"
+        if not os.path.isdir(mount_root):
+            # Not "no records": a storage folder that is not there must not read as sources with nothing in them.
+            return None, "Error: the local storage folder does not exist"
+        records_dir = os.path.join(mount_root, org_id, "PipesHub", "records")
         return records_dir, os.path.realpath(records_dir)
 
     def _scope_connector_ids(self) -> frozenset[str] | None:
@@ -2406,9 +2567,14 @@ class StoragePatternMatch:
         """What limits this turn's rows (its selection and every server-set
         bound), as a key: two turns of one user under different limits must not
         share a permission answer."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
         from app.modules.retrieval.selection_scope import row_limit_key
 
-        return row_limit_key(self.state.get("filters") or {})
+        people = turn_people_clauses(self.state)
+        key = row_limit_key(self.state.get("filters") or {})
+        return (*key, ("people", (json_mod.dumps(people, sort_keys=True),))) if people is not None else key
 
     async def _fetch_accessible_vrids(self, vrids: list[str]) -> dict[str, str] | None:
         user_id = knowledge_user_id_of(self.state)
@@ -2441,7 +2607,7 @@ class StoragePatternMatch:
             )
         except Exception as exc:
             logger.warning(
-                "[storage_pattern_match] permission check failed: %s", exc,
+                "[storage_pattern_match] permission check failed: %s", error_text(exc),
                 exc_info=True,
             )
             return None
@@ -2458,6 +2624,7 @@ class StoragePatternMatch:
         """The scopes a cited record must lie in (empty when the turn has
         none), resolved as the pattern-match merge resolves them, or None when
         they cannot be: callers fail closed."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
         from app.modules.retrieval.selection_scope import (
             allowed_filters,
             limits_rows,
@@ -2466,12 +2633,20 @@ class StoragePatternMatch:
         )
 
         filters = self.state.get("filters") or {}
+        try:
+            # The turn's people bound which record may be cited, as one more scope. Its records (indexed by the time
+            # it was read) are enough: a stored file is cited only once its record is readable here, which a record
+            # still being indexed is not (``_build_accessible_view``).
+            people = await turn_people_scope(self.state)
+        except Exception:
+            return None
         if not (limits_rows(filters) or allowed_filters(filters)):
-            return []
+            return [people] if people is not None else []
         user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not user_key:
             return None
-        return (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]
+        scopes = (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]
+        return [*scopes, people] if people is not None else scopes
 
     async def _build_accessible_view(
         self, connector_dir: str, allowed_vrids: frozenset[str] | None = None,
@@ -2502,13 +2677,26 @@ class StoragePatternMatch:
                 )
             accessible.update(checked)
 
-        views_root = _views_root(connector_dir)
+        view_dir = await self._make_view(
+            _views_root(connector_dir), [(connector_dir, "", [f for f in files if f[1] in accessible])],
+        )
+        return (view_dir, None) if view_dir else (None, "Error: could not prepare the record view.")
+
+    async def _make_view(
+        self, views_root: str, sources: list[tuple[str, str, list[tuple[str, str]]]],
+    ) -> str | None:
+        """A new directory under *views_root* with hard links to the given files, or None when it cannot be made.
+
+        *sources* holds (connector_dir, folder inside the view, files). The caller must remove the directory.
+        """
         await asyncio.to_thread(_sweep_stale_views, views_root)
         view_dir = os.path.join(views_root, uuid.uuid4().hex)
-        populate = asyncio.ensure_future(asyncio.to_thread(
-            _populate_view, connector_dir, view_dir,
-            [(rel, vrid) for rel, vrid in files if vrid in accessible],
-        ))
+
+        def _fill() -> None:
+            for connector_dir, folder, files in sources:
+                _populate_view(connector_dir, os.path.join(view_dir, folder) if folder else view_dir, files)
+
+        populate = asyncio.ensure_future(asyncio.to_thread(_fill))
         try:
             await asyncio.shield(populate)
         except asyncio.CancelledError:
@@ -2526,8 +2714,8 @@ class StoragePatternMatch:
         except Exception:
             await asyncio.to_thread(_remove_view, view_dir)
             logger.warning("[storage_pattern_match] could not prepare the record view", exc_info=True)
-            return None, "Error: could not prepare the record view."
-        return view_dir, None
+            return None
+        return view_dir
 
     async def _filter_output_by_permission(
         self, command: str, output: str
@@ -2918,18 +3106,9 @@ class StoragePatternMatch:
         )
         if not success:
             return None
-        sections: dict[str, list[str]] = {cid: [] for cid in searches}
-        if output.strip() != "No matches found.":
-            for line in output.splitlines():
-                if not line.strip():
-                    continue
-                cid, sep, rest = line.strip().removeprefix("./").partition("/")
-                if not (sep and cid in sections):
-                    # Output not attributable to a connector (e.g. `ls -R` prints
-                    # bare names under a header): run it per connector instead.
-                    return None
-                sections[cid].append("./" + rest)
-        texts = {cid: "\n".join(lines) for cid, lines in sections.items()}
+        texts = _split_by_connector(output, searches)
+        if texts is None:
+            return None
         found = await self._records_by_connector(
             {cid: (dirs[cid], _truncate(text, max_output_chars)) for cid, text in texts.items()},
             command, max_results,
@@ -2937,6 +3116,12 @@ class StoragePatternMatch:
         if found is None:
             # Access could not be verified: a run per connector reports that as a failure.
             return None
+        return self._batch_result(found, texts, max_output_chars, capped)
+
+    def _batch_result(
+        self, found: dict[str, tuple[list[dict[str, str]], int]], texts: dict[str, str],
+        max_output_chars: int, capped: set[str] | None,
+    ) -> dict[str, list[dict[str, str]]]:
         if capped is not None:
             capped.update(
                 cid for cid, (records, paths_found) in found.items()
@@ -2950,6 +3135,104 @@ class StoragePatternMatch:
                     names={meta["record_id"]: meta["record_name"] for meta in records},
                 )
         return {cid: records for cid, (records, _paths_found) in found.items()}
+
+    async def find_readable_records(
+        self,
+        searches: dict[str, tuple[str, frozenset[str] | None]],
+        command: str,
+        *,
+        max_results: int = 10,
+        max_stdout_bytes: int = 0,
+        max_output_chars: int = _MAX_OUTPUT_CHARS,
+        timeout: int = _EXEC_TIMEOUT_SECS,
+        capped: set[str] | None = None,
+    ) -> AsyncIterator[dict[str, list[dict[str, str]]]]:
+        """``find_records(readable_only=True)`` for many connectors, a batch of them at a time, in the order given.
+
+        *searches* maps connector_id to (connector_dir, the records to keep to or None). Each batch makes one access
+        check, one view (``<connector_id>/<virtualRecordId>/<file>``) of only the records the user may read, and one
+        run of *command* over it, where a run per connector starts a process and a check for each. Yields
+        {connector_id: records} per finished batch, so a caller that stops keeps those.
+
+        A connector that no batch answered (a failure, a cap, no Landlock) is not in any answer: the caller then runs
+        ``find_records`` for it, which reports why. *capped* is filled as in ``find_records_batch``.
+        """
+        if _landlock_abi() < 1 or not _validate_command(command)[0] or _listing_command_error(command):
+            return
+        waiting = deque((cid, *v) for cid, v in searches.items() if not self._out_of_scope_error(cid))
+        max_results = min(max(max_results, 1), _MAX_FIND_RECORDS)
+
+        while waiting:
+            batch: dict[str, tuple[str, list[tuple[str, str]] | None]] = {}
+            listed = 0
+            while waiting and listed < _READABLE_BATCH_FILES:
+                cid, connector_dir, allowed_vrids = waiting.popleft()
+                files = await _shared_listing(connector_dir)
+                if allowed_vrids is not None:
+                    # Over the cap as a whole, the allowed records may still fit it.
+                    files = (
+                        await asyncio.to_thread(_list_stored_files, connector_dir, allowed_vrids) if files is None
+                        else [f for f in files if f[1] in allowed_vrids]
+                    )
+                listed += len(files or [])
+                batch[cid] = (connector_dir, files)
+            answer = await self._search_readable_batch(
+                batch, command, max_results=max_results, max_stdout_bytes=max_stdout_bytes,
+                max_output_chars=max_output_chars, timeout=timeout, capped=capped,
+            )
+            if answer is not None:
+                yield answer
+
+    async def _search_readable_batch(
+        self, batch: dict[str, tuple[str, list[tuple[str, str]] | None]], command: str, *,
+        max_results: int, max_stdout_bytes: int, max_output_chars: int, timeout: int, capped: set[str] | None,
+    ) -> dict[str, list[dict[str, str]]] | None:
+        """One batch of ``find_readable_records``, or None when it could not be searched."""
+        # Too many files to check: the answer find_records gives for it, "cut", whatever the files hold.
+        too_large = {cid for cid, (_dir, files) in batch.items() if files is None}
+        vrids = sorted({vrid for _dir, files in batch.values() for _rel, vrid in files or []})
+        checks = await asyncio.gather(*(
+            self._check_accessible_vrids(vrids[start:start + _VIEW_ACCESS_CHECK_BATCH])
+            for start in range(0, len(vrids), _VIEW_ACCESS_CHECK_BATCH)
+        ))
+        if any(checked is None for checked in checks):
+            return None
+        accessible = {vrid for checked in checks for vrid in checked}
+        readable = {
+            cid: (connector_dir, kept) for cid, (connector_dir, files) in batch.items()
+            if (kept := [f for f in files or [] if f[1] in accessible])
+        }
+        answer: dict[str, list[dict[str, str]]] = {cid: [] for cid in batch}
+        if readable:
+            view_dir = await self._make_view(
+                _views_root(next(iter(readable.values()))[0]),
+                [(connector_dir, cid, files) for cid, (connector_dir, files) in readable.items()],
+            )
+            if view_dir is None:
+                return None
+            try:
+                success, output = await _run_subprocess(
+                    command, cwd=view_dir, timeout=timeout,
+                    max_stdout_bytes=max_stdout_bytes * len(readable),
+                    stage_stdout_bytes=_MAX_STAGE_STDOUT_BYTES * len(readable),
+                    max_output_chars=_MAX_STAGE_STDOUT_BYTES * len(readable),
+                    confine_to=view_dir, fail_on_truncation=True,
+                )
+                texts = _split_by_connector(output, readable) if success else None
+                if texts is None:
+                    return None
+                found = await self._records_by_connector(
+                    {cid: (os.path.join(view_dir, cid), _truncate(text, max_output_chars)) for cid, text in texts.items()},
+                    command, max_results,
+                )
+            finally:
+                await asyncio.to_thread(_remove_view, view_dir)
+            if found is None:
+                return None
+            answer.update(self._batch_result(found, texts, max_output_chars, capped))
+        if capped is not None:
+            capped.update(too_large)
+        return answer
 
     # ------------------------------------------------------------------
     # find_records tool

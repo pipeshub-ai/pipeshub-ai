@@ -82,6 +82,7 @@ from app.sandbox.models import (
     validate_packages,
 )
 from app.sandbox.roots import DOCKER, ensure_private_dir, sandbox_root
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -381,7 +382,7 @@ class DockerExecutor(BaseExecutor):
             try:
                 client.images.pull(image)
             except Exception as pull_err:
-                logger.error("Failed to pull sandbox image %s: %s", image, pull_err)
+                logger.error("Failed to pull sandbox image %s: %s", image, error_text(pull_err))
                 return ExecutionResult(
                     success=False,
                     error=(
@@ -535,7 +536,7 @@ def write_run_command(code: str, language: SandboxLanguage, src_dir: str) -> lis
     if language == SandboxLanguage.PYTHON:
         name, run = "main.py", "python3 /src/main.py"
     elif language == SandboxLanguage.TYPESCRIPT:
-        name, run = "main.ts", "npx tsx /src/main.ts"
+        name, run = "main.ts", "tsx /src/main.ts"
     elif language == SandboxLanguage.SQLITE:
         name, run = "query.sql", "sqlite3 -header -csv /tmp/sandbox.db < /src/query.sql"
     elif language == SandboxLanguage.POSTGRESQL:
@@ -626,7 +627,7 @@ def _capped_logs(container: object, *, stdout: bool) -> str:
             # A client without streaming logs.
             stream = container.logs(stdout=stdout, stderr=not stdout)
     except Exception as exc:
-        logger.debug("reading container logs failed: %s", exc)
+        logger.debug("reading container logs failed: %s", error_text(exc))
         return ""
     return read_capped_stream(stream)
 

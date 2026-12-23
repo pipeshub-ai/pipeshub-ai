@@ -19,7 +19,7 @@ import { McpServerActionsMenu, type McpMenuEntry } from '../team/components/mcp-
 import { McpToolsApprovalsTab } from '../team/components/mcp-tools-approvals-tab';
 import { ruleToolsFromInfo } from '../tool-rules';
 import {
-  MCP_AUTH_MODE_LABELS,
+  MCP_AUTH_MODE_LABEL_KEYS,
   MCP_TRANSPORT_LABELS,
   isPersonalMcpInstance,
   type McpMyServerEntry,
@@ -91,7 +91,7 @@ export function McpServerPage({
   const details = [
     template?.displayName ?? (instance.isCustom ? t('workspace.mcpServers.custom') : null),
     MCP_TRANSPORT_LABELS[instance.transport],
-    MCP_AUTH_MODE_LABELS[instance.authMode],
+    t(MCP_AUTH_MODE_LABEL_KEYS[instance.authMode]),
     usesSharedCredential(instance) ? t('workspace.mcpServers.sharedAuth') : null,
   ].filter(Boolean);
 
@@ -109,7 +109,8 @@ export function McpServerPage({
   const creator = useUserDirectoryEntry(creatorHidden ? null : instance.createdBy);
   const creatorName = !creatorHidden && creator ? creator.name?.trim() || instance.createdBy : null;
 
-  const canDisconnect = instance.authMode !== 'none' && !usesSharedCredential(instance) && instance.isAuthenticated;
+  // A shared credential is everyone's, so only an admin may delete it.
+  const canDisconnect = instance.authMode !== 'none' && (isAdmin || !usesSharedCredential(instance)) && instance.isAuthenticated;
   const menuEntries: McpMenuEntry[] = [];
   if (instance.url) {
     const serverUrl = instance.url;

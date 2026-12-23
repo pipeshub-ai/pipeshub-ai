@@ -16,8 +16,9 @@ import {
   oidOf,
   outsideUnit,
 } from '../pg-util';
-import { getCurrentOrgId, spawnDetached } from '../../context/orgContext';
+import { forEnumeratedOrg, getCurrentOrgId } from '../../context/orgContext';
 import {
+  LAST_ACTIVE_ACTIVITIES,
   SESSION_INVALIDATING_ACTIVITIES,
   USER_ACTIVITY_TYPES,
   USER_LOGIN_MODES,
@@ -31,6 +32,7 @@ import type {
   ActivityKey,
   ActivityRepository,
   NewActivity,
+  SessionEndingPage,
 } from './types';
 import type { Tx } from '../uow';
 import { kernelTx } from '../pg';
@@ -161,7 +163,10 @@ export class PgActivityRepository implements ActivityRepository, Importable {
         const write = (): Promise<void> => this.writeForOrg(rows, now);
         try {
           if (org === own) await write();
-          else await outsideUnit(() => spawnDetached(() => asOrg(org, write)));
+          else
+            await outsideUnit(() =>
+              forEnumeratedOrg(org, 'activity.record', write),
+            );
         } catch (error) {
           failure ??= error instanceof Error ? error : new Error(String(error));
         }
@@ -301,11 +306,68 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     });
   }
 
+  async listSessionEndingPage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<SessionEndingPage> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // Reached through the organisation prefix of user_activities_by_user: the rows read are this organisation's
+      // session-ending entries, which the history trim keeps to the newest per person and type once they are old.
+      const { rows } = await k.query<{
+        user_id: string;
+        activity_type: string;
+        created_at: Date;
+      }>(
+        `/* pipeshub:identity.activity_session_ending_page */ SELECT DISTINCT ON (a.user_id) a.user_id, a.activity_type, a.created_at
+           FROM identity.user_activities a
+          WHERE a.org_id = $1 AND NOT a.is_deleted AND a.user_id IS NOT NULL AND a.activity_type = ANY($2::text[])
+            AND a.created_at >= $3 AND ($4::text IS NULL OR a.user_id > $4::text)
+          ORDER BY a.user_id, a.created_at DESC, a.id DESC LIMIT $5`,
+        [k.orgId, [...SESSION_INVALIDATING_ACTIVITIES], since, after, limit],
+      );
+      return {
+        rows: rows.map((r) => ({
+          userId: r.user_id,
+          activityType: r.activity_type,
+          createdAt: r.created_at,
+        })),
+        next:
+          rows.length === limit
+            ? (rows[rows.length - 1]?.user_id ?? null)
+            : null,
+      };
+    });
+  }
+
   async latestSessionEnding(
     userId: string,
     orgId: string,
   ): Promise<ActivityDto | null> {
     return this.latest(userId, orgId, [...SESSION_INVALIDATING_ACTIVITIES]);
+  }
+
+  async lastActive(
+    orgId: string,
+    userIds: readonly string[],
+  ): Promise<Array<{ userId: string; at: Date }>> {
+    const ids = userIds.map(oidOf).filter((id) => id !== undefined);
+    if (ids.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ user_id: string; at: Date }>(
+        `/* pipeshub:identity.activity_last_active */ SELECT p.id AS user_id, max(a.created_at) AS at
+           FROM unnest($2::text[]) AS p(id) CROSS JOIN unnest($3::text[]) AS t(type)
+           CROSS JOIN LATERAL (SELECT a.created_at FROM identity.user_activities a
+              WHERE a.org_id = $1 AND a.user_id = p.id AND NOT a.is_deleted AND a.activity_type = t.type
+              ORDER BY a.created_at DESC, a.id DESC LIMIT 1) a
+          GROUP BY p.id`,
+        [k.orgId, ids, [...LAST_ACTIVE_ACTIVITIES]],
+      );
+      return rows.map((r) => ({ userId: r.user_id, at: r.at }));
+    });
   }
 
   async latestPasswordChange(

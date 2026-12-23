@@ -7,10 +7,12 @@ S3Connector and MinIOConnector to avoid code duplication.
 """
 
 import asyncio
+import logging
 import mimetypes
+import re
 import uuid
 from abc import abstractmethod
-from collections.abc import Callable, Container, Iterable
+from collections.abc import Callable, Container
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime, timezone
 from logging import Logger
@@ -29,9 +31,11 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
+    IncompleteSyncError,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -90,6 +94,13 @@ from app.services.notification.types import (
     NotificationType,
 )
 from app.sources.client.s3.s3 import S3Response
+from app.utils.error_class import (
+    log_failure,
+    log_skipped_failure,
+    log_skipped_part,
+    skipped_part_level,
+)
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 
@@ -268,6 +279,98 @@ def get_mimetype_for_s3(key: str, *, is_folder: bool = False) -> str:
     return MimeTypes.BIN.value
 
 
+def _error_code(error: object) -> str:
+    """The short code of a store error ("AccessDenied", "NoSuchBucket"), never its message, which can name hosts or keys."""
+    match = re.match(r"[A-Za-z][A-Za-z0-9_.]{0,63}(?=:|$)", str(error or "").strip())
+    return match.group(0) if match else "Error"
+
+
+_STATUS_CODES = {403: "AccessDenied", 404: "NoSuchBucket"}
+_NOT_FOUND_CODES = {"NoSuchBucket", "NotFound"}
+
+
+# A bare 404 to a request for one object means that object, not its bucket.
+_OBJECT_STATUS_CODES = {**_STATUS_CODES, 404: "NoSuchKey"}
+
+
+def _response_code(response: object, statuses: dict[int, str] = _STATUS_CODES) -> str:
+    """The error code of a failed response: the code the store named, else the one its HTTP status means."""
+    code = _error_code(getattr(response, "error", None))
+    if code != "Error":
+        return code
+    return statuses.get(getattr(response, "status_code", None), "Error")
+
+
+_CREDENTIAL_CODES = {"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidArgument", "InvalidClientTokenId"}
+# 403s that a bucket policy does not fix: the store's own sentence (scrubbed) says what to fix.
+# A store client's own fixed advice for a connection it could not open (no HTTP status, no store code).
+_CONNECTION_ADVICE_CODES = {"HttpsNotServed", "TlsHandshakeRefused", "TlsConnectionFailed"}
+_SHOWN_TEXT_CODES = _CREDENTIAL_CODES | {"RequestTimeTooSkewed", "ExpiredToken"} | _CONNECTION_ADVICE_CODES
+# The only refusal a policy grant fixes; _response_code gives it to a 403 that names no code.
+_ACCESS_DENIED = "AccessDenied"
+
+
+_SCRUB = [
+    re.compile(pattern)
+    for pattern in (
+        r"https?://\S+",  # URLs
+        r"arn:\S+",  # ARNs
+        r"\b(?:AKIA|ASIA|AIDA|AROA|AGPA|ANPA|ANVA|APKA)[A-Z0-9]{8,}\b",  # access key ids
+        r"(?i:signature)[=:]\s*\S+",  # a named signature
+        r"\b[A-Za-z0-9+/=_-]{32,}\b",  # long tokens: signatures, secrets, hashes
+        r"\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::\d+)?\b",  # hosts
+        r"\b\d{12}\b",  # account ids
+    )
+]
+_TEXT_LIMIT = 200
+# Only this much of the store's text is scanned: what is shown is cut to _TEXT_LIMIT anyway,
+# and the host pattern costs more than linear time on a long run of "a.a.a." text.
+_SCAN_LIMIT = 4 * _TEXT_LIMIT
+
+
+def _scrubbed(text: str) -> str:
+    """The store's words without anything shaped like a key id, account id, ARN, URL, host or signature."""
+    if len(text) > _SCAN_LIMIT:
+        # Cut at a space, so no key, host or token is split into a part too short for its pattern.
+        text = text[:_SCAN_LIMIT].rsplit(" ", 1)[0]
+    for pattern in _SCRUB:
+        text = pattern.sub("[removed]", text)
+    if len(text) > _TEXT_LIMIT:
+        text = text[:_TEXT_LIMIT].rsplit(" ", 1)[0].rstrip(",;:") + " …"
+    return text
+
+
+def _reason(response: object, statuses: dict[int, str] = _STATUS_CODES) -> str:
+    """The code, plus the store's own words when it names a wrong credential, a clock skew or an expired token, scrubbed.
+
+    Those words say which field or setting to fix. Other refusals (AccessDenied) can name the caller's principal,
+    so only the code is shown for them.
+    """
+    code = _response_code(response, statuses)
+    if code not in _SHOWN_TEXT_CODES:
+        return f"({code})"
+    text = _scrubbed(str(getattr(response, "error", "") or ""))
+    return text if text else f"({code})"
+
+
+def _skip_reason(code: str) -> str:
+    """Why init skips a bucket or folder: refused (only AccessDenied), missing, or not listed for another reason."""
+    if code == _ACCESS_DENIED:
+        return "access_denied"
+    return "not_found" if code in _NOT_FOUND_CODES else "not_listed"
+
+
+class _AccessProblem(str):
+    """The words of an access problem, with the store's error code kept apart for logs and notifications."""
+
+    code: str = "Error"
+
+    def __new__(cls, text: str, code: str) -> "_AccessProblem":
+        problem = super().__new__(cls, text)
+        problem.code = code
+        return problem
+
+
 class _BucketGone(Exception):
     """The store answered NoSuchBucket: the bucket was deleted at the source."""
 
@@ -303,6 +406,11 @@ class S3CompatibleBaseConnector(BaseConnector):
     S3-compatible object storage (AWS S3, MinIO, etc.). Subclasses must implement
     the abstract methods to provide storage-specific behavior.
     """
+
+    # What a key refused AccessDenied needs; a store whose keys are not IAM principals (R2) says its own.
+    access_grant_hint = "Give the key s3:ListBucket and s3:GetObject on the refused one(s)."
+    # What a key that cannot list the buckets needs; a store whose keys are not IAM principals (R2) says its own.
+    list_grant_hint = "The key needs s3:ListAllMyBuckets."
 
     # Keys per ListObjectsV2 page, the most S3 returns; batch_size stays the graph write size.
     list_page_size = 1000
@@ -367,11 +475,22 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._creator: User | None = None
         # Set when a bucket of this full sync was not listed to the end; asyncio runs the buckets on one thread.
         self._skipped_part_of_a_bucket = False
+        # Set when every bucket of the run was refused, so no bucket was read at all.
+        self._read_no_bucket = False
         # Per run, for one notification at its end: buckets the key may not list, buckets
         # whose listing failed at the source, and buckets whose sync failed here, with why.
-        self._unreadable_buckets: set[str] = set()
+        self._unreadable_buckets: dict[str, str] = {}
         self._unlisted_buckets: dict[str, str] = {}
         self._failed_buckets: dict[str, str] = {}
+        # Buckets this run left for removal by the next one: the store named them NoSuchBucket for the first
+        # time, or their removal did not finish.
+        self._removal_pending: set[str] = set()
+        # Buckets named as refused whose other folders failed for another reason: not a run that only met refusals.
+        self._refused_among_failures: set[str] = set()
+        # A folder that failed to list, as (reason, code), until its bucket's folders are all listed;
+        # then a folder of a bucket with a readable folder, by "bucket/folder/", skipped on its own.
+        self._prefix_problems: dict[tuple[str, str], tuple[str, str]] = {}
+        self._folder_problems: dict[str, tuple[str, str]] = {}
         # Bucket groups written in this full sync, after the bucket's first listed page, so a
         # bucket the key cannot read gets no empty group; None in an incremental run, which
         # leaves groups as they are.
@@ -425,83 +544,81 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self._run_full_sync()
 
     async def _run_full_sync(self) -> None:
-        try:
-            self.logger.info(f"Starting {self.connector_name} full sync.")
+        self.logger.info(f"Starting {self.connector_name} full sync.")
 
-            if not self.data_source:
-                raise ConnectionError(f"{self.connector_name} connector is not initialized.")
+        if not self.data_source:
+            raise ConnectionError(f"{self.connector_name} connector is not initialized.")
 
-            self._start_run(full=True)
+        self._start_run(full=True)
 
-            # Reload sync and indexing filters to pick up configuration changes
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        # Reload sync and indexing filters to pick up configuration changes
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        if self.scope == ConnectorScope.TEAM.value:
+            await self.data_entities_processor.ensure_team_app_edge(
+                self.connector_id
+            )
+        else:
+            creator = await self._creator_or_raise()
+            await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
+
+        # Get sync filters
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+
+        # Get bucket filter if specified
+        selected_buckets = included_names(sync_filters, "buckets")
+        if not self.bucket_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
             )
 
-            if self.scope == ConnectorScope.TEAM.value:
-                await self.data_entities_processor.ensure_team_app_edge(
-                    self.connector_id
-                )
-            else:
-                creator = await self._creator_or_raise()
-                await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
+        # List all buckets or use configured bucket
+        buckets_to_sync: list[str] = []
+        list_buckets_payload: list[dict] | None = None
+        if self.bucket_name:
+            buckets_to_sync = [self.bucket_name]
+            self.logger.info(f"Using configured bucket: {self.bucket_name}")
+        elif selected_buckets:
+            buckets_to_sync = selected_buckets
+            self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
+        else:
+            self.logger.info("Listing all buckets...")
+            list_buckets_payload = await self._list_buckets_or_raise()
+            buckets_to_sync = await self._unfiltered_bucket_names(list_buckets_payload, sync_filters)
+            self.logger.info(f"Found {len(buckets_to_sync)} bucket(s) to sync")
 
-            # Get sync filters
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
-
-            # Get bucket filter if specified
-            selected_buckets = included_names(sync_filters, "buckets")
-            if not self.bucket_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
-                )
-
-            # List all buckets or use configured bucket
-            buckets_to_sync: list[str] = []
-            list_buckets_payload: list[dict] | None = None
-            if self.bucket_name:
-                buckets_to_sync = [self.bucket_name]
-                self.logger.info(f"Using configured bucket: {self.bucket_name}")
-            elif selected_buckets:
-                buckets_to_sync = selected_buckets
-                self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
-            else:
-                self.logger.info("Listing all buckets...")
-                list_buckets_payload = await self._list_buckets_or_raise()
-                buckets_to_sync = await self._unfiltered_bucket_names(list_buckets_payload, sync_filters)
-                self.logger.info(f"Found {len(buckets_to_sync)} bucket(s) to sync")
-
-            target_names = {n for n in buckets_to_sync if n}
-            bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
-                list_buckets_payload, target_names
-            )
-            # Single-bucket or filter mode: reuse ListBuckets to resolve CreationDate
-            if not list_buckets_payload and target_names:
-                try:
-                    extra = await self._list_all_buckets()
-                    if extra.success:
-                        bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
-                            extra.data["Buckets"], target_names
-                        )
-                except Exception as e:
-                    self.logger.warning(
-                        f"Failed to fetch bucket creation dates via list_buckets: {e}"
+        target_names = {n for n in buckets_to_sync if n}
+        bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
+            list_buckets_payload, target_names
+        )
+        # Single-bucket or filter mode: reuse ListBuckets to resolve CreationDate
+        if not list_buckets_payload and target_names:
+            try:
+                extra = await self._list_all_buckets()
+                if extra.success:
+                    bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
+                        extra.data["Buckets"], target_names
                     )
+            except Exception as e:
+                self.logger.warning(
+                    f"Failed to fetch bucket creation dates via list_buckets: {e}"
+                )
 
-            # Fetch and cache regions for all buckets
-            self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
-            for bucket_name in buckets_to_sync:
-                if bucket_name:
-                    await self._get_bucket_region(bucket_name)
+        # Fetch and cache regions for all buckets
+        self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
+        for bucket_name in buckets_to_sync:
+            if bucket_name:
+                await self._get_bucket_region(bucket_name)
 
-            self._bucket_creation_ms = bucket_creation_ms
-            await self._sync_buckets(buckets_to_sync)
-            await self._report_bucket_problems(chosen=bool(self.bucket_name or selected_buckets))
+        self._bucket_creation_ms = bucket_creation_ms
+        await self._sync_buckets(buckets_to_sync)
+        await self._report_bucket_problems(
+            [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
+        )
 
-            self.logger.info(f"{self.connector_name} full sync completed.")
-        except Exception as ex:
-            self.logger.error(f"❌ Error in {self.connector_name} connector run: {ex}", exc_info=True)
-            raise
+        self.logger.info(f"{self.connector_name} full sync completed.")
 
     def _start_run(self, *, full: bool) -> None:
         """Reset what one run collects."""
@@ -509,9 +626,14 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._ensured_folders.clear()
         self._creator = None
         self._skipped_part_of_a_bucket = False
-        self._unreadable_buckets = set()
+        self._read_no_bucket = False
+        self._unreadable_buckets = {}
         self._unlisted_buckets = {}
         self._failed_buckets = {}
+        self._removal_pending = set()
+        self._refused_among_failures = set()
+        self._prefix_problems = {}
+        self._folder_problems = {}
         self._bucket_groups_written = set() if full else None
         self._bucket_creation_ms = {}
 
@@ -522,46 +644,101 @@ class S3CompatibleBaseConnector(BaseConnector):
         await self._create_record_groups_for_buckets([bucket_name], self._bucket_creation_ms)
         self._bucket_groups_written.add(bucket_name)
 
-    async def _report_bucket_problems(self, *, chosen: bool) -> None:
-        """One notification per kind of bucket problem this run had, then fail the run if a sync failed here.
+    async def _report_bucket_problems(self, attempted: list[str], *, chosen: bool) -> None:
+        """One notification per kind of bucket problem this run had; fail the run only if no bucket synced.
 
-        A bucket the source refused or failed to list is skipped and the run goes on: its
-        records are kept. ``chosen`` says the user picked the buckets, so an unreadable one
-        is an error; otherwise it is a bucket the key can list but was never given.
+        A bucket the source refused, could not list or failed to sync is skipped and the run goes
+        on: its records are kept and the run ends partial, so the next full sync tries it again.
+        A folder that cannot be read next to a readable folder of its bucket is skipped on its own.
+        Each skipped bucket gets one WARNING line (bucket and error code) and appears by name and
+        error code in the notification; the source's message text is never shown. ``chosen`` says
+        the user picked the buckets, so an unreadable one is an error; otherwise it is a bucket
+        the key can list but was never given.
         """
-        def names(buckets: Iterable[str]) -> str:
+        def names(buckets: dict[str, str]) -> str:
             listed = sorted(buckets)
-            shown = ", ".join(listed[:10])
+            shown = ", ".join(f"{b} ({buckets[b]})" for b in listed[:10])
             return f"{shown} and {len(listed) - 10} more" if len(listed) > 10 else shown
 
+        skipped: dict[str, tuple[str, str]] = dict(self._folder_problems)
+        for reason, buckets in (
+            ("access_denied", self._unreadable_buckets),
+            ("not_listed", self._unlisted_buckets),
+            ("sync_failed", self._failed_buckets),
+        ):
+            skipped.update({bucket: (reason, code) for bucket, code in buckets.items()})
+        for bucket, (reason, code) in sorted(skipped.items()):
+            log_event(
+                self.logger, "connector.bucket_skipped", level=logging.WARNING,
+                connector_id=self.connector_id, bucket=bucket, reason=reason, error_code=code,
+            )
+
         if self._unreadable_buckets:
-            hint = "" if chosen else ", or choose the buckets to sync in the Bucket Names filter"
+            # The store's own grant sentence (R2 names its API token, not an IAM policy).
+            hint = "" if chosen else " Or choose the buckets to sync in the Bucket Names filter."
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
                 severity=NotificationSeverity.ERROR if chosen else NotificationSeverity.WARNING,
                 title=self._notification_title("Buckets skipped: access denied"),
                 message=f"{len(self._unreadable_buckets)} bucket(s) could not be read and were skipped: "
-                f"{names(self._unreadable_buckets)}. Give the key s3:ListBucket and s3:GetObject on them{hint}.",
+                f"{names(self._unreadable_buckets)}. {self.access_grant_hint}{hint}",
             )
         if self._unlisted_buckets:
-            first = sorted(self._unlisted_buckets)[0]
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 severity=NotificationSeverity.ERROR,
                 title=self._notification_title("Some buckets could not be listed"),
-                message=f"Could not list {len(self._unlisted_buckets)} bucket(s): {names(self._unlisted_buckets)} "
-                f"({first}: {self._unlisted_buckets[first]}). Their files are kept and the next sync retries them.",
+                message=f"Could not list {len(self._unlisted_buckets)} bucket(s), skipped: "
+                f"{names(self._unlisted_buckets)}. Their files are kept and the next sync retries them."
+                + (
+                    " A bucket the store keeps reporting as missing (NoSuchBucket) on a following sync is treated "
+                    "as deleted: its records and group are removed."
+                    if self._removal_pending & self._unlisted_buckets.keys() else ""
+                ),
             )
         if self._failed_buckets:
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 severity=NotificationSeverity.ERROR,
                 title=self._notification_title("Some buckets failed to sync"),
-                message=f"{len(self._failed_buckets)} bucket(s) failed to sync: {names(self._failed_buckets)}. "
+                message=f"{len(self._failed_buckets)} bucket(s) failed to sync and were skipped: "
+                f"{names(self._failed_buckets)}. Their files are kept and the next sync retries them.",
+            )
+        # A bucket that failed after its folders were sorted is in the failed notice; "the rest synced" is not true of it.
+        folder_problems = {
+            f: problem for f, problem in self._folder_problems.items() if f.split("/", 1)[0] not in self._failed_buckets
+        }
+        if folder_problems:
+            await self.notify(
+                type=NotificationType.CONNECTOR_SYNC_ERROR,
+                severity=NotificationSeverity.WARNING,
+                title=self._notification_title("Some folders could not be read"),
+                message="These folders were skipped, the rest of their bucket synced: "
+                f"{names({f: code for f, (_, code) in folder_problems.items()})}. "
                 "Their files are kept and the next sync retries them.",
             )
-            # Records may not have been saved, so the run must not show as a success.
-            raise RuntimeError(f"{self.connector_name.value} sync failed for bucket(s): {names(self._failed_buckets)}")
+        # Records are kept either way. With no bucket synced the run fails; with any bucket synced it ends partial.
+        # A skipped folder next to a readable one is not a bucket problem, so it never fails the run.
+        problems = {**self._unreadable_buckets, **self._unlisted_buckets, **self._failed_buckets}
+        refused_only = not (
+            self._unlisted_buckets.keys() | self._failed_buckets.keys() | self._refused_among_failures | self._removal_pending
+        )
+        if attempted and refused_only and all(b in self._unreadable_buckets for b in attempted):
+            # Every bucket refused: each is skipped and named with its grant, as one refused bucket is. The run ends
+            # with no bucket read; nothing is unlinked, and no full sync is owed, as one would read no more. The next
+            # run retries them.
+            self._read_no_bucket = True
+            return
+        if attempted and all(b in problems for b in attempted):
+            # Nothing was synced, so the run must not show as a success or a partial one.
+            error = f"{self.connector_name.value} sync failed for bucket(s): {names(problems)}"
+            if problems.keys() & self._removal_pending:
+                # A bucket the next run removes is among them. A failure that cuts a full sync short owes a full sync,
+                # whose prep clears the sync points and with them the first NoSuchBucket, so the bucket would never be
+                # removed. This failure owes none; the skipped buckets are kept as stored, so nothing of them is
+                # unlinked (the full sync's coverage is incomplete, with its one-retry cap).
+                raise IncompleteSyncError(error)
+            raise RuntimeError(error)
 
     def _paced(self) -> AbstractAsyncContextManager[None]:
         """One request's share of the declared rate limit, shared by every bucket of the connector."""
@@ -591,8 +768,12 @@ class S3CompatibleBaseConnector(BaseConnector):
                     await self._sync_bucket(bucket_name)
                 except Exception as e:
                     self._skipped_part_of_a_bucket = True
-                    self._failed_buckets[bucket_name] = str(e)
-                    self.logger.error(f"Error syncing bucket {bucket_name}: {e}", exc_info=True)
+                    self._failed_buckets[bucket_name] = _error_code(type(e).__name__)
+                    # The text of a store or network error can name a host, an ARN or a key.
+                    log_skipped_failure(
+                        self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
+                        connector_id=self.connector_id, bucket=bucket_name,
+                    )
 
         async with asyncio.TaskGroup() as tasks:
             for bucket_name in bucket_names:
@@ -708,7 +889,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 return response
             # An account without buckets answers {"Buckets": []}; no "Buckets" key is a broken answer.
             if not isinstance(response.data, dict) or "Buckets" not in response.data:
-                return S3Response(success=False, error="the response has no bucket list")
+                return S3Response(success=False, error="InvalidResponse: the response has no bucket list")
             page = response.data["Buckets"] or []
             for bucket in page:
                 if bucket.get("Name") and bucket.get("BucketRegion"):
@@ -722,16 +903,20 @@ class S3CompatibleBaseConnector(BaseConnector):
         """Every bucket, or a notification and ConnectionError: an empty run must not pass for a sync."""
         response = await self._list_all_buckets()
         if not response.success:
-            err = response.error or "unknown error"
-            self.logger.error(f"Failed to list buckets: {err}")
+            code = _response_code(response)
+            status = getattr(response, "status_code", None)
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 title=self._notification_title("Failed to list buckets"),
-                message=f"Failed to list buckets: {err}. "
-                "Check credentials and s3:ListAllMyBuckets / bucket access.",
+                # A grant fixes only a refusal; a wrong key, a skewed clock or a throttle is not one. A store client's
+                # fixed advice for a connection it could not open says what to fix instead of the credentials.
+                message=f"Failed to list buckets {_reason(response)}."
+                + ("" if code in _CONNECTION_ADVICE_CODES else " Check the credentials.")
+                + (f" {self.list_grant_hint}" if code == _ACCESS_DENIED else ""),
                 severity=NotificationSeverity.ERROR,
             )
-            raise ConnectionError(f"Failed to list {self.connector_name} buckets: {err}")
+            # The run's sync_run.end logs this once, so the message carries what the dropped line had.
+            raise ConnectionError(f"Failed to list {self.connector_name} buckets ({code}" + (f", HTTP {status})" if status else ")"))
         return response.data["Buckets"]
 
     async def _unfiltered_bucket_names(self, listed: list[dict], sync_filters: FilterCollection) -> list[str]:
@@ -796,13 +981,30 @@ class S3CompatibleBaseConnector(BaseConnector):
                     bucket_name, prefix, scope, recorded, unrecorded
                 )
             except _BucketGone:
-                await remove_container(
+                if not recorded and not await self._group_is_stored(bucket_name):
+                    # Already removed: nothing of it is stored. A bucket still named in the settings stays reported as
+                    # missing, without a removal to retry. NoSuchBucket is the whole bucket, not the first folder.
+                    for key in [k for k in self._prefix_problems if k[0] == bucket_name]:
+                        del self._prefix_problems[key]
+                    self._unlisted_buckets[bucket_name] = "NoSuchBucket"
+                    return
+                # Handled: its records and group are removed, so it is not a bucket this run skipped.
+                self._unlisted_buckets.pop(bucket_name, None)
+                for key in [k for k in self._prefix_problems if k[0] == bucket_name]:
+                    del self._prefix_problems[key]
+                if not await remove_container(
                     self.data_entities_processor, self.connector_id, bucket_name,
                     f"now that {bucket_name} no longer exists", self.logger,
-                )
+                ):
+                    # Still reported until it is gone; the next sync, told NoSuchBucket again, retries the removal.
+                    # What is left of it was not seen, so a full sync must not unlink it.
+                    self._skipped_part_of_a_bucket = True
+                    self._failed_buckets[bucket_name] = "RemovalFailed"
+                    self._removal_pending.add(bucket_name)
                 return
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self._sort_listing_problems(bucket_name, scope.list_prefixes)
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
         if complete:
@@ -821,6 +1023,43 @@ class S3CompatibleBaseConnector(BaseConnector):
             self.data_entities_processor, self.record_sync_point, self.connector_id, bucket_name, scope, self.logger
         )
 
+    def _sort_listing_problems(self, bucket_name: str, prefixes: list[str]) -> None:
+        """A bucket whose every listed folder failed is skipped; a bucket with a readable folder only has the failed folders skipped."""
+        failed = {p: self._prefix_problems.pop((bucket_name, p)) for p in prefixes if (bucket_name, p) in self._prefix_problems}
+        if not failed:
+            return
+        if len(failed) == len(prefixes):
+            # A refusal is named first whatever the folder order: it is the cause a grant fixes.
+            reason, code = min(failed.values(), key=lambda problem: problem[0] != "access_denied")
+            target = self._unreadable_buckets if reason == "access_denied" else self._unlisted_buckets
+            target.setdefault(bucket_name, code)
+            if any(other != "access_denied" for other, _ in failed.values()):
+                self._refused_among_failures.add(bucket_name)
+            return
+        for prefix, problem in failed.items():
+            self._folder_problems[f"{bucket_name}/{prefix}"] = problem
+
+    async def _group_is_stored(self, bucket_name: str) -> bool:
+        """Whether the bucket's group is stored, written by this run or before it. A failed read counts as yes."""
+        try:
+            groups = await self.data_entities_processor.get_nodes_by_filters(
+                collection=CollectionNames.RECORD_GROUPS.value,
+                filters={
+                    "connectorId": self.connector_id,
+                    "groupType": RecordGroupType.BUCKET.value,
+                    "externalGroupId": bucket_name,
+                },
+                raise_on_error=True,
+            )
+        except Exception as e:
+            # A graph driver's error text can name hosts and users; the line carries its class only.
+            log_failure(
+                self.logger, "connector.bucket_group_check_failed", e, level=logging.WARNING, include_error_text=False,
+                connector_id=self.connector_id, bucket=bucket_name,
+            )
+            return True
+        return bool(groups)
+
     async def _unwritten_group_is_stored(self, bucket_name: str) -> bool:
         """Whether the bucket has a stored group this full sync has not written. Unsure counts as yes."""
         if self._bucket_groups_written is not None and bucket_name in self._bucket_groups_written:
@@ -833,9 +1072,14 @@ class S3CompatibleBaseConnector(BaseConnector):
                     "groupType": RecordGroupType.BUCKET.value,
                     "externalGroupId": bucket_name,
                 },
+                raise_on_error=True,
             )
         except Exception as e:
-            self.logger.warning(f"Could not check for a stored group of bucket {bucket_name}: {e}")
+            # A graph driver's error text can name hosts and users; the line carries its class only.
+            log_failure(
+                self.logger, "connector.bucket_group_check_failed", e, level=logging.WARNING, include_error_text=False,
+                connector_id=self.connector_id, bucket=bucket_name,
+            )
             return True
         return bool(groups)
 
@@ -871,7 +1115,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 elif holder is not None:
                     listed.add(held_at)
             except Exception as e:
-                self.logger.error(f"Error giving {key} the record of its content: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error giving {key} the record of its content: {e}")
                 if holder is not None:
                     # Keep the record rather than delete content that is still listed.
                     listed.add(holder.external_record_id or "")
@@ -974,18 +1218,21 @@ class S3CompatibleBaseConnector(BaseConnector):
                             listing_started_at = get_epoch_timestamp_in_ms()
                             continue
                         # Only this code proves the bucket is gone; access and network errors prove nothing.
-                        bucket_gone = error_msg.startswith("NoSuchBucket")
-                        if status == HttpStatusCode.FORBIDDEN.value or error_msg.startswith("AccessDenied"):
-                            self.logger.warning(
-                                f"Access denied when listing objects in bucket {bucket_name} (status {status}): "
-                                f"{error_msg}. The key needs s3:ListBucket on arn:aws:s3:::{bucket_name}."
+                        bucket_gone = _error_code(error_msg) == "NoSuchBucket"
+                        code = _response_code(response)
+                        # Only AccessDenied is a refusal a grant fixes; a skewed clock or an expired token is a 403 too.
+                        if code == _ACCESS_DENIED:
+                            log_event(
+                                self.logger, "connector.bucket_list_denied", level=logging.WARNING,
+                                connector_id=self.connector_id, bucket=bucket_name, status=status, error_code=code,
                             )
-                            self._unreadable_buckets.add(bucket_name)
+                            self._prefix_problems.setdefault((bucket_name, prefix), ("access_denied", code))
                         else:
-                            self.logger.error(
-                                f"Failed to list objects in bucket {bucket_name} (status {status}): {error_msg}"
+                            log_event(
+                                self.logger, "connector.bucket_list_failed", level=logging.WARNING,
+                                connector_id=self.connector_id, bucket=bucket_name, status=status, error_code=code,
                             )
-                            self._unlisted_buckets[bucket_name] = error_msg
+                            self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", code))
                         listing_failed = True
                         has_more = False
                         continue
@@ -1054,9 +1301,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                                 # The processor returns no record for a real key only on an error.
                                 failed.add(cutoff_ts)
                         except Exception as e:
-                            self.logger.error(
-                                f"Error processing object {obj.get('Key', 'unknown')}: {e}",
-                                exc_info=True,
+                            log_skipped_part(
+                                self.logger, e, f"Error processing object {obj.get('Key', 'unknown')}: {e}",
                             )
                             failed.add(cutoff_ts)
                             # An object that errored before it was judged may still be kept.
@@ -1066,7 +1312,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                     has_more = objects_data.get("IsTruncated", False)
                     continuation_token = objects_data.get("NextContinuationToken")
                     if has_more and not continuation_token:
-                        self.logger.error(f"Listing of bucket {bucket_name} is truncated but has no continuation token")
+                        self.logger.warning(f"Listing of bucket {bucket_name} is truncated but has no continuation token")
+                        # A failed listing like any other: it counts when the folders are sorted.
+                        self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", "InvalidResponse"))
                         listing_failed = True
                         has_more = False
                         continue
@@ -1091,10 +1339,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                     # Our own failure (a graph or sync point write), not the store's: the bucket
                     # fails, and the run fails once the other buckets are synced.
                     raise
-                self.logger.error(
-                    f"Error during bucket sync for {bucket_name}: {e}", exc_info=True
+                log_failure(
+                    self.logger, "connector.bucket_list_failed", e, level=skipped_part_level(e), include_error_text=False,
+                    connector_id=self.connector_id, bucket=bucket_name,
                 )
-                self._unlisted_buckets[bucket_name] = str(e)
+                self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", _error_code(type(e).__name__)))
                 listing_failed = True
                 has_more = False
 
@@ -1107,8 +1356,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                 try:
                     await self.record_sync_point.update_sync_point(sync_point_key, {"continuation_token": None})
                 except Exception as clear_error:
-                    self.logger.error(
-                        f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}"
+                    log_skipped_part(
+                        self.logger, clear_error, f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}"
                     )
                 raise
 
@@ -1127,6 +1376,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             if sync_point and sync_point.get("no_such_bucket"):
                 raise _BucketGone(bucket_name)
             await self.record_sync_point.update_sync_point(sync_point_key, {"no_such_bucket": True})
+            self._removal_pending.add(bucket_name)
         if listing_failed:
             return listed, False
         checkpoint = listing_checkpoint(failed.checkpoint(max_timestamp), listing_started_at)
@@ -1380,7 +1630,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             return file_record, permissions
 
         except Exception as e:
-            self.logger.error(f"Error processing S3 object: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing S3 object: {e}")
             return None, []
 
     async def _still_in_bucket(self, record: Record) -> bool:
@@ -1413,7 +1663,9 @@ class S3CompatibleBaseConnector(BaseConnector):
         """The personal connector's creator. Raises if the lookup fails or finds no user with an email."""
         if self._creator is None:
             user = (
-                await self.data_entities_processor.get_user_by_user_id(self.created_by, raise_on_error=True)
+                await self.data_entities_processor.get_user_by_user_id(
+                    self.created_by, raise_on_error=True, org_id=self.data_entities_processor.org_id
+                )
                 if self.created_by else None
             )
             if not user or not getattr(user, "email", None):
@@ -1425,14 +1677,15 @@ class S3CompatibleBaseConnector(BaseConnector):
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A bucket not listed to the end was not seen in full, so nothing is unlinked after this sync."""
+        if self._read_no_bucket:
+            return FullSyncCoverage(complete=False, lists_everything=False)
         return FullSyncCoverage(complete=not self._skipped_part_of_a_bucket)
 
     async def _creator_or_raise(self) -> User:
         """The creator, or a notification and the error: a run that ends normally would count as a full sync."""
         try:
             return await self._load_creator()
-        except Exception as e:
-            self.logger.error(f"Stopping {self.connector_name} sync: {e}")
+        except Exception:
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 title=self._notification_title("Sync stopped"),
@@ -1450,19 +1703,26 @@ class S3CompatibleBaseConnector(BaseConnector):
             async with self._shared_client():
                 problem = await self._access_problem()
         except Exception as e:
-            self.logger.error(f"{self.connector_name} connection test failed: {e}", exc_info=True)
+            log_failure(
+                self.logger, "connector.connection_test_failed", e, include_error_text=False,
+                connector_id=self.connector_id,
+            )
+            reason = f"could not check access ({type(e).__name__}). Check the credentials, region and endpoint."
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
                 severity=NotificationSeverity.ERROR,
                 title=self._notification_title("Connection test failed"),
-                message=str(e),
+                message=reason,
             )
             # False would show only a generic "verify your credentials"; the reason is the useful part.
-            raise ConnectorInitError(f"{self.display_name}: could not check access: {e}") from e
+            raise ConnectorInitError(f"{self.display_name}: {reason}") from e
         if problem is None:
             self.logger.info(f"{self.connector_name} connection test successful.")
             return True
-        self.logger.error(f"{self.connector_name} connection test failed: {problem}")
+        log_event(
+            self.logger, "connector.connection_test_failed", level=logging.ERROR,
+            connector_id=self.connector_id, error_code=getattr(problem, "code", "Error"),
+        )
         await self.notify(
             type=NotificationType.CONNECTOR_AUTH_ERROR,
             severity=NotificationSeverity.ERROR,
@@ -1471,7 +1731,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         )
         raise ConnectorInitError(f"{self.display_name}: {problem}")
 
-    async def _access_problem(self) -> str | None:
+    async def _access_problem(self) -> _AccessProblem | None:
         """Why the key cannot sync, or None.
 
         At least one bucket the sync uses must be readable. An unreadable selected bucket
@@ -1485,7 +1745,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         if selected:
             semaphore = asyncio.Semaphore(self.bucket_concurrency)
 
-            async def probe(bucket_name: str) -> tuple[str | None, list[str]]:
+            async def probe(bucket_name: str) -> tuple[_AccessProblem | None, dict[str, str]]:
                 async with semaphore:
                     return await self._bucket_folders_problem(bucket_name, prefixes)
 
@@ -1493,73 +1753,107 @@ class S3CompatibleBaseConnector(BaseConnector):
             results = await asyncio.gather(*(probe(b) for b in selected))
             problems = [problem for problem, _ in results if problem]
             if len(problems) == len(selected):
-                return " ".join(problems)
-            await self._warn_unreadable(problems, [p for _, partial in results for p in partial])
+                return _AccessProblem(" ".join(problems), getattr(problems[0], "code", "Error"))
+            await self._warn_unreadable(
+                {b: getattr(problem, "code", "Error") for b, (problem, _) in zip(selected, results) if problem},
+                {label: code for _, partial in results for label, code in partial.items()},
+            )
             return None
         response = await self._list_all_buckets()
         if not response.success:
             hint = (
                 " The key needs s3:ListAllMyBuckets, or name the buckets in the Bucket Names filter."
-                if getattr(response, "status_code", None) == HttpStatusCode.FORBIDDEN.value else ""
+                if _response_code(response) == _ACCESS_DENIED else ""
             )
-            return f"Could not list buckets: {response.error}.{hint}"
-        problems = []
+            return _AccessProblem(f"Could not list buckets {_reason(response)}.{hint}", _response_code(response))
+        problems: dict[str, _AccessProblem] = {}
         for bucket in response.data["Buckets"]:
             name = bucket.get("Name")
             if not name or not name_passes_filter(self.sync_filters, "buckets", name):
                 continue
             problem, partial = await self._bucket_folders_problem(name, prefixes)
             if problem is None:
-                await self._warn_unreadable([], partial)
+                # Stops at the first readable bucket: probing every bucket of a large account would make each
+                # connection test as slow as a listing of all of them. The sync reports the buckets not probed.
+                await self._warn_unreadable({b: getattr(p, "code", "Error") for b, p in problems.items()}, partial)
                 return None
-            problems.append(problem)
+            problems[name] = problem
         if not problems:
             return None
-        return f"{problems[0]} None of the {len(problems)} listed bucket(s) could be read."
+        first = next(iter(problems.values()))
+        return _AccessProblem(
+            f"{first} None of the {len(problems)} listed bucket(s) could be read.",
+            getattr(first, "code", "Error"),
+        )
 
-    async def _warn_unreadable(self, buckets: list[str], folders: list[str]) -> None:
-        """One warning for the buckets and chosen folders the key cannot read, next to readable ones."""
+    async def _warn_unreadable(self, buckets: dict[str, str], folders: dict[str, str]) -> None:
+        """One warning for the buckets and chosen folders the key cannot read, next to readable ones.
+
+        Both map a name ("bucket" or "bucket/folder/") to the store's error code; no other text is shown.
+        The hint follows the cause: a grant only for AccessDenied, a name check for a missing bucket,
+        and "the next sync retries" for any other code (a throttle, a skewed clock, an expired token).
+        """
         if not buckets and not folders:
             return
         what = "buckets" if buckets else "folders"
-        self.logger.warning(f"{self.connector_name} cannot read some selected {what}: {' '.join(buckets + folders)}")
+        skipped = {**buckets, **folders}
+        for name, code in sorted(skipped.items()):
+            log_event(
+                self.logger, "connector.bucket_skipped", level=logging.WARNING,
+                connector_id=self.connector_id, bucket=name, reason=_skip_reason(code), error_code=code,
+            )
+        reasons = {_skip_reason(c) for c in skipped.values()}
+        hints = []
+        if "not_found" in reasons:
+            missing = sorted(n for n, c in skipped.items() if c in _NOT_FOUND_CODES)
+            hints.append(f"Check the name of the missing one(s) ({', '.join(missing)}).")
+        if "access_denied" in reasons:
+            hints.append(self.access_grant_hint)
+        if "not_listed" in reasons:
+            hints.append("The others could not be listed; the next sync tries them again.")
         await self.notify(
-            type=NotificationType.CONNECTOR_AUTH_ERROR,
+            type=NotificationType.CONNECTOR_AUTH_ERROR if reasons & {"access_denied", "not_found"}
+            else NotificationType.CONNECTOR_SYNC_ERROR,
             severity=NotificationSeverity.WARNING,
             title=self._notification_title(f"Some {what} cannot be read"),
-            message=" ".join(buckets + folders),
+            message=f"Skipped, the key cannot read: {', '.join(f'{n} ({c})' for n, c in sorted(skipped.items()))}. "
+            + " ".join(hints),
         )
 
-    async def _bucket_folders_problem(self, bucket_name: str, prefixes: list[str]) -> tuple[str | None, list[str]]:
-        """Why the key can read none of the chosen folders of the bucket (or None), and the ones it cannot read."""
-        problems = [p for p in [await self._bucket_access_problem(bucket_name, prefix) for prefix in prefixes] if p]
+    async def _bucket_folders_problem(
+        self, bucket_name: str, prefixes: list[str]
+    ) -> tuple[_AccessProblem | None, dict[str, str]]:
+        """Why the key can read none of the chosen folders of the bucket (or None), and the folders it cannot read."""
+        found = {p: await self._bucket_access_problem(bucket_name, p) for p in prefixes}
+        problems = {p: v for p, v in found.items() if v}
         if len(problems) == len(prefixes):
-            return " ".join(problems), []
-        return None, problems
+            # A refusal is named first whatever the folder order, as the sync names it: it is the cause a grant fixes.
+            first = min(problems.values(), key=lambda problem: getattr(problem, "code", "Error") != _ACCESS_DENIED)
+            return _AccessProblem(" ".join(problems.values()), getattr(first, "code", "Error")), {}
+        return None, {f"{bucket_name}/{p}" if p else bucket_name: getattr(v, "code", "Error") for p, v in problems.items()}
 
-    async def _bucket_access_problem(self, bucket_name: str, prefix: str = "") -> str | None:
+    async def _bucket_access_problem(self, bucket_name: str, prefix: str = "") -> _AccessProblem | None:
         """Why the key cannot list or read objects under ``prefix`` in the bucket, or None."""
         where = f"folder '{prefix}' of bucket '{bucket_name}'" if prefix else f"bucket '{bucket_name}'"
         async with self._paced():
             listing = await self.data_source.list_objects_v2(Bucket=bucket_name, MaxKeys=1, Prefix=prefix or None)
         if not listing.success:
-            hint = (
-                f" The key needs s3:ListBucket on arn:aws:s3:::{bucket_name}."
-                if getattr(listing, "status_code", None) == HttpStatusCode.FORBIDDEN.value else ""
-            )
-            return f"Could not list objects in {where}: {listing.error}.{hint}"
+            code = _response_code(listing)
+            hint = " The key needs s3:ListBucket on the bucket." if code == _ACCESS_DENIED else ""
+            return _AccessProblem(f"Could not list objects in {where} {_reason(listing)}.{hint}", code)
         contents = (listing.data or {}).get("Contents") or []
         if not contents:
             return None
         async with self._paced():
             head = await self.data_source.head_object(Bucket=bucket_name, Key=contents[0].get("Key"))
         if not head.success:
+            code = _response_code(head, _OBJECT_STATUS_CODES)
             hint = ""
-            if getattr(head, "status_code", None) == HttpStatusCode.FORBIDDEN.value:
-                hint = f" The key needs s3:GetObject on arn:aws:s3:::{bucket_name}/{prefix}*."
+            if code == _ACCESS_DENIED:
+                hint = " The key needs s3:GetObject on the objects."
                 if not prefix:
                     hint += " If it may read only some folders, choose those in the Folders filter."
-            return f"Could not read objects in {where}: {head.error}.{hint}"
+            return _AccessProblem(f"Could not read objects in {where} {_reason(head, _OBJECT_STATUS_CODES)}.{hint}", code)
         return None
 
     async def get_signed_url(self, record: Record) -> str | None:
@@ -1642,6 +1936,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type if record.mime_type else "application/octet-stream",
@@ -1689,7 +1984,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     MaxBuckets=limit, ContinuationToken=cursor or None, Prefix=search or None
                 )
             if not response.success:
-                return failure(f"Failed to list buckets: {response.error}")
+                return failure(f"Failed to list buckets {_reason(response)}")
             data = response.data
             # An account without buckets answers {"Buckets": []}; no "Buckets" key is a broken answer.
             if not isinstance(data, dict) or "Buckets" not in data:
@@ -1758,7 +2053,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                         self.logger.info(f"Not reindexing record {record.id}: {gone} is no longer in the bucket")
                     continue
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             if updated_records:
@@ -1900,7 +2195,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         except _ObjectGone:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def run_incremental_sync(self) -> None:
@@ -1909,50 +2204,48 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self._run_incremental_sync()
 
     async def _run_incremental_sync(self) -> None:
-        try:
-            self.logger.info(f"Starting {self.connector_name} incremental sync.")
+        self.logger.info(f"Starting {self.connector_name} incremental sync.")
 
-            if not self.data_source:
-                raise ConnectionError(f"{self.connector_name} connector is not initialized.")
+        if not self.data_source:
+            raise ConnectionError(f"{self.connector_name} connector is not initialized.")
 
-            # Per run, as in run_sync: a folder removed between runs must be re-created.
-            self._start_run(full=False)
+        # Per run, as in run_sync: a folder removed between runs must be re-created.
+        self._start_run(full=False)
 
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+
+        selected_buckets = included_names(sync_filters, "buckets")
+        if not self.bucket_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
             )
 
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+        buckets_to_sync = []
+        if self.bucket_name:
+            buckets_to_sync = [self.bucket_name]
+            self.logger.info(f"Using configured bucket: {self.bucket_name}")
+        elif selected_buckets:
+            buckets_to_sync = selected_buckets
+            self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
+        else:
+            buckets_to_sync = await self._unfiltered_bucket_names(await self._list_buckets_or_raise(), sync_filters)
 
-            selected_buckets = included_names(sync_filters, "buckets")
-            if not self.bucket_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
-                )
+        if not buckets_to_sync:
+            self.logger.warning("No buckets to sync")
+            return
 
-            buckets_to_sync = []
-            if self.bucket_name:
-                buckets_to_sync = [self.bucket_name]
-                self.logger.info(f"Using configured bucket: {self.bucket_name}")
-            elif selected_buckets:
-                buckets_to_sync = selected_buckets
-                self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
-            else:
-                buckets_to_sync = await self._unfiltered_bucket_names(await self._list_buckets_or_raise(), sync_filters)
+        self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
+        for bucket_name in buckets_to_sync:
+            if bucket_name:
+                await self._get_bucket_region(bucket_name)
 
-            if not buckets_to_sync:
-                self.logger.warning("No buckets to sync")
-                return
+        await self._sync_buckets(buckets_to_sync)
+        await self._report_bucket_problems(
+            [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
+        )
 
-            self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
-            for bucket_name in buckets_to_sync:
-                if bucket_name:
-                    await self._get_bucket_region(bucket_name)
-
-            await self._sync_buckets(buckets_to_sync)
-            await self._report_bucket_problems(chosen=bool(self.bucket_name or selected_buckets))
-
-            self.logger.info(f"{self.connector_name} incremental sync completed.")
-        except Exception as ex:
-            self.logger.error(f"❌ Error in {self.connector_name} incremental sync: {ex}", exc_info=True)
-            raise
+        self.logger.info(f"{self.connector_name} incremental sync completed.")

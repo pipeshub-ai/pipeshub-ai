@@ -35,6 +35,8 @@
 #                    Workspace → Web search)
 #   fetch-crawl4ai — Crawl4AI page reader for JavaScript-heavy sites (then add Crawl4AI at
 #                    http://crawl4ai:11235 with CRAWL4AI_API_TOKEN as its token)
+#   local-ai      — a local chat model on llama.cpp (install.sh --ai-mode cpu; then add it as an
+#                   OpenAI-compatible model at http://local-llm:8080/v1, declared local)
 #
 # Full stack: DATA_STORE=neo4j, KV_STORE_TYPE=redis, MESSAGE_BROKER=redis (Redis
 # Streams) and COMPOSE_PROFILES=graph-neo4j,sandbox (optionally search-searxng,
@@ -49,9 +51,10 @@
 #
 # Security profile (ADR-OPS-07): PIPESHUB_HARDENED=true adopts the hardened
 # defaults (stores refuse anonymous clients, a weak SECRET_KEY is refused, the
-# CSP is enforced, ...). Unset is the compatibility profile: an .env from a
-# release without them keeps working as before, with a warning in the log for
-# each fallback. install.sh writes true on a fresh install.
+# CSP is enforced, ...). Unset is the compatibility (open) profile: an .env from
+# a release without them keeps working as before, with a warning in the log for
+# each fallback. install.sh writes true on a fresh install, and --upgrade offers
+# to switch. Internal routes refuse public callers on either profile.
 #
 # Requires Docker Compose v2.20+ for `required: false` on depends_on.
 
@@ -220,6 +223,16 @@ services:
       - WEB_CONNECTOR_ALLOWED_HOSTS=${WEB_CONNECTOR_ALLOWED_HOSTS:-}
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
+      # "off" stops chat rendering pages in the headless browser (env.template).
+      - WEB_FETCH_RENDER_JS=${WEB_FETCH_RENDER_JS:-}
+      - SKILL_IMPORT_FROM_INTERNET=${SKILL_IMPORT_FROM_INTERNET:-}
+      - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
+      # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
+      # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
+      - PIPESHUB_AI_MODE=${PIPESHUB_AI_MODE:-}
+      - PIPESHUB_LOCAL_LLM_URL=${PIPESHUB_LOCAL_LLM_URL:-}
+      - PIPESHUB_LOCAL_LLM_API_KEY=${LOCAL_LLM_API_KEY:-}
       - PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP=${PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP:-}
       # Browser security headers are always on (ADR-WEB-01). Origins that may frame the app, comma-separated (never the
       # sign-in pages); true to report the CSP without enforcing it while diagnosing a page; extra CSP host sources.
@@ -230,8 +243,10 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - UPDATE_CHECK=${UPDATE_CHECK:-}
       - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
       - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
+      - KB_DIRECT_DOWNLOAD_ENABLED=${KB_DIRECT_DOWNLOAD_ENABLED:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
       # without them. install.sh writes it.
@@ -253,8 +268,16 @@ services:
 
       # Public endpoints
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
-      - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
+      # The host port published below: the OAuth issuer and MCP resource a local install advertises use it, not the
+      # container's own port, so a copy on another port still sends sign-ins to itself.
+      - APP_PORT=${APP_PORT:-3000}
+      # Overrides the OAuth issuer that MCP clients sign in through; empty keeps the address worked out above.
+      - OAUTH_ISSUER=${OAUTH_ISSUER:-}
+      # Blank is deny on either profile: the services in this container call /internal/ routes over loopback.
+      - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
+      # Blank follows PIPESHUB_HARDENED; warn starts with an open bundled store, as Redis and MongoDB below do.
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
 
       # Internal service URLs (fixed; all services share the container network)
       - QUERY_BACKEND=http://localhost:8000
@@ -412,9 +435,14 @@ services:
 
       # Security
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
+
+      # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
+      - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
 
       # Auth / tokens
-      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}
       - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY:-24h}
       - REFRESH_TOKEN_EXPIRY=${REFRESH_TOKEN_EXPIRY:-720h}
       - PASSWORD_RESET_LINK_EXPIRY=${PASSWORD_RESET_LINK_EXPIRY:-20m}
@@ -463,7 +491,9 @@ services:
       # only — the shrink brake always reads true cgroup occupancy.
       - GOVERNOR_BASELINE_MEMORY_MB=${GOVERNOR_BASELINE_MEMORY_MB:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
-      # LLM calls in flight per LLM-calling service (default 24). Blank keeps it.
+      # Indexing LLM calls in flight per LLM-calling service (default 4, which leaves the
+      # model's rate limit room for chat). Blank keeps it. MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+      - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's
       # limits. Blank derives them from the container.
@@ -475,12 +505,17 @@ services:
       - PIPESHUB_CPU_OVERSUB=${PIPESHUB_CPU_OVERSUB:-}
       - RECORD_PROCESSING_TIMEOUT=${RECORD_PROCESSING_TIMEOUT:-}
       - PDF_RECORD_PROCESSING_TIMEOUT=${PDF_RECORD_PROCESSING_TIMEOUT:-}
+      # Hand-backs per record revision of a parse cut by the parsing service stopping. Empty keeps the default (3).
+      - PARSE_DRAIN_REQUEUE_LIMIT=${PARSE_DRAIN_REQUEUE_LIMIT:-}
       # The paid-result cache: stores nothing unless PAID_CACHE_WRITE is true (off by default for the release that
       # ships it); the delayed re-purge hops are published only when PAID_RESULT_REPURGE_CHAIN is true. Empty keeps defaults.
       - PAID_CACHE=${PAID_CACHE:-}
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
+      # Knowledge Hub read workers on the internal port 8089 (not published). Empty picks by the container's size.
+      - KH_READ_WORKERS=${KH_READ_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -495,6 +530,8 @@ services:
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
+      - PIPESHUB_AGENT_MAX_TURNS=${PIPESHUB_AGENT_MAX_TURNS:-}
+      - PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=${PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH:-}
       # true: features that trade some compute or tokens per question for
       # better answers (keyword hits merged by rank fusion, search results
       # with the most relevant record first, answer composition and
@@ -545,6 +582,7 @@ services:
       - PDF_OCR_DETECTION_WORKERS=${PDF_OCR_DETECTION_WORKERS:-1}
       - ENABLE_PDFPLUMBER_PROCESSOR=${ENABLE_PDFPLUMBER_PROCESSOR:-false}
       - PDF_DOCLING_MAX_PAGES=${PDF_DOCLING_MAX_PAGES:-30}
+      - PDF_PAGE_OCR_MAX_PAGES=${PDF_PAGE_OCR_MAX_PAGES:-25}
       - PDF_DOCLING_TABLE_MODE=${PDF_DOCLING_TABLE_MODE:-accurate}
       # CONNECTOR_SYNC_MAX_CONCURRENT caps how many syncs run at once.
       - CONNECTOR_SYNC_MAX_CONCURRENT=${CONNECTOR_SYNC_MAX_CONCURRENT:-8}
@@ -561,8 +599,8 @@ services:
       # Code graph (O-12). Empty keeps the default in brackets: sweep for owed
       # edge builds every N s [600]; full rebuild of each repo every N s
       # [604800]; builds at once per process [2] and per org [1]; largest repo
-      # one build loads, in blocks [300000]; failed attempts before a build is
-      # marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
+      # one build loads, in blocks [none: a build takes the memory and scratch disk the host has free]; failed
+      # attempts before a build is marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
       # [true]; CODE_GRAPH_BACKFILL=true re-indexes repos indexed before the
       # current code-graph version on the next start [false].
       - CODE_GRAPH_ENABLED=${CODE_GRAPH_ENABLED:-true}
@@ -571,7 +609,11 @@ services:
       - CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS=${CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS:-}
       - CODE_EDGE_BUILD_MAX_CONCURRENT=${CODE_EDGE_BUILD_MAX_CONCURRENT:-}
       - CODE_EDGE_BUILD_MAX_PER_ORG=${CODE_EDGE_BUILD_MAX_PER_ORG:-}
-      - CODE_EDGE_BUILD_MAX_BLOCKS=${CODE_EDGE_BUILD_MAX_BLOCKS:-}
+      - CODE_EDGE_BUILD_CHUNK_FILES=${CODE_EDGE_BUILD_CHUNK_FILES:-}
+      # Where the services keep what must outlive a container (the pipeshub_data volume); the code graph's scratch
+      # tables go in a folder under it, so a large repo's build does not fill the container's writable layer.
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
+      - CODE_GRAPH_SCRATCH_DIR=${CODE_GRAPH_SCRATCH_DIR:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a
@@ -595,6 +637,12 @@ services:
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
       - EMBEDDING_SERVER_MODEL_IDLE_SECONDS=${EMBEDDING_SERVER_MODEL_IDLE_SECONDS:-}
       - EMBEDDING_SERVER_PRECISION=${EMBEDDING_SERVER_PRECISION:-}
+      # The CPU embedder, written by `install.sh --ai-mode cpu` on a new install only; empty keeps today's runtime.
+      - EMBEDDING_SERVER_RUNTIME=${EMBEDDING_SERVER_RUNTIME:-}
+      - EMBEDDING_SERVER_MAX_SEQ_LENGTH=${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-}
+      - EMBEDDING_SERVER_RERANK_THREADS=${EMBEDDING_SERVER_RERANK_THREADS:-}
+      # Threads one OpenVINO embed runs on (empty: as OMP_NUM_THREADS).
+      - EMBEDDING_SERVER_THREADS=${EMBEDDING_SERVER_THREADS:-}
       # Request size caps (HTTP 413 over a cap); empty keeps the defaults.
       - EMBEDDING_SERVER_MAX_REQUEST_BYTES=${EMBEDDING_SERVER_MAX_REQUEST_BYTES:-}
       - EMBEDDING_SERVER_MAX_INPUTS=${EMBEDDING_SERVER_MAX_INPUTS:-}
@@ -638,8 +686,17 @@ services:
       - VECTOR_INDEXING_CONCURRENCY=${VECTOR_INDEXING_CONCURRENCY:-}
       - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
+      # Slow database calls, one db.query.slow record each (docs/logging.md); empty keeps each default. The record names
+      # the statement by its template, never a value, unless DB_SLOW_QUERY_PARAMETERS=true asks for the bound values.
+      - DB_SLOW_QUERY_MS=${DB_SLOW_QUERY_MS:-}
+      - DB_SLOW_QUERY_LEVEL=${DB_SLOW_QUERY_LEVEL:-}
+      - DB_SLOW_QUERY_STATEMENT=${DB_SLOW_QUERY_STATEMENT:-}
+      - DB_SLOW_QUERY_PARAMETERS=${DB_SLOW_QUERY_PARAMETERS:-}
+      - VECTOR_SLOW_SEARCH_MS=${VECTOR_SLOW_SEARCH_MS:-}
+      - VECTOR_SLOW_WRITE_MS=${VECTOR_SLOW_WRITE_MS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
+      - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
       - QDRANT_DENSE_DATATYPE=${QDRANT_DENSE_DATATYPE:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
@@ -657,6 +714,11 @@ services:
       # is erased (only traces written by this version or later); nothing else sent is deleted by PipesHub.
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # Custom (non-catalog) STDIO MCP servers run an admin-entered command on this
       # host as the app user, with its network access. Off unless "true"; catalog
@@ -823,6 +885,10 @@ services:
       - pipeshub_hf_cache:/root/.cache/huggingface
       # Empty unless the kv-etcd profile runs etcd-tls.
       - etcd_tls_pipeshub_ai:/run/pipeshub/etcd-tls:ro
+      # One-click upgrades (scripts/pipeshub-updater.sh, on the host): the app can only leave a release number in
+      # the inbox and read the helper's reports, which it cannot change.
+      - ./updates/inbox:/pipeshub-updates/inbox
+      - ./updates/outbox:/pipeshub-updates/outbox:ro
 
     networks:
       pipeshub: {}
@@ -836,6 +902,8 @@ services:
           - harness-state
       # The optional web search and page-reading servers, through their gateway.
       web-gateway: {}
+      # The bundled local model server (profile local-ai). Internal: no route out.
+      local-ai: {}
       # The Docker API policy proxy, for SANDBOX_MODE=docker (the proxy alone is on it besides the app).
       sandbox-control: {}
 
@@ -884,7 +952,8 @@ services:
     # runs; mongod refuses a key readable by anyone but its owner.
     # The key turns authentication on, so it is passed only with a root password: an .env from a release whose
     # MONGO_PASSWORD was empty has no root user and runs without authentication as it did (compatibility,
-    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2).
+    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2). On the hardened
+    # profile an empty password stops the container instead, unless STORE_AUTH_CHECK=warn.
     entrypoint:
       - bash
       - -ec
@@ -902,6 +971,17 @@ services:
         chmod 400 "$$key"
         unset MONGO_REPLICA_SET_KEY
         if [ -z "$${MONGO_INITDB_ROOT_PASSWORD:-}" ]; then
+          t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+          h="$$(t "$${PIPESHUB_HARDENED:-}")"
+          s="$$(t "$${STORE_AUTH_CHECK:-}")"
+          case "$$h" in
+            1|true|yes|on)
+              if [ "$$s" != warn ]; then
+                echo "ERROR: MONGO_PASSWORD is empty and PIPESHUB_HARDENED is on: MongoDB will not start without authentication. Set MONGO_PASSWORD (./install.sh --upgrade creates it), or set STORE_AUTH_CHECK=warn to start anyway." >&2
+                exit 1
+              fi
+              ;;
+          esac
           echo "WARNING: MONGO_PASSWORD is empty: MongoDB runs without authentication, as before (compatibility). Run ./install.sh --upgrade to create its root user." >&2
           unset MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_PASSWORD
           args=()
@@ -932,6 +1012,8 @@ services:
       - MONGO_INITDB_ROOT_USERNAME=${MONGO_USERNAME:-admin}
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-}
       - MONGO_REPLICA_SET_KEY=${MONGO_REPLICA_SET_KEY:-}
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-}
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
       # Keep the official image's rseq=0 default for TCMalloc performance; set
       # MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1 if MongoDB exits 139 on newer kernels.
       - GLIBC_TUNABLES=${MONGO_GLIBC_TUNABLES:-glibc.pthread.rseq=0}
@@ -1000,15 +1082,22 @@ services:
         hard: 65536
     restart: always
     # Redis requires its password (SEC-D-06), which install.sh generates. Without one (an .env from before it) it
-    # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07); a hardened app refuses it.
+    # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07). On the hardened profile it exits 1
+    # instead (and so does MongoDB without its password), unless STORE_AUTH_CHECK=warn.
     # REDISCLI_AUTH signs in the healthcheck and an operator's `compose exec redis redis-cli`. The sandbox plane's
     # own ACL users (ADR-KEY-02) are applied by Node over this default login.
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDISCLI_AUTH=${REDIS_PASSWORD:-}
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-}
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
     command: >
       sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then set -- --requirepass "$$REDIS_PASSWORD";
-      else echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
+      else t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+      h=$$(t "$$PIPESHUB_HARDENED"); s=$$(t "$$STORE_AUTH_CHECK");
+      case "$$h" in 1|true|yes|on) if [ "$$s" != warn ]; then
+      echo "ERROR: REDIS_PASSWORD is empty and PIPESHUB_HARDENED is on: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh --upgrade generates one), or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;; esac;
+      echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
       exec docker-entrypoint.sh redis-server
       --appendonly yes
       --appendfsync everysec "$$@"'
@@ -1037,10 +1126,14 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-3}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
+    # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
+    # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
+    init: true
     # The stock entrypoint starts as root: it owns the data directory and the verifier volume for the postgres user
-    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID).
-    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID). The init stays root as PID 1 and needs
+    # KILL to pass the stop signal on to the postgres user's server.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
     # PostgreSQL holds at most max_files_per_process (1000) per backend, judged against this soft limit.
     ulimits:
       nofile:
@@ -1101,7 +1194,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-3}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1283,7 +1376,7 @@ services:
           case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
         }
         first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
-        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | sed -n 1p; }
         rocksdb_state() {
           [ -d "$$storage/collections" ] || { echo none; return 0; }
           sst="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
@@ -1317,7 +1410,7 @@ services:
           is_release "$$release" || return 1
           command -v bash >/dev/null 2>&1 || return 1
           bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
+            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
           [ "$$(first_line "$$marker")" = "$$release" ] || return 0
           if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then
@@ -1587,6 +1680,9 @@ services:
       SANDBOX_MAX_TOTAL: ${SANDBOX_MAX_TOTAL:-50}
       # A runtime the daemon has that the broker must not offer (runsc); engines then follow the gVisor floor.
       SANDBOX_WITHHOLD_RUNTIMES: ${SANDBOX_WITHHOLD_RUNTIMES:-}
+      # The daemon's runsc release (install.sh reads it; Docker does not report it). Blank is unknown: engines are
+      # refused on gVisor below the release floor (policy/release.json engineIsolation.gvisor, GVISOR.md).
+      SANDBOX_RUNSC_RELEASE: ${SANDBOX_RUNSC_RELEASE:-}
       PIPESHUB_ENGINES_WITHOUT_GVISOR: ${PIPESHUB_ENGINES_WITHOUT_GVISOR:-false}
       # The same dev switch as pipeshub-ai's: with it, the broker also counts an unsigned ACP agent profile
       # (acp_agents.json) as installed, as the worker does, so both agree on which ACP engines can run.
@@ -1775,6 +1871,84 @@ services:
         limits:
           memory: ${CRAWL4AI_MEMORY_LIMIT:-4G}
           pids: 4096
+  # ---------------------------------------------------------------------------
+  # Local model server — profile: local-ai (install.sh --ai-mode cpu)
+  # llama.cpp, pinned by digest. Only the app reaches it, on an internal network, with a key. The flags keep one
+  # conversation's cached prompt from serving another: no host-RAM prompt cache and no idle-slot cache, no KV shifting
+  # (it would reuse text past the conversation salt), a KV buffer per slot, and no /slots endpoint (it shows prompts).
+  # Weights load into anonymous memory (-lm none): with mmap, memory pressure evicted them and stalled answers. It gets
+  # no swap either (memswap_limit equals the memory limit): every token reads all the weights, so one swapped page
+  # stalls the answer. This needs no --mlock and no memlock ulimit.
+  # Never add --slot-save-path, --props, -lv or --swa-full.
+  # ---------------------------------------------------------------------------
+  local-llm:
+    <<: [*hardened, *read-only-root]
+    profiles: ["local-ai"]
+    image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+    restart: always
+    # Its own user, not a login user's: a user's `pkill llama-server` cannot stop it. install.sh gives the key file
+    # to that user (as root, 0600) or makes it readable by LOCAL_LLM_GID, the installer's group (0640).
+    user: "10001:${LOCAL_LLM_GID:-10001}"
+    # A larger CPU weight than every other service (1024), so chat keeps ahead of indexing when the box is busy. It
+    # needs no capability, unlike a process priority the non-root server could not raise.
+    cpu_shares: 4096
+    # The key is required: without it any container on the network could call the server around the app's checks.
+    # llama.cpp takes every line that is not empty and does not start with # as a key, and checks none when it has
+    # none, so the file must hold such a line (a file of blank or comment lines would leave the server open).
+    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
+    command:
+      - "-m"
+      - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-c"
+      - "${LOCAL_LLM_CTX:-16384}"
+      - "-np"
+      - "${LOCAL_LLM_SLOTS:-2}"
+      - "-t"
+      - "${LOCAL_LLM_THREADS:-8}"
+      - "-tb"
+      - "${LOCAL_LLM_THREADS:-8}"
+      - "-fa"
+      - "on"
+      - "--jinja"
+      # Thinking only when a request asks for it, capped by the request, and returned apart from the answer.
+      - "--reasoning"
+      - "off"
+      - "--reasoning-format"
+      - "deepseek"
+      - "--no-kv-unified"
+      - "--cache-reuse"
+      - "0"
+      - "--cache-ram"
+      - "0"
+      - "--no-cache-idle-slots"
+      - "--no-slots"
+      - "-lm"
+      - "none"
+      - "--api-key-file"
+      - "/run/secrets/local_llm_api_key"
+    secrets: [local_llm_api_key]
+    volumes:
+      - ${LOCAL_LLM_MODELS_DIR:-./local-ai/models}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # Loading the weights into memory takes a while on a cold host.
+      start_period: 300s
+    networks:
+      - local-ai
+    deploy:
+      resources:
+        limits:
+          memory: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
+          pids: 4096
+    memswap_limit: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
+
   arango:
     <<: *hardened
     profiles: ["graph-arango"]
@@ -2043,7 +2217,7 @@ services:
       # startup (record-events with 32 partitions, KAFKA_TOPIC_PARTITIONS to
       # change it). Kept in step with that for anyone reading it here.
       - KAFKA_CREATE_TOPICS=record-events:32:1,entity-events:1:1,sync-events:1:1
-      - KAFKA_LOG_RETENTION_HOURS=24
+      - KAFKA_LOG_RETENTION_HOURS=168
       - KAFKA_NUM_NETWORK_THREADS=3
       - KAFKA_NUM_IO_THREADS=8
     entrypoint:
@@ -2131,6 +2305,10 @@ networks:
   sandbox_plane:
     driver: bridge
     internal: true
+  # The app and the bundled local model server only (profile local-ai). Internal: no route out.
+  local-ai:
+    driver: bridge
+    internal: true
   # The sandbox broker and the Docker API policy proxy only (R38IDENT-FU-1).
   sandbox_docker:
     driver: bridge
@@ -2155,3 +2333,9 @@ networks:
   # the internet. The app is not on it.
   web-readers:
     driver: bridge
+
+secrets:
+  # The bundled local model server's key (profile local-ai): the 0600 file install.sh writes. A file, not an
+  # environment value: Compose cannot write a secret into a read-only service (local-llm is one).
+  local_llm_api_key:
+    file: ${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}

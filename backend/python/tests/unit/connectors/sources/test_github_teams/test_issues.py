@@ -19,6 +19,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.core.registry.filters import Filter, FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
 from app.connectors.sources.github_teams.constants import REINDEX_SKIP
@@ -365,6 +366,7 @@ _RESUME = {
     "listing_resume_since": None,
     "listing_resume_watermark": 1_800_000_000_000,
     "listing_resume_created": 100,
+    "listing_resume_top": 99,
     "listing_resume_window": None,
 }
 
@@ -387,7 +389,7 @@ class TestResumeInterruptedListing:
         sync = IssuesSync(c)
         sync._read_checkpoint = AsyncMock(return_value=dict(checkpoint))
         sync._write_checkpoint = AsyncMock()
-        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5, None))
         return sync
 
     async def test_a_failure_past_the_first_page_saves_where_it_stopped(self) -> None:
@@ -405,6 +407,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 
@@ -426,6 +429,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 
@@ -512,7 +516,7 @@ class TestResumeInterruptedListing:
         c = make_mock_connector()
         c.runtime.ds_call = AsyncMock(return_value=ok_response([_issue(number=500)]))
         sync = self._sync(c, _RESUME)
-        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None, None))
 
         assert await sync.fetch_issues_batched(make_repo(repo_id=1)) is False
 
@@ -910,6 +914,56 @@ class TestProcessIssueToTicket:
         assert ru is not None
         assert ru.record.related_external_records is None  # links left as stored
 
+    async def test_body_mentions_become_links(self) -> None:
+        """An issue's title and body are scanned for links as a pull request's are."""
+        c = make_mock_connector()
+        issue = _issue(number=7, blocked_by=0, blocking=0, title="Follow-up to OPS-12")
+        issue.body = "Seen in https://acme.atlassian.net/browse/ENG-42 and https://drive.google.com/file/d/abc123/view"
+
+        ru = await IssuesSync(c)._process_issue_to_ticket(make_repo(repo_id=42), issue)
+
+        assert ru.record.related_external_records == mentions_in(issue.title, issue.body)
+        assert {r.issue_key for r in ru.record.related_external_records if r.issue_key} == {"OPS-12"}
+
+    async def test_template_comments_and_code_link_nothing(self) -> None:
+        """An issue template's example links and a pasted log are not the author's mentions."""
+        c = make_mock_connector()
+        issue = _issue(number=7, blocked_by=0, blocking=0)
+        issue.body = (
+            "<!-- e.g. https://github.com/acme/api/issues/1 or PROJ-123 -->\n"
+            "```\nERROR at https://github.com/acme/api/issues/12 SHA-256\n```\n"
+            "Seen with `ISO-8601` dates in OPS-12"
+        )
+
+        ru = await IssuesSync(c)._process_issue_to_ticket(make_repo(repo_id=42), issue)
+
+        assert [(r.weburl, r.issue_key) for r in ru.record.related_external_records] == [(None, "OPS-12")]
+
+    async def test_mentions_follow_the_dependency_links(self) -> None:
+        c = make_mock_connector()
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_blocking": ok_response([{"number": 9, "title": "Downstream", "repository": {"id": 42}}]),
+        })
+        issue = _issue(number=2, blocked_by=0, blocking=1)
+        issue.body = "Tracked in OPS-12"
+
+        ru = await IssuesSync(c)._process_issue_to_ticket(make_repo(repo_id=42), issue)
+
+        assert [(r.relation_type.value, r.external_record_id) for r in ru.record.related_external_records] == [
+            ("BLOCKS", "42/issues/9"), ("LINKED_TO", "OPS-12"),
+        ]
+
+    async def test_unread_dependencies_keep_every_stored_link(self) -> None:
+        """Links are replaced as a whole, so mentions alone would drop the stored dependency links."""
+        c = make_mock_connector()
+        c.runtime.ds_call.side_effect = _dispatch(c, {})
+        issue = _issue(number=5, blocked_by=1, blocking=1)
+        issue.body = "Tracked in OPS-12"
+
+        ru = await IssuesSync(c)._process_issue_to_ticket(make_repo(repo_id=42), issue)
+
+        assert ru.record.related_external_records is None
+
     async def test_custom_issue_type_is_preserved_verbatim(self) -> None:
         """Issue types are org-defined; dropping an unrecognised one loses more
         than not normalising it."""
@@ -1199,7 +1253,7 @@ class TestBlockingLinksReadFailure:
         c.comments.clean_github_content = AsyncMock(return_value=("", []))
         c.indexing_filters = None
         c.issue_reconciler.source_total = AsyncMock(return_value=2)
-        c.issue_reconciler.reconcile = AsyncMock(return_value=2)
+        c.issue_reconciler.reconcile = AsyncMock(return_value=(2, 11))
         sync = IssuesSync(c)
         sync._read_checkpoint = AsyncMock(return_value={})
         sync._write_checkpoint = AsyncMock()

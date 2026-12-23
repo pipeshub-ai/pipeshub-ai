@@ -768,6 +768,8 @@ class FakeGraphProvider:
         new_indexing_status: str,
         virtual_record_id: str | None = None,
         transaction: str | None = None,
+        reason: str | None = None,
+        entities_owed: bool = False,
     ) -> int:
         records = self._ensure_collection(RECORDS)
         source = records.get(record_id)

@@ -2,7 +2,7 @@ import { envFlag } from '../../libs/utils/env-flags';
 import { hardenedProfile } from '../../libs/utils/security-profile';
 import { offeringFromEnv } from './application/model-access-service';
 import type { FlowSettings } from './domain/deployment-policy';
-import { waitForPersonMs } from './domain/execution';
+import { approvalWaitMs, waitForPersonMs } from './domain/execution';
 import { DEFAULT_CLAIM_FLOOR_EVERY } from './domain/priority-class';
 export type AgentHarnessEnvironment = Readonly<
   Record<string, string | undefined>
@@ -129,6 +129,10 @@ export async function orgHarnessLabsFlag(
 ): Promise<boolean | null> {
   return orgHarnessReader === null ? null : orgHarnessReader(orgId);
 }
+
+/** Whether the org turned its harness off; one whose switch cannot be read did not. */
+export const orgHarnessTurnedOff = async (orgId: string): Promise<boolean> =>
+  (await orgHarnessLabsFlag(orgId).catch(() => null)) === false;
 
 /** Told when an org's harness turns on from a Labs save; recorded by the harness's background services. */
 export type OrgHarnessTurnedOn = (orgId: string) => void;
@@ -335,12 +339,13 @@ export const agentHarnessHealth = (
  * The harness settings a typo must stop at startup, before anything is served
  * (CPD-0, R2 CP0): the offering, which the model-access composition would
  * otherwise refuse only once the container is built, and how long a run waits
- * for a person (FIX-P1-F3), which a store would refuse only at a run's first
- * approval.
+ * for a person (FIX-P1-F3) or for an approval (APPROVAL-DEADLINE), which a store
+ * would refuse only at a run's first approval.
  */
 export function validateAgentHarnessEnvironment(
   env: AgentHarnessEnvironment = process.env,
 ): void {
   offeringFromEnv(env);
   waitForPersonMs(env);
+  approvalWaitMs(env);
 }

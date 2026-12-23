@@ -152,7 +152,10 @@ def build_transport(
         CacheScope,
         PromptCacheSettings,
     )
-    from app.agents.agent_loop.factory import DIRECT_TRANSPORT, _transport_provider
+    from app.agents.agent_loop.factory import (
+        DIRECT_TRANSPORT,
+        _transport_provider,
+    )
     from app.agents.agent_loop.image_guard import with_image_cap
     from app.agents.agent_loop.output_cap_transport import (
         max_turn_output_chars,

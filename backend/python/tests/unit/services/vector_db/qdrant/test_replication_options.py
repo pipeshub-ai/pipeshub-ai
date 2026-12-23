@@ -19,6 +19,7 @@ from app.services.vector_db.qdrant import qdrant as qdrant_module
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
 from tests.support.log_capture import failure_line
+from tests.support.qdrant_writes import completed_client
 
 ID = "2ecd54bc-c6bb-6338-de51-f61fcb4b88ef"
 
@@ -26,7 +27,7 @@ ID = "2ecd54bc-c6bb-6338-de51-f61fcb4b88ef"
 def _service(replication_factor: int | None, *, prefer_grpc: bool = False) -> QdrantService:
     svc = QdrantService(QdrantConfig(host="h", port=6333, api_key="k", prefer_grpc=prefer_grpc, https=False, timeout=30))
     svc._client_kwargs = {"prefer_grpc": prefer_grpc}
-    client = AsyncMock()
+    client = completed_client()
     params = SimpleNamespace(replication_factor=replication_factor)
     client.get_collection = AsyncMock(return_value=SimpleNamespace(config=SimpleNamespace(params=params)))
     client.retrieve = AsyncMock(return_value=[SimpleNamespace(id=ID, payload={})])
@@ -219,20 +220,11 @@ async def test_prepare_points_keeps_waiting_for_a_cancelled_build_so_the_caller_
     monkeypatch.setattr("app.services.vector_db.qdrant.qdrant.QdrantUtils.vector_points_to_grpc", staticmethod(slow_build))
     task = asyncio.create_task(svc.prepare_points([_point()]))
     await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
-    drained = asyncio.Event()
-    shields: list[int] = []
-    real_shield = asyncio.shield
-
-    def spy(awaitable: object) -> object:
-        shields.append(1)
-        drained.set()  # installed after the first wait began, so the first call here is the drain after the cancellation
-        return real_shield(awaitable)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(asyncio, "shield", spy)
-    task.cancel()
-    await asyncio.wait_for(drained.wait(), 5)
-    await asyncio.sleep(0)  # let the task enter that wait
-    assert not task.done(), "the cancelled call returned while its build was still running"
+    for _ in range(2):  # a second cancellation, while the first one's wait for the build runs, must not end that wait either
+        task.cancel()
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not task.done(), "the cancelled call returned while its build was still running"
     finish.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 5)

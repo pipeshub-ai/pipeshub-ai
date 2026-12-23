@@ -31,6 +31,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     oauth_app_not_linked_error,
@@ -137,6 +138,7 @@ from app.sources.client.dropbox.dropbox_ import (
 )
 from app.sources.client.dropbox.endpoint import dropbox_api_base_url
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 
 # from dropbox.team import GroupSelector
@@ -1107,7 +1109,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             self.logger.info("Completed processing all user batches")
 
         except Exception as e:
-            self.logger.error(f"Error processing users in batches: {type(e).__name__}")
+            self.logger.debug(f"Error processing users in batches: {type(e).__name__}")
             raise
 
 
@@ -1404,6 +1406,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         member_id = planned.syncer if planned else event_member_id
         response = await self.data_source.sharing_get_folder_metadata(shared_folder_id=folder_id, team_member_id=member_id)
         if not response.success:
+            # Nothing reads it again before a full sync, so access that was removed stays: it alerts.
             self.logger.error(
                 f"Could not read shared folder {folder_id} as {member_id} after a sharing event, so its stored "
                 f"grants stay until a full sync re-reads its members: {error_kind(response.error)}"
@@ -1518,7 +1521,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 if is_auth_error(result.error):
                     self._health.auth_failed(result.error)
                     return
-                self.logger.error(f"[{sync_log_name}] Dropbox API call failed: {error_kind(result.error)}")
+                self.logger.warning(f"[{sync_log_name}] Dropbox API call failed: {error_kind(result.error)}")
                 self._health.skipped(f"listing of {sync_log_name}", error_kind(result.error))
                 return
 
@@ -1685,7 +1688,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             self._health.skipped("team member list", error_kind(members.error))
         app_users = self.get_app_users(members.raw)
         self._team_emails = {u.email.lower() for u in app_users if u.email}
-        await self.data_entities_processor.on_new_app_users(app_users)
+        # Only an active member is linked. An invited one "has not joined the team yet" and a suspended one "is no
+        # longer a member of the team" (TeamMemberStatus, https://github.com/dropbox/dropbox-api-spec team.stone);
+        # linked, one sharing an active member's address reads as that address changing hands. Withdrawn below,
+        # and linked again once Dropbox lists it active.
+        active = [u for u in app_users if u.is_active]
+        if active:
+            await self.data_entities_processor.on_new_app_users(active)
         if members.complete:
             stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
             gone = withdrawn(stored, members)
@@ -1702,6 +1711,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         external_group_id=user.source_user_id, connector_id=self.connector_id,
                         trash_live_records=True,
                     )
+        else:
+            # A partial list still withdraws the members its pages reported invited or suspended.
+            await self.data_entities_processor.withdraw_reported_unusable(
+                self.connector_id, {u.source_user_id for u in app_users if not u.is_active})
         return app_users
 
     full_sync_deletes_unseen = True
@@ -1727,7 +1740,6 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         try:
             await self._sync_steps()
         except Exception as ex:
-            self.logger.error(f"❌ Error in DropBox connector run: {type(ex).__name__}")
             if is_auth_error(ex):
                 self._health.auth_failed(ex)
             else:
@@ -1893,7 +1905,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             if not members_response.success:
                 if raise_on_partial:
                     raise Exception(f"Error fetching more members for group {group_name}: {error_kind(members_response.error)}")
-                self.logger.error(f"Error during member pagination for {group_name}: {error_kind(members_response.error)}")
+                self.logger.warning(f"Error during member pagination for {group_name}: {error_kind(members_response.error)}")
                 break
 
             all_members.extend(members_response.data.members)
@@ -1977,7 +1989,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 )
 
                 if not members_continue.success:
-                    self.logger.error(
+                    self.logger.warning(
                         f"Error during member pagination for folder '{folder_name}': {error_kind(members_continue.error)}"
                     )
                     break
@@ -2070,6 +2082,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             # Create permission for the user (OWNER)
             user_permission = Permission(
+                external_id=user.source_user_id,     # the account the address is linked to: holds a re-used address
                 email=user.email,
                 type=PermissionType.OWNER,
                 entity_type=EntityType.USER
@@ -2109,7 +2122,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         response = await self.data_source.team_log_get_events_continue(cursor)
 
                     if not response.success:
-                        self.logger.error(f"Error fetching team folder event log: {error_kind(response.error)}")
+                        self.logger.warning(f"Error fetching team folder event log: {error_kind(response.error)}")
                         if is_cursor_reset(response.error):
                             await self._initialize_event_cursor(sync_point_key, EventCategory.team_folders)
                             return
@@ -2188,7 +2201,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 break
 
         if not team_admin_user:
-            self.logger.error("No team admin user found. Cannot sync newly created folder.")
+            self.logger.warning("No team admin user found. Cannot sync newly created folder.")
             return
 
         try:
@@ -2361,6 +2374,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
@@ -2428,7 +2442,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         # Unchanged content raises no index event when written, so it is re-indexed here.
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {type(e).__name__}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
                     continue
 
             # Write records that changed at source; their content events re-index them.

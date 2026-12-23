@@ -1,4 +1,5 @@
 import type { FlowNodeData } from './types';
+import { WEB_SEARCH_PROVIDER_META } from '../../workspace/web-search/types';
 import {
   AGENT_LLM_FALLBACK_ICON,
   AGENT_LLM_ICONS_BASE,
@@ -12,6 +13,13 @@ export const AGENT_KNOWLEDGE_FALLBACK_ICON = '/icons/connectors/collections-gray
 
 /** Neutral connector glyph when a tool/app connector asset is missing or fails to load. */
 export const AGENT_TOOLSET_FALLBACK_ICON = '/icons/connectors/default.svg';
+
+/** A web search provider with no logo file is drawn with its Material icon. */
+export function webSearchMaterialIcon(data: FlowNodeData): string | undefined {
+  if (data.type !== 'web-search') return undefined;
+  const meta = WEB_SEARCH_PROVIDER_META.find((m) => m.type === data.config?.provider);
+  return meta?.iconType === 'material' ? meta.icon : undefined;
+}
 
 function isIconPathString(s: string): boolean {
   const t = s.trim();
@@ -121,26 +129,28 @@ export function mcpNodeServer(data: FlowNodeData): { instanceId?: string; typeId
   return { instanceId: instanceId || undefined, typeId: typeId || undefined, name };
 }
 
+/** A capital or a space means a person or a vendor wrote the name (`QA Orders`, `OneDrive`): it is shown as written. */
+const isWrittenName = (name: string): boolean => /\s/.test(name) || name !== name.toLowerCase();
+
+/** The title of a lower-case id (`google_drive` -> `Google Drive`). */
 export function normalizeDisplayName(name: string): string {
+  if (isWrittenName(name)) return name;
   return name
     .split('_')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
 }
 
 /**
  * Palette / sidebar titles for toolsets and similar ids: matches canvas nodes
  * (`normalizeDisplayName`) for snake_case, kebab-case, and dotted slugs; leaves
- * human-readable phrases that already contain spaces unchanged.
+ * names a person or a vendor wrote unchanged.
  */
 export function normalizePaletteLabel(raw: string): string {
   const s = (raw || '').trim();
   if (!s) return '';
-  const noSpaces = !/\s/.test(s);
-  const snakeOrKebab = /[_\-.]/.test(s);
-  const compactAlnum = /^[a-z0-9]+$/i.test(s);
-  const looksLikeSlug = (snakeOrKebab && noSpaces) || (compactAlnum && noSpaces);
-  if (!looksLikeSlug) return s;
+  const looksLikeSlug = /[_\-.]/.test(s) || /^[a-z0-9]+$/.test(s);
+  if (isWrittenName(s) || !looksLikeSlug) return s;
   return normalizeDisplayName(s.replace(/-/g, '_').replace(/\./g, '_'));
 }
 

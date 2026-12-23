@@ -46,8 +46,12 @@ export function failedRowText(error: unknown, generic: string, knownCode: (code:
   return raw ? generic : text;
 }
 
+// A Private AI mode's refusal: the same turn is refused again until an admin changes the mode or the model.
+const AI_MODE_REFUSALS: ReadonlySet<string> = new Set(['AI_MODE_AGENTS_OFF', 'AI_MODE_PLACEMENT_REFUSED']);
+
 /** A refusal only an admin can lift: sending again, or sending what waits, would only be refused again. */
-export const cannotRun = (info: ChatStreamErrorInfo | undefined): boolean => adminRefusals().isRunCode(info?.code);
+export const cannotRun = (info: ChatStreamErrorInfo | undefined): boolean =>
+  AI_MODE_REFUSALS.has(info?.code ?? '') || adminRefusals().isRunCode(info?.code);
 
 export const MCP_SERVER_CONFIG_MISSING = 'mcp_server_config_missing';
 /** A reply that failed without a more specific code: the answer text is the error. */

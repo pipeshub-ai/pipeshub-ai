@@ -30,6 +30,10 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.record_links import (
+    markdown_prose,
+    mentions_in,
+)
 from app.connectors.core.base.error.stream_errors import (
     not_found_at_source,
     raise_for_stream_fetch,
@@ -60,6 +64,7 @@ from app.models.entities import (
 from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
@@ -139,9 +144,9 @@ def _second(value: datetime | None) -> int | None:
     return int(aware.timestamp())
 
 
-def _before(a: datetime | None, b: datetime | None) -> bool:
+def _after(a: datetime | None, b: datetime | None) -> bool:
     sa, sb = _second(a), _second(b)
-    return sa is not None and sb is not None and sa < sb
+    return sa is not None and sb is not None and sa > sb
 
 
 def _status_from_issue(issue: Any) -> str:
@@ -293,6 +298,9 @@ class IssuesSync:
         cursor: str | None = None
         created: set[int] = set()  # issues created since the last sync
         created_before = 0  # counted by the interrupted listing this one reads on from
+        stored_top = checkpoint.get(GitHubLiterals.ISSUE_TOP.value)
+        stored_top = stored_top if isinstance(stored_top, int) else None
+        top_seen = stored_top or 0
         processed = 0
         links_unread = False  # an issue left as stored: the watermark stays, so the next sync lists it again
         watermarks: dict[str, int] = {}
@@ -312,6 +320,8 @@ class IssuesSync:
                 # moves a later one onto it. Reading the page before again covers that.
                 page -= 1
             created_before = resume.get(GitHubLiterals.RESUME_CREATED.value) or 0
+            resumed_top = resume.get(GitHubLiterals.RESUME_TOP.value)
+            top_seen = max(top_seen, resumed_top if isinstance(resumed_top, int) else 0)
             if resume.get(GitHubLiterals.RESUME_WATERMARK.value):
                 watermarks[group_id] = resume[GitHubLiterals.RESUME_WATERMARK.value]
             self.logger.info("Reading on with the issues of %s from page %s, where the last sync stopped",
@@ -330,6 +340,7 @@ class IssuesSync:
                     GitHubLiterals.RESUME_SINCE.value: since_ms,
                     GitHubLiterals.RESUME_WATERMARK.value: watermarks.get(group_id),
                     GitHubLiterals.RESUME_CREATED.value: created_before + len(created),
+                    GitHubLiterals.RESUME_TOP.value: top_seen or None,
                     GitHubLiterals.RESUME_WINDOW.value: rolling,
                 })
                 await self._write_checkpoint(group_id, dict(saved_place))
@@ -345,7 +356,7 @@ class IssuesSync:
                 per_page=ISSUE_PAGE_SIZE, page=page, after=cursor,
             )
             if not issues_res.success:
-                self.logger.error(
+                self.logger.warning(
                     "Error fetching issues for %s (page %s): %s; not advancing the checkpoint "
                     "so this page is retried next sync.", repo.full_name, page, issues_res.error,
                 )
@@ -377,12 +388,25 @@ class IssuesSync:
                 await save_place()
                 return False
             processed += len(items)
+            # GitHub's `since` is inclusive: the issue updated at the checkpoint's own second is
+            # listed again, and it was already in the stored total. A new issue, or one
+            # transferred in, takes the next number (one sequence for issues and PRs), so count
+            # the issues numbered above the stored top. Without one (a checkpoint from before
+            # it was kept), count those created at or after the checkpoint's second: that
+            # overcounts the issue listed again, which only costs one sweep.
             created.update(
                 i.number for i in items
                 if "/pull/" not in (getattr(i, "html_url", "") or "")
-                # The checkpoint's own second counts: overcounting only costs a sweep.
-                and (since_dt is None or not _before(i.created_at, since_dt))
+                and (i.number > stored_top if stored_top is not None
+                     else since_dt is None or not _after(since_dt, i.created_at))
             )
+            top_seen = max([top_seen, *(i.number for i in items)])
+            # PR stubs are read from the PR listing, but the issues listing returns them too.
+            # Move the watermark past them, or each sync lists every PR updated after the
+            # newest issue again.
+            for i in items:
+                if "/pull/" in (getattr(i, "html_url", "") or "") and isinstance(i.updated_at, datetime):
+                    watermarks[group_id] = max(watermarks.get(group_id, 0), datetime_to_epoch_ms(i.updated_at))
 
             if len(items) < len(listed) or len(listed) < ISSUE_PAGE_SIZE:
                 break
@@ -396,7 +420,7 @@ class IssuesSync:
                 # has no next link. Asking for a page number now would be refused.
                 break
             if next_cursor is not None and next_cursor == cursor:
-                self.logger.error(
+                self.logger.warning(
                     "GitHub returned the same issues cursor twice for %s (page %s); stopping "
                     "without advancing the checkpoint.", repo.full_name, page,
                 )
@@ -425,8 +449,11 @@ class IssuesSync:
         # The count shortcut needs every issue created since the last total listed, so
         # it holds only when the listing started at the checkpoint. A window start past
         # it (a relative window moves on its own) hides some: check by number instead.
-        previous_total = checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value) if since_dt == checkpoint_dt else None
-        ok, total = await self._reconcile_removed_issues(
+        # Nor can a listing of more than one page, resumed or not: an issue changed while it
+        # was read sorts onto a page already read, so a deletion would hide it. Sweep instead.
+        previous_total = (checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value)
+                          if since_dt == checkpoint_dt and resume is None and page == 1 else None)
+        ok, total, swept_top = await self._reconcile_removed_issues(
             repo, group_id, previous_total, created_before + len(created), datetime_to_epoch_ms(window_dt),
         )
         # The watermark moves only with the total: the next count check adds the issues
@@ -435,6 +462,10 @@ class IssuesSync:
             new_checkpoint[GitHubLiterals.LAST_SYNC_TIME.value] = watermarks[group_id]
         if total is not None:
             new_checkpoint[GitHubLiterals.ISSUE_TOTAL.value] = total
+            # Only a bound known to cover every number: the stored one moved on by this listing,
+            # or a sweep's. A listing alone (no stored top yet) shows only the issues it read.
+            if (top := max(top_seen, swept_top or 0)) and (stored_top is not None or swept_top is not None):
+                new_checkpoint[GitHubLiterals.ISSUE_TOP.value] = top
         if ok:
             # With the watermark. A failed check leaves the old watermark, so the next
             # sync reads on from the saved place and checks again, not from page 1.
@@ -448,11 +479,11 @@ class IssuesSync:
     async def _reconcile_removed_issues(
         self, repo: GhObject, group_id: str, previous_total: int | None, created: int,
         window_ms: int | None,
-    ) -> tuple[bool, int | None]:
+    ) -> tuple[bool, int | None, int | None]:
         """Remove issues deleted from or transferred out of the repository, and
         re-read any the listing missed.
 
-        Returns ``(ok, total to remember)``. GitHub's issue total equal to the last
+        Returns ``(ok, total to remember, highest issue number if a sweep ran)``. GitHub's issue total equal to the last
         one plus the issues created since means nothing left, and costs one query.
         """
         reconciler = self.c.issue_reconciler
@@ -460,15 +491,15 @@ class IssuesSync:
         if total is None:
             self.logger.warning("Could not read the issue total of %s; removed issues are not checked "
                                 "this sync.", repo.full_name)
-            return False, None
+            return False, None, None
         if previous_total is not None and total == previous_total + created:
-            return True, total
+            return True, total, None
         swept = await reconciler.reconcile(
             repo, group_id, lambda issues: self._store_missed_issues(repo, issues), window_ms,
         )
         if swept is None:
-            return False, None
-        return True, swept
+            return False, None, None
+        return True, *swept
 
     async def _store_missed_issues(self, repo: GhObject, issues: list[Any]) -> bool:
         """Store issues the listing skipped. The checkpoint is not moved: these are
@@ -583,6 +614,10 @@ class IssuesSync:
             related_records = await self._related_from_dependencies(
                 repo, issue.number, raw_payload.get("issue_dependencies_summary")
             )
+            if related_records is not None:
+                # Only beside the dependency links: the record's links are replaced as a whole, so mentions
+                # alone (dependencies unread) would drop the stored ones.
+                related_records += mentions_in(issue.title or "", markdown_prose(getattr(issue, "body", "") or ""))
 
             ticket_record = TicketRecord(
                 id=str(uuid.uuid4()),
@@ -631,7 +666,7 @@ class IssuesSync:
                 old_permissions=[], new_permissions=[], external_record_id=external_id,
             )
         except Exception as e:
-            self.logger.error("Error processing issue #%s to ticket: %s", getattr(issue, "number", "?"), e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error processing issue #%s to ticket: %s", getattr(issue, "number", "?"), e)
             return None
 
     async def _related_from_dependencies(
@@ -762,7 +797,7 @@ class IssuesSync:
         try:
             await c.data_entities_processor.on_new_records(batch_sent)
         except Exception as e:
-            self.logger.error("Error processing batch of GitHub issue/PR records: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error processing batch of GitHub issue/PR records: %s", e)
             return False
 
         for record_update in batch_records:
@@ -928,12 +963,12 @@ class IssuesSync:
         repo_id, number = parsed
         repo_res = await c.runtime.get_repo_by_id(repo_id)
         if not repo_res.success or not repo_res.data:
-            self.logger.error("Failed to resolve repo id=%s for reindex %s: %s", repo_id, record.id, repo_res.error)
+            self.logger.warning("Failed to resolve repo id=%s for reindex %s: %s", repo_id, record.id, repo_res.error)
             return None
         repo = repo_res.data
         issue_res = await c.runtime.ds_call(c.data_source.get_issue, repo.owner.login, repo.name, number)
         if not issue_res.success or not issue_res.data:
-            self.logger.error("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
+            self.logger.warning("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
             return None
         try:
             here = await self._confirmed_here(repo_id, repo, issue_res.data, number)

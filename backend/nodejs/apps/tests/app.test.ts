@@ -1,6 +1,19 @@
 import { editionBoot } from '../src/config';
+import {
+  resetSessionEndReplay,
+  stopSessionEndReplay,
+} from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import {
+  setStorageReplicaProblemReader,
+  storageReplicaProblem,
+  type StorageReplicaProblemReader,
+} from '../src/modules/storage/utils/replicas';
+import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
+import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
+import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
+import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -16,8 +29,11 @@ import {
 } from '../src/modules/enterprise_search/utils/active-runs';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 import { Logger } from '../src/libs/services/logger.service';
-import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
-import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
+import * as telemetryModule from '../src/plugins/telemetry-push/telemetry.service';
+import telemetryPushPlugin from '../src/plugins/telemetry-push';
+import { plugins as builtPlugins } from '../src/plugins.generated';
+import { resetPlugins } from '../src/libs/plugins';
+import * as metricsRefreshModule from '../src/plugins/telemetry/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
 import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
@@ -50,6 +66,7 @@ import { StoreType } from '../src/libs/keyValueStore/constants/KeyValueStoreType
 
 // Route factory modules — stubbed so configureRoutes() doesn't resolve real DI services
 import * as healthRoutes from '../src/modules/tokens_manager/routes/health.routes';
+import * as buildInfoRoutes from '../src/modules/tokens_manager/routes/build-info.routes';
 import * as userRoutes from '../src/modules/user_management/routes/users.routes';
 import * as userGroupRoutes from '../src/modules/user_management/routes/userGroups.routes';
 import * as orgRoutes from '../src/modules/user_management/routes/org.routes';
@@ -154,6 +171,7 @@ function createMockAppConfig(): appConfigModule.AppConfig {
     maxAuthRequestsPerMinute: 10,
     trustProxy: { value: false },
     maxOAuthClientRequestsPerMinute: 1000,
+    samlIssuer: 'pipeshub',
     deployment: {
       dataStoreType: 'arangodb',
       messageBrokerType: 'kafka',
@@ -197,6 +215,9 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   const dummyRouter = express.Router();
 
   sandbox.stub(healthRoutes, 'createHealthRouter').returns(dummyRouter);
+  // Its probe timer would outlive the test and call real URLs.
+  sandbox.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
+  sandbox.stub(buildInfoRoutes, 'createBuildInfoRouter').returns(dummyRouter);
   sandbox.stub(userRoutes, 'createUserRouter').returns(dummyRouter);
   sandbox.stub(userGroupRoutes, 'createUserGroupRouter').returns(dummyRouter);
   sandbox.stub(orgRoutes, 'createOrgRouter').returns(dummyRouter);
@@ -288,15 +309,15 @@ function stubListeners(sandbox: sinon.SinonSandbox, app: Application) {
   const server = (app as any).server as http.Server;
   sandbox
     .stub(server, 'listen')
-    .callsFake((_port: number, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return server;
     });
   const internal = (app as any).internalServer as http.Server;
   sandbox
     .stub(internal, 'listen')
-    .callsFake((_port: number, _host: string, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return internal;
     });
 }
@@ -308,8 +329,14 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   // Telemetry — never start the real push loop / Mongo-backed gauge refresh
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
+  // Its timer would outlive the test and write the shared gauges.
+  sandbox.stub(metricsRefreshModule, 'startInstallMetricsRefresh');
   // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
   sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
+  // A build without the push plug-in reads and watches the stored Data Collection setting.
+  const kv = KeyValueStoreService.getInstance(undefined as any) as any;
+  kv.get = async () => null;
+  kv.watchKey = async () => undefined;
 
   const containers: Record<string, Container> = {};
   const containerClasses = [
@@ -330,6 +357,9 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
 
   for (const { cls, name } of containerClasses) {
     const c = createMockInversifyContainer();
+    // configureRoutes reads it to start the service watcher.
+    if (name === 'token')
+      c.bind('AppConfig').toConstantValue(createMockAppConfig());
     containers[name] = c;
     sandbox.stub(cls, 'initialize').resolves(c);
   }
@@ -413,6 +443,8 @@ describe('Application', () => {
   let mockLogger: MockLogger;
 
   beforeEach(() => {
+    // Each case loads the build's plug-ins afresh, under its own environment.
+    resetPlugins();
     sandbox = sinon.createSandbox();
     mockLogger = createMockLogger();
     sandbox.stub(Logger, 'getInstance').returns(mockLogger as any);
@@ -424,13 +456,28 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // initialize() starts the licence check: one run at once, then one every 5 minutes, which would log into a later
+    // test file in the same mocha worker.
+    sandbox.stub(editionBoot, 'startWorkers');
+    // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
+    // again for each case and is stopped after it.
+    resetSessionEndReplay();
   });
 
   afterEach(() => {
+    stopSessionEndReplay();
     sandbox.restore();
+    resetPlugins();
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    setStorageReplicaProblemReader();
+    // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
+    // worker expect none
+    recordOrgHarnessReader(null);
+    installOrgLifecycleService(null);
+    installOrgEraser(null);
+    installOrgEraseHooks(null);
   });
 
   // =========================================================================
@@ -497,7 +544,7 @@ describe('Application', () => {
       const initialize = sandbox.stub(editionBoot, 'initialize').resolves();
       const mountRawRoutes = sandbox.stub(editionBoot, 'mountRawRoutes');
       const mountRoutes = sandbox.stub(editionBoot, 'mountRoutes');
-      const startWorkers = sandbox.stub(editionBoot, 'startWorkers');
+      const startWorkers = editionBoot.startWorkers as sinon.SinonStub;
 
       await app.initialize();
 
@@ -508,9 +555,35 @@ describe('Application', () => {
       expect(startWorkers.calledOnce).to.be.true;
     });
 
+    it("installs the boot hooks' storage replica reader before the storage container's start-up check", async () => {
+      const app = new Application();
+      stubAllContainers(sandbox);
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      const reader = sinon.stub<
+        Parameters<StorageReplicaProblemReader>,
+        ReturnType<StorageReplicaProblemReader>
+      >().resolves('the boot hooks reader answered');
+      // The container's start-up log asks the shared check, as StorageContainer.initialize does.
+      let startUpAnswer: string | null = null;
+      (StorageContainer.initialize as sinon.SinonStub).callsFake(async () => {
+        startUpAnswer = await storageReplicaProblem({} as never);
+        return createMockInversifyContainer();
+      });
+      const boot = editionBoot as { storageReplicaProblemReader?: StorageReplicaProblemReader };
+      boot.storageReplicaProblemReader = reader;
+      try {
+        await app.initialize();
+      } finally {
+        delete boot.storageReplicaProblemReader;
+      }
+
+      expect(startUpAnswer).to.equal('the boot hooks reader answered');
+      expect(reader.calledOnce).to.be.true;
+    });
+
     it('should initialize all containers and configure the app', async () => {
       const app = new Application();
-      const { containers, mockNotificationService } =
+      const { mockNotificationService } =
         stubAllContainers(sandbox);
 
       sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
@@ -675,10 +748,11 @@ describe('Application', () => {
 
       await app.initialize();
 
+      // The push plug-in starts it, in a build that has the plug-in.
       expect(
-        (telemetryModule.startTelemetry as sinon.SinonStub).calledOnce,
+        (telemetryModule.startTelemetry as sinon.SinonStub).callCount,
         'startTelemetry should be called once during initialize',
-      ).to.be.true;
+      ).to.equal(builtPlugins.includes(telemetryPushPlugin) ? 1 : 0);
       expect(
         (metricsRefreshModule.startOrgMetricsRefresh as sinon.SinonStub)
           .calledOnce,
@@ -1152,7 +1226,7 @@ describe('Application', () => {
           send: sinon.stub(),
           json: sinon.stub(),
         };
-        layer.route.stack[0].handle({ path: reqPath }, res, () => {});
+        layer.route.stack[0].handle({ method: 'GET', path: reqPath }, res, () => {});
         return res;
       };
 
@@ -1190,6 +1264,28 @@ describe('Application', () => {
           });
         });
       }
+
+      it('answers JSON for every method on an unknown path and for a path that cannot be decoded', async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+          for (const [method, path, status] of [
+            ['POST', '/api/v1/does-not-exist', 404],
+            ['PUT', '/mcp/nope', 404],
+            ['DELETE', '/.well-known/nope', 404],
+            ['GET', '/api/v1/%', 400],
+            ['POST', '/api/v1/%', 400],
+          ] as const) {
+            const res = await fetch(origin + path, { method });
+            expect(res.status, `${method} ${path}`).to.equal(status);
+            expect(res.headers.get('content-type'), `${method} ${path}`).to.match(/application\/json/);
+            expect((await res.json()).error, `${method} ${path}`).to.have.property('message');
+          }
+        } finally {
+          server.close();
+        }
+      });
 
       for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {
@@ -1354,6 +1450,32 @@ describe('Application', () => {
       expect(mockLogger.warn.calledWithMatch('Stopped answers still running after the drain', { stopped: 1, drainMs: 30 })).to.be.true;
     });
 
+    it('j16: keeps the answers\' event streams open until each run has finished or been stopped', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '30';
+      const order: string[] = [];
+      (app as any).drains.splice(0, Infinity, {
+        drain: async (_deadlineMs: number, streamsUntil?: Promise<unknown>) => {
+          order.push('listener closed');
+          await streamsUntil;
+          order.push('streams cut');
+        },
+      });
+      const finishes = trackRun(async () => { order.push('stopped early'); });
+      trackRun(async () => { order.push('run stopped'); });
+      sandbox.stub(editionBoot, 'stop').callsFake(async () => { order.push('edition stopped'); });
+      // This one ends within the drain: its last frame is written on a stream still open.
+      setTimeout(() => {
+        order.push('run finished');
+        finishes();
+      }, 5);
+
+      await app.stop();
+
+      // Cutting the streams first would lose both runs' last frames (RUN_FINISHED, and the stopped run's RUN_ERROR).
+      expect(order).to.deep.equal(['listener closed', 'run finished', 'run stopped', 'streams cut', 'edition stopped']);
+    });
+
     it('waits at most 10 s for a schedule-repair pass, however long the drain (Helm drains 240 s of a 300 s grace)', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '240000';
@@ -1366,6 +1488,27 @@ describe('Application', () => {
       await clock.tickAsync(1);
       await stopping;
       expect(done).to.equal(true);
+      expect(isShuttingDown()).to.equal(true);
+    });
+
+    it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '240000';
+      (app as any).sessionEndReplay = new Promise<void>(() => undefined);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let done = false;
+      const stopping = app.stop().then(() => { done = true; });
+      await clock.tickAsync(9_999);
+      expect(done, 'still waiting for the rewrite').to.equal(false);
+      await clock.tickAsync(1);
+      await stopping;
+      expect(done).to.equal(true);
+    });
+
+    it('does not fail the shutdown when the session-end rewrite rejects', async () => {
+      (app as any).notificationContainer = new Container();
+      (app as any).sessionEndReplay = Promise.reject(new Error('late failure'));
+      await app.stop();
       expect(isShuttingDown()).to.equal(true);
     });
 
@@ -2026,6 +2169,89 @@ describe('Application', () => {
       expect(slackIdx).to.be.greaterThan(-1);
       expect(jsonIdx).to.be.greaterThan(-1);
       expect(slackIdx).to.be.lessThan(jsonIdx);
+    });
+  });
+
+  // =========================================================================
+  // GET /api/v1/health/live — liveness, no I/O, ahead of the rate limiter
+  // =========================================================================
+  describe('liveness route', () => {
+    const servers: http.Server[] = [];
+
+    afterEach(async () => {
+      await Promise.all(
+        servers.splice(0).map(
+          (server) => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+        ),
+      );
+    });
+
+    async function serve(maxRequestsPerMinute: number, deepHandler: express.RequestHandler): Promise<string> {
+      const config = createMockAppConfig();
+      config.maxRequestsPerMinute = maxRequestsPerMinute;
+      sandbox.stub(appConfigModule, 'loadAppConfig').resolves(config);
+      sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(createMockCmConfig());
+      sandbox.stub(messageBrokerModule, 'ensureMessageTopicsExist').resolves();
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      stubAllContainers(sandbox);
+      const deep = express.Router();
+      deep.get('/', deepHandler);
+      (healthRoutes.createHealthRouter as sinon.SinonStub).returns(deep);
+      const application = new Application();
+      await application.initialize();
+      const expressApp = (application as unknown as { app: express.Express }).app;
+      const server = http.createServer((req, res) => { expressApp(req, res); });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    const hang: express.RequestHandler = () => {
+      // The stores and the connector never answer: the deep check never ends.
+    };
+
+    it('answers while the stores and connector hang', async () => {
+      const origin = await serve(1000, hang);
+
+      // Control: the deep route is the one that waits.
+      const deepStarted = Date.now();
+      const deep = await fetch(`${origin}/api/v1/health`, { signal: AbortSignal.timeout(1500) }).then(
+        () => 'answered',
+        () => 'timed out',
+      );
+      expect(deep).to.equal('timed out');
+      expect(Date.now() - deepStarted).to.be.at.least(1400);
+
+      const started = Date.now();
+      const res = await fetch(`${origin}/api/v1/health/live`, { signal: AbortSignal.timeout(5000) });
+      expect(Date.now() - started).to.be.lessThan(1000);
+      expect(res.status).to.equal(200);
+      expect(await res.json()).to.deep.equal({ status: 'alive' });
+    });
+
+    it('is not rate limited', async () => {
+      const origin = await serve(2, (_req, res) => { res.json({ status: 'healthy' }); });
+
+      // Control: a limited route returns 429 once the limit is spent.
+      const deepStatuses: number[] = [];
+      for (let i = 0; i < 4; i++) deepStatuses.push((await fetch(`${origin}/api/v1/health`)).status);
+      expect(deepStatuses).to.include(429);
+
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${origin}/api/v1/health/live`);
+        expect(res.status, `request ${i + 1}`).to.equal(200);
+        await res.text();
+      }
+    });
+
+    it('renders the same answer to a caller that sends a token or none', async () => {
+      const origin = await serve(1000, hang);
+      for (const headers of [{}, { authorization: 'Bearer not-a-token' }] as Array<Record<string, string>>) {
+        const res = await fetch(`${origin}/api/v1/health/live`, { headers });
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('content-type')).to.match(/application\/json/);
+        expect(await res.json()).to.deep.equal({ status: 'alive' });
+      }
     });
   });
 });

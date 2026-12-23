@@ -56,6 +56,7 @@ from app.sources.external.servicenow.models import (
     SysUserRoleContains,
     TableAPIRecord,
 )
+from app.utils.error_class import error_text
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 # The name prefixes of the user groups that stand for a company, department or location
@@ -679,7 +680,7 @@ class ServiceNowPermissionsMixin:
             await self._fetch_user_criteria(sorted({c for kinds in by_kb.values() for ids in kinds.values() for c in ids}))
         except ServiceNowAPIError as e:
             _raise_if_run_stop(e)
-            self.logger.warning(f"Could not read the knowledge bases' criteria at once; reading them one by one: {e}")
+            self.logger.warning(f"Could not read the knowledge bases' criteria at once; reading them one by one: {error_text(e)}")
             self._kb_mtom = None
 
     async def _kb_criteria(self, kb_sys_id: str) -> dict[str, list[str]]:
@@ -742,7 +743,7 @@ class ServiceNowPermissionsMixin:
         except _CriteriaUnreadable:
             raise
         except Exception as e:
-            self.logger.error(f"Failed to process criteria permissions: {e}", exc_info=True)
+            self.logger.error(f"Failed to process criteria permissions: {error_text(e)}", exc_info=True)
             raise _CriteriaUnreadable(str(e)) from e
 
     async def _fetch_deny_records(self, deny_ids: list[str]) -> list[TableAPIRecord]:
@@ -814,9 +815,11 @@ class ServiceNowPermissionsMixin:
         """The connector's users, read once per sync run (after the user sync) for groups and grants."""
         if self._app_users is None:
             # Raising: an empty list would write every group with no members.
-            self._app_users = await self.data_entities_processor.get_all_app_users(
+            # Not the users this run listed as unusable (a stored link a failed withdrawal left) or whose lock state
+            # it could not read: neither gets a group or a grant.
+            self._app_users = [u for u in await self.data_entities_processor.get_all_app_users(
                 connector_id=self.connector_id, raise_on_error=True
-            )
+            ) if u.source_user_id not in self._unusable_user_ids | self._lock_unread_ids]
         return self._app_users
 
     async def _emails_by_source_id(self) -> dict[str, str]:
@@ -829,8 +832,9 @@ class ServiceNowPermissionsMixin:
 
     async def _users_to_permissions(self, users: set[str], permission_type: PermissionType) -> list[Permission]:
         email_by_id = await self._emails_by_source_id()
+        # The sys_id lets the processor tell a re-used address's current holder from the earlier account.
         return [
-            Permission(email=email_by_id[u], type=permission_type, entity_type=EntityType.USER)
+            Permission(email=email_by_id[u], external_id=u, type=permission_type, entity_type=EntityType.USER)
             for u in sorted(users) if u in email_by_id
         ]
 
@@ -1169,7 +1173,7 @@ class ServiceNowPermissionsMixin:
                 )
             except ServiceNowAPIError as e:
                 _raise_if_run_stop(e)
-                self.logger.warning(f"Could not read whether {ServiceNowDefaults.EXPLICIT_ROLES_PLUGIN} is active: {e}")
+                self.logger.warning(f"Could not read whether {ServiceNowDefaults.EXPLICIT_ROLES_PLUGIN} is active: {error_text(e)}")
                 return None
             if plugin.total_count is None or (plugin.total_count and not plugin.result):
                 return None  # hidden from this account
@@ -1231,7 +1235,7 @@ class ServiceNowPermissionsMixin:
             return user_group
 
         except Exception as e:
-            self.logger.error(f"Error transforming group {getattr(group_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error transforming group {getattr(group_data, 'sys_id', 'unknown')}: {error_text(e)}", exc_info=True)
             self._sync_read_incomplete = True
             return None
 
@@ -1285,7 +1289,7 @@ class ServiceNowPermissionsMixin:
 
         except Exception as e:
             self.logger.error(
-                f"Error transforming organizational entity {getattr(entity_data, 'sys_id', 'unknown')}: {e}",
+                f"Error transforming organizational entity {getattr(entity_data, 'sys_id', 'unknown')}: {error_text(e)}",
                 exc_info=True,
             )
             self._sync_read_incomplete = True

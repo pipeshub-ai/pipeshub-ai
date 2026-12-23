@@ -172,7 +172,7 @@ describe('P7.3 memory service (SV)', () => {
     expect(await refusal(service.reviewOwn(viewerOf('alice'), hidden.memoryId, 'accepted'))).to.equal('MEMORY_NOT_FOUND');
   });
 
-  it('SV-7: settlement follows the rules, once; an unreadable policy sends every memory to review', async () => {
+  it('SV-7: settlement follows the rules, once; an unreadable policy leaves every memory pending', async () => {
     const run = { orgId: ORG, runId: 'run-1', sessionId: 'ses-1' } as HarnessRun;
     const user = await seed({ runId: 'run-1', status: 'pending', label: null });
     const agentKept = await seed({ runId: 'run-1', scope: 'agent', agentKey: 'agent-1', status: 'pending', label: null });
@@ -190,9 +190,29 @@ describe('P7.3 memory service (SV)', () => {
       access: new SharedCitationService(records),
       runs: { readClaimSubject: async () => null },
     });
-    await failing.settleRun({ ...run, runId: 'run-2' }, { complete: false, sources: [] });
-    expect((await store.get(ORG, second.memoryId))?.status).to.equal('proposed');
-    expect(await store.get(ORG, discarded.memoryId)).to.equal(null);
+    expect(await refusal(failing.settleRun({ ...run, runId: 'run-2' }, { complete: false, sources: [] }))).to.equal(
+      'MemoryCheckUnavailableError: Memory could not be checked',
+    );
+    expect((await store.get(ORG, second.memoryId))?.status).to.equal('pending');
+    expect((await store.get(ORG, discarded.memoryId))?.status).to.equal('pending');
+  });
+
+  it('a run whose host pinned its earlier turns settles unknown: its own-work label leaves those turns out', async () => {
+    // The model read the pinned turns, which its label does not count: an agent memory (recalled for anyone) would
+    // carry their content under a complete label. Settled unknown, it is discarded; a person's waits for review.
+    const pinned = {
+      orgId: ORG,
+      runId: 'run-pinned',
+      sessionId: 'ses-1',
+      requires: { foldVersion: 1, features: ['pinned_history'] },
+    } as unknown as HarnessRun;
+    const user = await seed({ runId: 'run-pinned', status: 'pending', label: null });
+    const agent = await seed({ runId: 'run-pinned', scope: 'agent', agentKey: 'agent-1', status: 'pending', label: null });
+    await service.settleRun(pinned, cleanOf('r1'));
+    const kept = await store.get(ORG, user.memoryId);
+    expect(kept?.status).to.equal('proposed');
+    expect(kept?.label?.complete).to.equal(false);
+    expect(await store.get(ORG, agent.memoryId)).to.equal(null);
   });
 
   it('SV-8b: a settlement failure is logged once and never reaches the run\'s ending', async () => {

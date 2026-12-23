@@ -34,7 +34,8 @@ import { countedApprovals } from './interactions';
 import { humanizeToolName, toolStatusLabel } from './utils/tool-display';
 import { engineName, isAcpEngine } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { i18n } from '@/lib/i18n';
-import { answerErrorText, memoryLimitOf, providerWaitText, sandboxWaitText } from './harness-errors';
+import { answerErrorText, isCutOffAnswer, memoryLimitOf, providerWaitText, sandboxWaitText } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import { runFailureWords } from './run-failure-words';
 import { toRunModel } from './utils/run-model';
 import { ChatStreamError } from './stream-error';
@@ -645,7 +646,13 @@ class LivePartsBuilder {
 
   handleReasoningEnd(data: AGUIEventEnvelope): void {
     const runId = typeof data.runId === 'string' ? data.runId : undefined;
-    this.openTurnParts.delete(`${runId ?? ''}:reasoning`);
+    const key = `${runId ?? ''}:reasoning`;
+    const part = this.openTurnParts.get(key);
+    this.openTurnParts.delete(key);
+    // A copy, as `settleLastRootText` makes: the thinking row reads `settled` to stop saying "Thinking".
+    const container = this.containerFor(runId);
+    const i = part ? container.lastIndexOf(part) : -1;
+    if (i >= 0) container[i] = { ...container[i], settled: true };
   }
 
   /** New top-level array reference each call so consumers (React state
@@ -1018,7 +1025,11 @@ export function createAGUIEventHandler(
           callbacks.onRunCost?.(value);
         } else if (name === 'interaction_waiting' && value && typeof value === 'object') {
           const waiting = value as Partial<SSEInteractionWaitingEvent>;
-          callbacks.onInteractionWaiting?.({ count: Number(waiting.count) || 0, paused: waiting.paused === true });
+          callbacks.onInteractionWaiting?.({
+            count: Number(waiting.count) || 0,
+            paused: waiting.paused === true,
+            ...(typeof waiting.childRunId === 'string' ? { childRunId: waiting.childRunId } : {}),
+          });
         } else if (name === 'unknown_effect' && value && typeof value === 'object') {
           // An action that may or may not have happened holds the run for a person (UX3).
           requested({
@@ -1158,12 +1169,19 @@ export function createAGUIEventHandler(
         // `AGUIFormatter.answer_final`) carries no progress status — it means
         // the answer is settled, so no further "working" indicator is due.
         if (snapshot?.final === true) {
-          // An error answer is shown in the reader's words for its code, never the answer's English (QA17-O2).
+          // An error answer is shown in the reader's words for its code, never the answer's English (QA17-O2),
+          // followed by the provider's own reason when the answer carries one.
+          const isErrorAnswer = snapshot.answerMatchType === 'Error';
+          const notice = isErrorAnswer ? answerErrorText(snapshot.errorCode) : null;
+          // A cut-off answer keeps what the model had shown, with the notice under it until the saved row replaces it.
+          const partial = typeof snapshot.answer === 'string' ? snapshot.answer.trim() : '';
           const localized =
-            snapshot.answerMatchType === 'Error' ? answerErrorText(snapshot.errorCode) : null;
-          if (localized !== null) {
-            textBuffer = localized;
-            callbacks.onChunk?.({ chunk: '', accumulated: localized, citations: [] });
+            notice !== null && isCutOffAnswer(snapshot.errorCode) && partial ? `${partial}\n\n${notice}` : notice;
+          const words = isErrorAnswer ? withErrorDetail(localized ?? textBuffer, snapshot.errorDetail) : null;
+          if (words !== null && (localized !== null || words !== textBuffer)) {
+            textBuffer = words;
+            const kept = localized !== notice && Array.isArray(snapshot.citations) ? snapshot.citations : [];
+            callbacks.onChunk?.({ chunk: '', accumulated: words, citations: kept as typeof state.citations });
           }
           callbacks.onAnswerFinal?.();
           break;
@@ -1178,6 +1196,8 @@ export function createAGUIEventHandler(
           waiting_provider: providerWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_sandbox: sandboxWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_store: i18n.t('chatStream.storeWait'),
+          // A pinned tool or connection is re-checked a bounded number of times before the run fails (PA-7).
+          waiting_capability: i18n.t('chatStream.capabilityWait'),
           // ADR-OPS-01 D6: its coding engine version was retired; the notice beside it says what happens next.
           waiting_engine_version: i18n.t('chatStream.engineVersionWait'),
         };

@@ -44,6 +44,8 @@ def _token(role: str) -> str:
 
 class _Config:
     async def get_config(self, key: str, **kwargs: object) -> object:
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         if key.startswith(auth_module.SESSION_ENDED_PREFIX):
             return None
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET, "nodejs": {"endpoint": NODE}}
@@ -219,9 +221,13 @@ async def test_mcp_create_for_a_member_asks_node_once_and_is_personal(node: _Nod
     assert node.calls == 2  # one session check, one role lookup
 
 
-async def test_toolset_create_scope_asks_node_once_for_a_member(node: _Node) -> None:
+async def test_toolset_create_scope_asks_node_once_for_a_member(node: _Node, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.routes import toolset_resolvers, toolsets
     from app.api.routes.toolsets import _scope_for_new_instance
 
+    # The fake Node answers the role lookup (``fetch_caller_role``) that this case's admin check makes; a build that
+    # binds another admin check asks Node another way and tests that check beside its own code.
+    monkeypatch.setattr(toolsets, "check_user_is_admin", toolset_resolvers.check_user_is_admin)
     node.answer = lambda _r: httpx.Response(200, json={"role": "member"})
     scopes: list[str] = []
 

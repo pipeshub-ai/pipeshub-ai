@@ -19,9 +19,11 @@ if TYPE_CHECKING:
 
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
+    PARALLEL_EDGE_FIELDS,
     SCOPE_FIELDS,
     PgBase,
     _arango,
+    _check_type_edge,
     _doc,
     _edge,
     _edge_scope,
@@ -600,9 +602,11 @@ class CoreMixin(PgBase):
         rows: dict[tuple, dict] = {}
         for e in edges:  # one edge per pair (MERGE): the last of a duplicate wins
             fc, fi, tc, ti, props = _edge(e)
+            _check_type_edge(collection, fc)
             _VALIDATOR.validate_edge(collection, props)
             rows[(fc, fi, tc, ti, _ekey(collection, props))] = {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": _ekey(collection, props), "doc": props}
         payload = _j(list(rows.values()))
+        targets = _target_columns(lock_grants)
 
         async def go(tx: Tx) -> None:
             if collection == "permission":   # one grant per pair, the last type wins (as a MERGE does); the types written together stay together
@@ -626,6 +630,15 @@ class CoreMixin(PgBase):
                         WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = ANY($7::text[]) AND e.from_id = ANY($8::text[]) AND e.to_coll = ANY($9::text[])
                         AND e.to_id = ANY($10::text[]) AND e.from_id = d.fi AND e.from_coll = d.fc AND e.to_id = d.ti AND e.to_coll = d.tc AND e.ekey = d.k RETURNING 1""",
                                                org, *([r[c] for r in stale] for c in ("fc", "fi", "tc", "ti", "ekey")), *(sorted({r[c] for r in stale}) for c in ("fc", "fi", "tc", "ti")))
+            if not targets[0]:
+                # No grant to lock: the plain insert. The statement below with empty lock arrays prunes no partition of graph.nodes and took
+                # 5-7 ms to plan per call (0.1 ms for this one), for a lock part that locks nothing.
+                await tx.execute("""/* pipeshub:graph.batch_create_edges_unlocked */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                    SELECT $1, $2, x.fc, x.fi, x.tc, x.ti, x.k, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(x.doc) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                    FROM jsonb_to_recordset($3::jsonb) AS x(fc text, fi text, tc text, ti text, k text, doc jsonb)
+                    ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc, from_coll = EXCLUDED.from_coll, to_coll = EXCLUDED.to_coll""",
+                                 org, collection, payload)
+                return
             await tx.execute("""/* pipeshub:graph.batch_create_edges */ WITH lt AS (SELECT t.coll, t.doc->>'connectorId' AS app FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = ANY($4::text[]) AND t.id = ANY($5::text[])
                      AND cardinality($5::text[]) > 0      -- the arrays an index takes, then the exact pairs
                      AND EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) AS q(c, i) WHERE q.c = t.coll AND q.i = t.id)),
@@ -640,7 +653,7 @@ class CoreMixin(PgBase):
                 FROM jsonb_to_recordset($3::jsonb) AS x(fc text, fi text, tc text, ti text, k text, doc jsonb)
                 WHERE (SELECT n FROM held) >= 0      -- the locks are taken once, before the first row is written
                 ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc, from_coll = EXCLUDED.from_coll, to_coll = EXCLUDED.to_coll""",
-                             org, collection, payload, *_target_columns(lock_grants))
+                             org, collection, payload, *targets)
         await self._q(go, transaction, write=True)
         return True
 
@@ -661,9 +674,12 @@ class CoreMixin(PgBase):
 
     async def get_edge(self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
                        transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
-        """One edge between the pair. In ``nodeRelations`` that is the hierarchy edge (a link is a separate edge, as on Neo4j); ``recordLinks`` the links."""
+        """One edge between the pair. In ``nodeRelations`` that is the hierarchy edge (a link is a separate edge, as on Neo4j); ``recordLinks`` the links;
+        in a collection with ``PARALLEL_EDGE_FIELDS`` the plain edge (a marked row alone is no answer)."""
         org = current_org_id()
         colls, kind = _edge_scope(collection, pair=True)
+        if collection in PARALLEL_EDGE_FIELDS:
+            kind = 1
         r = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.get_edge */ SELECT doc FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])
             AND e.from_coll = $3 AND e.from_id = $4 AND e.to_coll = $5 AND e.to_id = $6
             AND ($7::int = 0 OR ($7::int = 1 AND e.ekey = '') OR ($7::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> ''))) ORDER BY e.ekey LIMIT 1""",

@@ -80,6 +80,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.resource_governor.models import ParseTier
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -490,6 +491,8 @@ EXERCISED_HERE: dict[str, str] = {
     "check_access": "test_access_check",
     "check_record_access_with_details": "test_access_check",
     "get_accessible_virtual_record_ids": "test_public_search_permission_map",
+    "get_accessible_virtual_record_copies": "test_public_search_permission_map",
+    "record_filter_readable": "test_public_search_permission_map",
     "filter_accessible_virtual_record_ids": "test_search_permission_checks",
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
@@ -513,8 +516,11 @@ EXERCISED_HERE: dict[str, str] = {
     "get_entity_candidate_records": "test_entity_candidate_records",
     "get_records_pending_duplicate_reconcile": "test_duplicate_reconcile_sweep",
     "get_permitted_entity_records": "test_permitted_entity_records",
+    "get_record_ids_matching": "test_record_ids_matching",
+    "record_filter_page": "test_record_filter_page",
     "get_record_query_candidates": "test_record_query_candidates",
     "get_record_query_rows": "test_record_query_rows",
+    "get_recent_record_keys": "test_recent_record_keys",
     "page_record_ids_by_type": "test_record_ids_by_type",
     "get_records_for_named_entities": "test_named_entity_records",
     "get_knowledge_hub_connector_page_v3": "test_knowledge_hub_listing",
@@ -522,6 +528,8 @@ EXERCISED_HERE: dict[str, str] = {
     "get_file_record_by_id": "test_point_reads_return_the_trash_with_its_state",
     "filter_nodes_with_permission_role": "test_location_trail_stops_at_a_trashed_folder",
     "get_organization_record_reach": "test_organization_record_reach",
+    "get_records_updated_since": "test_records_selected_for_property_projection",
+    "get_records_needing_projection": "test_records_selected_for_property_projection",
     "get_slack_message_records_in_span": "test_slack_message_records_in_span",
 }
 
@@ -804,6 +812,37 @@ async def test_entity_candidate_records(world: _World) -> None:
     assert got[("record", world.ids["trashed"])] == []
 
 
+async def test_record_ids_matching(world: _World) -> None:
+    got = await world.graph.get_record_ids_matching([world.ids["live"], world.ids["trashed"]], world.org_id)
+    assert got == frozenset({world.ids["live"]})
+
+
+async def test_record_filter_page(world: _World) -> None:
+    """The record-filter engine's driver pages: a trashed record the person authored is never a candidate."""
+    from app.services.graph_db.common.record_filter_spec import PeopleSpec
+
+    now = get_epoch_timestamp_in_ms()
+    authored = ("live", "trashed", "kb_live", "kb_trashed")
+    await world.graph.batch_create_edges(
+        [{"from_id": world.ids[n], "from_collection": CollectionNames.RECORDS.value,
+          "to_id": world.user_key, "to_collection": CollectionNames.USERS.value, "edgeType": "AUTHORED_BY",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now} for n in authored],
+        collection=CollectionNames.ENTITY_RELATIONS.value,
+    )
+    spec = PeopleSpec(user_ids=(world.user_key,), person_ids=(), out_types=("AUTHORED_BY",), in_types=())
+    got: set[str] = set()
+    after: object = None
+    for _ in range(10):
+        rows, after = await world.graph.record_filter_page(
+            world.org_id, spec, connector_ids=[world.connector_id, world.kb_id], after=after, limit=1,
+        )
+        got |= {rid for rid, _vrid in rows}
+        if after is None:
+            break
+    assert after is None
+    assert got & {world.ids[n] for n in authored} == {world.ids["live"], world.ids["kb_live"]}
+
+
 async def test_record_ids_by_type(world: _World) -> None:
     got = await world.graph.page_record_ids_by_type(world.org_id, [RecordType.FILE.value], limit=1000)
     assert set(got) & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
@@ -927,6 +966,17 @@ async def test_public_search_permission_map(world: _World) -> None:
     assert got.get(world.shared_vrid) == world.ids["live_shared"]
     trashed_only = {world.vrids[n] for n in ("trashed", "trashed_failed", "kb_trashed", "kb_child_trashed")}
     assert not trashed_only & got.keys()
+    copies = await world.graph.get_accessible_virtual_record_copies(world.user_id, world.org_id)
+    assert copies.keys() == got.keys()
+    assert world.ids["live_shared"] in copies[world.shared_vrid]
+    trashed_ids = {world.ids[n] for n in (*TRASHED_CONNECTOR, "kb_trashed", "kb_child_trashed")}
+    assert not trashed_ids & {r for ids in copies.values() for r in ids}, copies
+    # The record-filter engine's bounded readable walk: the same vrids, so no trashed-only one.
+    readable, complete = await world.graph.record_filter_readable(
+        world.user_id, world.org_id, connector_ids=[world.connector_id, world.kb_id], filters={}, time_range=None,
+        ceiling=1000,
+    )
+    assert complete and set(readable) == set(got), readable
 
 
 async def test_search_permission_checks(world: _World) -> None:
@@ -987,6 +1037,21 @@ async def test_organization_record_reach(world: _World) -> None:
         await world.graph.delete_nodes_and_edges([key], orgs)
 
 
+async def test_records_selected_for_property_projection(world: _World) -> None:
+    g, records = world.graph, CollectionNames.RECORDS.value
+    for name in ("live", "trashed"):
+        await g.update_node(world.ids[name], records, {"updatedAtTimestamp": 5_000, "sourceLastModifiedTimestamp": None})
+    seek = await g.get_records_updated_since(
+        world.connector_id, world.org_id, since=0, after_id="", props_hash="h", props_gen=1, limit=100,
+    )
+    walk = await g.get_records_needing_projection(
+        world.connector_id, world.org_id, after_key=None, props_hash="h", props_gen=1, limit=100,
+    )
+    for got in (seek, walk):
+        keys = {row.get("_key") or row.get("id") for row in got}
+        assert world.ids["live"] in keys and world.ids["trashed"] not in keys
+
+
 async def test_kb_listings(world: _World) -> None:
     g = world.graph
     root = _ids_anywhere(await g.get_kb_children(world.kb_id, 0, 100))
@@ -1028,6 +1093,11 @@ async def test_connector_stats_count_the_entities_stage_on_the_current_revision(
         assert entities[ProgressStatus.FAILED.value] == 1, entities
         assert sum(entities.values()) == 1, entities
         assert stats["data"]["stats"]["total"] == 2, stats
+
+        without = await g.get_connector_stats(world.org_id, world.kb_id, include_entities=False)
+        assert without["success"] is True, without
+        for kept in ("total", "indexingStatus", "extractionStatus"):
+            assert without["data"]["stats"][kept] == stats["data"]["stats"][kept], (kept, without)
     finally:
         await g.stage_states_delete_for_virtual_records([world.vrids[name] for name in states])
 
@@ -1052,26 +1122,28 @@ async def test_connector_delete_collects_the_trash(world: _World) -> None:
 
 
 def _processor(world: _World) -> DataSourceEntitiesProcessor:
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, world.graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, world.graph), InMemoryConfigService())
     processor.org_id = world.org_id
     processor.messaging_producer = AsyncMock()
     return processor
 
 
-async def test_a_full_listing_removes_a_trashed_record_the_source_no_longer_has(world: _World) -> None:
-    """Nextcloud's full-sync removal scan on the real store: a trashed record the
-    listing no longer returns still goes through ``on_record_deleted``."""
+@pytest.mark.usefixtures("hard_delete_by_default")
+async def test_with_the_trash_off_a_full_listing_deletes_live_records_and_leaves_the_trash(world: _World) -> None:
+    """Nextcloud's full-sync removal scan on the real store: turning the trash off makes new deletes hard deletes,
+    and what is already in the trash stays for the purge."""
     processor = _processor(world)
     connector = SimpleNamespace(
         data_entities_processor=processor, connector_id=world.connector_id, logger=logger
     )
-    listed = {world.ext(name) for name in (*LIVE_CONNECTOR, *TRASHED_CONNECTOR) if name != "trashed"}
+    gone = ("trashed", "live_shared")
+    listed = {world.ext(name) for name in (*LIVE_CONNECTOR, *TRASHED_CONNECTOR) if name not in gone}
 
     assert await NextcloudConnector._remove_records_not_listed(connector, listed) is True
 
     records = CollectionNames.RECORDS.value
-    assert await world.graph.get_document(world.ids["trashed"], records) is None
-    for name in ("live", "trashed_shared"):
+    assert await world.graph.get_document(world.ids["live_shared"], records) is None
+    for name in ("live", "trashed", "trashed_shared"):
         assert await world.graph.get_document(world.ids[name], records) is not None, name
 
 
@@ -1125,10 +1197,11 @@ async def _put_shared_records_in_group(world: _World, group_external_id: str, ex
         )
 
 
-async def test_the_folder_scope_cleanup_removes_a_trashed_record_outside_the_scope(world: _World) -> None:
+@pytest.mark.usefixtures("hard_delete_by_default")
+async def test_with_the_trash_off_the_folder_scope_cleanup_leaves_the_trash(world: _World) -> None:
     """The cleanup S3, Azure Blob, GCS and network shares run when the synced folders narrow."""
     await _put_shared_records_in_group(world, "bucket-vis", {
-        "live_shared": "bucket-vis/reports/a.pdf",
+        "live_shared": "bucket-vis/legal/a.pdf",
         "trashed_shared": "bucket-vis/legal/old.pdf",
     })
 
@@ -1137,15 +1210,16 @@ async def test_the_folder_scope_cleanup_removes_a_trashed_record_outside_the_sco
     )
 
     records = CollectionNames.RECORDS.value
-    assert (result.removed, result.failed) == (1, 0)
-    assert await world.graph.get_document(world.ids["trashed_shared"], records) is None
-    assert await world.graph.get_document(world.ids["live_shared"], records) is not None
+    assert result.failed == 0
+    assert await world.graph.get_document(world.ids["live_shared"], records) is None
+    assert await world.graph.get_document(world.ids["trashed_shared"], records) is not None
 
 
-async def test_the_github_prune_removes_a_trashed_record_the_tree_no_longer_has(world: _World) -> None:
+@pytest.mark.usefixtures("hard_delete_by_default")
+async def test_with_the_trash_off_the_github_prune_deletes_live_records_and_leaves_the_trash(world: _World) -> None:
     repo = SimpleNamespace(id=4242, full_name="org/repo")
     await _put_shared_records_in_group(world, f"{repo.id}-code-repository", {
-        "live_shared": blob_external_id(repo.id, "kept.py"),
+        "live_shared": blob_external_id(repo.id, "old.py"),
         "trashed_shared": blob_external_id(repo.id, "gone.py"),
     })
     connector = SimpleNamespace(
@@ -1155,8 +1229,8 @@ async def test_the_github_prune_removes_a_trashed_record_the_tree_no_longer_has(
     await ReposSync(connector)._prune_deleted_paths(repo, {"kept.py"})
 
     records = CollectionNames.RECORDS.value
-    assert await world.graph.get_document(world.ids["trashed_shared"], records) is None
-    assert await world.graph.get_document(world.ids["live_shared"], records) is not None
+    assert await world.graph.get_document(world.ids["live_shared"], records) is None
+    assert await world.graph.get_document(world.ids["trashed_shared"], records) is not None
 
 
 async def test_the_cascade_delete_takes_a_trashed_root_only_when_asked(world: _World) -> None:
@@ -1207,8 +1281,9 @@ async def test_a_child_listing_finds_the_trash_only_when_asked(world: _World) ->
     assert {world.ids["trashed"], world.ids["live"]} <= _ids(every)
 
 
-async def test_confluence_dc_removes_a_trashed_page_and_its_trashed_comment(world: _World) -> None:
-    """A page the space no longer lists is deleted even from the trash, with the comments under it."""
+@pytest.mark.usefixtures("hard_delete_by_default")
+async def test_with_the_trash_off_confluence_dc_leaves_a_trashed_page_and_its_comment(world: _World) -> None:
+    """A page the space no longer lists, already in the trash with its comment, stays there for the purge."""
     records = CollectionNames.RECORDS.value
     page_id, comment_id = world.ids["trashed_shared"], world.ids["trashed"]
     await world.graph.update_node(
@@ -1225,9 +1300,8 @@ async def test_confluence_dc_removes_a_trashed_page_and_its_trashed_comment(worl
 
     assert await ConfluenceDataCenterConnector._delete_content_records(connector, [page]) is True
 
-    assert await world.graph.get_document(page_id, records) is None
-    assert await world.graph.get_document(comment_id, records) is None
-    assert await world.graph.get_document(world.ids["live_shared"], records) is not None
+    for kept in (page_id, comment_id, world.ids["live_shared"]):
+        assert await world.graph.get_document(kept, records) is not None
 
 
 async def _attach(world: _World, parent: str, child: str) -> None:
@@ -1335,3 +1409,8 @@ async def test_address_links(world: _World) -> None:
     links = await g.get_address_links_batch([world.ids["live_shared"]], world.org_id)
 
     assert links[world.ids["live_shared"]]["mentioned_in"] == [world.ids["live"]]
+
+
+async def test_recent_record_keys(world: _World) -> None:
+    got = await world.graph.get_recent_record_keys(world.org_id, connector_ids=[world.connector_id], limit=50)
+    assert {key.id for key in got} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}

@@ -11,10 +11,15 @@ import {
 } from '../services/conversation/turn/turn-extension';
 import { FollowUpBody } from './follow-up-turn';
 import { openConversation } from './non-streaming-chat';
+import { sentRunId } from '../services/conversation/turn/turn-run';
 import { conversationTitleFromQuery } from './quoted-selection';
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import { TEMPORARY_CHAT_TITLE, temporaryExpiry } from './temporary-chat';
-import { buildUserQueryMessage, extractModelInfo } from './utils';
+import {
+  buildUserQueryMessage,
+  extractModelInfo,
+  storedScopeOf,
+} from './utils';
 
 export type { FirstTurnInput } from '../services/conversation/turn/turn-extension';
 
@@ -85,11 +90,13 @@ export async function createPlainFirstTurn(
   const orgId = String(input.orgId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    body.appliedFilters,
+    storedScopeOf(body),
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    // The run's id too, so its asker can still stop it after a reload.
+    { authorUserId, ...sentRunId(body) },
+    body.reasoningEffort,
   );
   const { conversation, userRow } = await openConversation(
     sessionFields(input, authorUserId, orgId),
@@ -98,7 +105,11 @@ export async function createPlainFirstTurn(
   return {
     conversation,
     userRow,
-    run: { requestedBy: authorUserId, inReplyTo: userRow._id },
+    run: {
+      requestedBy: authorUserId,
+      inReplyTo: userRow._id,
+      ...sentRunId(body),
+    },
   };
 }
 

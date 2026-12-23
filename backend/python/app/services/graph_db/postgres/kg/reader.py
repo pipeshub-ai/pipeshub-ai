@@ -117,18 +117,49 @@ async def load_sks(tx: Tx, org: str, keys: set[Key]) -> dict[Key, int]:
 # off, the only plan left is the index whose order the read asks for. A leaf analysed before the org's rows came puts the org at one row, and every index on the org then looks as
 # cheap as the seek; once the org is analysed, a bitmap read of a large parent and a sort look cheaper than stopping at its first child. JIT is off: a disabled node's cost would
 # compile the statement. They are put back after the read, which runs inside a writer's unit; a read that fails takes them with its unit or savepoint.
-SEEK_READ = ("/* pipeshub:kg.seek_read */ SELECT current_setting('enable_sort'), current_setting('enable_incremental_sort'), current_setting('enable_bitmapscan'), "
-             "current_setting('enable_seqscan'), current_setting('jit')")
+# SEEK_ON reads the settings and turns them off in one round trip: the materialized ``s`` is read before the outer select list sets them (as read.SORTS_OFF).
+SEEK_ON = ("/* pipeshub:kg.seek_on */ WITH s AS MATERIALIZED (SELECT current_setting('enable_sort') AS a, current_setting('enable_incremental_sort') AS b, "
+           "current_setting('enable_bitmapscan') AS c, current_setting('enable_seqscan') AS d, current_setting('jit') AS e) "
+           "SELECT s.a, s.b, s.c, s.d, s.e, set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true), "
+           "set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true) FROM s")
 SEEK_SET = ("/* pipeshub:kg.seek_set */ SELECT set_config('enable_sort', $1, true), set_config('enable_incremental_sort', $2, true), set_config('enable_bitmapscan', $3, true), "
             "set_config('enable_seqscan', $4, true), set_config('jit', $5, true)")
+# The same, and the statement keeps one plan per server connection (plan_cache_mode): with every arm a seek, the plan holds for any key, and a large statement on the
+# partitioned tables costs 10-30 ms to plan against well under 1 ms to run. Left to choose, the planner rates the generic plan above its custom ones and plans every call.
+SEEK_ON_GENERIC = ("/* pipeshub:kg.seek_on_generic */ WITH s AS MATERIALIZED (SELECT current_setting('enable_sort') AS a, current_setting('enable_incremental_sort') AS b, "
+                   "current_setting('enable_bitmapscan') AS c, current_setting('enable_seqscan') AS d, current_setting('jit') AS e, current_setting('plan_cache_mode') AS f) "
+                   "SELECT s.a, s.b, s.c, s.d, s.e, s.f, set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true), "
+                   "set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true), "
+                   "set_config('plan_cache_mode', 'force_generic_plan', true) FROM s")
+SEEK_SET_GENERIC = ("/* pipeshub:kg.seek_set_generic */ SELECT set_config('enable_sort', $1, true), set_config('enable_incremental_sort', $2, true), "
+                    "set_config('enable_bitmapscan', $3, true), set_config('enable_seqscan', $4, true), set_config('jit', $5, true), set_config('plan_cache_mode', $6, true)")
+
+# SEEK_ON_GENERIC for a unit whose first read is such a seek: sent with the unit's BEGIN (``KernelDB.uow(settings=)``), so it costs no round trip. The unit then has no
+# value to read back: until its first statement every setting is the session's, except the two the prologue sets (jit off, plan_cache_mode auto).
+SEEKS_FIRST = {"enable_sort": "off", "enable_incremental_sort": "off", "enable_bitmapscan": "off", "enable_seqscan": "off", "plan_cache_mode": "force_generic_plan"}
+SEEKS_FIRST_BACK = ("/* pipeshub:kg.seek_first_back */ SET LOCAL enable_sort TO DEFAULT; SET LOCAL enable_incremental_sort TO DEFAULT; SET LOCAL enable_bitmapscan TO DEFAULT; "
+                    "SET LOCAL enable_seqscan TO DEFAULT; SET LOCAL plan_cache_mode TO auto")
 
 
 @asynccontextmanager
-async def seeks(tx: Tx) -> AsyncIterator[None]:
-    was = tuple(await tx.fetchrow(SEEK_READ))
-    await tx.fetchval(SEEK_SET, "off", "off", "off", "off", "off")
+async def seeks(tx: Tx, *, generic_plan: bool = False) -> AsyncIterator[None]:
+    """The settings go back when the unit reads something else (``Tx.owed``): a unit that ends after its seeks sends nothing more."""
+    if generic_plan and getattr(tx, "settings", None) is SEEKS_FIRST:
+        tx.settings = None
+        yield
+        tx.owed = (SEEKS_FIRST_BACK, ())
+        return
+    if not generic_plan and getattr(tx, "seeks_held", False):      # the unit's savepoint (read.in_savepoint) already runs under these settings
+        yield
+        return
+    if generic_plan:
+        was = tuple(await tx.fetchrow(SEEK_ON_GENERIC))[:6]
+        yield
+        tx.owed = (SEEK_SET_GENERIC, was)
+        return
+    was = tuple(await tx.fetchrow(SEEK_ON))[:5]
     yield
-    await tx.fetchval(SEEK_SET, *was)
+    tx.owed = (SEEK_SET, was)
 
 
 # A connector's records in byte order of id after a cursor, a seek on the connector's index (nodes_record_connector_c). The role's own statement cannot use that index under
@@ -221,4 +252,7 @@ async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_childre
     sk = await allocate(existing)
     sk.update(await load_sks(tx, org, (focus | ends) - set(sk)))      # keys of nodes that are gone stay while a kg row names them (kg.gone)
     kids = await (load_known_children(tx, org, set(nodes), focus, nodes, edges_to, sk) if known_children else load_has_children(tx, org, set(nodes)))
-    return Snapshot(nodes, edges_to, edges_from, sk, kids, org, await load_files(tx, org, focus))
+    granting = sorted({e.frm[1] for e in to if e.coll == "permission" and e.frm[0] == "sourceAccounts"})
+    accounts = {("sourceAccounts", r["id"]) for r in await tx.fetch("""/* pipeshub:kg.read_granting_accounts */ SELECT id FROM graph.nodes
+        WHERE org_id = $1 AND coll = 'sourceAccounts' AND id = ANY($2::text[])""", org, granting)} if granting else set()
+    return Snapshot(nodes, edges_to, edges_from, sk, kids, org, accounts=accounts, files=await load_files(tx, org, focus))

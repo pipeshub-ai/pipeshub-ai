@@ -18,19 +18,32 @@ import random
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+    suppress,
+)
 from dataclasses import dataclass
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, NamedTuple, TypeVar, cast
 
 import asyncpg
 
-from app import edition
+from app import edition, platform_events
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
 from app.core.db import catalog
 from app.core.db.config import TIMEOUT_CLASSES, DbConfig
 from app.core.db.errors import (
+    CachedPlanInvalidated,
     CommitOutcomeUnknown,
     ConnectionLost,
     DbConfigError,
@@ -47,22 +60,15 @@ from app.core.db.errors import (
     SessionRoleLeak,
     UnsupportedIsolation,
     UowUsageError,
+    WritesRefused,
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state
-from app.telemetry.backend import METRICS_BACKEND
 from app.utils import db_query_log, error_class, graph_call_metrics
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 Isolation = Literal["read_committed", "repeatable_read", "serializable"]
 
-_BUCKETS = (0.001, 0.005, 0.02, 0.1, 0.5, 2, 10, 60)
-QUERY_SECONDS = METRICS_BACKEND.histogram("pipeshub_pg_query_seconds", "Statement duration", ["service", "site", "class"], _BUCKETS)
-UOW_SECONDS = METRICS_BACKEND.histogram("pipeshub_pg_uow_seconds", "Unit of work duration", ["service", "outcome"], _BUCKETS)
-POOL_WAIT = METRICS_BACKEND.histogram("pipeshub_pg_pool_wait_seconds", "Wait for a pooled connection", ["service"], _BUCKETS)
-RETRIES = METRICS_BACKEND.counter("pipeshub_pg_retries_total", "Unit-of-work retries", ["code"])
-ROLE_LEAKS = METRICS_BACKEND.counter("pipeshub_pg_session_role_leak_total", "Session-level SET ROLE found on a pooled connection", ["service"])
-ORG_MISSING = METRICS_BACKEND.counter("pipeshub_org_context_missing_total", "Unit of work started without a usable org context", ["service"])
 
 # Frames the db.query records skip to find the caller: this runtime and the graph provider's plumbing.
 QUERY_LOG_SKIP = ("app.core.db", "app.services.graph_db.postgres.base")
@@ -89,6 +95,9 @@ COMMIT_LOCK_WAIT = "/* pipeshub:kernel.commit_lock_wait */ SELECT set_config('lo
 NOTIFY = "/* pipeshub:kernel.notify */ SELECT pg_notify($1, $2)"
 _GRAPH_DML = re.compile(r'\b(?:insert\s+into|update(?:\s+only)?|delete\s+from(?:\s+only)?|merge\s+into(?:\s+only)?)\s+"?graph"?\s*\.\s*"?(?:nodes|edges)"?\b', re.I)
 _TXN_CONTROL = re.compile(r"(begin|commit|rollback|end|abort|savepoint|release|start\s+transaction|prepare\s+transaction)\b")
+# A named SQL-level statement outlives the transaction on the pooled server connection (the pooler's reset keeps prepared statements,
+# so their plans are reused); its text, literals included, would reach the next client. Protocol-level statements are the pooler's to track.
+_SQL_PREPARE = re.compile(r"(prepare|execute|deallocate)\b")
 # Comments, dollar-quoted bodies (DO blocks, function bodies) and string literals are blanked before looking at statements.
 _SQL_NOISE = re.compile(r"/\*.*?\*/|--[^\n]*|(\$[A-Za-z_]*\$).*?\1|'(?:[^']|'')*'", re.S)
 
@@ -143,6 +152,48 @@ PROLOGUE_READ = _PROLOGUE.format(fence="", fence_out="")
 # by that dependency, not by the order of the expressions in one select list, which PostgreSQL does not define).
 PROLOGUE_WRITE = _PROLOGUE.format(fence=",\n         kernel.assert_profile_epoch($8) AS fence", fence_out=", s.fence")
 
+# A read unit sends BEGIN and its prologue as one simple query: one round trip fewer per unit (a turn opens ~80 units). Its values are
+# inlined, so every one must match _READ_LITERAL (role names, a hex org id, safe_request_id's alphabet, "<n>ms", plan modes, "<n>kB");
+# a value that does not takes the parameterised path. The leak check divides by zero when a session role was left on the connection.
+_READ_LITERAL = re.compile(r"[A-Za-z0-9_.:-]{0,128}")
+_BEGIN_ISOLATION = {"read_committed": "READ COMMITTED", "repeatable_read": "REPEATABLE READ", "serializable": "SERIALIZABLE"}
+_ROLE_LEAK_STATE = "22012"
+
+
+def _prologue_args(role: str, org_id: str, request_id: str, statement_ms: int, lock_ms: int, work_kb: int | None, *, custom_plan: bool,
+                   generic_plan: bool) -> list[str]:
+    return [role, org_id, request_id, f"{statement_ms}ms", f"{lock_ms}ms",
+            "force_custom_plan" if custom_plan else "force_generic_plan" if generic_plan else "auto", f"{work_kb}kB" if work_kb else ""]
+
+
+def read_begin_sql(isolation: str, args: Sequence[str], settings: Mapping[str, str] | None = None) -> str | None:
+    """BEGIN ... READ ONLY plus the read prologue for ``_prologue_args`` values (and ``settings``, planner settings the unit starts under), or None when a
+    value cannot be inlined."""
+    if not all(_READ_LITERAL.fullmatch(a) for a in (*args, *(settings or {}).keys(), *(settings or {}).values())):
+        return None
+    role, org, rid, stmt, lock, mode, work = (f"'{a}'" for a in args)
+    return (f"BEGIN ISOLATION LEVEL {_BEGIN_ISOLATION[isolation]} READ ONLY; "
+            "/* pipeshub:kernel.prologue_read */ SELECT 1 / (current_setting('role') = 'none')::int; "
+            f"SELECT set_config('app.org_id', {org}, true); "
+            f"SELECT set_config('role', {role}, true), set_config('app.request_id', {rid}, true), "
+            f"set_config('statement_timeout', {stmt}, true), set_config('lock_timeout', {lock}, true), "
+            f"set_config('plan_cache_mode', {mode}, true), set_config('jit', 'off', true)"
+            + (f", set_config('work_mem', {work}, true)" if args[6] else "")
+            + "".join(f", set_config('{k}', '{v}', true)" for k, v in (settings or {}).items()))
+
+
+class _SqlTxn:
+    """The end of a transaction that read_begin_sql started (asyncpg's Transaction did not send its BEGIN)."""
+
+    def __init__(self, con: asyncpg.Connection) -> None:
+        self._con = con
+
+    async def commit(self) -> None:
+        await self._con.execute("COMMIT")
+
+    async def rollback(self) -> None:
+        await self._con.execute("ROLLBACK")
+
 
 def safe_request_id(rid: str | None) -> str:
     """A request id comes from a client header: anything outside ``[A-Za-z0-9._:-]{1,64}`` is replaced by a hash."""
@@ -160,6 +211,9 @@ class OrgLimits:
 
 
 OrgLimitsHook = Callable[[str], Awaitable[OrgLimits | None]]
+
+
+_UNDO = "/* pipeshub:kernel.savepoint_undo */ "      # marks the rollback a discarded savepoint block owes (Tx.savepoint)
 
 
 class Tx:
@@ -182,17 +236,19 @@ class Tx:
         self.kg_dirty = False  # a statement of this unit that the guard recognised writes graph.nodes or graph.edges (the capture trigger's mark is the authority)
         self.before_commit: list[Callable[[Tx], Awaitable[None]]] = []  # run last, right before COMMIT (after the pre-commit hook)
         self.snapshot = False  # a read-only unit whose statements all read one snapshot (repeatable read or serializable)
+        self.read_only = False  # a read unit: nothing it does inside a savepoint needs keeping (Tx.savepoint(discard=True))
         self.kg_served: dict[str, bool] = {}  # kg.drainer.serving_apps' answer per connector, kept for a snapshot unit only (its answer cannot change inside it)
+        self.kg_epoch: int | None = None  # the org's kg write epoch, once kg.drainer.STATE has read it in a snapshot unit (it cannot change inside it)
         self.access_prefetch: Any = None  # access.Prefetch of the check running in this unit, while it runs
         self.access_known: Any = None  # the node info the check running in this unit has read (access._known), while it runs
+        self.settings: Mapping[str, str] | None = None  # the ``settings`` the unit started under, until the read they are for ends (kg.reader.seeks)
+        self.owed: tuple[str, tuple[object, ...]] | None = None  # puts planner settings back: sent before the next statement, never when the unit ends first
         self._open = True
 
     @staticmethod
     def _check_usage(sql: str) -> None:
-        if _REBIND.search(_COMMENTS.sub(" ", sql)):
-            raise UowUsageError("a statement may not change the unit's org, role or settings")
-        if any(_TXN_CONTROL.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
-            raise UowUsageError("transaction control statements are not allowed inside a unit; use tx.savepoint()")
+        if why := _text(sql).refusal:
+            raise UowUsageError(why)
 
     def _record(self, op: str, site: str | None, started: float, error: Exception | None = None, sqlstate: str | None = None) -> None:
         """The statement's db.query record: failed, or slow (the caller has checked the threshold)."""
@@ -202,19 +258,24 @@ class Tx:
     async def _run(self, op: str, sql: str, *args: object, internal: bool = False) -> Any:  # noqa: ANN401
         if not self._open:
             raise RuntimeError("transaction handle used outside its unit of work")
-        if not internal:
-            self._check_usage(sql)
-            if (hook := self._db.graph_write_hook) is not None and _GRAPH_DML.search(_SQL_NOISE.sub(" ", sql)):
-                hook(self, sql)  # may refuse (strict mode): before the statement runs
-                self.kg_dirty = True
+        text = _text(sql)
+        if not internal and text.refusal:
+            raise UowUsageError(text.refusal)
+        if self.owed is not None:
+            (back, values), self.owed = self.owed, None
+            await self._run("execute", back, *values, internal=True)
+        if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml:
+            hook(self, sql)  # may refuse (strict mode): before the statement runs
+            self.kg_dirty = True
         catalog.record(sql, args)
-        site = _site(sql)
+        site = text.site
         t0 = time.perf_counter()
         try:
             # Only the graph's own statements are graph calls: the unit of work also carries the broker, the KV store and pgvector.
             measure = (
-                graph_call_metrics.graph_call("postgres", op, skip=QUERY_LOG_SKIP, name=site, values=args, writes=_writes(op, sql))
-                if _on_graph(sql) else graph_call_metrics.not_measured()
+                graph_call_metrics.graph_call("postgres", op, skip=QUERY_LOG_SKIP, name=site, values=args,
+                                              writes=True if op in ("execute", "executemany") else text.writes)
+                if text.on_graph else graph_call_metrics.not_measured()
             )
             with measure as call:
                 result = await getattr(self._con, op)(sql, *args)
@@ -227,7 +288,13 @@ class Tx:
                 raise mapped from e
             raise
         finally:
-            QUERY_SECONDS.observe(self._db.cfg.service, site, self._class, value=time.perf_counter() - t0)
+            platform_events.emit(
+                "db.statement.completed",
+                service=self._db.cfg.service,
+                site=site,
+                statement_class=self._class,
+                duration_seconds=time.perf_counter() - t0,
+            )
         threshold = db_query_log.slow_query_ms()
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
@@ -291,35 +358,64 @@ class Tx:
             raise
 
     @asynccontextmanager
-    async def savepoint(self, name: str) -> AsyncIterator[None]:
+    async def savepoint(self, name: str, *, prelude: str | None = None, discard: bool = False) -> AsyncIterator[None]:
         """Recover from a statement error inside the unit: the only way to continue after one.
 
         The body's exception is re-raised after ``ROLLBACK TO``; the unit stays usable and no longer counts as failed.
         Swallowing the error inside the block (instead of letting it leave) leaves the unit failed.
+        ``prelude``: a statement with no parameters run first inside the savepoint, sent with ``SAVEPOINT`` in one round trip.
+        ``discard``: the block is rolled back when it ends well too (its settings end with it). In a read-only unit that rollback is owed
+        to the next statement, like settings put back: it goes in the next savepoint's message, and is never sent when the unit ends first.
         """
         if not _IDENT.fullmatch(name):
             raise ValueError(f"invalid savepoint name {name!r}")
-        await self._run("execute", f"/* pipeshub:kernel.savepoint */ SAVEPOINT {name}", internal=True)
+        back = ""
+        if self.owed is not None and not self.owed[1]:      # no values to bind: it goes in the same message
+            back, self.owed = f"{self.owed[0]}; ", None
+        if prelude is None:
+            await self._run("execute", f"/* pipeshub:kernel.savepoint */ {back}SAVEPOINT {name}", internal=True)
+        else:
+            self._check_usage(prelude)
         mark = len(self.before_commit)
         try:
+            if prelude is not None:      # inside the block: a prelude that fails is rolled back to the savepoint, as a statement of the body is
+                await self._run("execute", f"/* pipeshub:kernel.savepoint */ {back}SAVEPOINT {name}; {prelude}", internal=True)
             yield
         except Exception:
-            t0 = time.perf_counter()
-            try:
-                await self._con.execute(f"ROLLBACK TO SAVEPOINT {name}")
-                await self._con.execute(f"RELEASE SAVEPOINT {name}")
-            except Exception as e:
-                self.failed = True
-                mapped = self._db.map_error(e, self)
-                self._record("rollback_to", "kernel.savepoint", t0, mapped, getattr(e, "sqlstate", None))
-                raise mapped from e
-            del self.before_commit[mark:]  # what the rolled-back block registered (an event of its write) is rolled back with it
-            self.failed = False
+            await self._roll_back_to(name, mark)
             raise
         else:
-            if self.failed:  # the error was swallowed inside the block: nothing can be released or recovered
+            if self.failed and not discard:  # the error was swallowed inside the block: nothing can be released or recovered
                 raise FailedTransaction("a statement failed inside the savepoint block and its error was swallowed")
-            await self._run("execute", f"/* pipeshub:kernel.savepoint */ RELEASE SAVEPOINT {name}", internal=True)
+            if not discard:
+                await self._run("execute", f"/* pipeshub:kernel.savepoint */ RELEASE SAVEPOINT {name}", internal=True)
+            elif self.read_only and not self.failed:
+                # settings the block changed are undone by this rollback; a nested block's own rollback goes first
+                nested = self._owed_rollback().removeprefix(_UNDO)
+                self.owed = (f"{_UNDO}{nested}ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}", ())
+                del self.before_commit[mark:]
+            else:
+                await self._roll_back_to(name, mark)      # a swallowed error included: the rollback recovers the unit
+
+    async def _roll_back_to(self, name: str, mark: int) -> None:
+        """ROLLBACK TO and RELEASE the savepoint in one round trip; the unit no longer counts as failed."""
+        t0 = time.perf_counter()
+        try:
+            # in a multi-statement string a failed ROLLBACK TO skips the RELEASE, as two calls would
+            await self._con.execute(f"{self._owed_rollback()}ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}")
+        except Exception as e:
+            self.failed = True
+            mapped = self._db.map_error(e, self)
+            self._record("rollback_to", "kernel.savepoint", t0, mapped, getattr(e, "sqlstate", None))
+            raise mapped from e
+        self.owed = None  # the settings it would put back are the savepoint's, which are gone
+        del self.before_commit[mark:]  # what the rolled-back block registered (an event of its write) is rolled back with it
+        self.failed = False
+
+    def _owed_rollback(self) -> str:
+        """The rollback a discarded block still owes, ending in ``; ``, or "". It goes before a ROLLBACK TO: savepoints of one name nest and
+        ROLLBACK TO names the newest. Only rollbacks: they run in an aborted transaction too, which settings put back would not."""
+        return f"{self.owed[0]}; " if self.owed is not None and self.owed[0].startswith(_UNDO) else ""
 
     async def fetch_custom_plan(self, sql: str, *args: object) -> list[asyncpg.Record]:
         """``fetch`` planned for these arguments every time, whatever the unit's plan mode. For a statement whose generic plan (what a prepared statement
@@ -351,7 +447,110 @@ def _site(sql: str) -> str:
     return m.group(1) if m else "untagged"
 
 
+class _Text(NamedTuple):
+    """What ``Tx._run`` reads from a statement's text. Each field is a pure function of the text alone."""
+
+    refusal: str | None  # why the unit refuses the statement (Tx._check_usage), or None
+    graph_dml: bool  # it writes graph.nodes or graph.edges: the kg guard looks at it before it runs
+    on_graph: bool  # it names the graph schema: a graph call for the metrics
+    writes: bool | None  # what _writes answers for a fetch of it
+    site: str
+
+
+def _refusal(sql: str) -> str | None:
+    if _REBIND.search(_COMMENTS.sub(" ", sql)):
+        return "a statement may not change the unit's org, role or settings"
+    if any(_TXN_CONTROL.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
+        return "transaction control statements are not allowed inside a unit; use tx.savepoint()"
+    if any(_SQL_PREPARE.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
+        return "SQL-level PREPARE, EXECUTE and DEALLOCATE are not allowed inside a unit"
+    return None
+
+
+# The regex passes above cost about a tenth of a listing's event-loop time when run per statement, and the texts repeat: they are kept per
+# exact text (a str key compares by value, so two texts never share an answer). Bounded, as a few statements are built per call.
+TEXT_MEMO_MAX = 1024
+TEXT_MEMO_CHARS = 32_768  # a longer text is judged every time, so the memo holds at most TEXT_MEMO_MAX x this many characters
+
+
+@functools.lru_cache(maxsize=TEXT_MEMO_MAX)
+def _text_memo(sql: str) -> _Text:
+    return _judge(sql)
+
+
+def _judge(sql: str) -> _Text:
+    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql))
+
+
+def _text(sql: str) -> _Text:
+    return _text_memo(sql) if len(sql) <= TEXT_MEMO_CHARS else _judge(sql)
+
+
 MAX_SIDE_LOOPS = 4  # event loops besides the one that started KernelDB (the indexing consumers each run one)
+
+
+_writes_refused = threading.Event()
+_reads_only: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_reads_only", default=False)
+# The writes a process that refuses writes may still make, each by name (``allowed_write``). Every other write unit stays refused.
+# kg.demote_request: the request row (and notice) that asks the worker to take a connector whose kg differs from the walk back to the walk
+# (``kg.net._ask``); without it only the process that saw the difference would stop trusting kg.
+ALLOWED_WRITES = frozenset({"kg.demote_request"})
+_allowed_write: contextvars.ContextVar[str | None] = contextvars.ContextVar("pipeshub_allowed_write", default=None)
+# Key-value reads a request cannot wait for (its sign-in check): ``reserved_lane``. They take a connection from a small pool of their own,
+# so a busy process (every chat's statements queue for the main pool) answers them as fast as an idle one.
+RESERVED_POOL_MAX = 6  # with 2, chats starting together queued sign-in reads past their 1.5 s timeout
+_reserved: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_reserved_lane", default=False)
+
+
+@contextmanager
+def reserved_lane() -> Iterator[None]:
+    """The runtime units (key-value reads) opened inside run on the reserved pool, not behind the main pool's queue."""
+    token = _reserved.set(True)
+    try:
+        yield
+    finally:
+        _reserved.reset(token)
+
+
+def refuse_writes() -> None:
+    """From now on every write unit of work in this process raises ``WritesRefused`` before it takes a connection. For a process that
+    serves reads only (``app.kh_read_main``): its read units already run ``READ ONLY``, and this turns a write on its path into a loud error."""
+    _writes_refused.set()
+
+
+def writes_refused() -> bool:
+    """Whether this process (``refuse_writes``) or the work in hand (``reads_only``) may not write: the stores' own setup steps ask too."""
+    return _writes_refused.is_set() or _reads_only.get()
+
+
+def _refuse_a_write(*, write: bool) -> None:
+    # Before a pool is resolved: on a new event loop that would open a connection first, and a failing one would hide the refusal.
+    if write and writes_refused():
+        if (name := _allowed_write.get()) is None:
+            raise WritesRefused("this process serves reads only")
+        logger.info("db.allowed_write %s in a process that refuses writes", name)
+
+
+@contextmanager
+def allowed_write(name: str) -> Iterator[None]:
+    """Let the write units inside this block run where writes are refused, for one of ``ALLOWED_WRITES`` only. Keep the block to that write alone."""
+    if name not in ALLOWED_WRITES:
+        raise ValueError(f"{name!r} is not an allowed write")
+    token = _allowed_write.set(name)
+    try:
+        yield
+    finally:
+        _allowed_write.reset(token)
+
+
+@contextmanager
+def reads_only() -> Iterator[None]:
+    """``refuse_writes`` for the work done inside this block only (its task and the tasks it starts), so a test can hold a read path to it."""
+    token = _reads_only.set(True)
+    try:
+        yield
+    finally:
+        _reads_only.reset(token)
 
 
 class KernelDB:
@@ -363,6 +562,7 @@ class KernelDB:
         self._org_limits = org_limits if org_limits is not None else cast("OrgLimitsHook | None", edition.db_org_limits())
         self._pool: asyncpg.Pool | None = None
         self._jobs_pool: asyncpg.Pool | None = None
+        self._reserved_pool: asyncpg.Pool | None = None
         # asyncpg pools belong to the event loop that made them; a unit of work started from another loop (the indexing worker
         # thread runs its own) gets a pool of its own on that loop, created on first use. Keyed by the loop (a strong key, the creation
         # task holds the loop anyway) and pruned explicitly: every lookup drops, and terminates the pools of, loops that are closed; at
@@ -371,6 +571,7 @@ class KernelDB:
         # = 5 * 13 = 65 with the defaults; the server side stays under the pooler's max_db_connections whatever the number of loops.
         self._home_loop: asyncio.AbstractEventLoop | None = None
         self._side_lock = threading.Lock()
+        self._ending: set[asyncio.Task[None]] = set()  # reads whose COMMIT no caller waits for (the loop keeps tasks only weakly)
         self._side_pools: dict[asyncio.AbstractEventLoop, dict[bool, asyncio.Future[asyncpg.Pool]]] = {}
         self.capabilities: caps_mod.Capabilities | None = None
         self.profile_epoch: int | None = None
@@ -386,6 +587,8 @@ class KernelDB:
         self._pool = await create_pool(cfg.dsn, max_size=cfg.pool_max, statement_cache_size=cfg.statement_cache_size, application_name=name,
                                        idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
         try:
+            self._reserved_pool = await create_pool(cfg.reserved_dsn or cfg.dsn, max_size=RESERVED_POOL_MAX, statement_cache_size=cfg.statement_cache_size,
+                                                    application_name=name + "/reserved", idle_seconds=cfg.pool_idle_seconds, min_size=0)
             if cfg.jobs_dsn:
                 self._jobs_pool = await create_pool(cfg.jobs_dsn, max_size=cfg.jobs_pool_max, statement_cache_size=cfg.statement_cache_size,
                                                     application_name=name + "/jobs", idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
@@ -405,7 +608,7 @@ class KernelDB:
 
     def terminate(self) -> None:
         """Release every pool without awaiting, for a database whose event loop has been closed (nothing is left to run ``close``)."""
-        pools, self._pool, self._jobs_pool = [self._pool, self._jobs_pool], None, None
+        pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
         for p in pools:
             if p is not None:
                 with suppress(Exception):
@@ -415,7 +618,7 @@ class KernelDB:
                 self._drop_side(loop)
 
     async def close(self) -> None:
-        pools, self._pool, self._jobs_pool = [self._pool, self._jobs_pool], None, None
+        pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
         for p in pools:
             if p is not None:
                 await p.close()
@@ -425,11 +628,17 @@ class KernelDB:
 
     # ---- public API --------------------------------------------------------------------------------------------
     def uow(self, *, write: bool = False, timeout_ms: int | None = None, isolation: Isolation = "read_committed",
-            lineage: bool = False, custom_plan: bool = False, idempotent: bool = False) -> AbstractAsyncContextManager[Tx]:
+            lineage: bool = False, custom_plan: bool = False, idempotent: bool = False,
+            generic_plan: bool = False, pool_wait_ms: int | None = None, settings: Mapping[str, str] | None = None) -> AbstractAsyncContextManager[Tx]:
         """One transaction for the ambient org. A single attempt: retry needs :meth:`run`, which can re-run the body.
-        ``timeout_ms`` is one budget for waiting for a pooled connection and running the statements together."""
+        ``timeout_ms`` is one budget for waiting for a pooled connection and running the statements together; with ``pool_wait_ms`` the
+        wait has that bound of its own and the statements keep all of ``timeout_ms``.
+        ``generic_plan`` plans each prepared statement once per server connection and reuses the plan (partitions are pruned when it runs):
+        for units of many short keyed statements, whose planning on the partitioned graph tables costs more than running them.
+        ``settings``: planner settings of a read unit's first read, sent with its BEGIN (``kg.reader.SEEKS_FIRST``)."""
         return self._open_org(write=write, timeout_ms=timeout_ms, isolation=isolation, lineage=lineage,
-                            custom_plan=custom_plan, idempotent=idempotent, jobs=False)
+                            custom_plan=custom_plan, idempotent=idempotent, jobs=False, generic_plan=generic_plan, pool_wait_ms=pool_wait_ms,
+                            settings=settings)
 
     def runtime_uow(self, *, write: bool = False, timeout_ms: int | None = None, org: bool = False) -> AbstractAsyncContextManager[Tx]:
         """One transaction for the platform's own tables (key-value entries, the work queue): no org is bound, so no org row is visible.
@@ -438,13 +647,16 @@ class KernelDB:
         return self._open_runtime(write=write, timeout_ms=timeout_ms, org=org)
 
     def jobs_uow(self, *, write: bool = False, timeout_ms: int | None = None, isolation: Isolation = "read_committed",
-                 lineage: bool = False, custom_plan: bool = False, idempotent: bool = False) -> AbstractAsyncContextManager[Tx]:
+                 lineage: bool = False, custom_plan: bool = False, idempotent: bool = False,
+                 generic_plan: bool = False, settings: Mapping[str, str] | None = None) -> AbstractAsyncContextManager[Tx]:
         """Job processes only: the jobs pool and role, under a ``for_org`` or ``system`` context."""
         return self._open_org(write=write, timeout_ms=timeout_ms, isolation=isolation, lineage=lineage,
-                            custom_plan=custom_plan, idempotent=idempotent, jobs=True)
+                            custom_plan=custom_plan, idempotent=idempotent, jobs=True, generic_plan=generic_plan, settings=settings)
 
     async def run(self, fn: Callable[[Tx], Awaitable[T]], *, jobs: bool = False, **opts: object) -> T:
-        """Run ``fn`` in a UoW and re-run it on serialization failure, deadlock or a safe connection loss (3x, jittered backoff).
+        """Run ``fn`` in a UoW and re-run it on serialization failure, deadlock, a safe connection loss or a cached statement a
+        schema change outdated (3x, jittered backoff). Each server connection behind a pooler holds its own copy of such a
+        statement, and the failed one is dropped (``_abort``), so a re-run may meet another before they are all gone.
 
         ``fn`` must have no side effects outside the transaction.
         """
@@ -456,14 +668,16 @@ class KernelDB:
             except (RetryableConflict, ConnectionLost) as e:
                 if attempt == RETRIES_MAX or (isinstance(e, ConnectionLost) and not e.retry_safe):
                     raise
-                RETRIES.inc(type(e).__name__)
+                platform_events.emit("db.unit_of_work.retried", error_code=type(e).__name__)
                 await asyncio.sleep(BACKOFF_BASE_S * 2**attempt * (1 + random.random()))
         raise AssertionError("unreachable")
 
     # ---- internals ---------------------------------------------------------------------------------------------
     @asynccontextmanager
     async def _open_org(self, *, write: bool, timeout_ms: int | None, isolation: str, lineage: bool, custom_plan: bool,
-                      idempotent: bool, jobs: bool) -> AsyncIterator[Tx]:
+                      idempotent: bool, jobs: bool, generic_plan: bool = False, pool_wait_ms: int | None = None,
+                      settings: Mapping[str, str] | None = None) -> AsyncIterator[Tx]:
+        _refuse_a_write(write=write)
         try:
             if jobs:
                 ctx = org_context.current_or_system()
@@ -472,7 +686,7 @@ class KernelDB:
             else:
                 ctx = org_context.current()
         except (org_context.MissingOrgContext, org_context.SystemContextNotAllowed):
-            ORG_MISSING.inc(self.cfg.service)
+            platform_events.emit("db.unit_of_work.started_without_org", service=self.cfg.service)
             raise
         pool = await self._pool_here(jobs=jobs)
         if pool is None:
@@ -483,7 +697,8 @@ class KernelDB:
         async with self._open(pool, role=JOBS_ROLE if jobs else self.cfg.role, org_id=ctx.org_id or "",
                               request_id=safe_request_id(ctx.request_id), klass="jobs" if jobs else self.cfg.timeout_class,
                               write=write, timeout_ms=timeout_ms, isolation=isolation, lineage=lineage,
-                              custom_plan=custom_plan, idempotent=idempotent) as tx:
+                              custom_plan=custom_plan, idempotent=idempotent, generic_plan=generic_plan, pool_wait_ms=pool_wait_ms,
+                              settings=settings) as tx:
             token = _current_tx.set(tx)
             try:
                 yield tx
@@ -494,8 +709,11 @@ class KernelDB:
     @asynccontextmanager
     async def _open_runtime(self, *, write: bool, timeout_ms: int | None, org: bool) -> AsyncIterator[Tx]:
         # Not tracked as the current unit: a key-value read may happen while an org unit is open (config lookups), on its own connection.
+        _refuse_a_write(write=write)
         org_id = (org_context.current().org_id or "") if org else ""
-        pool = await self._pool_here(jobs=False)
+        # shortcut: only the loop that started the database has a reserved pool; another loop's reads queue on its main pool (no sign-in check runs there)
+        reserved = self._reserved_pool if _reserved.get() and asyncio.get_running_loop() is self._home_loop else None
+        pool = reserved or await self._pool_here(jobs=False)
         if pool is None:
             raise DbConfigError("KernelDB is not started")
         async with self._open(pool, role=self.cfg.role, org_id=org_id, request_id="runtime", klass=self.cfg.timeout_class,
@@ -561,9 +779,13 @@ class KernelDB:
     @asynccontextmanager
     async def _open(self, pool: asyncpg.Pool, *, role: str, org_id: str, request_id: str, klass: str, write: bool,
                     timeout_ms: int | None = None, isolation: str = "read_committed", lineage: bool = False,
-                    custom_plan: bool = False, idempotent: bool = False) -> AsyncIterator[Tx]:
+                    custom_plan: bool = False, idempotent: bool = False, generic_plan: bool = False,
+                    pool_wait_ms: int | None = None, settings: Mapping[str, str] | None = None) -> AsyncIterator[Tx]:
         if isolation not in _ISOLATION:
             raise ValueError(f"isolation must be one of {_ISOLATION}")
+        if custom_plan and generic_plan:
+            raise ValueError("a unit plans custom or generic, not both")
+        _refuse_a_write(write=write)
         if write and isolation != "read_committed":
             raise UnsupportedIsolation("write units of work run at read_committed only")
         tc = TIMEOUT_CLASSES[klass]
@@ -572,7 +794,7 @@ class KernelDB:
         work_kb = min((x for x in (tc.work_mem_kb, limits and limits.work_mem_kb) if x), default=None)
         t_start = time.perf_counter()
         try:
-            con = await pool.acquire(timeout=statement_ms / 1000)
+            con = await pool.acquire(timeout=(pool_wait_ms or statement_ms) / 1000)
         except TimeoutError as e:
             raise PoolTimeout("no pooled connection became free in time") from e
         except (OSError, asyncpg.PostgresError) as e:  # the OS or the server refused a new connection
@@ -581,23 +803,42 @@ class KernelDB:
                 raise
             raise lost from e
         waited = time.perf_counter() - t_start
-        POOL_WAIT.observe(self.cfg.service, value=waited)
-        if timeout_ms and statement_ms <= timeout_ms:      # the caller's budget covers the wait for a connection and the statement together
+        platform_events.emit("db.connection.acquired", service=self.cfg.service, wait_seconds=waited)
+        if platform_events.has_listeners("db.pool.sampled"):
+            platform_events.emit(
+                "db.pool.sampled",
+                service=self.cfg.service,
+                pool_size=pool.get_size(),
+                pool_idle=pool.get_idle_size(),
+                pool_max=pool.get_max_size(),
+            )
+        if timeout_ms and pool_wait_ms is None and statement_ms <= timeout_ms:      # the caller's budget covers the wait for a connection and the statement together
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
         tx.snapshot = isolation != "read_committed"
-        txn = con.transaction(isolation=isolation, readonly=not write)
-        outcome = "rollback"
+        tx.read_only = not write
+        txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)
+        outcome, ends_later = "rollback", False
         try:
             t_begin = time.perf_counter()
-            try:
-                await txn.start()
-            except Exception as e:
-                mapped = self.map_error(e, tx)
-                tx._record("begin", None, t_begin, mapped, getattr(e, "sqlstate", None))
-                raise mapped from e
-            await self._prologue(con, tx, role, org_id, request_id, statement_ms, tc.lock_ms, work_kb, write=write, custom_plan=custom_plan)
+            merged = None if write else read_begin_sql(isolation, _prologue_args(role, org_id, request_id, statement_ms, tc.lock_ms, work_kb,
+                                                                                  custom_plan=custom_plan, generic_plan=generic_plan), settings)
+            if merged is not None:
+                txn = _SqlTxn(con)
+                await self._begin_read(con, tx, merged, t_begin)
+            else:
+                try:
+                    await txn.start()
+                except Exception as e:
+                    mapped = self.map_error(e, tx)
+                    tx._record("begin", None, t_begin, mapped, getattr(e, "sqlstate", None))
+                    raise mapped from e
+                await self._prologue(con, tx, role, org_id, request_id, statement_ms, tc.lock_ms, work_kb, write=write, custom_plan=custom_plan,
+                                     generic_plan=generic_plan)
+                for name, value in (settings or {}).items():
+                    await tx._run("execute", "/* pipeshub:kernel.settings */ SELECT set_config($1, $2, true)", name, value, internal=True)
+            tx.settings = settings
             if lineage:
                 await tx._run("execute", "/* pipeshub:kernel.lineage */ SELECT set_config('app.org_lineage', "
                               "array_to_string(kernel.org_lineage(current_setting('app.org_id')), ','), true)", internal=True)
@@ -611,8 +852,12 @@ class KernelDB:
             await self._check_alive(con, tx, write=write)
             tx.commit_sent = True
             t_commit = time.perf_counter()
+            # Its rows are read, and the COMMIT of a read cannot take them back: the caller does not wait for that round trip. A serializable read's can (its
+            # answer says whether what it read was consistent), and a side loop may close before a task on it is done.
+            ends_later = isinstance(txn, _SqlTxn) and isolation != "serializable" and asyncio.get_running_loop() is self._home_loop
             try:
-                await txn.commit()
+                if not ends_later:
+                    await txn.commit()
             except Exception as e:
                 mapped = self.map_error(e, tx)
                 failure = CommitOutcomeUnknown("connection lost after COMMIT was sent") if isinstance(mapped, ConnectionLost) else mapped
@@ -627,8 +872,16 @@ class KernelDB:
             raise
         finally:
             tx._close()
-            await self._release(pool, con)
-            UOW_SECONDS.observe(self.cfg.service, outcome, value=time.perf_counter() - t_start)
+            if ends_later:
+                self._end_later(pool, con)
+            else:
+                await self._release(pool, con)
+            platform_events.emit(
+                "db.unit_of_work.completed",
+                service=self.cfg.service,
+                outcome=outcome,
+                duration_seconds=time.perf_counter() - t_start,
+            )
 
     async def _check_alive(self, con: asyncpg.Connection, tx: Tx, *, write: bool) -> None:
         """COMMIT of an aborted transaction answers ROLLBACK without an error, so ask first. The flag is the fast path;
@@ -652,10 +905,21 @@ class KernelDB:
                 tx.discard = True
                 raise FailedTransaction("the unit's transaction ended and another began; the unit was rolled back")
 
+    async def _begin_read(self, con: asyncpg.Connection, tx: Tx, sql: str, t0: float) -> None:
+        try:
+            await con.execute(sql)
+        except Exception as e:
+            if getattr(e, "sqlstate", None) == _ROLE_LEAK_STATE:
+                platform_events.emit("db.session_role.leaked", service=self.cfg.service)
+                logger.error("a session role was found on a pooled connection; discarding it")
+                raise SessionRoleLeak("a session-level role was left on the pooled connection") from e
+            mapped = self.map_error(e, tx, prologue=True)
+            tx._record("prologue", None, t0, mapped, getattr(e, "sqlstate", None))
+            raise mapped from e
+
     async def _prologue(self, con: asyncpg.Connection, tx: Tx, role: str, org_id: str, request_id: str, statement_ms: int,
-                        lock_ms: int, work_kb: int | None, *, write: bool, custom_plan: bool) -> None:
-        args = [role, org_id, request_id, f"{statement_ms}ms", f"{lock_ms}ms",
-                "force_custom_plan" if custom_plan else "auto", f"{work_kb}kB" if work_kb else ""]
+                        lock_ms: int, work_kb: int | None, *, write: bool, custom_plan: bool, generic_plan: bool = False) -> None:
+        args = _prologue_args(role, org_id, request_id, statement_ms, lock_ms, work_kb, custom_plan=custom_plan, generic_plan=generic_plan)
         fenced = write and self.profile_epoch is not None
         t0 = time.perf_counter()
         try:
@@ -668,7 +932,7 @@ class KernelDB:
         if row:
             tx.started = row["started"]
         if pre != "none":
-            ROLE_LEAKS.inc(self.cfg.service)
+            platform_events.emit("db.session_role.leaked", service=self.cfg.service)
             logger.error("session role %r found on a pooled connection; discarding it", pre)
             raise SessionRoleLeak("a session-level role was left on the pooled connection")
 
@@ -676,17 +940,39 @@ class KernelDB:
         """Roll back and keep the connection, unless that is unsafe: then drop it.
 
         Dropped without a rollback: a leaked session role (the pooler closes its server connection when the client vanishes
-        inside a transaction) and a lost connection. After a cancellation asyncpg has already asked the server to cancel
+        inside a transaction), a lost connection, and a prepared statement a schema change outdated: behind a pooler that keeps
+        prepared statements (``max_prepared_statements``) the server connection still holds it, so it goes with the client and
+        the re-run (``run``) is prepared on another. After a cancellation asyncpg has already asked the server to cancel
         the running statement, and the rollback below waits for that.
         """
         exc = _current_exception()
-        if not tx.discard and not connection_closed(con) and not isinstance(exc, (SessionRoleLeak, ConnectionLost, CommitOutcomeUnknown)):
+        if not tx.discard and not connection_closed(con) and not isinstance(
+                exc, (SessionRoleLeak, ConnectionLost, CommitOutcomeUnknown, CachedPlanInvalidated, asyncpg.InvalidCachedStatementError)):
             try:
                 await asyncio.wait_for(txn.rollback(), ABORT_TIMEOUT_S)
                 return
             except BaseException:
                 pass
         _terminate(con)
+
+    def _end_later(self, pool: asyncpg.Pool, con: asyncpg.Connection) -> None:
+        """End a finished read without waiting for it. The task starts eagerly, so the COMMIT is sent now: a scheduled task would send it a
+        loop turn later, and until then the pooler's server connection stays held by an idle transaction."""
+        ending = asyncio.Task(self._end_read(pool, con), loop=asyncio.get_running_loop(), context=contextvars.copy_context(), eager_start=True)
+        self._ending.add(ending)
+        ending.add_done_callback(self._ending.discard)
+
+    async def _end_read(self, pool: asyncpg.Pool, con: asyncpg.Connection) -> None:
+        """COMMIT a finished read and give its connection back; one that cannot be ended is dropped, never reused inside its transaction."""
+        try:
+            await con.execute("COMMIT")
+        except BaseException as e:
+            _terminate(con)
+            if not isinstance(e, Exception):
+                raise
+            logger.warning("the COMMIT of a finished read failed (%s); its connection was dropped", type(e).__name__)
+        finally:
+            await self._release(pool, con)
 
     async def _release(self, pool: asyncpg.Pool, con: asyncpg.Connection) -> None:
         try:
@@ -701,6 +987,8 @@ class KernelDB:
         """Translate a driver error into a typed one; unclassified errors pass through unchanged."""
         if isinstance(e, DbError):
             return e
+        if isinstance(e, asyncpg.InvalidCachedStatementError):
+            return CachedPlanInvalidated(str(e))
         state = getattr(e, "sqlstate", None)
         if state == "40001":
             return SerializationConflict(str(e))

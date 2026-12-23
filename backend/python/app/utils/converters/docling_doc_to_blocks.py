@@ -17,12 +17,14 @@ from app.models.blocks import (
     TableMetadata,
     summary_with_captions,
 )
+from app.utils.error_class import error_text
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.register_diagram import apply_register_pairs, register_pairs
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
+    header_first_table_enrichment,
     indexing_llm_or_none,
     normalize_grid,
     simple_table_enrichment,
@@ -237,7 +239,7 @@ class DoclingDocToBlocksConverter():
                                 bounding_boxes = [Point(x=corner[0], y=corner[1]) for corner in normalized_corners]
                                 block.citation_metadata.bounding_boxes = bounding_boxes
                             except Exception as e:
-                                self.logger.warning(f"Failed to process bounding boxes: {e}")
+                                self.logger.warning(f"Failed to process bounding boxes: {error_text(e)}")
                                 # Don't set bounding_boxes if processing fails
                 elif isinstance(prov, dict) and DOCLING_REF_NODE in prov:
                     # Handle legacy reference format if needed
@@ -570,7 +572,7 @@ class DoclingDocToBlocksConverter():
             elif item_type == DOCLING_TABLE_BLOCK_TYPE:
                 result = await _handle_table_block(item, doc_dict, parent_index, ref_path,level,doc)
             else:
-                self.logger.error(f"❌ Unknown item type: {item_type} {item}")
+                self.logger.error(f"Unknown item type: {item_type} {item}")
                 return None
 
             return result
@@ -600,7 +602,12 @@ class DoclingDocToBlocksConverter():
                 valid_refs.append(ref_path)
 
             if grids:
-                if skip_table_enrichment:
+                from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
+
+                if not await indexing_allows(TABLE_LLM):
+                    # The org's AI mode turns table summaries off: no model will say which row is the header.
+                    results = [header_first_table_enrichment(grid) for grid in grids]
+                elif skip_table_enrichment:
                     results = [simple_table_enrichment(grid) for grid in grids]
                 else:
                     llm = await indexing_llm_or_none(self.config, self.logger)

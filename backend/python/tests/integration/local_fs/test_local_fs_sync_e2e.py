@@ -125,7 +125,7 @@ OWNER = User(email="owner@example.com", id="owner-e2e-1", org_id=ORG_ID)
 PRIOR_SYNC_TIME_MS = 1_700_000_000_000
 RESUME_CURSOR = "cursor-from-the-previous-run"
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("hard_delete_by_default")]  # these cover the hard delete
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +216,6 @@ class LocalFsTransactionStore(MockTransactionStore):
         connector_id,
         status_filters,
         limit=None,
-        offset=0,
         record_group_id=None,
         is_placeholder=None,
         after_key=None,
@@ -228,7 +227,7 @@ class LocalFsTransactionStore(MockTransactionStore):
             for d in self._s.collections.get(CollectionNames.RECORDS.value, {}).values()
             if d.get("orgId") == org_id
             and d.get("connectorId") == connector_id
-            and d.get("indexingStatus") in status_filters
+            and (not status_filters or d.get("indexingStatus") in status_filters)   # None or empty: any status, as the providers
             and matches_visibility(d, visibility)
         ]
         if exclude_statuses:
@@ -238,8 +237,6 @@ class LocalFsTransactionStore(MockTransactionStore):
         docs.sort(key=lambda d: d["_key"])
         if after_key is not None:
             docs = [d for d in docs if d["_key"] > after_key]
-        else:
-            docs = docs[offset:]
         if limit is not None:
             docs = docs[:limit]
         return [await self.get_file_record_by_id(d["_key"]) or self._doc_to_record(d) for d in docs]
@@ -538,11 +535,10 @@ class TestRunSync:
         assert connector._external_record_id_for_rel_path("kept.txt") in remaining
         assert connector._external_record_id_for_rel_path("stale.txt") not in remaining
 
-    async def test_full_run_prunes_a_vanished_record_that_is_in_the_trash(
+    async def test_full_run_leaves_a_vanished_record_in_the_trash_for_the_purge(
         self, connector: LocalFsConnector, graph_store
     ) -> None:
-        # The prune lists every record, trash included; a LIVE listing would
-        # never retire a trashed record whose file is gone.
+        # Turning the trash off changes new deletes only.
         await _seed_files(connector, "stale.txt", "kept.txt")
         stale_id = connector._external_record_id_for_rel_path("stale.txt")
         for doc in _records_snapshot(graph_store).values():
@@ -552,8 +548,7 @@ class TestRunSync:
         await self._run(connector, [(_events_for("kept.txt"), False)])
 
         remaining = {doc.get("externalRecordId") for doc in _records_snapshot(graph_store).values()}
-        assert connector._external_record_id_for_rel_path("kept.txt") in remaining
-        assert stale_id not in remaining
+        assert {connector._external_record_id_for_rel_path("kept.txt"), stale_id} <= remaining
 
     @staticmethod
     def _resume_point() -> dict[str, Any]:

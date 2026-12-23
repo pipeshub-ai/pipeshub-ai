@@ -190,6 +190,56 @@ describe('custom token expiry', () => {
   });
 });
 
+// The new token's value is shown once, in this panel.
+describe('closing while a token is created', () => {
+  it('cannot close the panel until the token is shown', async () => {
+    let finish: (value: { token: { accessToken: string } }) => void = () => {};
+    createToken.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    await openMintForm();
+    const closeButton = () =>
+      screen.getByRole('button', { name: en.common.close }) as HTMLButtonElement;
+    expect(closeButton().disabled).toBe(false);
+
+    fireEvent.click(mintButton());
+
+    await waitFor(() => expect(closeButton().disabled).toBe(true));
+    finish({ token: { accessToken: 'phsvc_test' } });
+    await waitFor(() => expect(closeButton().disabled).toBe(false));
+    expect(screen.getByText(tokens.copyNowTitle)).toBeTruthy();
+  });
+
+  it('can close again once the panel moves to another account', async () => {
+    createToken.mockReturnValue(new Promise(() => {}));
+    const { rerender } = render(
+      <Theme>
+        <ServiceAccountTokensPanel open onOpenChange={() => {}} account={ACCOUNT} />
+      </Theme>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(tokens.newToken) }));
+    fireEvent.change(screen.getByPlaceholderText(tokens.namePlaceholder), {
+      target: { value: 'Release digest job' },
+    });
+    fireEvent.click(await screen.findByRole('checkbox'));
+    const closeButton = () =>
+      screen.getByRole('button', { name: en.common.close }) as HTMLButtonElement;
+
+    fireEvent.click(mintButton());
+    await waitFor(() => expect(closeButton().disabled).toBe(true));
+
+    rerender(
+      <Theme>
+        <ServiceAccountTokensPanel
+          open
+          onOpenChange={() => {}}
+          account={{ ...ACCOUNT, id: '507f1f77bcf86cd799439013', fullName: 'Other' }}
+        />
+      </Theme>
+    );
+
+    await waitFor(() => expect(closeButton().disabled).toBe(false));
+  });
+});
+
 describe('days left on a token', () => {
   const HOUR = 60 * 60 * 1000;
   const token = (name: string, msLeft: number) => ({

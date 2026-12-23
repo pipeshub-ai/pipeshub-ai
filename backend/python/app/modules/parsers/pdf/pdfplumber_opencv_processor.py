@@ -34,10 +34,12 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
 )
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed, plan_page_ocr
 from app.services.messaging.config import messaging_env
 from app.services.paid_cache.access import remember_cache
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES
+from app.utils.error_class import error_text
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.llm import get_llm_for_role
@@ -48,6 +50,7 @@ from app.utils.table_enrichment import (
     enrich_table_grid,
     enrich_tables,
     normalize_grid,
+    tables_without_model,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -271,6 +274,21 @@ class PDFPlumberOpenCVProcessor:
             )
         return pages_data
 
+    async def parse_document_with_page_ocr(
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle, *, private_ocr_done: bool = False,
+    ) -> PdfPagesParsed:
+        """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
+
+        Looking for those pages comes first, and the AI settings are read only when there are some, so a text PDF
+        pays almost nothing and an unreadable settings store stops the record before the layout parse.
+        """
+        if isinstance(content, BytesIO):
+            content.seek(0)
+            content = content.read()
+        plan = await plan_page_ocr(content, self.config, self.logger, private_ocr_done=private_ocr_done)
+        pages = await self.parse_document(doc_name, content)
+        return await plan.apply(content, pages)
+
     async def create_blocks(
         self,
         parsed_data: List[ParsedPageData],
@@ -294,6 +312,10 @@ class PDFPlumberOpenCVProcessor:
                 for region in pd.regions:
                     if region.type == LayoutRegionType.TABLE and region.table_grid:
                         table_regions.append(region)
+        if table_regions and await tables_without_model(None):
+            # The org's AI mode turns table summaries off: plain rows, no model built.
+            skip_llm_enrichment = True
+            table_regions = []
 
         table_enrichments: dict[int, TableEnrichmentResult] = {}
         if table_regions:
@@ -305,7 +327,7 @@ class PDFPlumberOpenCVProcessor:
                 except Exception as e:
                     # Without an LLM the tables still index as plain rows; failing the
                     # parse would send the whole document to OCR, which needs one too.
-                    self.logger.warning("No indexing LLM for table enrichment, keeping plain rows: %s", e)
+                    self.logger.warning("No indexing LLM for table enrichment, keeping plain rows: %s", error_text(e))
                     skip_llm_enrichment = True
                 else:
                     # The table calls reach the paid-result cache through the ambient cache, as on the Docling path.
