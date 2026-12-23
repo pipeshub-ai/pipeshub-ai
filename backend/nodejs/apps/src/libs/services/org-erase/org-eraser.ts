@@ -94,7 +94,8 @@ export function isPaidCacheTombstone(key: string, orgId: string): boolean {
  * revocations of its people and sessions (`harness:signin:revoked:<org>[:…]`, 24 h; nobody of the org is left to
  * sign in), the agent runs' spend (`harness:spend:{<org>:<run>}`), and the paid-result cache's refresh markers
  * (`pc:refresh:{<org>:<record>}:<event>`, `pc:refreshdone:…`; its `pc:deleted` tombstones stay and fence the late
- * writers).
+ * writers). Last, keys without an expiry: the permission epochs of its connectors, collections and people
+ * (`state:epoch:ge:<org>:…`, `state:epoch:pe:<org>:…`) and the indexing passes' places (`state:indexing:<pass>:<org>`).
  */
 const sharedRedisPatterns = (orgId: string): string[] => [
   `*pipeshub:accessible_records:v1:*:${orgId}:*`,
@@ -104,6 +105,9 @@ const sharedRedisPatterns = (orgId: string): string[] => [
   `*harness:spend:{${orgId}:*`,
   `*pc:refresh:{${orgId}:*`,
   `*pc:refreshdone:{${orgId}:*`,
+  `*state:epoch:ge:${orgId}:*`,
+  `*state:epoch:pe:${orgId}:*`,
+  `*state:indexing:*:${orgId}`,
 ];
 
 /** A Redis glob with `*` as its only wildcard, as a whole-key regular expression. */
