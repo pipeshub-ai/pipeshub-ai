@@ -928,6 +928,21 @@ Docker proxy, or later). On an older `image.tag` the sidecar crash-loops and
 `run_code` fails. Upgrade `image.tag`, or set `sandbox.proxy.image` to a newer
 image.
 
+## Rolling updates of the app
+
+A starting app pod runs about nine processes at once and holds its node's CPU at the limit for up to ~135 s. The
+chart keeps the app available through that:
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `spreadAcrossNodes` | `true` | prefer one app pod per node: a soft anti-affinity plus a soft topology spread (`ScheduleAnyway`, never leaves a pod Pending). Setting `affinity` replaces both rules, so an `affinity` with only a `nodeAffinity` also drops the spread; to keep it, leave `affinity` empty and use `nodeSelector` or `tolerations`. Off while the app pod holds a claim (a ReadWriteOnce data volume, `sandbox.dind.storage.existingClaim` with the DinD sidecar in the app pod, or any `persistentVolumeClaim` in `volumes` or `extraVolumes`, ReadWriteMany included, since the chart cannot see that claim's access mode): a replacement steered to another node could wait for a disk only one node can attach, so with a shared extra claim the replacement may also land beside the serving pod |
+| `healthCheck.livenessProbe.timeoutSeconds`, `.failureThreshold` | `10`, `10` | a starved answer is not a restart: ~145 s of failure at a 15 s period before a restart (was 5 s x 3). A hung pod stays in the Service until readiness fails (~120 s) |
+| `rollingUpdate` | `maxSurge: 1`, `maxUnavailable: 0` | add a pod before removing one. `values-eks.yaml` keeps 0 / 1 (one app pod per node) |
+
+Upgrading from a release that defaulted `spreadAcrossNodes: false` rolls the app once (the pod template changes).
+That upgrade can still restart the pod that is serving: its probes are fixed when it was created, so it keeps the old liveness budget (about 35 s) while its replacement starts; the longer budget covers the rollouts after it.
+Set `spreadAcrossNodes: false` to keep the old placement.
+
 ## Parsing in its own pods
 
 Off by default (the chart renders as without it). `parsing.enabled=true` adds a
