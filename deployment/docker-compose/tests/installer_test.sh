@@ -3034,6 +3034,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
   volume_exists() { true; }
+  eval "$(extract_fn should_pull_image "$INNER_INSTALLER")"; FLAG_NO_PULL=false
   # Never empty in the installer; bash 3.2 under set -u calls an empty array unbound.
   PROJECT_NAME=qa; COMPOSE_FILES=(-f docker-compose.yml); FLAG_YES=true; BOLD=""; RESET=""
   ENV_FILE="$TMP_ROOT/qdrant.env"; MONGO_BACKUP_DIR="$TMP_ROOT/qdrant-backups"
@@ -3050,6 +3051,9 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   READS="$TMP_ROOT/qdrant.reads"  # volume reads of the run tagged RUN_TAG (default A)
   docker() {
     case "$*" in
+      # The images on this host: every one, but those NO_IMAGE matches (a regex); PULL_FAILS, those no pull can get either.
+      "image inspect "*) [[ -z "${NO_IMAGE:-}" || ! "$3" =~ $NO_IMAGE ]]; return ;;
+      "pull "*) echo "${*: -1}" >>"$TMP_ROOT/qdrant.pulls"; [[ -z "${PULL_FAILS:-}" || ! "${*: -1}" =~ $PULL_FAILS ]]; return ;;
       # The upgrade lock: LOCK_HELD, another run holds it; LOCK_OTHER, the lock found at release is not this run's.
       "create --name qa-qdrant-upgrade-lock "*)
         [[ -z "${LOCK_HELD:-}" && ! -e "$LOCKFILE" ]] || return 1
@@ -3116,6 +3120,19 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
 
   out="$(NO_QDRANT=1; set -eo pipefail; run "" "" && echo went-on)"
   check_exact "a project without a Qdrant service (docker-compose.postgres-only.yml) goes on, and opens nothing" "$out$(cat "$OPENED")" "went-on"
+
+  # Every image of the walk is had before anything stops.
+  : >"$TMP_ROOT/qdrant.stopped"; : >"$TMP_ROOT/qdrant.pulls"
+  out="$(FLAG_NO_PULL=true; NO_IMAGE='v1\.(16|18)'; run 1.15.5 "")"
+  check "--no-pull with images missing names them all" "$out" "(--no-pull): qdrant/qdrant:v1.16.3 qdrant/qdrant:v1.18.3. docker pull them"
+  check "and says that nothing was changed" "$out" "Nothing was stopped or changed."
+  check_exact "nothing was pulled, stopped or opened" "$(cat "$TMP_ROOT/qdrant.pulls" "$TMP_ROOT/qdrant.stopped" "$OPENED")" ""
+  out="$(NO_IMAGE='v1\.(15|17|19)'; PULL_FAILS='v1\.(17|19)'; run 1.15.5 "")"
+  check "images that cannot be pulled are all named" "$out" "could not pull: qdrant/qdrant:v1.17.1 qdrant/qdrant:v1.19.2. docker pull them"
+  check_exact "after a try at each missing one" "$(tr '\n' ' ' <"$TMP_ROOT/qdrant.pulls")" "qdrant/qdrant:v1.15.5 qdrant/qdrant:v1.17.1 qdrant/qdrant:v1.19.2 "
+  check_exact "and nothing was stopped or opened" "$(cat "$TMP_ROOT/qdrant.stopped" "$OPENED")" ""
+  out="$(NO_IMAGE='v1\.1'; run 1.17.1 "")"
+  check_exact "missing images that can be pulled do not stop the walk" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(run 1.17.1 1.15.5)"
   check_exact "a rerun resumes from the volume's record, not .env" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
