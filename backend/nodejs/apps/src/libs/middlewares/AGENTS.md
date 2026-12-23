@@ -34,6 +34,7 @@ flowchart LR
 | `rate-limit.middleware.ts`, `email-rate-limit.middleware.ts` | IP and per-address rate limits |
 | `operator-key-guard.middleware.ts` | Refuses query parameter names that could act as MongoDB operators |
 | `xss-sanitization.middleware.ts`, `no-framing.middleware.ts` | Input sanitising (what this server answers, not a GET for a page of the web app: see `SERVER_PATH`) and anti-framing headers |
+| `precompressed-static.middleware.ts` | `precompressedStatic(publicDir)`: answers a build asset under `/_next/static` with the `.br` or `.gz` copy the image holds (written by `frontend/scripts/compress-static.mjs`); it runs right before `express.static`, never for the API |
 | `../utils/error-class.ts` | `classifyRequestError`, `levelFor`: the class and level both lines use |
 
 ## Rules
