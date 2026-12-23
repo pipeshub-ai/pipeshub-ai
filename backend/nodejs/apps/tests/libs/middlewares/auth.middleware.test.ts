@@ -1650,6 +1650,30 @@ describe('AuthMiddleware', () => {
       expect(error.message).to.include('Password reset link expired')
     })
 
+    it('says an email link was used, not a password link, when the address was changed since', async () => {
+      tokenService.verifyScopedToken.resolves({
+        userId: 'user1',
+        orgId: 'org1',
+        iat: Math.floor((Date.now() - 100000) / 1000),
+        scopes: [TokenScopes.VALIDATE_EMAIL],
+      })
+      sinon.stub(UserActivities, 'findOne').returns(
+        createMockQuery({ activityType: 'PASSWORD CHANGED', createdAt: new Date() }),
+      )
+
+      const next = createMockNext()
+      await authMiddleware.scopedTokenValidator(TokenScopes.VALIDATE_EMAIL)(
+        createMockRequest({ headers: { authorization: 'Bearer scoped-token' } }),
+        createMockResponse(),
+        next,
+      )
+
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(UnauthorizedError)
+      expect(error.message).to.include('This email link was already used or has expired')
+      expect(error.message).not.to.match(/password/i)
+    })
+
     it('should allow password reset token if no recent password change activity', async () => {
       const decoded = {
         userId: 'user1',

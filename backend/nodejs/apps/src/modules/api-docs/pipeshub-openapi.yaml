@@ -41358,6 +41358,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: |
+            Too many address changes to this new address were requested in the current minute
+            (`ADDRESS_RATE_LIMIT_PER_MINUTE`, default 60, across all clients). No mail was sent and nothing was
+            changed. Try again after `Retry-After` seconds.
+          headers:
+            Retry-After:
+              description: Seconds until the current minute ends.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '500':
           description: |
             Internal server error (DB save or event publish failure, including an `address.country` outside the accepted list, which the database refuses).
@@ -41722,6 +41736,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: |
+            Too many address changes to this new address were requested in the current minute
+            (`ADDRESS_RATE_LIMIT_PER_MINUTE`, default 60, across all clients). No mail was sent and nothing was
+            changed. Try again after `Retry-After` seconds.
+          headers:
+            Retry-After:
+              description: Seconds until the current minute ends.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '502':
           description: |
             The verification email was not sent because the mail (SMTP) server or the mail service

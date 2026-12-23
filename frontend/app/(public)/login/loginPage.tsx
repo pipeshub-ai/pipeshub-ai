@@ -18,6 +18,13 @@ import { getSamlErrorDescription } from '../../../ee/lib/auth/saml-errors';
 import { isElectron } from '@/lib/electron';
 import { requestElectronServerUrlChange } from '@/lib/store/auth-store';
 
+/** Why an email change failed, by the code `/reset-email` sends. Text in the address itself is never shown. */
+const EMAIL_VERIFY_FAILURES = new Map([
+  ['missing_token', 'auth.login.emailVerifyMissingToken'],
+  ['link_expired', 'auth.login.emailVerifyLinkExpired'],
+  ['email_in_use', 'auth.login.emailVerifyEmailInUse'],
+]);
+
 // --- Auth step state machine --------------------------------------------------
 
 type AuthStep =
@@ -113,9 +120,11 @@ export default function LoginPage() {
           description: t('auth.login.emailVerifiedDescription'),
         });
       } else {
-        const detail = params.get('email_verify_msg');
         toast.error(t('auth.login.emailVerifyFailedTitle'), {
-          description: detail?.trim() || t('auth.login.emailVerifyFailedDescription'),
+          description: t(
+            EMAIL_VERIFY_FAILURES.get(params.get('email_verify_code') ?? '') ??
+              'auth.login.emailVerifyFailedDescription',
+          ),
         });
       }
       router.replace('/login');
