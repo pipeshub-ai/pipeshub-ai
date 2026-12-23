@@ -12,6 +12,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.connectors.core.registry.folder_scope import listed_record_ids
+from app.connectors.sources.s3.base_connector import (
+    get_folder_path_segments_from_key,
+    get_parent_path_from_key,
+)
 from app.connectors.sources.s3.connector import S3Connector
 
 
@@ -327,3 +332,46 @@ class TestS3CreateConnector:
         )
 
         assert isinstance(connector, S3Connector)
+
+
+# ===========================================================================
+# Empty path segments
+# ===========================================================================
+class TestS3EmptyPathSegments:
+    """A key with an empty segment ("a//b") gets no folder for that segment."""
+
+    def test_folder_segments(self) -> None:
+        assert get_folder_path_segments_from_key("a//b/c") == ["a", "a/b"]
+        assert get_folder_path_segments_from_key("double//slash.txt") == ["double"]
+        assert get_folder_path_segments_from_key("a///b//c") == ["a", "a/b"]
+
+    def test_parent_path(self) -> None:
+        assert get_parent_path_from_key("a//b/c") == "a/b"
+        assert get_parent_path_from_key("double//slash.txt") == "double"
+
+    def test_leading_and_trailing_slash(self) -> None:
+        assert get_folder_path_segments_from_key("/a/b.txt") == ["a"]
+        assert get_folder_path_segments_from_key("a/b/") == ["a"]
+        assert get_parent_path_from_key("/a/b.txt") == "a"
+        assert get_parent_path_from_key("a/b/") == "a"
+        assert get_parent_path_from_key("/") is None
+
+    def test_full_listing_keeps_the_folders_and_not_the_nameless_one(self) -> None:
+        listed = listed_record_ids("bucket", "double//slash.txt")
+        assert {f"bucket/{s}" for s in get_folder_path_segments_from_key("double//slash.txt")} <= listed
+        assert "bucket/double//slash.txt" in listed
+        assert "bucket/double/" not in listed
+
+    @pytest.mark.asyncio
+    async def test_file_keeps_its_exact_key_under_the_named_folder(self, s3_connector) -> None:
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(return_value=None)
+        processor.get_record_by_external_revision_id = AsyncMock(return_value=None)
+
+        record, _ = await s3_connector._process_s3_object(
+            {"Key": "double//slash.txt", "ETag": '"e"', "Size": 1}, "bucket"
+        )
+
+        assert record.external_record_id == "bucket/double//slash.txt"
+        assert record.parent_external_record_id == "bucket/double"
+        assert record.record_name == "slash.txt"

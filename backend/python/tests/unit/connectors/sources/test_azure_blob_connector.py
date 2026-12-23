@@ -20,6 +20,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator
+from app.connectors.core.registry.folder_scope import listed_record_ids
 from app.connectors.sources.azure_blob.connector import (
     AzureBlobConnector,
     AzureBlobDataSourceEntitiesProcessor,
@@ -33,6 +34,42 @@ from app.connectors.sources.azure_blob.connector import (
     parse_parent_external_id,
 )
 from app.models.entities import FileRecord, RecordGroupType, RecordType, User
+
+
+class TestAzureBlobEmptyPathSegments:
+    """A key with an empty segment ("a//b") gets no folder for that segment."""
+
+    def test_folder_segments(self) -> None:
+        assert get_folder_path_segments_from_blob_name("a//b/c") == ["a", "a/b"]
+        assert get_folder_path_segments_from_blob_name("double//slash.txt") == ["double"]
+        assert get_folder_path_segments_from_blob_name("a///b//c") == ["a", "a/b"]
+
+    def test_parent_path(self) -> None:
+        assert get_parent_path_from_blob_name("a//b/c") == "a/b"
+        assert get_parent_path_from_blob_name("double//slash.txt") == "double"
+
+    def test_leading_and_trailing_slash(self) -> None:
+        assert get_folder_path_segments_from_blob_name("/a/b.txt") == ["a"]
+        assert get_folder_path_segments_from_blob_name("a/b/") == ["a"]
+        assert get_parent_path_from_blob_name("/a/b.txt") == "a"
+        assert get_parent_path_from_blob_name("a/b/") == "a"
+        assert get_parent_path_from_blob_name("/") is None
+
+    def test_full_listing_keeps_the_folders_and_not_the_nameless_one(self) -> None:
+        listed = listed_record_ids("bucket", "double//slash.txt")
+        assert {f"bucket/{s}" for s in get_folder_path_segments_from_blob_name("double//slash.txt")} <= listed
+        assert "bucket/double//slash.txt" in listed
+        assert "bucket/double/" not in listed
+
+    @pytest.mark.asyncio
+    async def test_folder_marker_with_an_empty_segment(self, azure_blob_connector) -> None:
+        c = azure_blob_connector
+        TestFolderFilter._prepare(c, {None: ["a//b/"]})
+
+        await c._sync_container("c1")
+
+        assert c._ensure_parent_folders_exist.await_args.args[:2] == ("c1", ["a", "a/b"])
+
 
 
 # ---------------------------------------------------------------------------

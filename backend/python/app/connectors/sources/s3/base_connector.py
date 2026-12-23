@@ -152,12 +152,9 @@ def get_parent_path_from_key(key: str) -> str | None:
     """
     if not key:
         return None
-    # Remove leading slash and trailing slash (if present)
-    normalized_key = key.lstrip("/").rstrip("/")
-    if not normalized_key or "/" not in normalized_key:
-        return None
-    parent_path = "/".join(normalized_key.split("/")[:-1])
-    return parent_path if parent_path else None
+    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
+    parts = [p for p in key.split("/") if p]
+    return "/".join(parts[:-1]) or None
 
 
 def get_folder_path_segments_from_key(key: str) -> list[str]:
@@ -173,13 +170,9 @@ def get_folder_path_segments_from_key(key: str) -> list[str]:
     Returns:
         List of cumulative path segments (folders only), root to leaf, no duplicates.
     """
-    if not key:
-        return []
-    normalized = key.lstrip("/").rstrip("/")
-    if not normalized or "/" not in normalized:
-        return []
-    parts = normalized.split("/")
-    # Last part is the file (or folder key); segments are the folder path prefix
+    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
+    parts = [p for p in key.split("/") if p]
+    # The last part is the file (or folder key); segments are the folder path prefix
     return ["/".join(parts[:i]) for i in range(1, len(parts))]
 
 

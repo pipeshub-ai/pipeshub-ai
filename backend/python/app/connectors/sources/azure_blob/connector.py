@@ -164,12 +164,9 @@ def get_parent_path_from_blob_name(blob_name: str) -> str | None:
     """
     if not blob_name:
         return None
-    # Remove leading slash and trailing slash (if present)
-    normalized_name = blob_name.lstrip("/").rstrip("/")
-    if not normalized_name or "/" not in normalized_name:
-        return None
-    parent_path = "/".join(normalized_name.split("/")[:-1])
-    return parent_path if parent_path else None
+    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
+    parts = [p for p in blob_name.split("/") if p]
+    return "/".join(parts[:-1]) or None
 
 
 def get_folder_path_segments_from_blob_name(blob_name: str) -> list[str]:
@@ -183,13 +180,9 @@ def get_folder_path_segments_from_blob_name(blob_name: str) -> list[str]:
         'a/b/c/file.txt' -> ['a', 'a/b', 'a/b/c']
         'file.txt'       -> []
     """
-    if not blob_name:
-        return []
-    normalized = blob_name.lstrip("/").rstrip("/")
-    if not normalized or "/" not in normalized:
-        return []
-    parts = normalized.split("/")
-    # Last part is the file (or folder blob); segments are the folder path prefix
+    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
+    parts = [p for p in blob_name.split("/") if p]
+    # The last part is the file (or folder blob); segments are the folder path prefix
     return ["/".join(parts[:i]) for i in range(1, len(parts))]
 
 
@@ -1285,7 +1278,7 @@ class AzureBlobConnector(BaseConnector):
                     if self._is_folder_blob(blob_dict):
                         # A folder marker ('a/b/') or an ADLS Gen2 directory ('a/b') is the same
                         # folder record that the paths of its files imply (container/a/b).
-                        folder = blob_name.strip("/")
+                        folder = "/".join(p for p in blob_name.split("/") if p)
                         if folder and scope.includes_folder(f"{folder}/"):
                             listed |= listed_record_ids(container_name, folder)
                             judged = True
