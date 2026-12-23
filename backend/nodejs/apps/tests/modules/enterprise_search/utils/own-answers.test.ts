@@ -686,7 +686,7 @@ describe("the harness's checks of a person's own answers", () => {
           finishedConversation: async () => ({
             _id: CHAT,
             initiator: DANA,
-            messages: rows.map(({ _id, ...stored }) => structuredClone(stored)),
+            messages: rows.map((row) => structuredClone(Object.fromEntries(Object.entries(row).filter(([key]) => key !== '_id')))),
           }),
         },
         conversationView: (viewer, conversation, opts) => redactRunConversationFor(appConfig, viewer, conversation, opts),
