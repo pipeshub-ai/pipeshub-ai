@@ -1398,7 +1398,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.logger.error(f"Error renaming {len(moves)} table(s): {e}", exc_info=True)
                 return unmoved | {renamed[old_fqn] for old_fqn in moves}
         for old_fqn in sorted(moves):
-            self.logger.info(f"Table {old_fqn} is now {renamed[old_fqn]}; kept its record")
+            self.logger.debug(f"Table {old_fqn} is now {renamed[old_fqn]}; kept its record")
         return unmoved
 
     @staticmethod

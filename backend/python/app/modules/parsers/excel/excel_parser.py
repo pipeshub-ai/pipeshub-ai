@@ -1573,7 +1573,7 @@ class ExcelParser:
             # Retry loop for count mismatches
             for attempt in range(MAX_HEADER_COUNT_RETRIES + 1):
                 if attempt > 0:
-                    self.logger.debug(f"Retry attempt {attempt}/{MAX_HEADER_COUNT_RETRIES} for header generation")
+                    self.logger.info(f"Retry attempt {attempt}/{MAX_HEADER_COUNT_RETRIES} for header generation")
                 else:
                     self.logger.debug("Calling LLM for header generation (initial attempt)")
 

@@ -3665,7 +3665,7 @@ class WebConnector(BaseConnector):
         """
         record = await self._stored_record(result.final_url)
         if record is not None and not record.is_internal:
-            self.logger.info("Removing %s: the file-type filter now leaves it out", result.final_url)
+            self.logger.debug("Removing %s: the file-type filter now leaves it out", result.final_url)
             await self._remove_record(record, result.final_url)
         if self._normalize_url(requested_url) == self._normalize_url(result.final_url):
             return
@@ -3674,13 +3674,13 @@ class WebConnector(BaseConnector):
             return
         _, old_extension = self._determine_mime_type(requested_url, (old.mime_type or "").lower())
         if not self._pass_extension_filter(old_extension):
-            self.logger.info("Removing %s: the file-type filter now leaves it out", requested_url)
+            self.logger.debug("Removing %s: the file-type filter now leaves it out", requested_url)
             await self._remove_record(old, requested_url)
 
     async def _remove_stored_page(self, url: str, reason: str) -> None:
         stored = await self._stored_record(url)
         if stored is not None and not stored.is_internal:
-            self.logger.info("Removing %s: %s", redact_url(url), reason)
+            self.logger.debug("Removing %s: %s", redact_url(url), reason)
             await self._remove_record(stored, url)
 
     async def _remove_record(self, record: Record, url: str) -> None:

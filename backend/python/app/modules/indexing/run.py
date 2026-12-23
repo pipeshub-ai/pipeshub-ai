@@ -239,7 +239,7 @@ class IndexingPipeline:
                     collection_name=collection_name,
                     filter=filter_dict,
                 )
-        self.logger.info(
+        self.logger.debug(
             "Deleted existing vector points for virtual_record_id %s in %s before re-embed",
             virtual_record_id,
             collection_name,

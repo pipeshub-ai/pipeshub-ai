@@ -2814,7 +2814,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if not item.get("driveId") and pass_folder_filter(item, tracked_folder_ids)
             )
         if items:
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Folder {file_metadata.get('name')} changed; re-reading the {len(items)} item(s) under it"
             )
         return items

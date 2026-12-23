@@ -6239,7 +6239,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except GoneAtSource:
-                    # Re-indexing it would only fail; the next sync's removal scan deletes it.
+                    # Re-indexing it would only fail; a later sync's removal scan deletes it (an attachment's, when its page is read).
                     self.logger.debug(f"Not re-indexing {record.external_record_id}: it is gone from Confluence")
                     gone += 1
                     continue
@@ -6248,7 +6248,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     continue
             if gone:
                 self.logger.info(
-                    "Not re-indexing records Confluence no longer has; the next sync removes them",
+                    "Not re-indexing records Confluence no longer has; a later sync removes them",
                     extra={"records_gone": gone},
                 )
 

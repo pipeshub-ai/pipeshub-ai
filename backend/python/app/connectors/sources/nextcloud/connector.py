@@ -2110,7 +2110,7 @@ class NextcloudConnector(BaseConnector):
             elif gone:
                 confirmed.add(file_id)
             else:
-                self.logger.info(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
+                self.logger.debug(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
         if confirmed:
             still_owed.update(await self._process_deletions(confirmed))
         remaining = sorted(still_owed)
@@ -2226,7 +2226,7 @@ class NextcloudConnector(BaseConnector):
         )
         if failures:
             return f"could not save it at {path}: {describe_failures(failures)}"
-        self.logger.info(f"Folder {file_id} is at {path} now; it and its contents were saved there")
+        self.logger.debug(f"Folder {file_id} is at {path} now; it and its contents were saved there")
         return ""
 
     async def run_incremental_sync(self) -> None:
