@@ -226,6 +226,9 @@ def _only_apps(access: dict[str, Any], app_ids: frozenset[str]) -> dict[str, Any
     return out
 
 
+WARM_RECORD_OPEN_TIMEOUT_SECONDS = 60
+
+
 class KnowledgeHubService:
     """Service for unified Knowledge Hub browse API"""
 
@@ -928,7 +931,11 @@ class KnowledgeHubService:
         if sample.get("recordId") is not None:
             try:
                 with for_org(org_id, job="kh_plan_keeper"):
-                    await self.graph_provider.check_record_access_with_details(user_id, org_id, sample["recordId"])
+                    # No request deadline here, so the wait is bounded: a slow start must not hold up the browses below.
+                    await asyncio.wait_for(
+                        self.graph_provider.check_record_access_with_details(user_id, org_id, sample["recordId"]),
+                        WARM_RECORD_OPEN_TIMEOUT_SECONDS,
+                    )
             except Exception as exc:
                 error_class.log_failure(self.logger, "kh_plan_keeper.record_open_failed", exc, level=logging.WARNING, include_error_text=False)
         full = ["counts", "permissions", "breadcrumbs", "availableFilters"]

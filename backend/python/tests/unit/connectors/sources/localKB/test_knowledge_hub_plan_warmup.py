@@ -1,11 +1,13 @@
 """The plan warm-up: one browse of each kind for a sample user, answers dropped."""
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from unittest.mock import AsyncMock
 
 import pytest
 
+from app.connectors.sources.localKB.handlers import knowledge_hub_service
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
@@ -163,4 +165,13 @@ async def test_a_sample_without_a_record_opens_none_and_a_failing_open_stops_not
     service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
     service.get_nodes.reset_mock()
     assert await service.warm_browse_plans() == 7
+    opened.assert_awaited_once()
     assert service.get_nodes.await_count == 7
+
+
+@pytest.mark.asyncio
+async def test_a_record_open_that_never_answers_does_not_hold_up_the_browses(service, monkeypatch) -> None:
+    monkeypatch.setattr(knowledge_hub_service, "WARM_RECORD_OPEN_TIMEOUT_SECONDS", 0.01)
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
+    service.graph_provider.check_record_access_with_details = AsyncMock(side_effect=lambda *_a: asyncio.Event().wait())
+    assert await service.warm_browse_plans() == 7
