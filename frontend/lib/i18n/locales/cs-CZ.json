@@ -1149,7 +1149,8 @@
       "notConnected": "Nepřipojeno",
       "connect": "Připojit",
       "actionConnected": "{{name}} je připojeno",
-      "limitedToCount": "· vybráno: {{count}}"
+      "limitedToCount": "· vybráno: {{count}}",
+      "allTabsOff": "Interní vyhledávání i akce jsou vypnuté. Zapněte jedno z nich v nabídce +, abyste mohli vybrat, co tento chat používá."
     },
     "projectResources": {
       "noConnectors": "Pro tento projekt nejsou povoleny žádné konektory.",
@@ -1909,7 +1910,9 @@
       "newHarnessAgentNeeds": "Tento agent potřebuje nový harness agenta",
       "newHarnessNewChats": "Platí pro nové chaty",
       "newHarnessPaused": "Nové běhy agent harness jsou pro vaši organizaci pozastaveny. Do jejich obnovení chaty používají klasický chat.",
-      "newHarnessPausedHint": "Zatím pozastaveno: chaty používají klasický chat"
+      "newHarnessPausedHint": "Zatím pozastaveno: chaty používají klasický chat",
+      "actions": "Akce",
+      "actionsTooltip": "Akce: agent může používat připojené aplikace a MCP servery"
     },
     "resizePanels": "Změnit velikost panelů chatu a náhledu",
     "sendMessage": "Odeslat zprávu",

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.agents.agent_loop.skills.resource_blobs import SkillResourcesUnavailable
+from app.utils.error_class import error_text
 from harness_core.skills import (
     SKILL_ENTRYPOINT,
     SkillBundleInvalid,
@@ -161,7 +162,7 @@ class GraphSkillSource:
                     files = await store.document_file_bytes(doc)
                 except SkillResourcesUnavailable as exc:
                     # The file path is in the error; its content never is.
-                    _logger.warning("skill %r: pinned files unreadable (%s)", pin.name, exc)
+                    _logger.warning("skill %r: pinned files unreadable (%s)", pin.name, error_text(exc))
                     raise SkillFilesUnreadable(f"The files of skill {pin.name!r} can't be read right now") from exc
                 if not by_content or _bundle_digest(files) == pin.bundle_digest:
                     return files

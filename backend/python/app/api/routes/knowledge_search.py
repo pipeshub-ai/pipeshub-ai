@@ -76,6 +76,7 @@ from app.services.graph_db.taxonomy import (
     TAXONOMY_ENTITY_TYPE_BY_COLLECTION,
 )
 from app.utils.chat_helpers import resolve_frontend_url
+from app.utils.error_class import error_text
 from app.utils.grep_lines import (
     COMPRESSED_MARK,
     ere_prefilter,
@@ -491,7 +492,7 @@ async def grep(
     except HTTPException:
         raise
     except Exception as exc:
-        log.error("grep failed: %s", exc, exc_info=True)
+        log.error("grep failed: %s", error_text(exc), exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("run this search")) from exc
 
 

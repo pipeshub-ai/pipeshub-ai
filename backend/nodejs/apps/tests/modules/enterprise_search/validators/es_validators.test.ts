@@ -1486,7 +1486,7 @@ describe('enterprise_search/validators/es_validators', () => {
   describe('agentCapabilities — survives unknown-key stripping', () => {
     // The validation middleware replaces req.body with the parsed result, so a
     // field absent from the schema is deleted before the controller reads it.
-    const caps = { internalSearch: false, webSearch: false, deepSearch: false }
+    const caps = { internalSearch: false, webSearch: false, deepSearch: false, actions: false }
 
     it('is preserved on the new-conversation stream body', () => {
       const result = enterpriseSearchStreamCreateSchema.safeParse({
