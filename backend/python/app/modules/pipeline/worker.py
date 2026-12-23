@@ -336,13 +336,18 @@ class StageJobHandler:
             note(foreign_status=state.status.value)
             return
         status = state.status
-        if job.force and job.force_id is not None and (
-            job.force_id in state.force_answered or (status in _CLAIMED and state.force_id not in (None, job.force_id))
-        ):
-            # A copy left over from a forced request: the sweep publishes a job that waits again, and a broker may deliver one
-            # twice. A run has answered the request, or a newer one has claimed the stage, whose own job makes the fresh run
-            # (and only once its pause budget is reset). An ordinary delivery now, or each copy would call the model again.
-            job = job.model_copy(update={"force": False})
+        if job.force and job.force_id is not None:
+            # The sweep publishes a job that waits again, and a broker may deliver one twice, so copies of a forced request
+            # come late: once a run has answered it, or a newer request has claimed the stage, whose own job makes the fresh
+            # run (and only once its pause budget is reset). Such a copy leaves that claim alone. Otherwise it is an ordinary
+            # delivery, or each of them would call the model again.
+            overtaken = status in _CLAIMED and state.force_id not in (None, job.force_id)
+            if overtaken and set(job.record_ids) <= set(state.record_ids):
+                self._logger.debug("Stage job %s: a newer forced request holds the claim; ignoring this delivery", job.job_id)
+                self._count(job.stage, "duplicate")
+                return
+            if overtaken or job.force_id in state.force_answered:  # overtaken: its own records still need their status
+                job = job.model_copy(update={"force": False})
         fingerprint = (await stage.fingerprint(job, io)).digest()
 
         # A fingerprint is stored only by a run that completed, and cleared when a run

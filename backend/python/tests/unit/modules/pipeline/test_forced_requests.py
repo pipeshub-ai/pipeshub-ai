@@ -137,7 +137,7 @@ async def test_a_copy_from_before_the_request_neither_answers_nor_repeats_it(ord
 async def test_an_older_copy_whose_record_is_gone_answers_nothing() -> None:
     """Copies of one content share the state, and an older job, forced or not, may name one that is gone or in the trash."""
     h, job = WorkerHarness(), make_job()
-    earlier = await _request(h, job)
+    earlier = await _request(h, job.model_copy(update={"record_ids": ("rec-gone",)}))
     await h.handler.on_message_abandoned(_message(earlier), reason="max delivery attempts reached", attempts=3)
     forced = await _request(h, job)
     h.stage.result = StageResult(outcome=StageOutcome.STALE)
@@ -219,9 +219,11 @@ async def test_no_older_copy_acts_on_a_claim_that_waits_for_its_budget(fleet: Fl
         raise PauseStoreUnavailable("redis is down")
 
     async def the_older_copy_comes_first(self: PauseStore, *args: object, **kwargs: object) -> None:
-        assert h.state(job).status is ProgressStatus.QUEUED and h.state(job).force
-        with pytest.raises(StagePaused):
+        claim = h.state(job)
+        assert claim.status is ProgressStatus.QUEUED and claim.force
+        with pytest.raises(StagePaused) if older == "ordinary" else contextlib.nullcontext():
             await h.deliver(copy)
+        assert h.state(job) == claim
         await redis_is_down(self)
 
     monkeypatch.setattr(PauseStore, "get", redis_is_down)
@@ -229,6 +231,39 @@ async def test_no_older_copy_acts_on_a_claim_that_waits_for_its_budget(fleet: Fl
     with pytest.raises(StageBudgetResetError):
         await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True)
     assert h.stage.runs == runs and h.state(job).status is ProgressStatus.FAILED
+
+
+@pytest.mark.parametrize("answered", [True, False])
+async def test_an_older_copy_does_not_complete_a_newer_claim_from_the_output_in_place(answered: bool) -> None:
+    """The output is still current, so an ordinary delivery would report the stage complete before the new request has run."""
+    h = WorkerHarness()
+    job = _current(h)
+    earlier = await _request(h, job)
+    if answered:
+        await h.deliver(earlier)
+    else:
+        await h.handler.on_message_abandoned(_message(earlier), reason="max delivery attempts reached", attempts=3)
+    runs = h.stage.runs
+    newer = await _request(h, job)
+    claim, written = h.state(job), list(h.headlines.writes)
+    await h.deliver(earlier)
+    assert h.state(job) == claim and h.headlines.writes == written and h.stage.runs == runs
+    await h.deliver(newer)
+    assert h.stage.runs == runs + 1 and h.state(job).force_answered[-1] == newer.force_id
+
+
+async def test_an_older_copy_of_another_record_still_gets_that_record_its_status() -> None:
+    """Copies of one content share the state; the job of the newer request writes the status of its own record only."""
+    h = WorkerHarness()
+    job = _current(h)
+    twin = await _request(h, job.model_copy(update={"record_ids": ("rec-twin",)}))
+    await h.handler.on_message_abandoned(_message(twin), reason="max delivery attempts reached", attempts=3)
+    newer = await _request(h, job)
+    await h.deliver(twin)
+    assert h.headlines.writes[-1][0] == ("rec-twin",) and h.headlines.writes[-1][2] is ProgressStatus.COMPLETED
+    assert h.stage.runs == 0
+    await h.deliver(newer)
+    assert h.stage.runs == 1 and h.headlines.writes[-1][0] == job.record_ids
 
 
 @ENDS
