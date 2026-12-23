@@ -3042,7 +3042,7 @@
         "revokeTypedConfirmBodyLine2": "为此应用签发的所有访问令牌和刷新令牌将立即失效。用户需要重新授权才能获取新令牌。",
         "suspendTypedConfirmTitle": "停用应用",
         "suspendTypedConfirmBodyLine1": "确定要停用 {{name}} 吗？在您重新启用此应用之前，新令牌的签发和使用可能会被阻止。",
-        "suspendTypedConfirmBodyLine2": "现有令牌在过期或被撤销之前可能仍然有效。",
+        "suspendTypedConfirmBodyLine2": "现有令牌会立即失效。重新激活后，用户需要重新登录。",
         "suspendTypedConfirmAction": "停用应用",
         "suspendTypedConfirmSuspending": "正在停用…",
         "suspendSuccessTitle": "应用已停用",

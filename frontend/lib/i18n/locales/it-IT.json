@@ -3135,7 +3135,7 @@
         "revokeTypedConfirmBodyLine2": "Tutti i token di accesso e di aggiornamento emessi per questa applicazione verranno invalidati immediatamente. Gli utenti dovranno autorizzare di nuovo per ottenere nuovi token.",
         "suspendTypedConfirmTitle": "Sospendi applicazione",
         "suspendTypedConfirmBodyLine1": "Vuoi davvero sospendere {{name}}? Nuovi token e utilizzo potrebbero essere bloccati finché non riattivi l'applicazione.",
-        "suspendTypedConfirmBodyLine2": "I token esistenti potrebbero continuare a funzionare finché non scadono o vengono revocati.",
+        "suspendTypedConfirmBodyLine2": "I token esistenti smettono subito di funzionare. Dopo la riattivazione le persone dovranno accedere di nuovo.",
         "suspendTypedConfirmAction": "Sospendi applicazione",
         "suspendTypedConfirmSuspending": "Sospensione…",
         "suspendSuccessTitle": "Applicazione sospesa",

@@ -84,12 +84,19 @@ export function OAuthApplicationCard({ client, onManage }: OAuthApplicationCardP
               </Text>
             ) : null}
           </Flex>
-          <Badge color="blue" size="1" variant="soft" style={{ alignSelf: 'flex-start', flexShrink: 0 }}>
-            <Flex align="center" gap="1">
-              <MaterialIcon name="check" size={12} color="var(--blue-11)" />
-              <span>{scopesBadgeText}</span>
-            </Flex>
-          </Badge>
+          <Flex gap="2" wrap="wrap">
+            <Badge color="blue" size="1" variant="soft">
+              <Flex align="center" gap="1">
+                <MaterialIcon name="check" size={12} color="var(--blue-11)" />
+                <span>{scopesBadgeText}</span>
+              </Flex>
+            </Badge>
+            {client.status === 'suspended' ? (
+              <Badge color="orange" size="1" variant="soft">
+                {t('workspace.oauth2.manageApplication.statusSuspended')}
+              </Badge>
+            ) : null}
+          </Flex>
         </Flex>
       </Flex>
 

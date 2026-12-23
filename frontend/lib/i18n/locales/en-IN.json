@@ -3053,7 +3053,7 @@
         "revokeTypedConfirmBodyLine2": "All access and refresh tokens issued for this application will be invalidated immediately. Users will need to re-authorize to obtain new tokens.",
         "suspendTypedConfirmTitle": "Suspend application",
         "suspendTypedConfirmBodyLine1": "Are you sure you want to suspend {{name}}? New tokens and usage may be blocked until you activate the application again.",
-        "suspendTypedConfirmBodyLine2": "Existing tokens may continue to work until they expire or are revoked.",
+        "suspendTypedConfirmBodyLine2": "Existing tokens stop working at once. People must sign in again after you activate it.",
         "suspendTypedConfirmAction": "Suspend application",
         "suspendTypedConfirmSuspending": "Suspending…",
         "suspendSuccessTitle": "Application suspended",
