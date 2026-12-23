@@ -139,7 +139,8 @@ function resolveMarkdownCitations(text: string, citationMaps?: CitationMaps): st
     const link = citation.hideWeburl ? undefined : safeRecordUrl(citation.webUrl);
     if (link) {
       const name = citation.recordName.replace(/\.[^/.]+$/, '');
-      return `[${name}](${link})`;
+      // A record's link is a path in this app: with the address in front it opens from anywhere it is pasted.
+      return `[${name}](${new URL(link, window.location.origin).href})`;
     }
     return '';
   });
@@ -255,6 +256,9 @@ export function MessageActions({
   const [dislikeExtra, setDislikeExtra] = useState<Record<string, unknown>>({});
 
   const switchingRef = useRef(false);
+  const dislikeButtonRef = useRef<HTMLButtonElement>(null);
+  // The press that closed the Like form was on Dislike: the person changed their mind.
+  const pressedDislike = useRef(false);
   // A group chat's ⋯, which a Like or Dislike form picked there opens from, and that pick until the menu has closed.
   const moreRef = useRef<HTMLButtonElement>(null);
   const picked = useRef<'like' | 'dislike' | null>(null);
@@ -338,7 +342,18 @@ export function MessageActions({
     setLikeShowOther(false);
     setLikeComment('');
     setLikeOpen(false);
-  }, []);
+    const toDislike = pressedDislike.current;
+    pressedDislike.current = false;
+    if (!messageId || toDislike || likeSubmitting || feedbackGiven === 'like') return;
+    // The reason is optional, so a form closed without one still saves the Like.
+    submitFeedbackToApi(scopedSlotId, messageId, { isHelpful: true }).then(
+      () => {
+        setFeedbackGiven('like');
+        toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
+      },
+      (error) => toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback')),
+    );
+  }, [messageId, likeSubmitting, feedbackGiven, scopedSlotId, t]);
 
   // ── Thumbs down ──
   const handleDislikeClick = useCallback(() => {
@@ -543,6 +558,9 @@ export function MessageActions({
               align="start"
               // A form opened from ⋯ has no button of its own to hand the focus back to.
               onCloseAutoFocus={(event) => { event.preventDefault(); moreRef.current?.focus(); }}
+              onPointerDownOutside={(event) => {
+                pressedDislike.current = dislikeButtonRef.current?.contains(event.target as Node) ?? false;
+              }}
               style={{
                 padding: '12px 14px',
                 width: 'min(360px, calc(100vw - 32px))',
@@ -657,6 +675,7 @@ export function MessageActions({
                   variant="ghost"
                   color="gray"
                   size="2"
+                  ref={dislikeButtonRef}
                   onClick={handleDislikeClick}
                   aria-label={t('chat.dislike')}
                   aria-pressed={feedbackGiven === 'dislike'}

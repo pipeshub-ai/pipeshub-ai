@@ -118,3 +118,30 @@ describe('a rating that was saved', () => {
     expect(h.submitFeedback).not.toHaveBeenCalled();
   });
 });
+
+describe('a Like form closed without a reason', () => {
+  const openLike = async () => {
+    renderActions();
+    fireEvent.click(screen.getByLabelText('chat.like'));
+    await screen.findByText('chat.feedbackCategoryExcellentAnswer');
+  };
+
+  it('saves the Like once', async () => {
+    h.submitFeedback.mockResolvedValue(undefined);
+    await openLike();
+    fireEvent.click(screen.getByLabelText('common.close'));
+    await waitFor(() => expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(screen.getByLabelText('chat.like'));
+    fireEvent.click(await screen.findByLabelText('common.close'));
+    expect(h.submitFeedback.mock.calls).toEqual([['conv-1', 'msg-1', { isHelpful: true }]]);
+  });
+
+  it('saves nothing when the press that closed it was on Dislike', async () => {
+    await openLike();
+    // Radix listens for a press outside only from the next tick on.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fireEvent.pointerDown(screen.getByLabelText('chat.dislike'));
+    await waitFor(() => expect(screen.queryByText('chat.feedbackCategoryExcellentAnswer')).toBeNull());
+    expect(h.submitFeedback).not.toHaveBeenCalled();
+  });
+});
