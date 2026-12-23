@@ -3044,7 +3044,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           { requestedBy: carl, authorUserId: carl, senderId: carl },
           { requestedBy: carl, senderId: carl },
         ]);
-        expect((await repo.listMessagesOfSessions([chat._id], { orgId: org })).get(chat._id)!.map(names)).to.deep.equal(read.map(names));
+        expect((await repo.listMessagesOfSessions([chat._id], { orgId: org })).get(chat._id)!.map((r) => names(r.dto))).to.deep.equal(read.map(names));
         const labels = await repo.listMessageLabels(org, read.map((m) => m._id));
         for (const row of read) {
           const { senderId: _senderId, ...asked } = names(row) as Record<string, unknown>;
@@ -3097,8 +3097,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
         };
         const find = (word: string) => repo.findContentCandidates({ orgId: org, userId: ann, parts: [part] }, word, { sessions: 10, answers: 10 });
         expect(await find('bobs')).to.deep.include({ sessionIds: [], answers: [] });
-        const found = await find('anns');
-        expect(found.sessionIds).to.deep.equal([chat._id]);
+        expect((await find('anns')).sessionIds).to.deep.equal([chat._id]);
+        // Answers are asked about only in the chats no question matched: words that only the answer holds.
+        const found = await find('anns answered');
+        expect(found.sessionIds).to.deep.equal([]);
         expect(found.answers.map((a) => a._id)).to.deep.equal([(await rows())[3]!._id]);
         expect((await repo.findIdsByContent(org, ann, 'bobs')).ids).to.deep.equal([]);
         expect((await repo.findIdsByContent(org, ann, 'anns')).ids).to.deep.equal([chat._id]);

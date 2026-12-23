@@ -887,6 +887,16 @@ export const othersFiltersFor = <F extends object>(
     ]),
   ),
 });
+/** What another person's question refers to, for someone who did not send it: each reference `ok` does not name goes without its name, id and link. */
+export const othersReferencesFor = (
+  references: ReadonlyArray<object | null>,
+  ok: (id?: string) => boolean,
+): Array<object | null> =>
+  references.map((e) => (refVisible(e, ok, () => false) ? e : restrictedRef()));
+/** The ids of the records references name. */
+export const referenceIdsOf = (
+  references: ReadonlyArray<object | null>,
+): string[] => references.flatMap((e) => refIds(e));
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
 

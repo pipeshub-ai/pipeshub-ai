@@ -38,10 +38,13 @@ import { detachCopiedRuns } from './copied-runs';
 import {
   messageActor,
   othersFiltersFor,
+  othersReferencesFor,
+  referenceIdsOf,
   sourceIdsOf,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
+import { SESSION_FORK_MAX_MESSAGES } from '../../agent-harness/domain/session-forks';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
@@ -244,7 +247,8 @@ export function withPeopleOfSenderOnly(
 /**
  * Other people's rows as `copier` may keep them in a chat of their own: the sources each was asked with as the page
  * shows them to the copier (`viewSources`, `othersFiltersFor`), and its files as the page names them: with the label
- * rule, those of a chat are its members'; without it, only those the copier can open. Once copied the rows are the
+ * rule, those of a chat are its members'; without it, only those the copier can open, and what a question refers to
+ * likewise. Once copied the rows are the
  * copier's, and no later read would cut them. A check that can't be made opens no source.
  */
 async function withSourcesFor<R extends object>(
@@ -269,9 +273,21 @@ async function withSourcesFor<R extends object>(
       ? undefined
       : ((row as { attachments?: Array<{ recordId?: string } | null> | null })
           .attachments ?? undefined);
+  /** What a question refers to, checked as its files are. An answer's references are decided with the answer. */
+  const referencesOf = (row: R): Array<object | null> | undefined => {
+    const { messageType, referenceData } = row as {
+      messageType?: string;
+      referenceData?: Array<object | null> | null;
+    };
+    return filesAreMembers ||
+      (messageType !== 'user_query' && messageType !== 'note')
+      ? undefined
+      : (referenceData ?? undefined);
+  };
   const ids = [
     ...new Set(
       viewed.flatMap((row) => [
+        ...referenceIdsOf(referencesOf(row) ?? []),
         ...sourceIdsOf(filtersOf(row)),
         ...(filesOf(row) ?? []).flatMap((file) => file?.recordId ?? []),
       ]),
@@ -285,12 +301,16 @@ async function withSourcesFor<R extends object>(
   return viewed.map((row) => {
     const filters = filtersOf(row);
     const files = filesOf(row);
+    const references = referencesOf(row);
     return {
       ...row,
       ...(filters && {
         appliedFilters: othersFiltersFor(filters, '', copier.userId, opens),
       }),
       ...(files && { attachments: files.filter((f) => opens(f?.recordId)) }),
+      ...(references && {
+        referenceData: othersReferencesFor(references, opens),
+      }),
     };
   });
 }
@@ -299,7 +319,9 @@ async function withSourcesFor<R extends object>(
 export const sourcesForCopier: SourcesForCopier = async (copier, messages) => {
   const rows = await withSourcesFor(
     copier,
-    messages.map(({ messageType, content, fields }) => ({
+    messages.map(({ messageType, content, fields }, i) => ({
+      // The view finds a row as stored by its id, which a copied message has none of.
+      _id: String(i),
       messageType,
       content,
       appliedFilters: fields.appliedFilters,
@@ -1243,6 +1265,9 @@ export async function createCompareBranch(
       repo,
     )) {
       thread.push(...batch);
+      // As "continue privately": the whole thread is judged at once.
+      if (thread.length > SESSION_FORK_MAX_MESSAGES)
+        throw new ConflictError('This conversation is too long to copy');
     }
     const copied = (
       await compareRowsFor(source, thread, ownerId, { userId, orgId }, identity)

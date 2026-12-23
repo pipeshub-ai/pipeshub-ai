@@ -23,8 +23,10 @@ import {
   FORK_COPY_BATCH_SIZE,
   replaceTurnWithBranch,
   redactMarkedCitationRows,
+  sourcesForCopier,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import { SESSION_FORK_MAX_MESSAGES } from '../../../../src/modules/agent-harness/domain/session-forks'
 import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
@@ -732,7 +734,7 @@ describe('copySessionUpToMessage', () => {
       const other = oid()
       const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
       const by = (field: 'authorUserId' | 'requestedBy') => (whose === 'member' ? { [field]: other } : {})
-      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?', attachments: [{ recordId: 'att-1', recordName: 'plan.pdf' }], ...by('authorUserId') } as never)
+      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?', attachments: [{ recordId: 'att-1', recordName: 'plan.pdf' }], referenceData: [{ name: 'Budget 2031', recordId: 'ref-1', webUrl: 'https://files/budget' }], ...by('authorUserId') } as never)
       store.addMessage(source, { messageType: 'tool_call', content: 'CANARY-HERON-1', ...by('requestedBy') } as never)
       const theirs = store.addMessage(source, {
         messageType: 'bot_response',
@@ -767,15 +769,66 @@ describe('copySessionUpToMessage', () => {
           expect(rows.map((m) => m.messageType)).to.deep.equal(['user_query', 'tool_call', 'bot_response', 'user_query', 'bot_response'])
           expect(rows[0].content).to.equal('What is the code?')
           expect(rows[0].attachments ?? []).to.have.length(0)
+          expect(rows[0].referenceData).to.have.length(1)
+          expect(rows[0].referenceData[0]).to.include({ redacted: true, name: 'Restricted source' })
+          expect(JSON.stringify(rows)).to.not.contain('Budget 2031').and.not.contain('ref-1').and.not.contain('files/budget')
           expect(rows.slice(3).map((m) => m.content)).to.deep.equal(['Hello', 'Hello to you.'])
         })
       }
 
       it(`the answer of ${name} is copied when the caller can open what it read`, async () => {
-        const { rows } = await branchOf(whose, ['rec-R', 'att-1'])
+        const { rows } = await branchOf(whose, ['rec-R', 'att-1', 'ref-1'])
         expect(rows[2].content).to.equal(CANARY)
         expect(rows[0].attachments).to.have.length(1)
+        expect(rows[0].referenceData[0].name).to.equal('Budget 2031')
       })
+    }
+  })
+
+  it('a thread longer than a copy may be is refused, and no branch of it is kept', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const { source, rows, owner, orgId } = seed(store, SESSION_FORK_MAX_MESSAGES + 2)
+    const question = rows[SESSION_FORK_MAX_MESSAGES + 1]! as unknown as { _id: unknown; seq: number }
+    await asRequestUser({ orgId: String(orgId) }, () =>
+      createCompareBranch(source as unknown as ChatSessionDto, { _id: String(question._id), seq: question.seq }, String(owner), String(orgId)),
+    ).then(
+      () => expect.fail('expected a refusal'),
+      (error: { statusCode?: number }) => expect(error.statusCode).to.equal(409),
+    )
+    expect(store.sessions).to.have.length(1)
+  })
+
+  it('each question copied by "continue privately" is viewed with its own sources', async () => {
+    const pick = (id: string) => ({ apps: [{ id, name: `Name of ${id}`, nodeType: 'app', connector: 'DRIVE' }] })
+    const message = (messageType: 'user_query' | 'bot_response', id?: string) =>
+      ({ messageType, content: `about ${id ?? 'nothing'}`, citations: [], foreignTurn: false, fields: id ? { appliedFilters: pick(id) } : {} })
+    configureVisibility({
+      labelRule: async () => true,
+      readable: async (_who, ids) => ({ readable: new Set(['app-open']), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+    })
+    // A view that finds each row as stored by its id, as an edition's does.
+    useConversationExtensions({
+      views: {
+        ...conversationExtensions().views,
+        viewSources: async (rows, _reader, _ownerOf, stored) => {
+          const byId = new Map((stored ?? []).map((row) => [String((row as { _id?: unknown })._id), row]))
+          expect(byId.size).to.equal(rows.length)
+          return rows.map((row) => ({ ...row, appliedFilters: (byId.get(String((row as { _id?: unknown })._id)) as { appliedFilters?: object }).appliedFilters }))
+        },
+      },
+    })
+    try {
+      const copied = await sourcesForCopier({ userId: String(oid()), orgId: String(oid()) }, [
+        message('user_query', 'app-open'), message('bot_response'), message('user_query', 'app-closed'), message('bot_response'),
+      ] as never)
+      const apps = copied.map((m) => (m.fields.appliedFilters as { apps?: Array<{ name: string }> } | undefined)?.apps?.[0]?.name)
+      expect(apps).to.deep.equal(['Name of app-open', undefined, 'Restricted source', undefined])
+      expect(JSON.stringify(copied)).to.not.contain('Name of app-closed')
+      for (const m of copied) expect(m).to.not.have.property('_id')
+    } finally {
+      useConversationExtensions(undefined)
+      resetVisibility()
     }
   })
 
