@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.utils import turn_memo
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -279,4 +280,4 @@ class TestOneCall:
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(turn_memo.call_memo("k", compute), timeout=0.01)
             assert not stopped.is_set()
-        await asyncio.wait_for(stopped.wait(), timeout=1)
+        await settle(stopped.wait())

@@ -236,7 +236,7 @@ class KWorld:
         return "topic" if ident in self.spec.topics else self.spec.taxonomy.get(ident, ("", ""))[0]
 
 
-async def _context(state: object, graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
+async def _context(graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
     return NS(user=user_id)
 
 
