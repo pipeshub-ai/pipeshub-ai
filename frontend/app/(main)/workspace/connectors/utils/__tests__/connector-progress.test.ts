@@ -51,8 +51,25 @@ describe('describeConnectorProgress', () => {
   });
 
   it('never claims 100% while a sync is still running', () => {
-    const line = describeIt(view({ status: 'SYNCING', run: run({ expectedTotal: 10, counts: { ...counts, found: 12 } }) }));
+    const line = describeIt(view({ status: 'SYNCING', run: run({ expectedTotal: 10, counts: { ...counts, found: 10 } }) }));
     expect(line.percent).toBe(99);
+  });
+
+  it('drops a total the count has passed instead of saying "12 of 10"', () => {
+    const line = describeIt(view({ status: 'SYNCING', run: run({ expectedTotal: 10, counts: { ...counts, found: 12 } }) }));
+    expect(line.text).toContain('run.content');
+    expect(line.text).not.toContain('ofTotal');
+    expect(line.percent).toBeNull();
+  });
+
+  it('gives no count on the card once a sync is too large to count each record once', () => {
+    const line = describeIt(view({
+      status: 'SYNCING',
+      run: run({ approximate: true, counts: { ...counts, found: 700_000 }, unit: { kind: 'user', done: 5, total: 20 } }),
+    }));
+    expect(line.text).toContain('stage.reading');
+    expect(line.text).not.toContain('700');
+    expect(line.percent).toBe(25);
   });
 
   it('puts a rate-limit pause ahead of everything else in a run', () => {

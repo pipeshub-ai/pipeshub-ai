@@ -176,7 +176,8 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
           {[
             run.outcome ? t(`workspace.connectors.overview.lastRun.outcome.${run.outcome}`) : null,
             duration,
-            t(`${K}.history.counts`, { found: run.counts.found, changed, removed: run.counts.removed }),
+            // A run too large to count each record once keeps its line without numbers that may be doubled.
+            run.approximate ? null : t(`${K}.history.counts`, { found: run.counts.found, changed, removed: run.counts.removed }),
             run.outcome === 'failed' ? errorTitle(t, run.error?.code, source) : null,
           ].filter(Boolean).join(' · ')}
         </Text>

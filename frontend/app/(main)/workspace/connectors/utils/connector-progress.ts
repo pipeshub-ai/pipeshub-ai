@@ -153,6 +153,15 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
     };
   }
   const { counts } = run;
+  if (run.approximate) {
+    // Past the size where each record can be told apart, "found" may count some twice: say what is happening, not how many.
+    return {
+      tone: 'busy',
+      text: t(`${K}.stage.reading`, { source }),
+      percent: run.unit && run.unit.total ? clampPercent(run.unit.done, run.unit.total) : null,
+      moving: true,
+    };
+  }
   if (run.unit && run.unit.total) {
     return {
       tone: 'busy',
@@ -167,7 +176,8 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       moving: true,
     };
   }
-  if (run.expectedTotal) {
+  // A total the count has passed was wrong: "12 of 10" is worse than "12 found".
+  if (run.expectedTotal && counts.found <= run.expectedTotal) {
     return {
       tone: 'busy',
       text: t(`${K}.run.ofTotal`, { source, found: counts.found, total: run.expectedTotal }),
