@@ -159,6 +159,7 @@ export const ACTIVITY_SPEC: Spec = {
   latestSessionEnding: { org: 1 },
   latestPasswordChange: { org: 1 },
   listSessionEndingPage: { org: 0 },
+  lastActive: { org: 0 },
 };
 export const AUTH_CONFIG_SPEC: Spec = {
   ...first(['get', 'getLive', 'allowsPassword', 'removedSignInMethods', 'createDefault', 'replaceSteps']),

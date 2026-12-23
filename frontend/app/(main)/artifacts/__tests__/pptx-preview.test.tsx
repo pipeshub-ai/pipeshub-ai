@@ -185,7 +185,7 @@ describe('artifact pptx preview', () => {
     );
 
     expect(screen.getByText('Preview conversion failed. You can still download the file.')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Download File/ }).getAttribute('href')).toBe('blob:deck');
+    expect(screen.getByRole('link', { name: /Download file/ }).getAttribute('href')).toBe('blob:deck');
   });
 
   it('does not request conversion for a file the browser can preview as-is', async () => {
