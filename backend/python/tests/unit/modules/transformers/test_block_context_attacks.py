@@ -2,8 +2,6 @@
 languages, injected headings, empty records, and inputs it must leave alone."""
 from __future__ import annotations
 
-import time
-
 import pytest
 from langchain_core.documents import Document
 
@@ -20,6 +18,7 @@ from app.models.blocks import (
 from app.modules.parsers.markdown.markdown_to_blocks import convert_markdown_to_blocks
 from app.modules.transformers import vectorstore as vs
 from app.modules.transformers.block_context import block_contexts
+from tests.support.cpu_budget import thread_cpu
 
 
 def _md(i: int, text: str, sub: BlockSubType | None = None) -> Block:
@@ -36,10 +35,10 @@ def test_huge_heading_chain_is_linear_and_capped() -> None:
     for i in range(20_000):
         level = i % 6 + 1
         blocks.append(_md(i, "#" * level + " " + ("Section %d " % i) * 60 + "\nbody"))
-    t = time.perf_counter()
-    by_block, _ = block_contexts("R" * 300, blocks, [])
-    took = time.perf_counter() - t
-    assert took < 10, took
+    # This thread's CPU, collector paused: a quadratic walk would take minutes; the linear one is well under a second.
+    with thread_cpu() as cpu:
+        by_block, _ = block_contexts("R" * 300, blocks, [])
+    assert cpu.seconds < 10, cpu.seconds
     docs = [_doc(i, "x") for i in range(0, 20_000, 97)]
     vs._add_index_context(docs, "R" * 300, BlocksContainer(blocks=blocks, block_groups=[]), None)
     assert all(vs._token_len(d.metadata[vs._INDEX_CONTEXT]) <= vs._CONTEXT_MAX_TOKENS for d in docs)
@@ -77,11 +76,10 @@ def test_wide_long_table_cost() -> None:
                    table_metadata=TableMetadata(column_names=cols, captions=["Q3 numbers"]))
     rows = [Block(index=i, type=BlockType.TABLE_ROW, parent_index=0,
                   data={"row_natural_language_text": ", ".join(f"{c}: {i}" for c in cols[: i % 60])}) for i in range(1, 10_001)]
-    t0 = time.perf_counter()
-    by_block, _ = block_contexts("Quarterly report.xlsx", rows, [t])
-    took = time.perf_counter() - t0
-    # 10k rows x 60 columns fit a loaded, coverage-traced CI shard; the work is linear in rows x columns.
-    assert len(by_block) == 10_000 and took < 20, took
+    # This thread's CPU, collector paused: the work is linear in rows x columns, so a regression shows as minutes.
+    with thread_cpu() as cpu:
+        by_block, _ = block_contexts("Quarterly report.xlsx", rows, [t])
+    assert len(by_block) == 10_000 and cpu.seconds < 20, cpu.seconds
 
 
 # ---- languages ---------------------------------------------------------------------------------------------------
