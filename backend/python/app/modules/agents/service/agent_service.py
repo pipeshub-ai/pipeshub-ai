@@ -616,9 +616,10 @@ class AgentService:
 
 
     async def _before_update_write(
-        self, agent: dict[str, Any], agent_id: str, actor: AgentActor, body: dict[str, Any],
+        self, agent: dict[str, Any], agent_id: str, actor: AgentActor, body: dict[str, Any], transaction: str | None = None,
     ) -> None:
-        """Runs once an update is validated, before anything is written; may consume keys of `body`."""
+        """Runs once an update is validated, before anything of it is written; may consume keys of `body`. `agent` is
+        what is stored now. What it writes goes into `transaction`, when there is one: a refused save undoes that."""
 
     async def _lock_agent(self, agent_id: str) -> str:
         """A transaction that holds the agent's document: another save of the agent that takes it waits until this one
@@ -885,13 +886,11 @@ class AgentService:
             if self._hooks.keep_hidden_titles is not None:
                 await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
 
-        # After every validation, before the first other write.
-        await self._before_update_write(agent, agent_id, actor, body)
-
         account_fields = {"isServiceAccount", "serviceAccountUserId"}
         rebinding = "serviceAccountUserId" in body and _account(body) != _account(agent)
         # The checks above hold for the agent as it was read, so it is read again here, where
         # no other save can change it before this one commits.
+        current = agent
         if "knowledge" in body or converting or rebinding:
             held.transaction = await self._lock_agent(agent_id)
             current = await graph_provider.get_agent(
@@ -904,6 +903,9 @@ class AgentService:
                 or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
             ):
                 raise AgentChangedError
+
+        # After every check, before the first other write.
+        await self._before_update_write(current, agent_id, actor, body, held.transaction)
 
         # Handle shareWithOrg flag changes
         org_permission_edge: dict[str, Any] | None = None
