@@ -79,6 +79,7 @@ from app.connectors.sources.snowflake.connector import SnowflakeConnector
 from app.connectors.sources.zammad.connector import ZammadConnector
 from app.connectors.sources.zendesk.connector import ZendeskConnector
 from app.connectors.sources.zoom.connector import ZoomConnector
+from app.sources.client.gitlab.gitlab import GitLabReadTimeout
 from app.sources.client.snowflake.snowflake import SnowflakeResponse
 from app.sources.external.box.box import _failure as box_failure
 from app.sources.external.github.github_async import (
@@ -512,6 +513,7 @@ def _slack_auth_test(cls: type, status: int, code: str, headers: dict[str, str] 
         (lambda: _gitlab(GitlabHttpError("429: Too Many Requests", response_code=429)), 429, None),
         (lambda: _gitlab(GitlabAuthenticationError("401: Unauthorized", response_code=401)), 400, None),
         (lambda: _gitlab(GitlabHttpError("403: Forbidden", response_code=403)), 400, None),
+        (lambda: _gitlab(GitLabReadTimeout("read timed out")), 504, None),
         (lambda: _snowflake(422, "57P03"), 502, None),  # the warehouse cannot be resumed
         (lambda: _snowflake(422, "57014"), 502, None),  # the statement timed out
         (lambda: _snowflake(422, "53200"), 502, None),  # insufficient resources
@@ -520,7 +522,7 @@ def _slack_auth_test(cls: type, status: int, code: str, headers: dict[str, str] 
         (lambda: _snowflake(401), 400, None),
     ],
     ids=["slack-429", "slack-503", "slack-invalid-auth", "box-503", "box-429", "box-401", "box-404", "github-503", "github-502", "github-403", "github-404",
-         "gitlab-503", "gitlab-429", "gitlab-401", "gitlab-403", "snowflake-57P03", "snowflake-57014",
+         "gitlab-503", "gitlab-429", "gitlab-401", "gitlab-403", "gitlab-timeout", "snowflake-57P03", "snowflake-57014",
          "snowflake-53200", "snowflake-503", "snowflake-42501", "snowflake-401"],
 )
 async def test_failure_envelope_with_an_outage_status_answers_the_outage_status(

@@ -9,7 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+import requests
+from gitlab.exceptions import GitlabHttpError
 
+from app.sources.client.gitlab.gitlab import GitLabReadTimeout
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 from tests.support.log_capture import logged_line
 
@@ -135,6 +138,27 @@ class TestGetProject:
         resp = data_source.get_project("missing/repo")
         assert resp.success is False
         assert "404" in resp.error
+
+
+class TestStatusOfAFailure:
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (GitLabReadTimeout("read timed out"), 504),
+            (requests.exceptions.ConnectTimeout("connect timed out"), 504),
+            (requests.exceptions.ConnectionError("refused"), None),
+            (GitlabHttpError("503: Service Unavailable", response_code=503), 503),
+            (RuntimeError("boom"), None),
+        ],
+        ids=["read-timeout", "connect-timeout", "refused", "answered-503", "other"],
+    )
+    def test_a_client_timeout_is_a_504_and_an_answer_keeps_its_own(
+        self, data_source: GitLabDataSource, mock_sdk: MagicMock, error: Exception, status: int | None,
+    ) -> None:
+        mock_sdk.projects.get.side_effect = error
+        resp = data_source.get_project("group/repo")
+        assert resp.success is False
+        assert resp.status_code == status
 
 
 class TestListProjects:

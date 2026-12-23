@@ -28,10 +28,12 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote
 
 import httpx
+import requests
 from gitlab import Gitlab
 from gitlab.exceptions import GitlabError
 
-from app.sources.client.gitlab.gitlab import GitLabResponse, read_rate_limit_headers
+from app.config.constants.http_status_code import HttpStatusCode
+from app.sources.client.gitlab.gitlab import GitLabReadTimeout, GitLabResponse, read_rate_limit_headers
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
@@ -54,6 +56,10 @@ MR_DIFF_MAX_NAME_BYTES = 1024 * 1024
 # The peak assumes GitLab's default 200 KB patch limit per file; a self-managed admin can raise it (to 500 KB), and the
 # peak grows with it. A page of patches with emoji or CJK in them is held at 4 or 2 bytes per character as Python str.
 MR_DIFF_PAGE_SIZE = 20
+
+# No answer in time: from the direct httpx calls, and from python-gitlab's session (whose read timeout is its own
+# type, deliberately not a ``requests`` ``Timeout``).
+_CLIENT_TIMEOUTS = (httpx.TimeoutException, requests.exceptions.Timeout, GitLabReadTimeout)
 
 
 def _cap_diffs(
@@ -134,17 +140,21 @@ def _declared_size(headers: httpx.Headers) -> int | None:
 
 
 def _status_of(exc: BaseException) -> int | None:
-    """The source's HTTP status behind a failure, when it reported one.
+    """The source's HTTP status behind a failure, when it reported one; 504 when it did not answer in time.
 
     python-gitlab hangs it off ``GitlabError.response_code``; the direct httpx
     calls in this module raise ``HTTPStatusError`` instead. Without it every
-    failure reaches the streaming layer as an opaque 500.
+    failure reaches the streaming layer as an opaque 500. A client timeout has
+    no answer to read a status from, so it gets the one the runtime gives a call
+    that outlasts its own budget.
     """
     code = getattr(exc, "response_code", None)
     if isinstance(code, int):
         return code
     status = getattr(getattr(exc, "response", None), "status_code", None)
-    return status if isinstance(status, int) else None
+    if isinstance(status, int):
+        return status
+    return HttpStatusCode.GATEWAY_TIMEOUT.value if isinstance(exc, _CLIENT_TIMEOUTS) else None
 
 
 WorkItemKind = Literal["issues", "merge_requests"]
