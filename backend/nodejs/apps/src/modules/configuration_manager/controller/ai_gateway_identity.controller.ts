@@ -143,14 +143,10 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
 }
 
 const LITELLM_PROXY = 'litellmProxy';
-// Background work never calls these, and their checks send the model's own key (image and speech reach the proxy's
-// /health; decision builds its client with `apiKey`), so a check could not tell whether the background key is allowed.
-const NO_BACKGROUND_CALLS: ReadonlySet<string> = new Set([
-  'imageGeneration',
-  'tts',
-  'stt',
-  'decision',
-]);
+// The only kinds background work calls through a gateway. The others are left out: image, speech and decision checks
+// send the model's own key (image and speech reach the proxy's /health; decision builds its client with `apiKey`), and
+// the AI service has no health check at all for a stored ocr, slm, reasoning or multiModal entry (it answers 400).
+const BACKGROUND_CALLS: ReadonlySet<string> = new Set(['llm', 'embedding']);
 
 /** A connection member's configuration once these forwarding settings are applied to it. */
 function forwardingConfiguration(
@@ -190,7 +186,7 @@ function usesBackgroundKey(
   body: ConnectionForwardingBody,
 ): boolean {
   if (
-    NO_BACKGROUND_CALLS.has(modelType) ||
+    !BACKGROUND_CALLS.has(modelType) ||
     entry.provider !== LITELLM_PROXY ||
     !body.enabled ||
     body.serviceAuth !== 'apiKey'

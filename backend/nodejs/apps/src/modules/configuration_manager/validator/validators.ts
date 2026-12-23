@@ -1302,15 +1302,9 @@ export const connectionIdentityForwardingSchema = z.object({
         .default({}),
       jwtAudience: z.string().trim().max(256).optional(),
       serviceAuth: z.enum(['apiKey', 'jwt']).default('apiKey'),
-      // Absent keeps the stored key; an empty string clears it. Spaces alone would be saved and sent as the key.
-      serviceApiKey: z
-        .string()
-        .max(512)
-        .refine((key) => key === '' || key.trim() !== '', {
-          error:
-            'The service API key cannot be only spaces. Leave it empty to clear it.',
-        })
-        .optional(),
+      // Absent keeps the stored key; an empty string clears it. The request sanitiser trims every string first, so a key
+      // of only spaces arrives here empty and clears the key too (the dialog sends none for a blank field).
+      serviceApiKey: z.string().max(512).optional(),
     })
     .strict()
     .superRefine(({ mode, headerTemplates }, ctx) => {
