@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from harness_core.contracts import validate_contract
+from harness_core.contracts import dump_contract, validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.engines.controller import RESUME_NOTE
 from harness_core.engines.durable.carry import SessionEngineRuns
@@ -103,7 +103,7 @@ async def test_ca4_a_redriven_first_turn_restores_the_same_carried_state() -> No
 
 def pinned_spec(w: EngineWorld) -> RunSpec:
     """The world's spec for a run whose host pinned the earlier turns its model is given."""
-    raw = engine_run_spec(tools=w.tools).model_dump(mode="json", by_alias=True, exclude_none=True)
+    raw = dump_contract(engine_run_spec(tools=w.tools))
     raw["extensions"] = {**raw.get("extensions", {}), "x.pipeshub": {"history": {"earlierTurns": "pinned"}}}
     return validate_contract(RunSpec, raw)
 
