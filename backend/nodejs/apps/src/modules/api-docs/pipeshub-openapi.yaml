@@ -7918,22 +7918,19 @@ components:
           items:
             type: string
             format: uri
-            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|[\x00-\x20]*(?:[Hh][Tt][Tt][Pp][Ss]:[/\\]*[^/\\?#\x00-\x20][^#]*#?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@]*@)?(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#]*)?#?)[\x00-\x20]*)$'
+            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|(?:[Hh][Tt][Tt][Pp][Ss]://[/\\]*[^/\\?#@*\x00-\x20]+(?:[/\\?][^#*\x00-\x20]*)?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#*\x00-\x20]*)?))$'
           description: |
             Allowed redirect URIs (max 10). Required when an effective grant list includes `authorization_code`
             (including the default when `allowedGrantTypes` is omitted).
             Each URI must parse as a URL (`VALIDATION_ERROR` otherwise), and the service then refuses with
             `400 OAUTH_INVALID_REDIRECT_URI` any URI that is not `https:` and whose host is not `localhost`,
-            `127.0.0.1` or `[::1]`, or that carries a fragment. On those loopback hosts `http:` and an app's own
+            `127.0.0.1` or `[::1]`, or that carries a fragment (a lone `#` too), a user name or password, a `*`,
+            whitespace, or `https:` without its `//`. On those loopback hosts `http:` and an app's own
             scheme are accepted, but never `javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`,
             `filesystem:`, `ftp:`, `ws:` or `wss:`.
             The one exception is the literal `cursor://anysphere.cursor-mcp/oauth/callback`.
-            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case,
-            `https:` may be followed by any number of `/` or `\` (or none), and surrounding whitespace is
-            allowed and trimmed before the URI is stored; the URI is otherwise stored as sent. `https://`
-            with no host does not parse. The pattern approximates these rules. It does not see a tab or
-            newline inside the scheme, which `new URL()` removes (`java<TAB>script://localhost/x` matches
-            the pattern and is still refused by the service).
+            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case. The
+            URI is stored as sent. `https://` with no host does not parse. The pattern approximates these rules.
           maxItems: 10
           example: ["https://myapp.com/callback", "http://localhost:3000/callback"]
         allowedGrantTypes:
@@ -8017,13 +8014,14 @@ components:
           items:
             type: string
             format: uri
-            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|[\x00-\x20]*(?:[Hh][Tt][Tt][Pp][Ss]:[/\\]*[^/\\?#\x00-\x20][^#]*#?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@]*@)?(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#]*)?#?)[\x00-\x20]*)$'
+            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|(?:[Hh][Tt][Tt][Pp][Ss]://[/\\]*[^/\\?#@*\x00-\x20]+(?:[/\\?][^#*\x00-\x20]*)?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#*\x00-\x20]*)?))$'
           description: |
             Allowed redirect URIs (up to 10). Required when `authorization_code` grant type is enabled.
             Preserved in the database even if `authorization_code` is removed from grant types.
             Each URI must parse as a URL (`VALIDATION_ERROR` otherwise), and the service then refuses with
             `400 OAUTH_INVALID_REDIRECT_URI` any URI that is not `https:` and whose host is not `localhost`,
-            `127.0.0.1` or `[::1]`, or that carries a fragment. On those loopback hosts `http:` and an app's own
+            `127.0.0.1` or `[::1]`, or that carries a fragment (a lone `#` too), a user name or password, a `*`,
+            whitespace, or `https:` without its `//`. On those loopback hosts `http:` and an app's own
             scheme are accepted, but never `javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`,
             `filesystem:`, `ftp:`, `ws:` or `wss:`.
             The one exception is the literal `cursor://anysphere.cursor-mcp/oauth/callback`.
@@ -8032,12 +8030,8 @@ components:
             that can run script (`javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`,
             `filesystem:`) or it does not parse. The authorize endpoint also refuses a `redirect_uri` with such
             a scheme, or one that does not parse, even when it is stored (`redirect_uri scheme is not allowed`).
-            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case,
-            `https:` may be followed by any number of `/` or `\` (or none), and surrounding whitespace is
-            allowed and trimmed before the URI is stored; the URI is otherwise stored as sent. `https://`
-            with no host does not parse. The pattern approximates these rules. It does not see a tab or
-            newline inside the scheme, which `new URL()` removes (`java<TAB>script://localhost/x` matches
-            the pattern and is still refused by the service).
+            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case. The
+            URI is stored as sent. `https://` with no host does not parse. The pattern approximates these rules.
           maxItems: 10
         allowedGrantTypes:
           type: array
@@ -28020,8 +28014,9 @@ components:
             minLength: 1
           description: |
             Redirect URIs. At least one is required when `authorization_code` is among the grant
-            types (which it is by default). Each must be an absolute URI without a fragment:
-            `https`, a private-use scheme, or `http` on a loopback host only.
+            types (which it is by default). Each must be an absolute URI without a fragment, a user
+            name or password, a `*` or whitespace: `https`, a private-use scheme, or `http` on a
+            loopback host only.
         token_endpoint_auth_method:
           type: string
           enum: [none, client_secret_basic, client_secret_post]
