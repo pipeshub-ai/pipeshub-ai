@@ -42,6 +42,7 @@ from app.services.model_identity.transport.client_paths import (
 )
 from app.utils.embedding_server_client import get_embedding_server_embeddings
 from app.utils.env_utils import env_int
+from app.utils.error_class import error_text
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
     LLMApiMode,
@@ -639,7 +640,7 @@ def rate_limit_of(configuration: object) -> RateLimits | None:
         try:
             parsed[name] = _rate_limit_number(value)
         except ValueError as error:
-            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error)
+            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error_text(error))
             return None
     if parsed["rpm"] is None and parsed["tpm"] is None:
         return None
