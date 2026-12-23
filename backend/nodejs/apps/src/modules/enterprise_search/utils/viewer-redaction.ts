@@ -1207,6 +1207,25 @@ interface AgentChatOf {
   agentKey?: string;
 }
 
+/** The records and chat files an answer's label names as shown to its run, which every reader it decides for must open. */
+const askedByLabel = (m: ViewerMessage): ReadonlySet<string> => {
+  const direct = (
+    m as {
+      provenance?: { direct?: { records?: unknown; chat?: unknown } } | null;
+    }
+  ).provenance?.direct;
+  const listed = (list: unknown): unknown[] =>
+    Array.isArray(list) ? (list as unknown[]) : [];
+  return new Set(
+    [
+      ...listed(direct?.records),
+      ...listed(direct?.chat).map(
+        (file) => (file as { recordId?: unknown } | null)?.recordId,
+      ),
+    ].filter((id): id is string => typeof id === 'string'),
+  );
+};
+
 /** The records a run says it read, live items left out: no record check decides those. */
 const recordsSaidRead = (m: object): string[] =>
   (
@@ -1382,7 +1401,8 @@ const broughtBefore = async (
  * agent can open what it read. The agent is asked about as it is now: its bound account, else its creator. A deleted
  * record counts as it does for any answer of one's own: only where the answer shows it, or shows no source.
  * What a chat's asker brought is not the agent's: in their own answer it is asked about for them instead, by the same
- * rule, so nothing such an answer read goes unasked. Another reader is judged by all it read elsewhere.
+ * rule, so nothing such an answer read goes unasked. For another reader such an answer stays while the agent or that
+ * reader can open it; what its label asks them about already (`askedByLabel`) is left to the label.
  */
 export const agentReadsCheck = async (
   appConfig: AppConfig,
@@ -1408,6 +1428,8 @@ export const agentReadsCheck = async (
     }),
   );
   if (reads.size === 0) return out;
+  const isOwn = (m: ViewerMessage): boolean =>
+    (actorNamedBy(m) ?? viewer.userId) === viewer.userId;
   const { known } = opts;
   const deadline =
     known.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
@@ -1421,7 +1443,7 @@ export const agentReadsCheck = async (
       idsByAgent(
         all.map(({ m, r }) => ({
           ...r,
-          ids: r.ids.filter((id) => !isBrought(m, id)),
+          ids: r.ids.filter((id) => !isOwn(m) || !isBrought(m, id)),
         })),
       ),
       known,
@@ -1460,9 +1482,12 @@ export const agentReadsCheck = async (
     if (isMine && known.publishedUnread?.has(id) === true) return undefined;
     return known.asked.has(`i:${id}`) ? false : undefined;
   };
-  /** Judges by its asker what they brought: the viewer's own answer alone. */
-  const judgeForAsker = (m: ViewerMessage, r: AgentReads, id: string): void => {
-    if ((actorNamedBy(m) ?? viewer.userId) !== viewer.userId) return;
+  /** Judges by the viewer what an asker brought: their own answer, or another's that the agent can't open it for. */
+  const judgeForViewer = (
+    m: ViewerMessage,
+    r: AgentReads,
+    id: string,
+  ): void => {
     const isOpen = isOpenToViewer(m, id);
     if (isOpen === true) return;
     if (isOpen === undefined) unknown.add(m);
@@ -1479,23 +1504,27 @@ export const agentReadsCheck = async (
     const sessionId =
       idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
     for (const id of r.ids) {
-      if (isBrought(m, id)) {
-        judgeForAsker(m, r, id);
+      const isTheirs = isBrought(m, id);
+      if (isTheirs && isOwn(m)) {
+        judgeForViewer(m, r, id);
         continue;
       }
+      // Whom it was asked for beside the agent.
+      const isViewers = r.unsaid || isTheirs;
       if (
         answers.some((a) => a?.ids.has(id) === true) ||
-        (r.unsaid && isOpenToViewer(m, id) === true)
+        (isViewers && isOpenToViewer(m, id) === true) ||
+        (isTheirs && askedByLabel(m).has(id))
       )
         continue;
       const isSettled =
         answers.length > 0 &&
         answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
-        (!r.unsaid || isOpenToViewer(m, id) === false);
+        (!isViewers || isOpenToViewer(m, id) === false);
       const isDeleted = answers.some((a) => a?.deleted?.has(id) === true);
       if (!isSettled) unknown.add(m);
       else if (!counts(m, r, id, isDeleted)) continue;
-      else if (opts.whole === true || sessionId === undefined)
+      else if (isTheirs || opts.whole === true || sessionId === undefined)
         out.set(m, ANSWER_LOST);
       else {
         const ofChat = missing.get(sessionId) ?? [];
@@ -1520,9 +1549,11 @@ export const agentReadsCheck = async (
       const isTheirs = ({ m, id }: (typeof closed)[number]): boolean =>
         (theirs.get(id) ?? Number.POSITIVE_INFINITY) < placeOf(m);
       await askViewer(closed.filter(isTheirs).map(({ id }) => id));
-      for (const one of closed)
-        if (isTheirs(one)) judgeForAsker(one.m, one.r, one.id);
-        else out.set(one.m, ANSWER_LOST);
+      for (const one of closed) {
+        const { m, r, id } = one;
+        if (!isTheirs(one)) out.set(m, ANSWER_LOST);
+        else if (isOwn(m) || !askedByLabel(m).has(id)) judgeForViewer(m, r, id);
+      }
     }),
   );
   for (const m of unknown) if (!out.has(m)) out.set(m, ANSWER_UNCONFIRMED);
@@ -3271,8 +3302,12 @@ export const sourcesGivenBy = async (
           ? []
           : recordsSaidRead(m).filter((id) => brought.has(id))),
       );
-    // Whoever asked for it, what is made from it stays only while the agent can open what it read.
-    const asAgents = ownAgentReads(m, brought, opts).flatMap((r) =>
+    // Whoever asked for it, what is made from it stays only while the agent can open what it read. What an asker brought
+    // is among it: `agentReadsCheck` tells whom to ask; where the label names it, the label of what it was made from does.
+    const byLabel = new Set(
+      [...askedByLabel(m)].filter((id) => brought.has(id)),
+    );
+    const asAgents = ownAgentReads(m, byLabel, opts).flatMap((r) =>
       r.agents.map((agentKey) => ({
         agentKey,
         recordIds: r.ids.filter((id) => r.named.has(id)),

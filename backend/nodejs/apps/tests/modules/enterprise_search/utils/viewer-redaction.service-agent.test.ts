@@ -334,7 +334,8 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       const rows = [plain, read({ parts, sourcesRead: { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true } })]
       const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
       expect(given.recordIds).to.deep.equal([FILE])
-      expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+      // Whom to ask about it is told by who reads the answer: its asker, or the agent for anyone else.
+      expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ], read: [FILE] }])
     })
 
     it('a source named with @ that was closed to its asker then may still have been read by the agent: it counts', async () => {

@@ -249,6 +249,26 @@ describe('the history a turn sends the AI service follows what its asker can ope
     })
   }
 
+  for (const base of ['addMessageStream', 'regenerateAnswers']) {
+    for (const [name, chat, expected] of [
+      ['a project chat', { projectId: PROJECT }, ['kb-named']],
+      ['an ordinary chat', {}, ['kb-named', 'kb-project']],
+    ] as const) {
+      it(`${base}, ${name}: which closed sources the question itself picked`, async () => {
+        const pick = (id: string, mentioned: boolean) => ({ id, name: id, nodeType: 'kb', mentioned })
+        const appliedFilters = { kb: [pick('kb-project', false), pick('kb-named', true)] }
+        const flow = withHistory(flowNamed(base), chat, base === 'addMessageStream' ? { query: 'say it once more', appliedFilters } : undefined)
+        const prepare = (store: InMemoryChatStore): Prepared => {
+          const prepared = flow.prepare(store)
+          if (base === 'regenerateAnswers') store.messages.filter((m) => m.get('messageType') === 'user_query').at(-1)?.set('appliedFilters', appliedFilters)
+          return prepared
+        }
+        const { run } = await send({ ...flow, prepare }, [PLAN])
+        expect((run.answer()?.sourcesGiven as { unopened?: string[] }).unopened).to.deep.equal(expected)
+      })
+    }
+  }
+
   it('an old chat that never recorded what its answers read: while nothing is lost, their text goes and their results do not', async () => {
     const base = flowNamed('addMessageStream')
     const { sent } = await send(
