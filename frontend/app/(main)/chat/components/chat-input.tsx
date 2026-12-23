@@ -164,7 +164,7 @@ import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
-import { isPlainChat, nothingOpenLineShown, nothingOpenText, picksAreClosed } from '@/chat/utils/open-scope';
+import { isPlainChat, nothingOpenLineShown, nothingOpenText, picksAreClosed, refusesToAskAgain } from '@/chat/utils/open-scope';
 import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
@@ -210,6 +210,16 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
     ref,
     existing: true,
   };
+}
+
+/** Says that none of the picked sources can be opened. While it is on screen, a refused send needs no toast. */
+function NothingOpenLine() {
+  useEffect(() => nothingOpenLineShown(), []);
+  return (
+    <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
+      {nothingOpenText('picked')}
+    </Text>
+  );
 }
 
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
@@ -977,7 +987,6 @@ export function ChatInput({
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
   const nothingOpen = useChatStore((s) => variant !== 'widget' && isPlainChat(s, s.activeSlotId, agentId) && picksAreClosed(s));
   const showsNothingOpen = nothingOpen && !isActionMode;
-  useEffect(() => (showsNothingOpen ? nothingOpenLineShown() : undefined), [showsNothingOpen]);
   const canAcceptDrop = !isRegenerateMode && !isSearchMode && settings.queryMode !== 'web-search';
   const composerFilters = variant === 'widget' ? widgetFilters : settings.filters;
   const selectedKbCount = selectedIds(composerFilters).length;
@@ -1795,6 +1804,18 @@ export function ChatInput({
     const edit = textChanged || filesChanged
       ? { query: nextQuery, ...(filesChanged ? { attachments: editedFiles } : {}) }
       : undefined;
+    // An answer in an agent thread or a private thread is re-asked on its own slot, an Edit as a Regenerate.
+    const regenSlotId = activeMessageAction.slotId ?? activeSlotId;
+    if (edit && regenSlotId && refusesToAskAgain(regenSlotId, originalFilters)) {
+      // Nothing is sent: the words and files stay in the box as a question of their own, after the files set aside.
+      const stashed = stashedFilesRef.current ?? [];
+      stashedFilesRef.current = null;
+      setUploadedFiles((files) => [...stashed, ...files]);
+      setShowUploadArea(false);
+      setActiveMessageAction(null);
+      setRegenModelOverride(null);
+      return;
+    }
     // The files picked for the edit now belong to the question; what the reader had attached returns.
     leaveEditFiles(true);
     setActiveMessageAction(null);
@@ -1802,8 +1823,6 @@ export function ChatInput({
     setQuotedExcerpt(null);
     setQuotedExcerptTruncated(false);
     setMessage('');
-    // An answer in an agent thread or a private thread is re-asked on its own slot, an Edit as a Regenerate.
-    const regenSlotId = activeMessageAction.slotId ?? activeSlotId;
     if (regenSlotId) {
       const target = [regenSlotId, activeMessageAction.messageId, modelOverride, originalFilters] as const;
       // Kept until the re-run ends, so the card shows the answers it is running with.
@@ -3422,9 +3441,7 @@ export function ChatInput({
             </Text>
           ) : null}
           {showsNothingOpen ? (
-            <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
-              {nothingOpenText('picked')}
-            </Text>
+            <NothingOpenLine />
           ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (

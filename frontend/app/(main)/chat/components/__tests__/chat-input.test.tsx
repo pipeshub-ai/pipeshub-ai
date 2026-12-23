@@ -1681,6 +1681,32 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       );
     });
 
+    it("keeps the words and files in the box when none of the question's sources can be opened", async () => {
+      openActiveConversation();
+      useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+      const onDeleteFile = vi.fn();
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-c')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3',
+          text: 'Original question',
+          appliedFilters: { apps: [{ id: 'lost', name: '', nodeType: 'app', connector: 'KB' }], kb: [] },
+          attachments: [ref('rec-a')],
+        });
+      });
+      await act(async () => pick(pdf()));
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(onDeleteFile).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+
+      // No longer an edit: the same words and files go as a question of their own.
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('Edited question', [ref('rec-a'), ref('rec-c')], undefined);
+    });
+
     it('counts the stored files toward the limit of ten', () => {
       openActiveConversation();
       const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
@@ -2079,6 +2105,18 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(screen.queryByTestId('nothing-open')).toBeNull();
     act(() => sayNothingOpen('picked'));
     expect(toasts()).toBe(before + 1);
+  });
+
+  it('leaves the reason to the toast while a panel covers the line under the box', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts).toHaveLength(1);
   });
 
   it('a source deleted since shows as a chip without its name, and can be removed', () => {

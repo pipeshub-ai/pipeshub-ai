@@ -2066,7 +2066,7 @@
     "mentionYourApps": "Vaše aplikace",
     "mentionCollections": "Kolekce",
     "sourceUnavailable": "Zdroj, který nemůžete otevřít",
-    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil. Položte ji znovu v chatu, do kterého patří.",
+    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil nebo se začala psát jiná odpověď. Položte ji znovu v chatu, do kterého patří.",
     "nothingOpen": {
       "picked": "Nemůžete otevřít žádný ze zdrojů, na které je tento chat omezen. Vyberte jiné zdroje, nebo odeberte tyto a ptejte se ve všem, co můžete otevřít.",
       "question": "Nemůžete otevřít žádný ze zdrojů, ve kterých byla tato otázka položena. Vyberte jiné zdroje a zeptejte se znovu."

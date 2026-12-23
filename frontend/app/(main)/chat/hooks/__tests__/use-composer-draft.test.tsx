@@ -537,6 +537,30 @@ describe('useComposerDraft — a message that was just sent', () => {
       expect(box().value).toBe('refused message\ntyped since');
     });
 
+    it('keeps what was typed since when the refused text happens to end the same', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('hello world');
+      type('world');
+      // The edit starts before the draft is saved.
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      refuse('hello world', from);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('hello world\nworld');
+    });
+
+    it('puts two texts refused during one edit back, once each', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const first = sendFrom('first');
+      const second = sendFrom('second');
+      type('typed since');
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      refuse('second', second);
+      refuse('first', first);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('first\nsecond\ntyped since');
+    });
+
     it('leaves it to the first conversation when the reader goes to another one during the edit', () => {
       const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
       const from = sendFrom('refused message');
