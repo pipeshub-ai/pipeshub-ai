@@ -150,6 +150,7 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
               harnessLedger: EMPTY_LEDGER,
             }
           : {}),
+        copyOf: fork.key.sourceSessionId,
       },
       tx,
     );

@@ -185,6 +185,8 @@ from app.sources.external.servicenow.models import (
 )
 from app.sources.external.servicenow.servicenow import ServiceNowDataSource
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.html_markdown import html_to_markdown_async
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -752,6 +754,8 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
 
         except ConnectorInitError:
             raise
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize connector: {e}", exc_info=True)
             return False
@@ -904,6 +908,8 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                 self.logger.error("ServiceNow returned 401 and there is no refresh token or refresh service")
                 return False
             token = await refresh_service.refresh_now(self.connector_id, self.connector_name.value, held_refresh)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False
@@ -1482,81 +1488,72 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
         """
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
-        try:
-            self._app_users = None  # user listing is read once per run, after the user sync
-            self._unusable_user_ids, self._lock_unread_ids = set(), set()
-            self._email_by_source_id = None
-            # A knowledge base with no user criteria may be open to every user (see _kb_criteria).
-            self._criteria_rows = {_EVERYONE: TableAPIRecord(sys_id=_EVERYONE, active="true")}
-            self._kb_criteria_cache, self._kb_contributor_cache, self._criteria_users = {}, {}, {}
-            self._kb_mtom, self._has_role_users_cache, self._guest_cache = None, None, None
-            self._groups, self._group_members = {}, {}
-            self._held, self._role_names = {}, None
-            self._admin_source_ids = None
-            self._kb_owner_cache = {}
-            self._sync_read_incomplete = False
-            self._live_kb_ids, self._kbs_back_in_scope, self._category_ids = None, set(), None
-            self._scopes_to_store, self._categories_gone = {}, False
-            self._category_filter = None
-            org_id = self.data_entities_processor.org_id
-            self.logger.info(f"🚀 Starting ServiceNow KB sync for org: {org_id}")
+        self._app_users = None  # user listing is read once per run, after the user sync
+        self._unusable_user_ids, self._lock_unread_ids = set(), set()
+        self._email_by_source_id = None
+        # A knowledge base with no user criteria may be open to every user (see _kb_criteria).
+        self._criteria_rows = {_EVERYONE: TableAPIRecord(sys_id=_EVERYONE, active="true")}
+        self._kb_criteria_cache, self._kb_contributor_cache, self._criteria_users = {}, {}, {}
+        self._kb_mtom, self._has_role_users_cache, self._guest_cache = None, None, None
+        self._groups, self._group_members = {}, {}
+        self._held, self._role_names = {}, None
+        self._admin_source_ids = None
+        self._kb_owner_cache = {}
+        self._sync_read_incomplete = False
+        self._live_kb_ids, self._kbs_back_in_scope, self._category_ids = None, set(), None
+        self._scopes_to_store, self._categories_gone = {}, False
+        self._category_filter = None
+        org_id = self.data_entities_processor.org_id
+        self.logger.info(f"🚀 Starting ServiceNow KB sync for org: {org_id}")
 
-            # Ensure client is initialized
-            if not self.servicenow_client:
-                raise Exception("ServiceNow client not initialized. Call init() first.")
+        # Ensure client is initialized
+        if not self.servicenow_client:
+            raise Exception("ServiceNow client not initialized. Call init() first.")
 
-            # Before anything is written: a run with the wrong scope would write, then remove, the wrong things.
-            await self._load_filters()
+        # Before anything is written: a run with the wrong scope would write, then remove, the wrong things.
+        await self._load_filters()
 
-            access = await self._read_access_state()
-            # No table behind access changed since the last pass, and none is due: memberships,
-            # roles, organizational members and knowledge base grants are as stored.
-            quiet = not access[1]
+        access = await self._read_access_state()
+        # No table behind access changed since the last pass, and none is due: memberships,
+        # roles, organizational members and knowledge base grants are as stored.
+        quiet = not access[1]
 
-            # Step 1: Sync users and groups globally
-            self.logger.info("Step 1/5: Syncing users and groups...")
-            if quiet:
-                self.logger.info("Access is unchanged: reading user and organizational entity changes only")
-                await self._sync_organizational_entities()
-                async with self.removing_listed_authenticator_link_on_failure():
-                    await self._sync_users()
-                await self._register_after_user_sync()
-                self._groups = {g.sys_id: g for g in await self._fetch_all_groups()}
-            else:
-                await self._sync_users_and_groups()
+        # Step 1: Sync users and groups globally
+        self.logger.info("Step 1/5: Syncing users and groups...")
+        if quiet:
+            self.logger.info("Access is unchanged: reading user and organizational entity changes only")
+            await self._sync_organizational_entities()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_after_user_sync()
+            self._groups = {g.sys_id: g for g in await self._fetch_all_groups()}
+        else:
+            await self._sync_users_and_groups()
 
-            # Step 2: Get admin users from ServiceNow
-            self.logger.info("Step 2/5: Fetching admin users from ServiceNow...")
-            # The article grants need the same set (_kb_privileged_users): read once per run. On a
-            # quiet run the role assignments did not change, so the admins of the last listing hold.
-            stored = (await self.user_sync_point.read_sync_point(ServiceNowSyncPointKeys.ADMINS) or {}) if quiet else {}
-            self._admin_source_ids = set(stored[ServiceNowDictKeys.GRANTED]) if ServiceNowDictKeys.GRANTED in stored \
-                else await self._get_admin_users()
-            if not self._admin_source_ids:
-                self.logger.warning("No admin users found, proceeding without explicit admin permissions")
-            self.logger.info(f"✅ Found {len(self._admin_source_ids)} admin users")
+        # Step 2: Get admin users from ServiceNow
+        self.logger.info("Step 2/5: Fetching admin users from ServiceNow...")
+        # The article grants need the same set (_kb_privileged_users): read once per run. On a
+        # quiet run the role assignments did not change, so the admins of the last listing hold.
+        stored = (await self.user_sync_point.read_sync_point(ServiceNowSyncPointKeys.ADMINS) or {}) if quiet else {}
+        self._admin_source_ids = set(stored[ServiceNowDictKeys.GRANTED]) if ServiceNowDictKeys.GRANTED in stored \
+            else await self._get_admin_users()
+        if not self._admin_source_ids:
+            self.logger.warning("No admin users found, proceeding without explicit admin permissions")
+        self.logger.info(f"✅ Found {len(self._admin_source_ids)} admin users")
 
-            # Step 3: Knowledge Bases
-            self.logger.info("Step 3/5: Syncing Knowledge Bases...")
-            await self._sync_knowledge_bases(self._admin_source_ids, grants=not quiet)
+        # Step 3: Knowledge Bases
+        self.logger.info("Step 3/5: Syncing Knowledge Bases...")
+        await self._sync_knowledge_bases(self._admin_source_ids, grants=not quiet)
 
-            # Step 4: Categories
-            self.logger.info("Step 4/5: Syncing Categories...")
-            await self._sync_categories()
+        # Step 4: Categories
+        self.logger.info("Step 4/5: Syncing Categories...")
+        await self._sync_categories()
 
-            # Step 5: Articles & Attachments
-            self.logger.info("Step 5/5: Syncing Articles & Attachments...")
-            await self._sync_articles(access)
+        # Step 5: Articles & Attachments
+        self.logger.info("Step 5/5: Syncing Articles & Attachments...")
+        await self._sync_articles(access)
 
-            self.logger.info("🎉 ServiceNow KB sync completed successfully")
-
-        except (ServiceNowRateLimited, ServiceNowAuthError, ServiceNowAccessError) as e:
-            # Expected stops, reported to the user (see run_sync): no traceback.
-            self.logger.error(f"❌ Sync stopped: {e}")
-            raise
-        except Exception as e:
-            self.logger.error(f"❌ Error during sync: {e}", exc_info=True)
-            raise
+        self.logger.info("🎉 ServiceNow KB sync completed successfully")
 
     async def run_incremental_sync(self) -> None:
         """Runs the same sync as run_sync: each step reads from its checkpoint (sys_updated_on)."""
@@ -2263,8 +2260,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     await self.data_entities_processor.withdraw_app_user_access(self.connector_id, stored)
             except Exception as e:
                 withdrawal_failed = True
-                self.logger.error(f"Withdrawing inactive or locked-out users failed; tried again next sync: {e}",
-                                  exc_info=True)
+                log_skipped_part(self.logger, e, f"Withdrawing inactive or locked-out users failed; tried again next sync: {e}")
             if reconcile and not withdrawal_failed:
                 await self.user_sync_point.update_sync_point(
                     ServiceNowSyncPointKeys.USERS_RECONCILE,
@@ -2442,7 +2438,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     except (_CriteriaUnreadable, ServiceNowAPIError) as e:
                         _raise_if_run_stop(e)
                         # Unknown is not empty: write no grants for this KB, keep what is stored.
-                        self.logger.error(f"Skipping knowledge base {kb_sys_id}, its user criteria were not read in full: {e}")
+                        log_skipped_part(self.logger, e, f"Skipping knowledge base {kb_sys_id}, its user criteria were not read in full: {e}")
                         self._kbs_unread.append(str(kb_data.title or kb_sys_id))
                         await self.data_entities_processor.note_kept_record_group(self.connector_id, kb_sys_id)
                         self._sync_read_incomplete = True
@@ -2646,7 +2642,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     gone.add(group_id)
             except Exception as e:
                 _raise_if_run_stop(e)
-                self.logger.error(f"Could not remove {group_id}, which is out of scope now; retrying next sync: {e}")
+                log_skipped_part(self.logger, e, f"Could not remove {group_id}, which is out of scope now; retrying next sync: {e}")
                 self._note_problem(_CLEANUP_FAILED)
                 removed_all = False
         if removed_all:
@@ -2830,7 +2826,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                         await self._delete_articles(gone)
                     except Exception as e:
                         _raise_if_run_stop(e)
-                        self.logger.error(f"❌ Failed to delete {len(gone)} articles with no current version: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Failed to delete {len(gone)} articles with no current version: {e}")
                         for row in rows:
                             if row.number in gone:
                                 note_failed(row, moves_checkpoint=moves_checkpoint, what="Articles with no current version that could not be removed, retried on the next sync: {n}")
@@ -2869,8 +2865,8 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                         )
                 except Exception as e:
                     _raise_if_run_stop(e)
-                    self.logger.error(
-                        f"❌ Failed to list the attachments or feedback of {len(articles_data)} articles: {e}"
+                    log_skipped_part(
+                        self.logger, e, f"❌ Failed to list the attachments or feedback of {len(articles_data)} articles: {e}"
                     )
                     for article_data in articles_data:
                         note_failed(article_data, moves_checkpoint=moves_checkpoint, what="Articles whose attachments or feedback could not be listed, retried on the next sync: {n}")
@@ -2897,14 +2893,13 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     except _CriteriaHidden as e:
                         # Its stored grants stay. A criterion that stays hidden does not hold the
                         # checkpoint: the re-read pass lists the articles with criteria.
-                        self.logger.error(f"❌ Skipping article {article_data.sys_id}, its user criteria were not read in full: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Skipping article {article_data.sys_id}, its user criteria were not read in full: {e}")
                         note_failed(article_data, moves_checkpoint=False, what="Articles whose user criteria could not be read in full, kept as they were: {n}", retry=False)
                         continue
                     except Exception as e:
                         _raise_if_run_stop(e)
-                        self.logger.error(
-                            f"❌ Failed to process article {getattr(article_data, 'sys_id', 'unknown')}: {e}",
-                            exc_info=True,
+                        log_skipped_part(
+                            self.logger, e, f"❌ Failed to process article {getattr(article_data, 'sys_id', 'unknown')}: {e}",
                         )
                         note_failed(article_data, moves_checkpoint=moves_checkpoint, what="Articles that could not be synced, retried on the next sync: {n}")
                         continue
@@ -2929,7 +2924,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                         )
                     except Exception as e:
                         _raise_if_run_stop(e)
-                        self.logger.error(f"❌ Failed to remove the deleted attachments of {article_data.sys_id}: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Failed to remove the deleted attachments of {article_data.sys_id}: {e}")
                         note_failed(article_data, moves_checkpoint=moves_checkpoint, what="Articles whose deleted attachments could not be removed, retried on the next sync: {n}")
                 if full_read and not retry_ids:
                     # Never past a row that failed: a run that stops later continues before it.
@@ -2978,7 +2973,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                 await removal()
             except Exception as e:
                 _raise_if_run_stop(e)
-                self.logger.error(f"❌ {removal.__name__} failed; it runs again next sync: {e}")
+                log_skipped_part(self.logger, e, f"❌ {removal.__name__} failed; it runs again next sync: {e}")
                 self._note_problem(_CLEANUP_FAILED)
         if not migrated and not retry_ids:
             # This full read wrote every article's files under their key and removed the ones
@@ -3204,7 +3199,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                 await self.data_entities_processor.delete_record_by_external_id(self.connector_id, key)
         except Exception as e:
             _raise_if_run_stop(e)
-            self.logger.error(f"❌ Could not reconcile the stored articles; trying again next sync: {e}")
+            log_skipped_part(self.logger, e, f"❌ Could not reconcile the stored articles; trying again next sync: {e}")
             self._note_problem(_CLEANUP_FAILED)
             return False
         await self.article_sync_point.update_sync_point(
@@ -3441,7 +3436,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
             return app_user
 
         except Exception as e:
-            self.logger.error(f"Error transforming user {getattr(user_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error transforming user {getattr(user_data, 'sys_id', 'unknown')}: {e}")
             self._sync_read_incomplete = True  # not written, so a full sync must not unlink it
             return None
 
@@ -3500,7 +3495,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
             return kb_record_group
 
         except Exception as e:
-            self.logger.error(f"Error transforming KB {getattr(kb_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error transforming KB {getattr(kb_data, 'sys_id', 'unknown')}: {e}")
             self._sync_read_incomplete = True
             return None
 
@@ -3562,7 +3557,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
             return category_record_group
 
         except Exception as e:
-            self.logger.error(f"Error transforming category {getattr(category_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error transforming category {getattr(category_data, 'sys_id', 'unknown')}: {e}")
             self._sync_read_incomplete = True
             return None
 

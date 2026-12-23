@@ -70,6 +70,11 @@ export const LOG_CONTEXT_KEYS = [
   'tool_call_id',
   'mcp_server_id',
   'toolset_id',
+  // A /mcp request: the client's Mcp-Session-Id (a stateless server keeps none of its own) and JSON-RPC id.
+  'mcp_session',
+  'jsonrpc_id',
+  // the request that set up this scheduled or deferred work, which runs under its own sys- root
+  'caused_by_request_id',
 ] as const;
 
 export type LogContextFields = Partial<
@@ -199,6 +204,11 @@ export function knowledgeLimitOf(
     : undefined;
 }
 
+/** The knowledge limit of the request in flight, whoever it is checked for. */
+export function requestKnowledgeLimit(): KnowledgeLimitClaim | undefined {
+  return storage.getStore()?.knowledgeLimit;
+}
+
 /** Whether the request in flight came with a token limited to some sources. */
 export function requestHasKnowledgeLimit(): boolean {
   return storage.getStore()?.knowledgeLimit !== undefined;
@@ -234,8 +244,38 @@ export function getOrgId(): string | undefined {
 /**
  * The `sys-` prefix marks it as machine-originated work.
  */
-export function newSystemRoot(): string {
-  return `sys-${randomUUID().replace(/-/g, '')}`;
+export function newSystemRoot(name?: string): string {
+  return `sys-${name ? `${name}-` : ''}${randomUUID().replace(/-/g, '')}`;
+}
+
+/**
+ * A socket.io `socket.use` middleware: each packet the browser sends runs under its own `web-` root, so the
+ * work it starts is one chain and never shares the id of the packet before it.
+ */
+export function webPacketContext(
+  _packet: unknown,
+  next: (err?: Error) => void,
+): void {
+  runWithRequestContext(
+    {
+      rootId: `web-${randomUUID().replace(/-/g, '')}`,
+      client: { channel: 'web' },
+    },
+    () => next(),
+  );
+}
+
+/**
+ * `headers` with the current root id as `x-request-id` (unless one is there): for work stored now and
+ * delivered later (an outbox row), so the delivery is still part of the chain that caused it.
+ */
+export function withRequestIdHeader(
+  headers?: Record<string, string>,
+): Record<string, string> | undefined {
+  const rootId = storage.getStore()?.rootId;
+  return rootId && headers?.[HEADER_REQUEST_ID] === undefined
+    ? { ...headers, [HEADER_REQUEST_ID]: rootId }
+    : headers;
 }
 
 /** Fallback root id when an inbound request carries none (mirrors Python `new_anon_root`). */
@@ -314,6 +354,24 @@ export function injectEnvelope<T extends Record<string, unknown>>(
 }
 
 /**
+ * A message sent as JSON text and unsigned, with `injectEnvelope`'s fields added inside the text (still text, so the wire
+ * format is unchanged): consumers read the request id from the body, not from broker headers. Anything else as it is.
+ */
+export function injectEnvelopeText(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+    return value;
+  const stamped = injectEnvelope(parsed as Record<string, unknown>);
+  return stamped === parsed ? value : JSON.stringify(stamped);
+}
+
+/**
  * Build a consumer-side context from a broker envelope (mirrors Python
  * `context_from_envelope`). A message with no id gets a root from `newRoot`,
  * by default an `anon-` one — a propagation gap, not self-initiated machine work.
@@ -322,7 +380,7 @@ export function contextFromEnvelope(
   value: unknown,
   newRoot: () => string = newAnonRoot,
 ): RequestContextStore {
-  const env = (value ?? {}) as Record<string, unknown>;
+  const env = envelopeOf(value);
   const orgId = sanitizeRootId(envelopeString(env, ENVELOPE_ORG_ID));
   const channel = knownChannel(envelopeString(env, ENVELOPE_CHANNEL));
   return {
@@ -331,6 +389,25 @@ export function contextFromEnvelope(
     ...(orgId ? { orgId } : {}),
     ...(channel ? { originChannel: channel } : {}),
   };
+}
+
+/** The envelope: the value itself, or the JSON object a text message holds (see `injectEnvelopeText`). Read only. */
+function envelopeOf(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed)
+      )
+        return parsed as Record<string, unknown>;
+    } catch {
+      // not JSON: no envelope
+    }
+    return {};
+  }
+  return (value ?? {}) as Record<string, unknown>;
 }
 
 /** An envelope field is producer-supplied: anything but a string is ignored. */

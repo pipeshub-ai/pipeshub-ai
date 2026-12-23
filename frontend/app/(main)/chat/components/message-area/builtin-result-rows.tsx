@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { RESERVED_COMMAND_NAMES } from '@/lib/commands/render';
 import { SHIPPED_BUILTINS } from '../../builtin-commands';
@@ -187,7 +188,7 @@ function ResultBody({ result, row, rowKey }: { result: BuiltinResult; row: Built
   const none = t('slashCommands.result.none');
   switch (result.kind) {
     case 'loading':
-      return <Text size="1" color="gray">{t('slashCommands.result.loading')}</Text>;
+      return <ListSkeleton variant="text" count={2} statusLabel={t('slashCommands.result.loading')} />;
     case 'failed':
       return <Text size="1" color="red">{withReason(t('slashCommands.result.failed'), result.reason)}</Text>;
     case 'note':

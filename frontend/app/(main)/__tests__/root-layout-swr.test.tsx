@@ -38,7 +38,8 @@ vi.mock('@/app/(main)/components/org-profile-initializer', () => ({ OrgProfileIn
 vi.mock('@/app/(main)/components/electron-local-sync-bootstrap', () => ({ ElectronLocalSyncBootstrap: nothing }));
 vi.mock('@/app/(main)/components/surveys/user-background', () => ({ UserBackgroundSurvey: nothing }));
 vi.mock('@/app/(main)/components/tours/onboarding', () => ({ OnboardingTour: nothing }));
-vi.mock('@/app/(main)/onboarding/use-onboarding-redirect', () => ({ useOnboardingRedirect: () => {} }));
+vi.mock('@/app/(main)/components/getting-started/guide', () => ({ GettingStartedGuide: nothing }));
+vi.mock('@/app/(main)/components/setup-required-card', () => ({ SetupRequiredCard: nothing }));
 vi.mock('@/lib/store/sidebar-width-store', () => ({ useAppliedSidebarWidth: () => 240 }));
 vi.mock('@/app/components/ui/auth-guard', () => ({ AuthGuard: passthrough }));
 vi.mock('@/app/components/ui/health-gate', () => ({ HealthGate: passthrough }));
@@ -46,7 +47,7 @@ vi.mock('@/lib/store/auth-hydrator', () => ({ AuthHydrator: nothing }));
 vi.mock('@/lib/navigation', () => ({ OrgUrlCleaner: nothing }));
 vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (select: (s: unknown) => unknown) => select({ profile: { fullName: 'Ada' }, updateProfile: () => {} }),
-  selectIsProfileInitialized: () => true,
+  selectNeedsFullName: () => false,
 }));
 vi.mock('@/app/(main)/components/full-name-dialog', () => ({ FullNameDialog: nothing }));
 vi.mock('@/app/components/electron/server-url-setup', () => ({ ServerUrlGuard: passthrough }));

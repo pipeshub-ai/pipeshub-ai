@@ -19,6 +19,7 @@ from app.services.vector_db.opensearch.utils import OpenSearchUtils
 from app.services.vector_db.qdrant.utils import QdrantUtils
 from app.services.vector_db.redis import redis_vector
 from app.services.vector_db.redis.config import RedisVectorConfig
+from tests.unit.services.vector_db.redis_mocks import holding
 
 # OpenSearch's default index.max_result_window and its k-NN `k` ceiling.
 _OPENSEARCH_MAX_WINDOW = 10_000
@@ -76,7 +77,7 @@ def test_opensearch_window_and_k() -> None:
 @pytest.mark.asyncio
 async def test_redis_window_and_limit() -> None:
     service = redis_vector.RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
-    client = AsyncMock()
+    client = holding(AsyncMock())
     client.execute_command = AsyncMock(return_value=[0])
     pipeline = MagicMock()
     pipeline.execute = AsyncMock(return_value=[])

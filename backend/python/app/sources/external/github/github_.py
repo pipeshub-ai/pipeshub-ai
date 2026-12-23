@@ -43,6 +43,7 @@ from github.Workflow import Workflow  # type: ignore
 from github.WorkflowRun import WorkflowRun  # type: ignore
 
 from app.sources.client.github.github import GitHubResponse, github_retry_after_seconds
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     import datetime
@@ -762,7 +763,7 @@ class GitHubDataSource:
 
                 except Exception as e:
                     import logging
-                    logging.warning(f"Failed to fetch full content for {filename}: {e}")
+                    logging.warning(f"Failed to fetch full content for {filename}: {error_text(e)}")
                     enhanced_files.append(file_obj)
 
             # Log summary
@@ -867,7 +868,7 @@ class GitHubDataSource:
 
         except Exception as e:
             import logging
-            logging.debug(f"Error generating full diff for {filename}: {e}")
+            logging.debug(f"Error generating full diff for {filename}: {error_text(e)}")
             return None
 
 
@@ -912,7 +913,7 @@ class GitHubDataSource:
 
         except Exception as e:
             import logging
-            logging.debug(f"Could not fetch {path} at {ref}: {e}")
+            logging.debug(f"Could not fetch {path} at {ref}: {error_text(e)}")
             return None
 
     def get_pull_reviews(self, owner: str, repo: str, number: int) -> GitHubResponse[list[PullRequestReview]]:

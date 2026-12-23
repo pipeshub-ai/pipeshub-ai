@@ -1,8 +1,9 @@
 /**
  * The store pieces a build may replace at start-up, as the store suites install them, so the suites test what the build
  * runs: the org erase repository of a document store and the organisation walk on PostgreSQL. A build that replaces them
- * replaces this one file.
+ * replaces this one file. Also the list context its list guard sets, for handler tests that call a list route directly.
  */
+import type { ConversationRequestContext } from '../../src/modules/enterprise_search/services/conversation/http/conversation-context';
 import { getOrgEraseRepository, setOrgEraseRepository, type OrgEraseRepository } from '../../src/libs/repositories/org-erase';
 import { PgIdentityPort } from '../../src/libs/repositories/identity/pg';
 
@@ -22,3 +23,7 @@ export function editionOrgEraseRepository(docStore: 'mongo' | 'postgres'): OrgEr
 
 /** The identity port whose `nextOrgId` walks the organisations on PostgreSQL. */
 export const EditionPgIdentityPort = PgIdentityPort;
+
+/** What this build's list guard sets for a list route, in place of the guard (`setConversationContext`): the caller's own chats. */
+export const editionListContext: (caller: { orgId: string; userId: string }) => Omit<ConversationRequestContext, 'caller'> =
+  () => ({ listFilter: { $and: [] } });

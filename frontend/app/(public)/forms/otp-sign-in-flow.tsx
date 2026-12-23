@@ -12,7 +12,7 @@ import type { AuthError } from '../hooks/use-auth-actions';
 export interface OtpSignInFlowProps {
   email: string;
   onEmailChange: (email: string) => void;
-  /** When true, email cannot be edited (e.g. multiple providers after email step). */
+  /** When true, email cannot be edited (a sign-in step before this one was passed with it). */
   lockEmail?: boolean;
   /** Reserved for parent flows; no back control in this component. */
   onBack?: () => void;
@@ -105,7 +105,7 @@ export default function OtpSignInFlow({
             }}
             error={emailError}
             readOnly={lockEmail}
-            autoFocus
+            autoFocus={!lockEmail}
           />
 
           <OtpField
@@ -117,6 +117,7 @@ export default function OtpSignInFlow({
               clearError();
             }}
             error={otpFieldError}
+            autoFocus={lockEmail}
           />
 
           <Flex justify="end">
@@ -156,12 +157,7 @@ export default function OtpSignInFlow({
             size="3"
             loading={otpVerifyLoading}
             loadingLabel={t('auth.common.signingIn')}
-            style={{
-              width: '100%',
-              backgroundColor: 'var(--accent-9)',
-              color: 'white',
-              fontWeight: 500,
-            }}
+            style={{ width: '100%', fontWeight: 500 }}
           >
             {t('auth.common.signIn')}
           </LoadingButton>
