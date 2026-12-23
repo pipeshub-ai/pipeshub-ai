@@ -289,7 +289,7 @@ async def test_a_store_outage_during_removal_is_not_reported_as_removed(
     assert content(db, part)
     assert removal_notices(notices) == []
     assert any("could not be removed" in p for p in connector.sync_problems)
-    failure_line(caplog.records, "gitlab.feature_removal_failed", "internal", logging.ERROR, SECRET)
+    failure_line(caplog.records, "gitlab.feature_removal_failed", "internal", logging.WARNING, SECRET)
 
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
     await harness.sync(connector)
