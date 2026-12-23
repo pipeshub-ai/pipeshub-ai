@@ -178,3 +178,9 @@ def test_a_long_link_on_a_page_costs_the_answer_nothing() -> None:
         {"page": "", "links": ["https://c.example/z"]},
     ]
     assert citation_sources(event.data).complete
+
+
+def test_a_chat_message_is_never_listed_as_a_record() -> None:
+    data = {"toolRecords": [{"id": "m1", "sourceKind": "chat"}, {"id": "r1"}, None]}
+    event = citations_event(data, log=HarnessLog.named("test.citations"))
+    assert event.data == {"knownRecordIds": ["", "r1"]}

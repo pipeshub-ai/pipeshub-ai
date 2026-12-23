@@ -277,6 +277,8 @@ def keep_stubs(state: dict[str, Any], data: Mapping[str, Any]) -> None:
 def _any_id(entry: dict[str, Any]) -> str | None:
     metadata = entry.get("metadata")
     record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
+    if str(record.get("sourceKind") or "").strip().lower() == "chat":
+        return None  # a chat message's id is no record's: listed as one, it would be checked as one
     return next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
 
 
