@@ -123,7 +123,9 @@ describeWithMongo('Mongo durable run admission integration', function () {
     expect(await ChatSessionMessage.countDocuments()).to.equal(1);
     expect(await AgentRunModel.countDocuments()).to.equal(1);
     expect(await AgentEventModel.countDocuments()).to.equal(1);
-    expect(await OutboxEvent.countDocuments()).to.equal(1);
+    // The run's dispatch, and the admitted turn's conversation change row, which commits with it on its own topic.
+    expect(await OutboxEvent.countDocuments({ topic: { $ne: 'conversation-changes' } })).to.equal(1);
+    expect(await OutboxEvent.countDocuments({ topic: 'conversation-changes' })).to.equal(1);
     expect(await AgentAdmissionReceiptModel.countDocuments()).to.equal(1);
 
     try {
@@ -153,7 +155,8 @@ describeWithMongo('Mongo durable run admission integration', function () {
 
     expect(await ChatSessionMessage.countDocuments()).to.equal(1);
     expect(await AgentRunModel.countDocuments()).to.equal(1);
-    expect(await OutboxEvent.countDocuments()).to.equal(1);
+    expect(await OutboxEvent.countDocuments({ topic: { $ne: 'conversation-changes' } })).to.equal(1);
+    expect(await OutboxEvent.countDocuments({ topic: 'conversation-changes' })).to.equal(1);
   });
 
   it('atomically creates a durable built-in chat session', async () => {
