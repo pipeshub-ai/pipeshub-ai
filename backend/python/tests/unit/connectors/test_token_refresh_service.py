@@ -114,8 +114,8 @@ class TestRefreshTokenInvalidThreshold:
     async def test_deactivation_publishes_app_disabled_event(
         self, mock_config_service: MagicMock, mock_graph_provider: MagicMock
     ) -> None:
-        """With a producer available, deactivation reuses the appDisabled event
-        and leaves isActive to its consumer."""
+        """With a producer available, deactivation turns the connector off under
+        the mark and publishes the appDisabled event to stop its sync."""
         producer = MagicMock()
         producer.send_message = AsyncMock()
         service = TokenRefreshService(mock_config_service, mock_graph_provider, producer)
@@ -138,9 +138,9 @@ class TestRefreshTokenInvalidThreshold:
         assert payload["orgId"] == "org-1"
         assert payload["apps"] == ["confluence"]
 
-        _, _, updates, _ = mock_graph_provider.update_node_fields_if.await_args.args
-        assert updates["isAuthenticated"] is False
-        assert "isActive" not in updates
+        switch_off, turned_off = (call.args[2] for call in mock_graph_provider.update_node_fields_if.await_args_list)
+        assert switch_off["isAuthenticated"] is False and "isActive" not in switch_off
+        assert turned_off == {"isActive": False}           # written before the event, which only stops the sync
 
     @pytest.mark.asyncio
     async def test_event_send_failure_falls_back_to_direct_disable(

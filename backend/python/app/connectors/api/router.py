@@ -10368,6 +10368,14 @@ async def toggle_connector_instance(
                 "message": f"Connector instance {connector_id} {toggle_type} was already "
                 f"{'enabled' if target_status else 'disabled'}",
             }
+        if toggle_type == "sync" and target_status and stored.get(CREDENTIALS_REVOKED_AT) is not None \
+                and stored.get(ConnectorStateKeys.IS_AUTHENTICATED) is False:
+            # Switched off because the source stopped accepting its sign-in: only a new sign-in clears that (and the mark), so
+            # turning it on without one would run a sync on a revoked credential. Read as stored, before any cached instance.
+            logger.info("connector.update.refused connector_id=%s op=toggle reason=sign_in_revoked", connector_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value, detail="Sign in again to turn this connector back on.",
+            )
         # Checked here rather than as a route dependency, so a retried request that
         # changes nothing still succeeds while a sync it started holds the lock.
         _check_connector_not_locked(instance)

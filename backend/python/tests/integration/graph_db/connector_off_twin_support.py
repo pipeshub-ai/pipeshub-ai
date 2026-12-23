@@ -603,9 +603,9 @@ async def check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one(
 
 
 async def check_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan(world: World) -> None:
-    """A process dies after the switch-off statement and before its publish: the connector is signed out under the mark but still
-    on, and its owner was never told. A restarted process's scan finishes it (publishes, its consumer stops the connector) and tells
-    the owner."""
+    """A process dies after the switch-off statement and before it turns the connector off: the connector is signed out under the
+    mark but still on, and its owner was never told. A restarted process's scan finishes it (turns it off, publishes to stop the
+    sync) and tells the owner."""
     from unittest.mock import AsyncMock, patch
 
     from app.connectors.core.base.token_service.token_refresh_service import (
@@ -615,11 +615,10 @@ async def check_a_crash_between_the_statement_and_the_publish_is_finished_by_the
     app, apps = world.apps["off"], CollectionNames.APPS.value
     trs = "app.connectors.core.base.token_service.token_refresh_service"
     await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True, REVOKED: None})
-    b = _striking_service(world.graph)
-
-    async def die(_connector_id: str) -> bool:
+    async def die() -> None:
         raise _Crash
-    b._send_app_disabled_event = AsyncMock(side_effect=die)
+    b = _striking_service(_HookOn(world.graph, lambda updates: updates == {"isActive": False}, die))
+    b._send_app_disabled_event = AsyncMock(return_value=True)
     try:
         with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
             await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new"))
@@ -685,3 +684,49 @@ async def check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read(wor
     assert not await _revert_toggle(g, app, stored, "isActive", {ADMIN_OFF: stamp}, previous=True, written_at=stamp, logger=log, toggle_seq=seq)
     after = await g.get_document(app, apps)
     assert after["toggleSeq"] == later and after.get("isActive") is False and after.get(ADMIN_OFF) == stamp, after
+
+
+def _unfinished(world: World) -> dict[str, Any]:
+    return {POLICY: "hide", "authType": "OAUTH", "isActive": True, "isAuthenticated": False, REVOKED: world.now - HOUR_MS}
+
+
+async def check_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing(world: World) -> None:
+    """Bus up. The scan reads an unfinished switch-off, then a sign-in lands before it finishes. The finish's write is refused (no
+    mark, signed in), so nothing is published: no consumer stops the reconnected connector, and no one is told."""
+    from unittest.mock import AsyncMock, patch
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off(_unfinished(world))
+
+    async def sign_in() -> None:
+        await world.graph.update_node(app, apps, {REVOKED: None, "isAuthenticated": True})
+    scanner, sent = _striking_service(_HookOn(world.graph, lambda updates: updates == {"isActive": False}, sign_in)), []
+    scanner._send_app_disabled_event = AsyncMock(side_effect=_consumer(world.graph, sent))
+    scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await scanner._refresh_org_tokens(world.org)
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored
+    assert sent == []
+    scanner._notify_switched_off.assert_not_awaited()
+
+
+async def check_two_scanners_finish_an_unfinished_switch_off_once(world: World, *, bus: bool) -> None:
+    """Two processes scan the same unfinished switch-off at once, and scan again while the consumer has not run (bus up: a stand-in
+    that publishes and writes nothing). Only the scanner whose write turned the connector off publishes and tells its owner."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off(_unfinished(world))
+    scanners = [_striking_service(world.graph), _striking_service(world.graph)]
+    for scanner in scanners:
+        scanner._send_app_disabled_event = AsyncMock(return_value=bus)
+        scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await asyncio.gather(*(scanner._refresh_org_tokens(world.org) for scanner in scanners))
+        await asyncio.gather(*(scanner._refresh_org_tokens(world.org) for scanner in scanners))
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive")) == (False, False) and stored.get(REVOKED) is not None, stored
+    assert sum(scanner._notify_switched_off.await_count for scanner in scanners) == 1
+    assert sum(scanner._send_app_disabled_event.await_count for scanner in scanners) == 1

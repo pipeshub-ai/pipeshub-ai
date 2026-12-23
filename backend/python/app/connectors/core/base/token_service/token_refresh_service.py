@@ -37,7 +37,14 @@ from app.core.org_context import spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
 from app.services.graph_db.common.app_visibility import CREDENTIALS_REVOKED_AT
-from app.services.graph_db.conditions import EQ, NOT_FALSE, NOT_NULL, NOT_TRUE, Cond
+from app.services.graph_db.conditions import (
+    EQ,
+    IS_TRUE,
+    NOT_FALSE,
+    NOT_NULL,
+    NOT_TRUE,
+    Cond,
+)
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.interface.producer import IMessagingProducer
@@ -937,26 +944,33 @@ class TokenRefreshService:
             self._told_switched_off[connector_id] = time.monotonic()
         return told
 
-    async def _finish_switch_off(self, connector_id: str, *, reason: str) -> bool:
-        """Stop a connector whose switch-off statement has landed (signed out under the revoked mark): publish appDisabled, whose
-        consumer owns isActive and stops the sync, or write isActive under the mark when the bus can't be reached. Whether it is
-        now off. A direct write the store refuses (a sign-in cleared the mark since) leaves it on and signed in; one that fails
-        leaves the switch-off unfinished, for the next scan to finish."""
-        if await self._send_app_disabled_event(connector_id):
-            log_deauthenticated(self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES, app_disabled_event="sent")
-            return True
+    async def _finish_switch_off(self, connector_id: str, *, reason: str, strikes: int = MAX_REFRESH_TOKEN_INVALID_FAILURES) -> bool:
+        """Turn off a connector whose switch-off statement has landed (signed out under the revoked mark). ``isActive: False`` is
+        written first, in one statement and only while the mark is set, the connector is not signed in and it is still on; then
+        appDisabled is published, numbered with the connector's toggle, only to stop its sync. Whether this call turned it off:
+        exactly one caller does, across scans and processes, and only that one tells the owner. A refused write (a sign-in
+        landed, or another caller turned it off first) publishes nothing; a failed one leaves the switch-off for the next scan."""
         try:
             stopped = await self.graph_provider.update_node_fields_if(
                 connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.IS_ACTIVE: False},
-                [Cond(CREDENTIALS_REVOKED_AT, NOT_NULL), Cond(ConnectorStateKeys.IS_AUTHENTICATED, NOT_TRUE)],
+                [
+                    Cond(CREDENTIALS_REVOKED_AT, NOT_NULL), Cond(ConnectorStateKeys.IS_AUTHENTICATED, NOT_TRUE),
+                    Cond(ConnectorStateKeys.IS_ACTIVE, IS_TRUE),
+                ],
             )
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
             return False
         if not stopped:
-            log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.WARNING, outcome="skipped", reason="mark_removed")
+            stored = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value) or {}
+            signed_in_again = stored.get(CREDENTIALS_REVOKED_AT) is None or stored.get(ConnectorStateKeys.IS_AUTHENTICATED) is True
+            log_event(
+                self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.WARNING, outcome="skipped",
+                reason="mark_removed" if signed_in_again else "already_off",
+            )
             return False
-        log_deauthenticated(self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES, app_disabled_event="direct_write")
+        event_sent = await self._send_app_disabled_event(connector_id)
+        log_deauthenticated(self.logger, reason=reason, strikes=strikes, app_disabled_event="sent" if event_sent else "not_sent")
         return True
 
     async def _finish_unfinished_switch_offs(self, connectors: list[dict[str, Any]]) -> None:
@@ -969,7 +983,8 @@ class TokenRefreshService:
             connector_id = connector.get('_key')
             if not _switch_off_unfinished(await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value)):
                 continue
-            if await self._finish_switch_off(connector_id, reason="unfinished_switch_off") and await self._notify_switched_off(connector_id):
+            if await self._finish_switch_off(connector_id, reason="unfinished_switch_off", strikes=0) \
+                    and await self._notify_switched_off(connector_id):
                 self._told_switched_off[connector_id] = time.monotonic()
 
     async def _mark_credentials_revoked(self, connector_id: str, now: int) -> bool:
@@ -1114,11 +1129,14 @@ class TokenRefreshService:
                 },
                 "timestamp": get_epoch_timestamp_in_ms(),
             }
+            if app_doc.get(ConnectorStateKeys.TOGGLE_SEQ) is not None:
+                # Numbered with the toggle it stops: a consumer that reads a newer toggle turning the connector back on skips it.
+                message["payload"][ConnectorStateKeys.TOGGLE_SEQ] = app_doc[ConnectorStateKeys.TOGGLE_SEQ]
             await producer.send_message(topic="entity-events", message=message)
             self.logger.debug("Sent the appDisabled event")
             return True
         except Exception as e:
-            # The caller falls back to writing isActive itself.
+            # isActive is already written; without the event, a sync already running is not told to stop here.
             log_refresh_failure(self.logger, EVENT_APP_DISABLED_EVENT_FAILED, e)
             return False
 

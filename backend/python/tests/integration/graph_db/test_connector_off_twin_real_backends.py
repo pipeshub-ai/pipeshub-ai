@@ -14,21 +14,23 @@ import pytest
 from tests.integration.graph_db.connector_off_twin_support import (
     ARMS,
     World,
+    check_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan,
     check_a_failed_mark_sends_no_app_disabled_event,
     check_a_failed_revoked_mark_is_struck_again,
     check_a_failed_take_back_is_retried_by_the_scan,
-    check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read,
-    check_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan,
-    check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one,
-    check_a_take_back_racing_a_whole_switch_off_never_leaves_it_off_without_a_mark,
-    check_a_take_back_between_mark_and_switch_off_leaves_it_on_and_struck_again,
     check_a_retried_on_clears_only_after_a_recorded_handoff,
+    check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read,
+    check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one,
     check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in,
+    check_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing,
+    check_a_take_back_between_mark_and_switch_off_leaves_it_on_and_struck_again,
+    check_a_take_back_racing_a_whole_switch_off_never_leaves_it_off_without_a_mark,
     check_admin_off_mark_is_compare_and_set,
     check_admin_off_then_policy_change,
     check_reconnect,
     check_revoked_mark_is_set_once,
     check_state,
+    check_two_scanners_finish_an_unfinished_switch_off_once,
     states,
 )
 
@@ -136,3 +138,12 @@ async def test_a_crash_between_the_statement_and_the_publish_is_finished_by_the_
 
 async def test_a_reverted_off_restores_a_handoff_only_for_the_state_it_read(world: World) -> None:
     await check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read(world)
+
+
+async def test_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing(world: World) -> None:
+    await check_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing(world)
+
+
+@pytest.mark.parametrize("bus", [True, False])
+async def test_two_scanners_finish_an_unfinished_switch_off_once(world: World, bus: bool) -> None:
+    await check_two_scanners_finish_an_unfinished_switch_off_once(world, bus=bus)

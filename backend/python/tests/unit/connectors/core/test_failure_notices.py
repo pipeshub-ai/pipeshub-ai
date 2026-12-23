@@ -215,7 +215,7 @@ async def test_the_third_rejection_in_a_row_switches_off_and_tells_creator_and_l
     service, graph, producer = _service()
     error = fn.ReconnectRequiredError("401")
     assert [await service.note_access_token_rejected("c1", "tok", error) for _ in range(3)] == [False, False, True]
-    assert graph.update_node_fields_if.await_args.args[2]["isAuthenticated"] is False
+    assert graph.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
     [notice] = _notices(producer)
     assert notice["recipientUserIds"] == ["u1", "u2"] and notice["type"] == "CONNECTOR_AUTH_ERROR"
     assert "tok" not in str(notice["title"])
@@ -243,7 +243,7 @@ async def test_a_notice_that_fails_still_leaves_the_connector_off() -> None:
     service, graph, producer = _service()
     producer.send_message.side_effect = [None, ConnectionError("broker down")]
     await service._mark_connector_unauthenticated("c1")
-    graph.update_node_fields_if.assert_awaited_once()
+    assert graph.update_node_fields_if.await_count == 2      # signed out, then turned off, both under the mark
 
 
 async def test_switched_off_without_a_notice_leaves_the_run_to_tell_the_owner() -> None:
@@ -357,7 +357,7 @@ async def test_the_owner_is_told_even_when_the_sync_is_stopped_while_the_event_i
         await sync
     release.set()
     await asyncio.gather(*service._switch_off_tasks)
-    graph.update_node_fields_if.assert_awaited_once()
-    assert graph.update_node_fields_if.await_args.args[2]["isAuthenticated"] is False
+    assert [call.args[2].get("isActive") for call in graph.update_node_fields_if.await_args_list] == [None, False]
+    assert graph.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
     assert len(_notices(producer)) == 1
     assert service.told_switched_off_recently("c1") is True
