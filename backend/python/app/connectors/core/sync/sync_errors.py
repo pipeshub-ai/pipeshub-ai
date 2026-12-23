@@ -109,6 +109,9 @@ _MESSAGE_RULES: tuple[tuple[re.Pattern[str], SyncErrorCode], ...] = (
 _OWN_STORE_MODULES = (
     "neo4j", "redis", "aiokafka", "etcd3", "qdrant_client", "pymongo",
     "app.services.graph_db", "app.services.messaging", "app.services.vector_db", "app.config",
+    # What the graph providers raise in place of their driver's errors, PostgreSQL's wrapped asyncpg ones included
+    # (asyncpg itself is not listed: the PostgreSQL connector reads its source through it).
+    "app.exceptions.graph_db_exceptions",
 )
 
 _TOKENISH = re.compile(r"[A-Za-z0-9_\-+/=.]{32,}")

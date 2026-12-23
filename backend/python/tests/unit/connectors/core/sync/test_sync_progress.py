@@ -621,16 +621,38 @@ async def test_a_first_sync_is_ready_once_a_run_has_read_the_source_to_the_end(o
     assert (ready == ["c1"]) == (outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL))
 
 
+async def test_a_partial_first_sync_waits_for_the_full_sync_it_is_owed() -> None:
+    """A clean-up that failed leaves what the source dropped still linked; the full sync owed for it decides."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    owed = _ready_app(**{Keys.LAST_SYNC_OUTCOME: "partial", Keys.PENDING_FULL_SYNC: True})
+    gp = _watch_provider(owed, {})
+    assert await check_first_syncs(gp, AsyncMock(), _LOG) == []
+    gp.update_node_fields_if_match.assert_not_awaited()
+
+
 # ---- whose failure it is --------------------------------------------------
 
 
 def test_a_failure_of_our_own_store_is_not_blamed_on_the_source() -> None:
+    import asyncpg
     import redis.exceptions
     from neo4j.exceptions import ServiceUnavailable
 
+    from app.exceptions.graph_db_exceptions import (
+        GraphQueryError,
+        GraphUnavailableError,
+        Neo4jUnavailableError,
+    )
+
+    wrapped_driver_error = GraphQueryError("records.upsert failed")
+    wrapped_driver_error.__cause__ = asyncpg.ConnectionDoesNotExistError("connection was closed in the middle of operation")
     ours = (
         ServiceUnavailable("Couldn't connect to neo4j:7687"),
         redis.exceptions.ConnectionError("Error 111 connecting to redis:6379. Connection refused."),
+        Neo4jUnavailableError("Neo4j is unavailable"),
+        GraphUnavailableError("the graph store is unavailable"),
+        wrapped_driver_error,
     )
     for exc in ours:
         assert classify_sync_error(exc)["code"] == "unknown"
@@ -887,3 +909,24 @@ def test_the_processor_counts_what_the_stats_count(
     expected = {"new": 0, "changed": 0, "unchanged": 0, **counted}
     assert {k: progress.counts()[k] for k in expected} == expected
     assert progress.counts()["found"] == sum(counted.values())
+
+
+def test_every_connector_that_announces_a_unit_also_advances_it() -> None:
+    """A unit that is announced and never advanced reads "0 of 12" for the whole sync.
+
+    The calls sit in each connector's own loop, where a merge can drop one half without any test of that connector noticing.
+    """
+    import re
+    from pathlib import Path
+
+    import app.connectors.sources as sources
+
+    call = re.compile(r'progress\.(set_units|advance_units)\(\s*"([a-z_]+)"')
+    announced: dict[str, set[str]] = {}
+    advanced: dict[str, set[str]] = {}
+    for path in Path(sources.__path__[0]).rglob("*.py"):
+        for verb, kind in call.findall(path.read_text()):
+            (announced if verb == "set_units" else advanced).setdefault(str(path), set()).add(kind)
+    assert len(announced) >= 20
+    assert {path: kinds - advanced.get(path, set()) for path, kinds in announced.items() if kinds - advanced.get(path, set())} == {}
+    assert {path: kinds - announced.get(path, set()) for path, kinds in advanced.items() if kinds - announced.get(path, set())} == {}

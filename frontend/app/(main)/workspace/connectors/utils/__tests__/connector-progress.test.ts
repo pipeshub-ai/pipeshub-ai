@@ -211,6 +211,9 @@ describe('what the backend can send', () => {
   it('has words for every outcome, and calls only a clean run up to date', () => {
     const outcomes = enumValues('constants.py', 'SyncRunOutcome');
     expect(outcomes).toContain('partial');
+    const spec = readFileSync(resolve(process.cwd(), '../backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8');
+    const documented = spec.match(/enum: \[([a-z_, ]+)\]\n\s+description: Finished runs only/)?.[1].split(', ');
+    expect([...(documented ?? [])].sort()).toEqual([...outcomes].sort());
     for (const outcome of outcomes) {
       expect(connectors.overview.lastRun.outcome, outcome).toHaveProperty(outcome);
       const line = describeIt(view({ lastRun: run({ outcome: outcome as SyncRun['outcome'], finishedAt: NOW }) }));

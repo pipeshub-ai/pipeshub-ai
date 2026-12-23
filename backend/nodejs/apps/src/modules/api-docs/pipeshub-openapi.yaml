@@ -12741,8 +12741,8 @@ components:
           description: Epoch ms the source asked the sync to wait until; live runs only
         outcome:
           type: string
-          enum: [succeeded, failed, stopped, skipped]
-          description: Finished runs only
+          enum: [succeeded, partial, failed, stopped, skipped]
+          description: Finished runs only. `partial` ran to the end, but did not read all of the source or could not remove what is gone there
         counts:
           type: object
           properties:
