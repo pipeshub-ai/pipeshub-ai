@@ -31,7 +31,7 @@ logger = logging.getLogger("kb-last-owner-it")
 
 @dataclass
 class OwnedCollection:
-    """A collection with two active owners, "a" and "b"."""
+    """A collection with two active owners, "a" and "b". Whoever else made it left since: a removed user, who stays in the graph."""
 
     graph: IGraphDBProvider
     org_id: str
@@ -48,15 +48,15 @@ class OwnedCollection:
         return f"uid-{name}-{self.run}"
 
     def keys(self) -> dict[str, list[str]]:
-        return {USERS: [self.key("a"), self.key("b")], APPS: [self.kb]}
+        return {USERS: [self.key("a"), self.key("b"), self.key("someone-else")], APPS: [self.kb]}
 
     async def seed(self, creator: str) -> None:
         with for_org(self.org_id, job="it"):
             assert await self.graph.batch_upsert_nodes([{
                 "id": self.key(name), "userId": self.uid(name), "orgId": self.org_id, "email": f"{name}-{self.run}@example.com", "fullName": name,
-                "firstName": "", "middleName": "", "lastName": "", "designation": "", "businessPhones": [], "isActive": True, "kind": "human",
+                "firstName": "", "middleName": "", "lastName": "", "designation": "", "businessPhones": [], "isActive": name != "someone-else", "kind": "human",
                 "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
-            } for name in ("a", "b")], USERS)
+            } for name in ("a", "b", "someone-else")], USERS)
             assert await self.graph.batch_upsert_nodes([{
                 "id": self.kb, "name": "Plans", "type": Connectors.KNOWLEDGE_BASE.value, "orgId": self.org_id, "appGroup": "Local Storage",
                 "scope": "personal", "isActive": True, "createdBy": self.uid(creator), "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
