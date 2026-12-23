@@ -4,7 +4,8 @@
 #   docker compose -p <project> -f docker-compose.integration.neo4j.yml -f docker-compose.bench.yml up -d pipeshub-ai fake-ai
 #
 # Every container gets a CPU limit, a cpuset that no other container of the stack shares, and a memory
-# limit (swap equal to memory, so a limit is a limit). The runner (integration-tests/perf/run_tiers_e2e.sh)
+# limit (swap equal to memory, so a limit is a limit). Compose refuses `cpus` beside deploy limits, so a service whose
+# base has a deploy block resets it, and keeps its process cap as pids_limit. The runner (integration-tests/perf/run_tiers_e2e.sh)
 # fills in the BENCH_* variables from the idle cores it finds. Nothing here has a default for a cpuset:
 # a missing variable stops the run instead of silently pinning to someone else's cores.
 #
@@ -19,6 +20,7 @@ services:
     ports: !override
       - "${BENCH_PORT_HTTP:?set BENCH_PORT_HTTP}:3000"
     deploy: !reset null
+    pids_limit: 16384
     cpus: ${BENCH_APP_CPUS:?set BENCH_APP_CPUS}
     cpuset: ${BENCH_APP_CPUSET:?set BENCH_APP_CPUSET}
     mem_limit: ${BENCH_APP_MEM:?set BENCH_APP_MEM}
@@ -36,6 +38,7 @@ services:
   neo4j:
     ports: !reset []
     deploy: !reset null
+    pids_limit: 4096
     cpus: ${BENCH_NEO4J_CPUS:?set BENCH_NEO4J_CPUS}
     cpuset: ${BENCH_NEO4J_CPUSET:?set BENCH_NEO4J_CPUSET}
     mem_limit: 3g
@@ -45,6 +48,7 @@ services:
   qdrant:
     ports: !reset []
     deploy: !reset null
+    pids_limit: 4096
     cpus: ${BENCH_QDRANT_CPUS:?set BENCH_QDRANT_CPUS}
     cpuset: ${BENCH_QDRANT_CPUSET:?set BENCH_QDRANT_CPUSET}
     mem_limit: ${QDRANT_MEMORY_LIMIT:-4g}
@@ -54,6 +58,7 @@ services:
   redis:
     ports: !reset []
     deploy: !reset null
+    pids_limit: 4096
     cpus: ${BENCH_REDIS_CPUS:?set BENCH_REDIS_CPUS}
     cpuset: ${BENCH_REDIS_CPUSET:?set BENCH_REDIS_CPUSET}
     mem_limit: 1g
@@ -63,6 +68,7 @@ services:
   mongodb:
     ports: !reset []
     deploy: !reset null
+    pids_limit: 4096
     cpus: ${BENCH_MONGO_CPUS:?set BENCH_MONGO_CPUS}
     cpuset: ${BENCH_MONGO_CPUSET:?set BENCH_MONGO_CPUSET}
     mem_limit: 2g
