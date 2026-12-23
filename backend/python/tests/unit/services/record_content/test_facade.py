@@ -317,3 +317,56 @@ async def test_an_access_check_the_graph_could_not_answer_is_safe_for_the_model(
     else:
         assert [(r.getMessage(), r.levelno) for r in attachment_lines] == [("attachment.resolve.failed", logging.WARNING)]
         assert_text_free(caplog.records, "10.0.0.7", "graph down")
+
+
+def _limited(**document: str) -> tuple[InMemoryRecordAccess, dict]:
+    """A graph where user1 reads both records, and the state of a run whose connected app may see "app-1" alone."""
+    graph = AsyncMock()
+    access = InMemoryRecordAccess().readable("user1", "org1", "rec-in", connectorId="app-1")
+    access.readable("user1", "org1", "rec-out", connectorId="app-2", **document).serve(graph)
+    graph.get_record_by_id = AsyncMock(side_effect=lambda rid, **_: {
+        "_key": rid, "orgId": "org1", "origin": "UPLOAD", "externalRecordId": f"doc-{rid}", "recordName": f"{rid}.txt",
+        **(document if rid == "rec-out" else {}),
+    })
+    filters = {"connectionApps": ["app-1"], "connectionRecordGroups": [], "connectionRecords": []}
+    return access, _make_state(graph_provider=graph, filters=filters)
+
+
+@pytest.mark.asyncio
+async def test_a_run_of_a_limited_app_attaches_nothing_outside_the_limit() -> None:
+    from app.agents.actions.util.attachments import resolve_attachments
+
+    _, state = _limited()
+    with patch("app.services.record_content.strategies.fetch_blob_bytes", new=AsyncMock(return_value=b"bytes")) as read:
+        limited = await resolve_attachments(state, ["rec-in", "rec-out"])
+        assert [r.record_id for r in limited.resolved] == ["rec-in"]
+        assert [(f.ref, f.error_type) for f in limited.failures] == [("rec-out", "RecordNotFoundError")]
+        read.assert_awaited_once()
+        # The same person without a limit gets both.
+        whole = await resolve_attachments({**state, "filters": {}}, ["rec-in", "rec-out"])
+    assert [r.record_id for r in whole.resolved] == ["rec-in", "rec-out"]
+
+
+@pytest.mark.asyncio
+async def test_a_limited_app_still_attaches_the_files_of_its_chat() -> None:
+    from app.agents.actions.util.attachments import resolve_attachments
+
+    _, state = _limited(connectorName="ATTACHMENTS")
+    with patch("app.services.record_content.strategies.fetch_blob_bytes", new=AsyncMock(return_value=b"bytes")):
+        bundle = await resolve_attachments(state, ["rec-out"])
+    assert [r.record_id for r in bundle.resolved] == ["rec-out"]
+
+
+@pytest.mark.asyncio
+async def test_a_limit_that_cannot_be_checked_attaches_nothing() -> None:
+    from app.agents.actions.util.attachments import resolve_attachments
+
+    _, state = _limited()
+    with (
+        patch("app.services.record_content.resolver.outside_connection", new=AsyncMock(side_effect=ConnectionError("graph down"))),
+        patch("app.services.record_content.strategies.fetch_blob_bytes", new=AsyncMock(return_value=b"bytes")) as read,
+    ):
+        bundle = await resolve_attachments(state, ["rec-in"])
+    assert not bundle.resolved
+    assert "try again" in bundle.failures[0].error.lower()
+    read.assert_not_awaited()

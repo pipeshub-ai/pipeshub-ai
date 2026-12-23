@@ -70,6 +70,7 @@ from app.api.connection_limit import (
     root_lists_what_the_limit_names,
 )
 from app.api.middlewares.auth import (
+    bind_reader_limit,
     connection_limit,
     is_request_admin,
     require_interactive_session,
@@ -1270,6 +1271,8 @@ async def get_record_content_internal(
       caller) and rejects on org mismatch rather than widening.
     - Builds the connector with `is_admin=False` — the agent acts as the
       requesting user.
+    - A run of a connected app with a limit names it in the token (`readerLimit`):
+      the record and the linked items it names are held to it.
 
     This route must NOT share auth logic with the indexing admin path
     (`/api/v1/internal/stream/record/{id}/`) which runs `is_admin=True`.
@@ -1312,6 +1315,10 @@ async def get_record_content_internal(
             logger.warning(
                 "get_record_content_internal: access denied user=%s record=%s", user_id, record_id,
             )
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+        if bind_reader_limit(request, claims) and not is_chat_content(record) and await ids_outside_connection(
+            request, graph_provider, org_id, user_id, [record_id],
+        ):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
         await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
 

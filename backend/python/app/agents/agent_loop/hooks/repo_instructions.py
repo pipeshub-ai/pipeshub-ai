@@ -47,6 +47,7 @@ from app.modules.code_graph.connectors import (
     NORMALIZED_CODE_TYPES,
     normalize_connector_type,
 )
+from app.modules.retrieval.selection_scope import connection_sources_of
 from app.services.artifact_registry.models import Actor
 from app.services.record_content.models import (
     RecordContentError,
@@ -281,6 +282,7 @@ async def _fetch_contents(
         graph_provider=context.graph_provider,
         config_service=context.config_service,
         artifact_registry=context.artifact_registry,
+        connection_sources=connection_sources_of(context.tool_state.get("filters")),
     )
     # Repository files are knowledge: read as the identity the run's knowledge is read as.
     actor = Actor(org_id=context.org_id, user_id=knowledge_reader_of(context))

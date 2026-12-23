@@ -418,6 +418,23 @@ class TestConnectorFetch:
         assert data == content
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("limit", [None, {"apps": ["a2", "a1"], "recordGroups": [], "records": []}, {"apps": []}])
+    async def test_the_token_names_the_limit_of_the_runs_connected_app(self, limit: dict | None) -> None:
+        session = MagicMock(spec=aiohttp.ClientSession)
+        answer = AsyncMock()
+        answer.__aenter__ = AsyncMock(return_value=AsyncMock(status=200, headers={}, read=AsyncMock(return_value=b"x")))
+        answer.__aexit__ = AsyncMock(return_value=False)
+        session.get = MagicMock(return_value=answer)
+        with patch("app.services.record_content.strategies.mint_service_token", return_value="tok") as mint:
+            await ConnectorBackedContentStrategy(limit).fetch(
+                {"_key": "rec-1"}, actor=self.actor, version=None, max_bytes=1_000, session=session, config_service=_make_config_service(),
+            )
+        claims = mint.call_args.args[1]
+        # Without a limit there is no claim; a limit that names nothing is still a limit.
+        assert ("readerLimit" in claims) is (limit is not None)
+        assert claims.get("readerLimit") == (limit and {key: sorted(ids) for key, ids in limit.items()})
+
+    @pytest.mark.asyncio
     async def test_404_raises_unavailable(self):
         record = {"_key": "rec-1"}
 

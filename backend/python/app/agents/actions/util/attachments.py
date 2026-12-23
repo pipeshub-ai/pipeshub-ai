@@ -25,6 +25,7 @@ import aiohttp
 
 from app.agent_loop_lib.tools.base import ParameterType, ToolParameter
 from app.agents.actions.util.blob_staging import DEFAULT_MAX_STAGE_BYTES
+from app.modules.retrieval.selection_scope import connection_sources_of
 from app.services.artifact_registry.models import Actor, artifact_owner
 from app.services.record_content import (
     AttachmentFailure,
@@ -224,6 +225,7 @@ async def resolve_attachments(
         graph_provider=graph_provider,
         config_service=config_service,
         artifact_registry=artifact_registry,
+        connection_sources=connection_sources_of(state.get("filters")),
     )
 
     per_ref_max = max_single_bytes or max_total_bytes

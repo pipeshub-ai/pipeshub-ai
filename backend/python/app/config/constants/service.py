@@ -53,6 +53,10 @@ class config_node_constants(Enum):
     # Non-service paths
     # LOG_LEVEL = "/logLevel"
 
+# On a ``record:content`` token: what the user let the connected app behind the run see (its knowledge limit).
+READER_LIMIT_CLAIM = "readerLimit"
+
+
 class TokenScopes(Enum):
     """Constants for internal scoped token scopes"""
 
