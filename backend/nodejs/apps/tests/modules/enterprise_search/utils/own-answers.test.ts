@@ -345,10 +345,22 @@ describe("the harness's checks of a person's own answers", () => {
       })
     })
 
-    it('a record that was deleted and removed everywhere leaves nothing out', async () => {
+    it('a record that was deleted and removed everywhere leaves nothing out for the answer it emptied', async () => {
       removed = ['rec-1']
-      rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { label: label(['rec-1']) })]
+      rows = [ask(1, 'hello'), answer(2, '', { sourceRemoved: true, label: label(['rec-1']) })]
       expect(await history()).to.equal(null)
+    })
+
+    it('an answer that kept its words is left out once such a record is gone, though the chat may still show it', async () => {
+      removed = ['rec-1']
+      readable = ['rec-2']
+      for (const over of [
+        { label: label(['rec-1']) },
+        { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true } },
+      ]) {
+        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', over)]
+        expect(contents(await history()), JSON.stringify(over)).to.deep.equal(['hello', ''])
+      }
     })
 
     it("in an agent's chat too, a lost source the run read and did not cite leaves the answer out", async () => {

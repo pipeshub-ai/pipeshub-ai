@@ -2575,22 +2575,21 @@ const mayRepeatLost = (
   return (row.citations ?? []).length === 0 && given?.complete !== true;
 };
 
-/** Those of `ids` the person can't open, or that nothing could confirm; a deleted record removed everywhere aside. */
+/** Those of `ids` the person can't open, or that nothing could confirm, and which of them were deleted and removed everywhere. */
 async function unreadable(
   ids: string[],
   orgId: string,
   readable: (ids: string[]) => Promise<ReadonlySet<string>>,
-): Promise<ReadonlySet<string>> {
-  if (ids.length === 0) return new Set();
-  const open = await readable(ids);
+): Promise<{ closed: ReadonlySet<string>; removed: ReadonlySet<string> }> {
+  const open = ids.length === 0 ? new Set<string>() : await readable(ids);
   const closed = ids.filter((id) => !open.has(id));
-  if (closed.length === 0) return new Set();
-  const removed = new Set(
-    await getConversationRepository().listRedactedRecordIds(orgId, closed, {
-      finished: true,
-    }),
-  );
-  return new Set(closed.filter((id) => !removed.has(id)));
+  const removed =
+    closed.length === 0
+      ? []
+      : await getConversationRepository().listRedactedRecordIds(orgId, closed, {
+          finished: true,
+        });
+  return { closed: new Set(closed), removed: new Set(removed) };
 }
 
 /** What a model's history leaves out beside the answers the chat's own check hides (`leftOutOfHistory`). */
@@ -2637,7 +2636,7 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
   const readBefore = rows.flatMap((row, i) =>
     own[i] ? ofPerson(readGiven(row)) : [],
   );
-  const closed = await unreadable(
+  const { closed, removed } = await unreadable(
     [...new Set([...read.flat(), ...readBefore])],
     viewer.orgId,
     async (ids) =>
@@ -2656,10 +2655,18 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
     [...closed].filter((id) => opts.known.published?.has(id) !== true),
   );
   /** What is closed to the person for the answer at `i`, as where the chat shows it (`isAskedBy`). */
-  const shutFor = (i: number): ReadonlySet<string> =>
-    own[i] === true && isAskedBy(rows[i] as M, viewer.userId)
-      ? unpublished
-      : closed;
+  const shutFor = (i: number): ReadonlySet<string> => {
+    const row = rows[i] as M;
+    const shut =
+      own[i] === true && isAskedBy(row, viewer.userId) ? unpublished : closed;
+    // A record removed everywhere is no loss to the answer it emptied; one that keeps its text may state it still.
+    const isEmptied =
+      (row as { sourceRemoved?: unknown }).sourceRemoved === true &&
+      (row.content ?? '') === '';
+    return isEmptied
+      ? new Set([...shut].filter((id) => !removed.has(id)))
+      : shut;
+  };
   const lost = new Set(
     rows.flatMap((row, i) =>
       own[i] === true
