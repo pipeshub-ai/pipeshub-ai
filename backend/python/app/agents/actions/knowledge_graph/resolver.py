@@ -48,7 +48,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import Record
+from app.models.entities import Record, shown_weburl
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.error_class import error_text, log_failure
@@ -209,7 +209,7 @@ def _record_to_match(
             name=record.get("recordName") or record.get("name") or "",
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
-            web_url=record.get("webUrl"),
+            web_url=shown_weburl(record),
             indexing_status=_lookup_status(
                 record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
             ),
@@ -370,8 +370,8 @@ class RecordResolver:
                     match.record_type = node.get("recordType")
                 if not match.connector_name:
                     match.connector_name = node.get("connector")
-                if not match.web_url:
-                    match.web_url = node.get("webUrl")
+                if "webUrl" in node:  # the node's link honours the hide flag on every store; a URL-index row's does not
+                    match.web_url = node["webUrl"]
                 if not match.name:
                     match.name = node.get("name", "")
                 gated.append(match)

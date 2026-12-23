@@ -22,10 +22,13 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Remote access and HTTPS](#remote-access-and-https)
 - [Secrets and configuration](#secrets-and-configuration)
 - [Store credentials](#store-credentials)
+- [Sign-in challenge and hidden email addresses](#sign-in-challenge-and-hidden-email-addresses)
+- [Data of a deleted organization](#data-of-a-deleted-organization)
 - [OAuth dynamic registration and device grant](#oauth-dynamic-registration-and-device-grant)
 - [Runtime tuning (workers and query-service flags)](#runtime-tuning-workers-and-query-service-flags)
 - [Code sandbox capacity](#code-sandbox-capacity)
 - [Container outbound connectivity](#container-outbound-connectivity)
+- [Trusting an internal CA](#trusting-an-internal-ca)
 - [Developer / local build](#developer--local-build)
 - [Soak-testing adaptive concurrency](#soak-testing-adaptive-concurrency)
 
@@ -39,15 +42,15 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 |------|-------------|
 | `-y` / `--yes` | Accept all defaults; skip interactive prompts (CI-friendly) |
 | `--version TAG` | Pin a specific image tag, e.g. `--version 0.7.0` |
-| `--reconfigure` | Re-run the wizard and overwrite an existing `.env` |
+| `--reconfigure` | Re-run the wizard and overwrite an existing `.env`. The saved version, deployment type, stores, public URL and secrets are the defaults, so `--reconfigure --yes` keeps them |
 | `--print-env-only` | Write `.env` and print the compose command without starting containers |
 | `--build` | Build images from your checkout instead of pulling prebuilt ones (cloned repository only) |
 | `--no-pull` | Start from the locally cached image instead of refreshing it (air-gapped hosts, or to keep a known-good image) |
 | `--upgrade` | Pull or rebuild images and recreate containers; data is preserved |
-| `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link and in-flight service token stops working. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
+| `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link, in-flight service token, personal access token and OAuth access token stops working; users create new personal access tokens. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
 | `--stop` | Stop the running stack; data is preserved |
-| `--uninstall` | Stop the stack and remove its data volumes (irreversible). The PostgreSQL data volume is kept with `--yes`; an interactive run asks |
-| `--delete-postgres` | With `--uninstall`: also remove the PostgreSQL data volume |
+| `--uninstall` | Stop the stack and remove its data volumes (irreversible). With `--yes` an install on PostgreSQL keeps its database and the volumes that data needs (files, settings, search index), so that `./install.sh` brings it back; an interactive run asks |
+| `--delete-postgres` | With `--uninstall`: remove the PostgreSQL data volume and everything else |
 | `-h` / `--help` | Print the options and the environment overrides |
 
 `install.sh` refuses `--rotate-signing-secrets` together with `--stop` or `--uninstall` and exits with an error. `--stop` and `--uninstall` act on the existing stack and exit without installing, so install and upgrade flags passed with them have no effect (`--yes` still skips the uninstall confirmation). Given both, `--stop` runs and `--uninstall` does not.
@@ -147,8 +150,11 @@ All variables are optional. When set, they suppress the corresponding interactiv
 
 On a fresh install the installer sizes `APP_MEMORY_LIMIT` from what the machine
 actually has — the Docker Desktop VM's allocation on macOS/Windows, host RAM on
-Linux — less 4G reserved for the datastores and OS, floored at 6G and capped at
-32G. Setting it in the environment pins it:
+Linux — less 4G reserved for the datastores and OS, and less the local model's
+`LOCAL_LLM_MEMORY_LIMIT` (default 12G) when `--ai-mode cpu` runs it on the same
+host, floored at 6G and capped at 32G. When the floor, the local model and the
+datastores add up to more than the machine has, the installer says so. Setting
+it in the environment pins it:
 
 ```bash
 APP_MEMORY_LIMIT=24G APP_MEMSWAP_LIMIT=30G ./install.sh --yes
@@ -721,6 +727,28 @@ TLS by itself.
 names what to set. If you accept that, set `STORE_AUTH_CHECK=warn`: the app then starts and logs each finding.
 For an external Kafka without SASL, also set `KAFKA_USERNAME=` (empty).
 
+### Sign-in challenge and hidden email addresses
+
+Off when blank. Set it in `.env`, then run `docker compose up -d`.
+
+| Variable | Effect |
+|---|---|
+| `HIDE_EMAIL` | `true` leaves the email address of other people out of every user list and profile the API returns. |
+
+### Data of a deleted organization
+
+Deleting an organization ends all access to it at once and cannot be undone. Its stored data (documents, search index,
+chats, files, accounts) stays until a background task, `orgPurge`, erases it. By default that task only logs what it
+would delete, so nothing is erased.
+
+To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `docker compose up -d`. The task runs every
+hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
+set this. What it erased cannot be restored.
+
+The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
+with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
+whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.
+
 ### Using an external secrets manager (optional, for stricter environments)
 
 The defaults above are appropriate for most self-hosted, single-tenant
@@ -819,7 +847,7 @@ because the name and logo come from the client.
 These live in `.env` alongside the rest of your configuration. The defaults below keep
 the earlier behaviour except two: the stored-record cache is on (up to 512 MiB per query
 worker; `PIPESHUB_RECORD_CACHE_BYTES=0` turns it off and restores the earlier memory use),
-and storage search runs ripgrep on up to half the container's CPUs (`GREP_THREADS`).
+and storage search runs ripgrep on 2 threads per search (`GREP_THREADS`).
 
 Compose forwards **only** the variables it enumerates, so a name that is not listed in
 the compose file never reaches the container. All of these are wired; setting them in
@@ -833,6 +861,10 @@ query processes.
 | Variable | Values | Default |
 |----------|--------|---------|
 | `QUERY_UVICORN_WORKERS` | integer | `1` |
+| `QUERY_MAX_TURNS_PER_WORKER` | integer, `0` for no limit | `40` |
+
+A question over a worker's limit waits, in order, for up to 60 seconds; after that it is answered with HTTP 503 and
+`Retry-After: 30`. Raise the worker count before the limit: a worker is one process on one CPU core.
 
 Two per-process budgets the query service can reach are divided by the worker count
 (`backend/python/app/utils/worker_scaling.py`), so N workers do not each claim the whole
@@ -866,7 +898,7 @@ not documented here.
 | `PIPESHUB_SIGNED_URL_CACHE_SECONDS` | seconds, `0` disables, capped at `3000` | `0` |
 | `PIPESHUB_RECORD_CACHE_BACKEND` | `memory` \| `redis` | `memory` |
 | `PIPESHUB_RECORD_CACHE_BYTES` | bytes per worker, capped at 512 MiB; `0` turns the cache off (`redis` too) | 512 MiB |
-| `GREP_THREADS` | threads per search, capped at half the container's CPUs | half the CPUs |
+| `GREP_THREADS` | threads per search, capped at half the container's CPUs | 2 |
 | `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` | characters, `0` removes the limit | `1000000` |
 | `PIPESHUB_AGENT_MAX_TURNS` | turns, `1` to `200` | `15` |
 | `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` | turns, `1` to `200` | `30` |
@@ -892,7 +924,8 @@ reads records from storage without a cache until it restarts.
 Storage search runs grep through ripgrep when the image has it and the command can be
 reproduced exactly; otherwise it runs GNU grep. `GREP_THREADS` sets ripgrep's threads per
 search. It is capped at half the CPUs the container may use, so concurrent searches leave
-CPU for answering, and defaults to that cap.
+CPU for answering, and defaults to 2 (more threads make one idle search faster but
+served fewer chats under load).
 
 `PIPESHUB_SIGNED_URL_CACHE_SECONDS` is clamped to 3000 in code, keeping it under the
 3600-second signing lifetime so a URL handed out at the end of its cached life still has
@@ -1117,6 +1150,27 @@ After changing Docker daemon settings, **restart Docker and bring the stack back
 ```bash
 sudo systemctl restart docker
 cd deployment/docker-compose && ./install.sh --stop && ./install.sh
+```
+
+---
+
+## Trusting an internal CA
+
+Connectors check the TLS certificate of every server they call. When a server (for example a self-hosted wiki) uses a certificate signed by your own CA, the sync fails with `CERTIFICATE_VERIFY_FAILED`. Run these commands from `deployment/docker-compose`. Pass the CA to the installer:
+
+```bash
+cd deployment/docker-compose
+./install.sh --ca-cert ./internal-root-ca.pem
+# Root and intermediate CAs: repeat the flag
+./install.sh --ca-cert ./internal-root-ca.pem --ca-cert ./internal-intermediate-ca.pem
+```
+
+PEM and DER files are accepted (DER needs `openssl` on the host). The installer copies the certificates to `certs/custom-ca.pem`, builds `certs/ca-bundle.pem` (the image's public CAs plus yours), and writes `docker-compose.ca.yml`, which points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` at them. Later runs, including `--upgrade`, keep using it and rebuild the bundle from the new image. Running `--ca-cert` again replaces the CAs; `./install.sh --remove-ca-certs` removes them.
+
+If you run `docker compose` yourself, include the file (from the same directory): `docker compose -f docker-compose.yml -f docker-compose.ca.yml ...`. Check that the app container sees it:
+
+```bash
+docker compose -p pipeshub-ai exec pipeshub-ai printenv SSL_CERT_FILE
 ```
 
 ---

@@ -57,6 +57,7 @@ import {
   storedModelInfo,
 } from './pg-rows';
 import { storedCitationMetadata } from './stored-shapes';
+import { cleanCitation, logDroppedCitationFields } from './citation-fields';
 import type {
   AgentArchiveGroup,
   ArchivedSearchResult,
@@ -107,6 +108,7 @@ import type {
   OpeningMessageDto,
   DeletedSessionCursor,
   DeletedSessionDto,
+  IdleRunSession,
   UndatedDeletedSession,
   AgentSessionInProject,
   SessionAttachmentRef,
@@ -355,6 +357,7 @@ type PlanQuery = SessionListQuery & {
   anyKind?: boolean;
   status?: string;
   agentKeysExcluded?: readonly string[];
+  excludedProjectIds?: readonly string[];
   /** `archived` means what it says for a chat list too (`any`: no archive condition). */
   archivedAsGiven?: boolean;
   /** Plain chats only, in a list of agent chats: no row. */
@@ -420,6 +423,11 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   if (q.agentKeysExcluded?.length)
     common.push(
       `(s.agent_key IS NULL OR NOT s.agent_key = ANY(${p.add([...q.agentKeysExcluded])}::text[]))`,
+    );
+  const leftOut = oidsOf(q.excludedProjectIds ?? []);
+  if (leftOut.length)
+    common.push(
+      `(s.project_id IS NULL OR NOT s.project_id = ANY(${p.add(leftOut)}::text[]))`,
     );
   // `no` on an agent list too (a chat list took it above)
   if (q.archived === 'notTrue' || (q.archived === 'no' && !chat))
@@ -596,6 +604,8 @@ export async function insertCitation(
 ): Promise<CitationDto> {
   const c = stripNul(raw, 'conversation', 'citation');
   const metadata = storedCitationMetadata(c);
+  const { content, dropped } = cleanCitation(c.content, c.metadata);
+  logDroppedCitationFields(dropped, 'postgres');
   const named = c.id !== undefined ? oidOf(c.id) : undefined;
   if (c.id !== undefined && named === undefined) {
     throw new BadRequestError('Invalid citation id');
@@ -611,7 +621,7 @@ export async function insertCitation(
     [
       k.orgId,
       named ?? newObjectId(),
-      c.content,
+      content,
       c.chunkIndex,
       c.citationType,
       recordId,
@@ -699,11 +709,8 @@ function planQueryOf(
       isSharedFilter: part.isSharedFilter,
     }),
     ...(part.section && { section: part.section }),
-    ...(part.projectFilter
-      ? { projectFilter: part.projectFilter }
-      : a.noProjectChats === true && {
-          projectFilter: { kind: 'unassigned' as const },
-        }),
+    ...(part.projectFilter && { projectFilter: part.projectFilter }),
+    ...(a.excludedProjectIds && { excludedProjectIds: a.excludedProjectIds }),
     ...(part.status !== undefined && { status: part.status }),
     ...(part.agentKeysExcluded && {
       agentKeysExcluded: part.agentKeysExcluded,
@@ -2123,9 +2130,6 @@ export class PgConversationRepository
     patch: TurnSessionPatch,
     tx?: Tx,
   ): Promise<boolean> {
-    if (patch.leaseRunId !== undefined) {
-      throw new Error('Run leases are not supported on PostgreSQL');
-    }
     const oid = oidOf(id);
     if (!oid) return false;
     const modelPatch: Record<string, unknown> = {};
@@ -2146,7 +2150,9 @@ export class PgConversationRepository
     };
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      // The newest MAX_CONVERSATION_ERRORS errors are kept, as the document store's `$slice` keeps them.
+      // The newest MAX_CONVERSATION_ERRORS errors are kept, as the document store's `$slice` keeps them. A `leaseRunId`
+      // matches the run the chat holds in `ext`, read through the row since not every database has that column; a chat
+      // that holds no run matches nothing.
       const r = await k.query(
         `/* pipeshub:conversation.patch_turn_session */ UPDATE conversation.chat_sessions s SET
             last_activity_at = $3,
@@ -2160,7 +2166,9 @@ export class PgConversationRepository
                 WITH ORDINALITY AS x(e, i)
               WHERE i > jsonb_array_length(s.conversation_errors) + 1 - $11) END,
             updated_at = $12
-          WHERE s.org_id = $1 AND s.id = $2::text AND NOT s.is_deleted`,
+          WHERE s.org_id = $1 AND s.id = $2::text AND NOT s.is_deleted
+            AND ($13::text IS NULL OR to_jsonb(s) -> 'ext' -> 'activeRun' ->> 'runId' = $13)
+            AND ($14::timestamptz IS NULL OR (s.status = $15 AND s.last_activity_at < $14))`,
         [
           k.orgId,
           oid,
@@ -2178,6 +2186,12 @@ export class PgConversationRepository
             : null,
           MAX_CONVERSATION_ERRORS,
           now,
+          patch.leaseRunId ?? null,
+          // The column keeps microseconds, the time read from it only milliseconds.
+          patch.onlyIfIdleSince !== undefined
+            ? new Date(patch.onlyIfIdleSince + 1)
+            : null,
+          LIVE,
         ],
       );
       return (r.rowCount ?? 0) > 0;
@@ -2764,6 +2778,34 @@ export class PgConversationRepository
         [k.orgId, oid, new Date(), runId ?? null, LIVE],
       ),
     );
+  }
+
+  async listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]> {
+    return jobsReadAcrossOrgs('conversation-idle-runs', async (k) => {
+      const { rows } = await k.query<{
+        org_id: string;
+        id: string;
+        user_id: string;
+        last_activity_at: Date;
+      }>(
+        // shortcut: reads the whole table once a minute, add a partial index on the status if it holds millions of chats
+        `/* pipeshub:conversation.idle_runs */ SELECT s.org_id, s.id, s.user_id, s.last_activity_at FROM conversation.chat_sessions s
+          WHERE s.status = $1 AND s.last_activity_at BETWEEN $2 AND $3 AND NOT s.is_deleted AND s.harness_version IS NULL
+            AND to_jsonb(s) -> 'ext' -> 'activeRun' ->> 'runId' IS NULL
+          ORDER BY s.last_activity_at LIMIT $4`,
+        [LIVE, new Date(since), new Date(until), Math.max(1, limit)],
+      );
+      return rows.map((r) => ({
+        orgId: r.org_id,
+        id: r.id,
+        userId: r.user_id,
+        lastActivityAt: r.last_activity_at.getTime(),
+      }));
+    });
   }
 
   // ---- messages
@@ -4596,6 +4638,7 @@ export class PgConversationRepository
           FROM conversation.citations c
           WHERE c.org_id = $1 AND ($2::text IS NULL OR c.record_id > $2::text)
             AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb
+            AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb
           ORDER BY c.record_id LIMIT $3`,
         [k.orgId, after, limit],
       );

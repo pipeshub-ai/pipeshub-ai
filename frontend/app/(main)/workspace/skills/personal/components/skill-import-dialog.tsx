@@ -15,6 +15,7 @@ import { SkillsApi, skillRequestFailure } from '../api';
 import { MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE, type ImportPreview, type ImportSourceTab } from '../types';
 import { SkillFindings } from './skill-findings';
 import { formatSize } from '@/lib/utils/formatters';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 function isValidSkillName(name: string): boolean {
   return SKILL_NAME_RE.test(name) && name.length <= MAX_SKILL_NAME_LENGTH;
@@ -140,11 +141,11 @@ export function SkillImportDialog() {
             clearPreview();
           }}
         >
-          <Tabs.List style={{ marginTop: 8, marginBottom: 16 }}>
+          <AnimatedTabsList style={{ marginTop: 8, marginBottom: 16 }}>
             <Tabs.Trigger value="npm">{t('workspace.skills.import.tabNpm')}</Tabs.Trigger>
             <Tabs.Trigger value="url">{t('workspace.skills.import.tabUrl')}</Tabs.Trigger>
             <Tabs.Trigger value="upload">{t('workspace.skills.import.tabUpload')}</Tabs.Trigger>
-          </Tabs.List>
+          </AnimatedTabsList>
 
           <Tabs.Content value="npm">
             <FormField label={t('workspace.skills.import.npmLabel')}>
@@ -349,9 +350,12 @@ function ImportPreviewCard({
       {preview.warnings.length > 0 && (
         <Flex direction="column" gap="1" style={{ marginTop: 4 }}>
           {preview.warnings.map((w, i) => (
-            <Text key={i} size="1" style={{ color: 'var(--amber-a11)' }}>
-              ⚠ {w}
-            </Text>
+            <Flex key={i} align="start" gap="1">
+              <MaterialIcon name="warning" size={14} color="var(--amber-11)" style={{ marginTop: 1 }} />
+              <Text size="1" style={{ color: 'var(--amber-11)' }}>
+                {w}
+              </Text>
+            </Flex>
           ))}
         </Flex>
       )}
