@@ -142,7 +142,9 @@ export interface SessionStoreEraser {
    * What the session's ended runs keep of what a person wrote or chose: the
    * input, the definition, the names and paths in the pin, the schedule's
    * name. Ids, limits, the model route and the counters stay. `runInputs`
-   * counts the runs cleared; a run cleared before counts nothing.
+   * counts the runs whose input, definition or other fields of the run itself
+   * were cleared, not those that only kept names in the pin or the skills; a
+   * run cleared before counts nothing.
    */
   eraseRunText(
     orgId: string,

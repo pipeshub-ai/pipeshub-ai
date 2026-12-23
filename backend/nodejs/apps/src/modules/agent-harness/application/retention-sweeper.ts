@@ -313,7 +313,7 @@ export class RetentionSweeper<Tx> {
       if (erased >= RETENTION_SWEEP_BATCH) break;
       const { sessions, next } = await kept.erasures.keepingRunText(
         this.runTextAfter,
-        RETENTION_SWEEP_BATCH,
+        RETENTION_SWEEP_BATCH - erased,
       );
       for (const { orgId, sessionId } of sessions) {
         try {

@@ -231,9 +231,10 @@ describe('T5 retention sweeper (RTN-2, GC)', () => {
       },
     });
     const counts: number[] = [];
-    // 199, then two pages (200 reaches the batch), then the rest; s-3 failed and s-7 is not completed yet.
+    // s-3 fails and s-7 is not completed yet: a second page asks for what the batch still allows.
     for (let tick = 0; tick < 3; tick += 1) counts.push((await sweeper.tick())!.erasedRunText);
     expect(counts.reduce((a, b) => a + b, 0)).to.equal(448);
+    expect(Math.max(...counts), 'never more than a batch per tick').to.be.at.most(200);
     broken = false;
     late = true;
     const walked = reads.length;

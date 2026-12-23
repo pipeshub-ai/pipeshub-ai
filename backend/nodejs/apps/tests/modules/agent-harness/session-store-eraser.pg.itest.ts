@@ -230,7 +230,7 @@ for (const bin of pgBins()) {
       const org = hexOrg();
       await sql(`INSERT INTO harness.runs (org_id, run_id, doc, region) VALUES ($1, 'run-1', $2, 'r')`, [org, JSON.stringify({ ...namedRun(org, 'S', 'run-1'), absoluteDeadlineAt: Date.now() + 3_600_000 })]);
       await eraser().eraseRunText(org, 'S');
-      const runs = boundStore(new PgExecutionStore());
+      const runs = boundStore(new PgExecutionStore({} as never, {} as never));
       expect((await runs.readClaimSubject(org, 'run-1'))?.pinned?.spec.budgets).to.be.an('object');
       const claim = { orgId: org, runId: 'run-1', workerId: 'w', attemptId: 'a', leaseDurationMs: 1_000 };
       let refused = '';

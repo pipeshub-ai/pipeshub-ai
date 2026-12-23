@@ -14966,11 +14966,8 @@
    },
    "logger": "fake:logger",
    "requeueAfter": "null",
-   "runTextPass": {
-    "class": "Object",
-    "after": "null",
-    "failed": "boolean"
-   },
+   "runTextAfter": "null",
+   "runTextDueAt": "number",
    "running": "boolean",
    "timer": "null",
    "unsentAttachmentsDueAt": "number"
