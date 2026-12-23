@@ -70,6 +70,11 @@ recent="[{\"status\":{\"code\":0},\"backup\":[$(backup full 86400),$(backup incr
 check "no backup yet: a full one" "$(decide '[{"status":{"code":2},"backup":[]}]')" "backup --type=full --no-expire-auto"
 check "no backup yet: healthy while the first full backup runs" "$(tail -1 "$work/log.health")" "healthy during backup"
 check "no backup yet, full backups every 10000 days: still a full one first" "$(FULL_DAYS=10000 decide '[{"status":{"code":2},"backup":[]}]')" "backup --type=full --no-expire-auto"
+# a schedule setting that is no whole number from 1 is named, and nothing runs
+for bad in PG_BACKUP_INCR_HOURS=0 PG_BACKUP_INCR_HOURS=1.5 PG_BACKUP_FULL_DAYS=7d PG_BACKUP_FULL_DAYS=-1 PG_BACKUP_RETRY_SECS=08; do
+  rc=0; : > "$work/log"; env PATH="$work:$PATH" STUB_LOG="$work/log" "$bad" timeout 10 bash "$here/postgres/pg-backup.sh" >"$work/out" 2>&1 || rc=$?
+  check "$bad is refused by name" "$rc $(grep -c "${bad%%=*} must be a whole number from 1; it is '${bad#*=}'" "$work/out") $(wc -l < "$work/log")" "78 1 0"
+done
 rm -f "$work/ok"
 check "newest full 8 days old: a full one" "$(decide "[{\"status\":{\"code\":0},\"backup\":[$(backup full 691200),$(backup incr 3600)]}]")" "backup --type=full --no-expire-auto"
 check "a later full backup does not mark itself healthy before it succeeds" "$(tail -1 "$work/log.health")" "unhealthy during backup"

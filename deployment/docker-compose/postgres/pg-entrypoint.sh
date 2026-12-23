@@ -62,6 +62,12 @@ if [ "$1" = postgres ]; then
         [ $((waited % 300)) = 0 ] && echo "pg-entrypoint: the server is in recovery (replaying WAL, read-only); role setup waits until it ends (${waited}s so far)" >&2
         sleep 1; waited=$((waited + 1))
       done
+      # archive_timeout is the checkpointer's to keep, and after a recovery it first sleeps a whole checkpoint_timeout (5 min): until
+      # then no unfinished segment is archived. A reload wakes it, and it goes by archive_timeout from there.
+      if [ -n "${PGBACKREST_STANZA:-}" ]; then
+        as_postgres psql -XtAq -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-pipeshub}" -c 'select pg_reload_conf()' >/dev/null \
+          || echo "pg-entrypoint: could not reload the settings; the first WAL segment may be archived some minutes late" >&2
+      fi
       # Retried with a pause, so the container recovers by itself once the cause clears; a permanent failure (a bad password) keeps
       # logging and leaves the server and pooler unhealthy (no verifier file).
       while :; do
