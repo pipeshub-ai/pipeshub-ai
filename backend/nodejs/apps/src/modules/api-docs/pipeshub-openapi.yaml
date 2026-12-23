@@ -61486,7 +61486,8 @@ paths:
         using the second model. The branch has the owner, organization and project of
         the conversation, is never shared, and never appears in any list or search; it
         can be opened by id by its owner. A branch from an earlier try is deleted first.
-        Requires the `ENABLE_CHAT_COMPARE` feature flag; owner only.
+        Requires the `ENABLE_CHAT_COMPARE` feature flag; owner only. Refused with 400 for a
+        temporary chat.
       operationId: createCompareBranch
       security:
         - bearerAuth: []

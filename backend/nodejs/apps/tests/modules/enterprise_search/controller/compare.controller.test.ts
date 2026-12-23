@@ -184,6 +184,13 @@ describe('compare.controller', () => {
     expect(remove.called).to.equal(true);
   });
 
+  it('refuses a branch of a temporary chat, which would outlive it', async () => {
+    (repo.findOwned as sinon.SinonStub).resolves(parent({ isTemporary: true } as never));
+    const out = await call(createCompareBranchHandler(), { conversationId: PARENT }, { userMessageId: MSG });
+    expect(out.error?.statusCode).to.equal(400);
+    expect((fork.createCompareBranch as sinon.SinonStub).called).to.equal(false);
+  });
+
   it('drops a raced extra branch and reports the collision', async () => {
     (repo.listBranches as sinon.SinonStub)
       .onFirstCall()

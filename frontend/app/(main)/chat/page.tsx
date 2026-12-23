@@ -982,6 +982,7 @@ function ChatContent() {
           runInProgress: detail.conversation.status === 'Inprogress',
         });
         const remoteRunId = detail.conversation.status === 'Inprogress' && isOwner ? remoteRunIdOf(messages) : null;
+        const isTemporary = (detail.conversation as { isTemporary?: boolean }).isTemporary === true;
         useChatStore.getState().updateSlot(activeSlotId, {
           messages: formattedMessages,
           rawMessages: messages,
@@ -994,7 +995,9 @@ function ChatContent() {
           remoteStopRequested: Boolean(remoteRunId && slotBefore?.remoteStopRequested && slotBefore.remoteRunId === remoteRunId),
           isOwner,
           isShared,
-          openedTemporaryChat: (detail.conversation as { isTemporary?: boolean }).isTemporary === true,
+          openedTemporaryChat: isTemporary,
+          // This tab's own, opened by its address again: leaving it deletes it as before.
+          ...(isTemporary && readTemporaryChatSession()?.conversationId === convId ? { isTemporaryChat: true } : {}),
           durable: (detail.conversation as { durable?: boolean }).durable === true,
           ...(typeof detail.conversation.access?.accessLevel === 'string'
             ? { accessLevel: detail.conversation.access.accessLevel }
@@ -1342,7 +1345,7 @@ function ChatContent() {
         chatShareAdapter &&
         conversationAccess.canShare &&
         (conversationAccess.shareAgentChats || !historyAndShareAgentId) &&
-        !activeSlotIsTemporaryChat
+        !showsTemporaryChat
     );
 
   useEffect(() => {

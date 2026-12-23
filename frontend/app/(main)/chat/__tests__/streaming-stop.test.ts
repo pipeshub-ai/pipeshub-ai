@@ -64,6 +64,7 @@ const {
   keepStreamedTextOnStoppedAnswer,
   trailingStoppedReplyId,
 } = await import('../streaming');
+const { deleteTemporaryChat } = await import('../utils/delete-temporary-chat');
 const { streamSSERequest } = await import('@/lib/api');
 const { chatExtension } = await import('@/config');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
@@ -305,6 +306,23 @@ describe('a temporary chat closed before the server has named it', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(run.purge.mock.calls).toEqual([['conv-late']]);
   });
+
+  it.each([['acknowledged', true], ['never acknowledged', false]])(
+    'is deleted when it is closed after a settled stop (%s) and only then named',
+    async (_name, cancelled) => {
+      mockedCancelStream.mockResolvedValue({ cancelled });
+      const run = start();
+      cancelStreamForSlot(SLOT_ID);
+      await vi.advanceTimersByTimeAsync(6000);
+      run.callbacks.onConnected?.({ conversationId: 'conv-late' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(run.purge).not.toHaveBeenCalled();
+      expect(useChatStore.getState().slots[SLOT_ID].remoteRunInProgress, 'a next question waits only for a run that goes on').toBe(!cancelled);
+      deleteTemporaryChat(SLOT_ID);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(run.purge.mock.calls).toEqual([['conv-late']]);
+    },
+  );
 
   it('is not deleted while the person has not closed it', async () => {
     const run = start();

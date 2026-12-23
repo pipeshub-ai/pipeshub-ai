@@ -108,4 +108,19 @@ describe('sending before the model list has loaded', () => {
     expect(streamMessageForSlot).not.toHaveBeenCalled();
     expect(useChatStore.getState().slots[slotId].sendPending).toBe(false);
   });
+
+  it('keeps an ordinary question ordinary while the send waits', async () => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.setState({ activeSlotId: slotId });
+
+    const sending = send(slotId);
+    await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    useChatStore.getState().setTemporaryChat(slotId, true);
+    loaded();
+    await sending;
+
+    expect(streamMessageForSlot.mock.calls[0][2]).not.toHaveProperty('temporary');
+  });
 });

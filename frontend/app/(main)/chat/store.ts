@@ -1397,7 +1397,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setTemporaryChat: (slotId, value) => {
     const slot = get().slots[slotId];
-    if (!slot || slot.messages.length > 0 || slot.isStreaming) return;
+    if (!slot || slot.messages.length > 0 || slot.isStreaming || slot.sendPending) return;
     get().updateSlot(slotId, { isTemporaryChat: value });
   },
 

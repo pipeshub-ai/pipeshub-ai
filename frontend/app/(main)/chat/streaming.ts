@@ -1627,7 +1627,14 @@ export async function streamMessageForSlot(
         }
         const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
         const earlyId = typeof raw === 'string' ? raw.trim() : '';
-        if (isNewConversation && earlyId) deleteIfClosed(slotId, earlyId);
+        if (isNewConversation && earlyId) {
+          deleteIfClosed(slotId, earlyId);
+          // Named only after its Stop has settled: kept, so that closing it deletes it and a next question goes on in it.
+          const parked = useChatStore.getState().slots[slotId];
+          if (parked?.isTemporaryChat && !parked.convId && !parked.runId && !parked.isStreaming) {
+            useChatStore.getState().updateSlot(slotId, { convId: earlyId });
+          }
+        }
         if (!slotIsOnRun(slotId, streamRunId)) return;
         if (isNewConversation) {
           if (earlyId) {
@@ -2505,6 +2512,8 @@ export async function streamRegenerateForSlot(
     }
   }
   resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
+  // Closed while the list was on its way.
+  if (useChatStore.getState().slots[slotId]?.temporaryChatDeleted) return;
 
   const abortController = new AbortController();
   const runId = generateRunId();
@@ -3337,7 +3346,10 @@ function commitLegacyStopAfterGrace(slotId: string, cancel: CancelHandle): void 
           return;
         }
         const parked = useChatStore.getState().slots[slotId];
-        if (parked && !parked.isStreaming && !parked.convId && parked.remoteRunInProgress) {
+        if (
+          parked && !parked.isStreaming && parked.remoteRunInProgress
+          && (!parked.convId || parked.convId === lateConvId)
+        ) {
           useChatStore.getState().updateSlot(slotId, { remoteRunInProgress: false });
         }
       });

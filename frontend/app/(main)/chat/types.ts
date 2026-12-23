@@ -2264,7 +2264,7 @@ export interface ChatSlot {
   isTemporaryChat: boolean;
   /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
   temporaryChatDeleted?: boolean;
-  /** The first question of a temporary chat waits for what it needs (the model list) before it is sent. */
+  /** The first question of a chat waits for what it needs (the model list) before it is sent. */
   sendPending?: boolean;
   /**
    * A temporary chat opened by its address, not started here: marked as one, and deleted only by its close button.

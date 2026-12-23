@@ -1457,10 +1457,10 @@ export function buildExternalStoreConfig(
         return;
       }
 
-      // Closed while the send still waits below, a temporary chat must not go out, least of all as an ordinary one.
-      const startsTemporary = currentSlot.isTemporaryChat && !currentSlot.convId;
+      // Closed while the send still waits below, a temporary chat must not go out, least of all as an ordinary one;
+      // and whether a new chat is temporary stays as it was when it was sent.
       const waiting = (sendPending: boolean) => {
-        if (startsTemporary) useChatStore.getState().updateSlot(targetSlotId, { sendPending });
+        if (!currentSlot.convId) useChatStore.getState().updateSlot(targetSlotId, { sendPending });
       };
       waiting(true);
 

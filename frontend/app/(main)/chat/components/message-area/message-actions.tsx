@@ -234,7 +234,10 @@ export function MessageActions({
   const scopedSlotId = useScopedSlotId();
   const answerSlotId = useAnswerSlotId();
   const ownsChat = useChatStore((s) => (answerSlotId ? s.slots?.[answerSlotId]?.isOwner : undefined) !== false);
-  const isTemporaryChat = useChatStore((s) => Boolean(answerSlotId && s.slots?.[answerSlotId]?.isTemporaryChat));
+  const isTemporaryChat = useChatStore((s) => {
+    const slot = answerSlotId ? s.slots?.[answerSlotId] : undefined;
+    return Boolean(slot?.isTemporaryChat || slot?.openedTemporaryChat);
+  });
   const canFork = (allowFork ?? ownsChat) && !isTemporaryChat;
   // Only the owner may rate or regenerate an agent chat (the server refuses a recipient with 404),
   // so a recipient of a shared agent chat is not offered those buttons.
