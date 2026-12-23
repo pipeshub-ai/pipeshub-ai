@@ -1874,6 +1874,10 @@ class AzureFilesConnector(BaseConnector):
                 return None
 
             share_name, file_path = path_info
+            if any(part.endswith(".") for part in file_path.split("/")):
+                # Azure trims a trailing dot unless the request sends x-ms-allow-trailing-dot, which a
+                # SAS URL cannot carry, so the URL would open the dot-less name. Callers stream instead.
+                return None
 
             self.logger.debug(
                 f"Generating SAS URL - Share: {share_name}, "

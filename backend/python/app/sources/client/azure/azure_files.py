@@ -116,8 +116,10 @@ class AzureFilesConnectionStringConfig:
     def create_share_service_client(self) -> ShareServiceClient:
         """Create ShareServiceClient using connection string"""
         try:
+            # Without allow_trailing_dot Azure trims a trailing dot from every name in a request,
+            # so a file named "report." would be read as "report". The same flag is set on every client below.
             return ShareServiceClient.from_connection_string(
-                conn_str=self.connectionString
+                conn_str=self.connectionString, allow_trailing_dot=True
             )
         except (ValueError, AzureError) as e:
             raise AzureFilesConfigurationError(
@@ -129,7 +131,10 @@ class AzureFilesConnectionStringConfig:
         """Create AsyncShareServiceClient using connection string"""
         try:
             return AsyncShareServiceClient.from_connection_string(
-                conn_str=self.connectionString, retry_policy=RetryAfterExponentialRetry(), **sdk_kwargs
+                conn_str=self.connectionString,
+                retry_policy=RetryAfterExponentialRetry(),
+                allow_trailing_dot=True,
+                **sdk_kwargs,
             )
         except (ValueError, AzureError) as e:
             raise AzureFilesConfigurationError(
@@ -212,7 +217,7 @@ class AzureFilesAccountKeyConfig:
         """Create ShareServiceClient using account name and key"""
         try:
             account_url = f"{self.endpointProtocol}://{self.accountName}.file.{self.endpointSuffix}"
-            return ShareServiceClient(account_url=account_url, credential=self.accountKey)
+            return ShareServiceClient(account_url=account_url, credential=self.accountKey, allow_trailing_dot=True)
         except Exception as e:
             raise AzureFilesConfigurationError(
                 f"Failed to create ShareServiceClient with account key: {str(e)}",
@@ -230,6 +235,7 @@ class AzureFilesAccountKeyConfig:
                 account_url=account_url,
                 credential=self.accountKey,
                 retry_policy=RetryAfterExponentialRetry(),
+                allow_trailing_dot=True,
                 **sdk_kwargs,
             )
         except Exception as e:
@@ -304,6 +310,7 @@ class AzureFilesEntraIdConfig:
             account_url=self.accountUrl,
             credential=ClientSecretCredential(self.tenantId, self.clientId, self.clientSecret),
             token_intent="backup",
+            allow_trailing_dot=True,
         )
 
     async def create_async_share_service_client(self, **sdk_kwargs: object) -> AsyncShareServiceClient:
@@ -314,6 +321,7 @@ class AzureFilesEntraIdConfig:
             credential=ClientSecretCredential(self.tenantId, self.clientId, self.clientSecret),
             token_intent="backup",
             retry_policy=RetryAfterExponentialRetry(),
+            allow_trailing_dot=True,
             **sdk_kwargs,
         )
 
