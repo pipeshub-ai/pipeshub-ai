@@ -1416,14 +1416,14 @@ STUB
 # Every variable the installer reads before it first sets it (so a value from the caller's environment counts) is in the list it keeps
 # across sudo. Not inputs: bash's own variables, internal flags read inside functions defined before they are set (the platform
 # probes, IMAGE_SOURCE, SANDBOX_PLAN), and the secrets the installer reads from .env or generates (SECRET_KEY, SECRET_KEY_PREVIOUS,
-# the PostgreSQL passwords set with printf -v), never from the environment. PG_MONITOR_PASSWORD is the one exception (kept: checked below).
+# the PostgreSQL passwords set with printf -v), never from the environment, and MONGO_DB_NAME, only printed for the container's shell. PG_MONITOR_PASSWORD is the one exception (kept: checked below).
 # The local model's download script runs as the installer's child, so what it reads from the environment counts too.
 _read="$(awk '
   FNR == 1 { delete set }
   { a=""; rest=$0
     if (match($0, /^[[:space:]]*(export |local |readonly )?[A-Z][A-Z0-9_]*=/)) { a=substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*(export |local |readonly )?/, "", a); sub(/=$/, "", a); rest=substr($0, RSTART+RLENGTH) }
     s=rest; while (match(s, /\$\{?[A-Z][A-Z0-9_]*/)) { n=substr(s, RSTART, RLENGTH); gsub(/[${]/, "", n); if (!(n in set)) print n; s=substr(s, RSTART+RLENGTH) }
-    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
+    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|MONGO_DB_NAME|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
 _kept="$(awk '/^    _keep=""/{g=1} g&&/; do$/{print; exit} g{print}' "$INNER_INSTALLER" | grep -oE '\b[A-Z][A-Z0-9_]*\b' | sort -u)"
 check_exact "the sudo re-exec list covers every setting the installer reads" "$(comm -23 <(printf '%s\n' "$_read") <(printf '%s\n' "$_kept"))" ""
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
@@ -2380,7 +2380,14 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
   check "compatibility keeps a weak SECRET_KEY" "$out" "key=your_random_encryption_secret_key"
   check "and says how to replace it" "$out" "PIPESHUB_HARDENED=true ./install.sh --upgrade"
   check "and reports nothing to persist" "$out" "rc=1"
-  secure_secret_key true >/dev/null
+  (cd "$TMP_ROOT" && secure_secret_key true) >"$TMP_ROOT/weak-key.out" 2>&1
+  check "an install without the scripts gets the docker compose command" "$(cat "$TMP_ROOT/weak-key.out")" "  docker compose exec -w /app/backend pipeshub-ai sh -c"
+  cd "$COMPOSE_DIR"
+  secure_secret_key true >"$TMP_ROOT/weak-key.out" 2>&1
+  for step in rotate retire; do
+    check "and prints the $step command as it runs" "$(cat "$TMP_ROOT/weak-key.out")" \
+      "scripts/pipeshub-compose.sh exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js $step --mongo-uri \"\$MONGO_URI\" --db \"\$MONGO_DB_NAME\"'"
+  done
   check "hardened moves the weak key to SECRET_KEY_PREVIOUS" "$SECRET_KEY_PREVIOUS" "your_random_encryption_secret_key"
   [[ "$SECRET_KEY" =~ ^[a-f0-9]{64}$ ]] && pass "and generates a random key" || fail "and generates a random key"
 
