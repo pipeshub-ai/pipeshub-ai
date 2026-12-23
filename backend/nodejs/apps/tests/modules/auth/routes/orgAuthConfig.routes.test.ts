@@ -230,7 +230,7 @@ describe('POST /updateAuthMethod policy validation', () => {
         if (err === undefined) step.proceeded = true;
         else error = err;
       };
-      await inRequestOrg(handle)(req, res, next);
+      await inRequestOrg(handle)(req as unknown as Request, res as unknown as Response, next);
       if (!step.proceeded) break;
     }
     return { res, error };

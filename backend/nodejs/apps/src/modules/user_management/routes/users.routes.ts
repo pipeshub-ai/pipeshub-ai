@@ -121,34 +121,36 @@ const personName = (field: string): z.ZodString =>
       `${field} can have at most ${String(PERSON_NAME_MAX)} characters`,
     );
 
-const updateUserBody = z.object({
-  fullName: personName('fullName')
-    .min(1, 'fullName must have at least one character')
-    .optional(),
-  email: z.string().check(emailCheck('Invalid email')).optional(),
-  mobile: z
-    .string()
-    .optional()
-    .refine((val) => !val || /^\+?[0-9]{10,15}$/.test(val), {
-      message: 'Invalid mobile number',
-    }),
-  designation: z.string().optional(),
-  firstName: personName('firstName').optional(),
-  lastName: personName('lastName').optional(),
-  middleName: personName('middleName').optional(),
-  address: z
-    .object({
-      addressLine1: z.string().optional(),
-      city: z.string().optional(),
-      state: z.string().optional(),
-      postCode: z.string().optional(),
-      country: z.string().optional(),
-    })
-    .optional(),
-  dataCollectionConsent: z.boolean().optional(),
-  hasLoggedIn: z.boolean().optional(),
-  role: z.enum(['admin', 'member']).optional(),
-}).strict(); // Use strict mode to reject unknown fields
+const updateUserBody = z
+  .object({
+    fullName: personName('fullName')
+      .min(1, 'fullName must have at least one character')
+      .optional(),
+    email: z.string().check(emailCheck('Invalid email')).optional(),
+    mobile: z
+      .string()
+      .optional()
+      .refine((val) => !val || /^\+?[0-9]{10,15}$/.test(val), {
+        message: 'Invalid mobile number',
+      }),
+    designation: z.string().optional(),
+    firstName: personName('firstName').optional(),
+    lastName: personName('lastName').optional(),
+    middleName: personName('middleName').optional(),
+    address: z
+      .object({
+        addressLine1: z.string().optional(),
+        city: z.string().optional(),
+        state: z.string().optional(),
+        postCode: z.string().optional(),
+        country: z.string().optional(),
+      })
+      .optional(),
+    dataCollectionConsent: z.boolean().optional(),
+    hasLoggedIn: z.boolean().optional(),
+    role: z.enum(['admin', 'member']).optional(),
+  })
+  .strict(); // Use strict mode to reject unknown fields
 
 const createUserValidationSchema = z.object({
   body: createUserBody,

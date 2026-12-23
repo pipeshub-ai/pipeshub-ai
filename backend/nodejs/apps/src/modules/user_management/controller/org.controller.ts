@@ -678,9 +678,7 @@ export class OrgController {
             // Turned as the camera says.
             const upright = sharp(logoBuffer).rotate();
             return (
-              hasAlpha
-                ? upright.webp({ quality })
-                : upright.jpeg({ quality })
+              hasAlpha ? upright.webp({ quality }) : upright.jpeg({ quality })
             ).toBuffer();
           });
 
