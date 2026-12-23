@@ -288,7 +288,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     schedules: { actors: new HarnessActorAuthority(() => 'qa26-jwt'), setting: { enabled: async () => true } },
     forks: {
       store: new HarnessSessionForkStore(),
-      sources: async (_copier, messages) => [...messages],
+      sources: async <T>(_copier: unknown, messages: readonly T[]) => [...messages],
       artifacts: { copy: async () => new Map() },
       objects: { get: async () => null, put: async () => undefined },
     },

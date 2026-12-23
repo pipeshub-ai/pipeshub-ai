@@ -269,16 +269,18 @@ export function questionAfterEdit(
     writerId !== undefined &&
     handOversOf(chat.handedOver).length > 0 &&
     (writerOf(before) ?? ownerAt(chat, before.seq)) !== writerId;
-  const had = becomes
-    ? { ...before, filesPutBy: whoPutFiles(before, chat) }
-    : before;
+  const putBefore = becomes ? whoPutFiles(before, chat) : undefined;
   if (files === undefined)
-    return { becomes, ...(becomes && { filesPutBy: had.filesPutBy }) };
+    return { becomes, ...(putBefore && { filesPutBy: putBefore }) };
   return {
     becomes,
     filesPutBy:
       typeof files.putBy === 'string'
-        ? filesPutByAfterEdit(had, files.attachments, files.putBy)
+        ? filesPutByAfterEdit(
+            { ...before, ...(putBefore && { filesPutBy: putBefore }) },
+            files.attachments,
+            files.putBy,
+          )
         : files.putBy,
   };
 }
