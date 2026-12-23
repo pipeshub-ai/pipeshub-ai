@@ -47,6 +47,8 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.utils.error_class import error_text
+
 __all__ = [
     "ExtractBudget",
     "SandboxRetention",
@@ -638,7 +640,7 @@ def extract_tar_stream(
             f"collection stopped because reading {container_path} from the sandbox failed, "
             "so it and any later files were not collected"
         )
-        logger.warning("sandbox output: reading the archive of %s failed: %s", container_path, exc)
+        logger.warning("sandbox output: reading the archive of %s failed: %s", container_path, error_text(exc))
     finally:
         for path in _discard_spool:
             try:

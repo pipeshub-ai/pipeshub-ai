@@ -134,7 +134,7 @@ from app.services.vector_db.qdrant.utils import (
 from app.services.vector_db.qdrant.write_status import checked_write
 from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_event
 from app.utils.threaded import settle_through_cancellation
@@ -919,7 +919,7 @@ class QdrantService(IVectorDBService):
             )
         except Exception as e:
             self._client_kwargs = None
-            logger.error(f"Failed to connect to Qdrant: {e}")
+            logger.error(f"Failed to connect to Qdrant: {error_text(e)}")
             raise
 
     async def disconnect(self) -> None:
@@ -940,7 +940,7 @@ class QdrantService(IVectorDBService):
                 # loops cannot be closed from here; log and move on.
                 await client.close()
             except Exception as e:
-                logger.warning(f"Error during Qdrant disconnect: {e}")
+                logger.warning(f"Error during Qdrant disconnect: {error_text(e)}")
         logger.info("Disconnected from Qdrant")
 
     # ------------------------------------------------------------------
@@ -1065,14 +1065,14 @@ class QdrantService(IVectorDBService):
             cores = int(system["cores"]) if system.get("cores") else None
             stored = _stored_dense_vectors(telemetry, infos)
         except Exception as e:
-            logger.debug("Qdrant telemetry unavailable for the memory report: %s", e)
+            logger.debug("Qdrant telemetry unavailable for the memory report: %s", error_text(e))
 
         nodes = 1
         try:
             cluster = await self._rest_get("/cluster")
             nodes = max(len(cluster.get("peers") or {}), 1)
         except Exception as e:
-            logger.debug("Qdrant cluster status unavailable for the memory report: %s", e)
+            logger.debug("Qdrant cluster status unavailable for the memory report: %s", error_text(e))
 
         raw_limit = os.getenv(QDRANT_MEMORY_LIMIT_ENV)
         configured = parse_memory_size(raw_limit)

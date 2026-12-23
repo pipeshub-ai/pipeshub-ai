@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Optional
 import cv2
 import numpy as np
 
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from onnxruntime import InferenceSession
@@ -94,7 +94,7 @@ def _session(name: str) -> Optional["InferenceSession"]:
                     path, opts, providers=["CPUExecutionProvider"]
                 ) if path else None
             except Exception as e:
-                logger.warning("Table model %s unavailable, using rule-based tables only: %s", name, e)
+                logger.warning("Table model %s unavailable, using rule-based tables only: %s", name, error_text(e))
                 _sessions[name] = None
         return _sessions[name]
 

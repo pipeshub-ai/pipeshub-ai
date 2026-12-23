@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Rewrite Python log calls so they read at a glance (docs/logging.md, "Conventions").
+
+1. An emoji in a log call's text, as scripts/log_emoji.py finds it, goes with one space beside it:
+   "✅ Synced {n}" becomes "Synced {n}". The rest of the text stays as it was.
+2. A caught exception in a log call's text, ``{e}``, ``{str(e)}``, ``str(e)`` or a ``%s`` argument ``e`` where ``e`` is
+   what the enclosing ``except ... as e`` bound, becomes ``error_text(e)`` (app.utils.error_class): ``str()`` of a
+   timeout is "", which left a line ending in a colon. A call that already writes ``type(e)`` is left alone.
+
+Only the direct arguments of a log call change, never a ``raise``'s message or a keyword such as ``exc_info=e``.
+``from app.utils.error_class import error_text`` is added after the file's imports; run
+``ruff check --select I --fix`` on the changed files afterwards to sort it in. A file the error_class module imports
+(it would import itself), or that has its own ``error_text``, keeps its exception text. Every rewrite is checked: a
+file whose syntax tree changed beyond string text and those calls is left alone and reported. A second run changes
+nothing.
+
+Usage: log_readable.py <file or directory>...   (run from the repository root)
+"""
+import ast
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from log_emoji import EMOJI, LOG_METHODS  # noqa: E402
+
+HELPER = "error_text"
+IMPORT = f"from app.utils.error_class import {HELPER}\n"
+HELPER_MODULE = "app.utils.error_class"
+PYTHON_ROOT = os.path.join("backend", "python")
+_RUN = re.compile(f"( ?)((?:{EMOJI.pattern}[\\u200d\\ufe0f]*)+)( *)")
+
+
+def _strip_emoji(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        if m.group(3):
+            return m.group(1)
+        after = text[m.end():m.end() + 1]
+        return m.group(1) if after.isalnum() or after == "{" else ""
+    return _RUN.sub(repl, text)
+
+
+class _Source:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.starts = [0]
+        for line in text.splitlines(keepends=True):
+            self.starts.append(self.starts[-1] + len(line))
+        self.lines = text.splitlines(keepends=True)
+
+    def offset(self, lineno: int, col: int) -> int:
+        """ast's column is in UTF-8 bytes."""
+        return self.starts[lineno - 1] + len(self.lines[lineno - 1].encode()[:col].decode())
+
+    def span(self, node: ast.AST) -> tuple[int, int]:
+        return self.offset(node.lineno, node.col_offset), self.offset(node.end_lineno, node.end_col_offset)
+
+
+def _apply(text: str, edits: list[tuple[int, int, str]]) -> str:
+    for start, end, new in sorted(set(edits), reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
+
+
+def _log_calls(tree: ast.AST):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in LOG_METHODS:
+            yield node
+
+
+def _operands(node: ast.expr):
+    """``node``, or the operands of its ``%`` and ``+``."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mod, ast.Add)):
+        yield from _operands(node.left)
+        yield from _operands(node.right)
+    else:
+        yield node
+
+
+def _text_nodes(node: ast.expr):
+    """The parts of an argument that are log text, as log_emoji reads them."""
+    for part in _operands(node):
+        if isinstance(part, ast.JoinedStr) or (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+            yield part
+
+
+def strip_emoji(text: str) -> tuple[str, int]:
+    src = _Source(text)
+    edits = []
+    for call in _log_calls(ast.parse(text)):
+        for arg in [*call.args, *(k.value for k in call.keywords)]:
+            for node in _text_nodes(arg):
+                start, end = src.span(node)
+                old = text[start:end]
+                if EMOJI.search(old):
+                    edits.append((start, end, _strip_emoji(old)))
+    return _apply(text, edits), len(edits)
+
+
+def _caught(node: ast.expr, names: frozenset[str]) -> str | None:
+    """The bound exception's name if ``node`` is ``e`` or ``str(e)``."""
+    if isinstance(node, ast.Name) and node.id in names:
+        return node.id
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str"
+            and len(node.args) == 1 and not node.keywords):
+        return _caught(node.args[0], names)
+    return None
+
+
+def _names_type(call: ast.Call, names: frozenset[str]) -> bool:
+    for n in ast.walk(call):
+        if isinstance(n, ast.Attribute) and n.attr == "__class__":
+            return True
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "type"
+                and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id in names):
+            return True
+    return False
+
+
+def _error_edits(call: ast.Call, names: frozenset[str], src: _Source) -> list[tuple[int, int, str]]:
+    if _names_type(call, names):
+        return []
+    edits = []
+
+    def take(node: ast.expr) -> None:
+        if name := _caught(node, names):
+            start, end = src.span(node)
+            edits.append((start, end, f"{HELPER}({name})"))
+
+    args = call.args[1 if call.func.attr == "log" else 0:]
+    if not args:
+        return []
+    for part in _operands(args[0]):
+        if isinstance(part, ast.JoinedStr):
+            for v in part.values:
+                if isinstance(v, ast.FormattedValue) and v.format_spec is None and v.conversion in (-1, ord("s")):
+                    take(v.value)
+        else:
+            take(part)
+    if not any(isinstance(p, ast.Constant) and "%r" in str(p.value) for p in _operands(args[0])):
+        for arg in args[1:]:
+            take(arg)
+    return edits
+
+
+def _handlers(tree: ast.AST, names: frozenset[str] = frozenset()):
+    """Each log call with the exception names bound by the ``except`` clauses around it."""
+    for child in ast.iter_child_nodes(tree):
+        inner = names | {child.name} if isinstance(child, ast.ExceptHandler) and child.name else names
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute) and child.func.attr in LOG_METHODS and inner:
+            yield child, inner
+        yield from _handlers(child, inner)
+
+
+def _defines_helper(tree: ast.AST) -> bool:
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and n.id == HELPER:
+            return True
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == HELPER:
+            return True
+        if isinstance(n, ast.arg) and n.arg == HELPER:
+            return True
+        if isinstance(n, ast.alias) and (n.asname or n.name) == HELPER and not _is_helper_import(n, tree):
+            return True
+    return False
+
+
+def _is_helper_import(alias: ast.alias, tree: ast.AST) -> bool:
+    return any(isinstance(n, ast.ImportFrom) and n.module == HELPER_MODULE and alias in n.names for n in ast.walk(tree))
+
+
+def _imports_helper(tree: ast.Module) -> bool:
+    return any(isinstance(n, ast.ImportFrom) and n.module == HELPER_MODULE and n.level == 0
+               and any(a.name == HELPER and a.asname is None for a in n.names) for n in tree.body)
+
+
+def _import_line(tree: ast.Module, src: _Source) -> tuple[int, str]:
+    """The import and where it goes: after the last top-level import before the first definition, marked for
+    ruff's E402 when code runs above it."""
+    has_doc = ast.get_docstring(tree, clean=False) is not None
+    last = None
+    code_above = seen_code = False
+    for i, stmt in enumerate(tree.body):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            break
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            last, code_above = stmt, seen_code
+        elif not (i == 0 and has_doc) and not isinstance(stmt, (ast.If, ast.Try)):
+            seen_code = True
+    if last is None:
+        return (src.offset(tree.body[0].end_lineno + 1, 0) if has_doc else 0), IMPORT
+    return src.offset(last.end_lineno + 1, 0), IMPORT.replace("\n", "  # noqa: E402\n") if code_above else IMPORT
+
+
+def fix_error_text(text: str) -> tuple[str, int]:
+    tree = ast.parse(text)
+    if _defines_helper(tree) and not _imports_helper(tree):
+        return text, 0
+    src = _Source(text + ("" if text.endswith("\n") else "\n"))
+    edits = [e for call, names in _handlers(tree) for e in _error_edits(call, names, src)]
+    if not edits:
+        return text, 0
+    count = len(set(edits))
+    if not _imports_helper(tree):
+        at, line = _import_line(tree, src)
+        edits.append((at, at, line))
+    return _apply(src.text, edits), count
+
+
+class _Normal(ast.NodeTransformer):
+    """What a rewrite may not change: everything but string text, ``e``/``str(e)``/``error_text(e)`` and the import."""
+
+    def visit_Constant(self, node: ast.Constant) -> ast.Constant:
+        if isinstance(node.value, str):
+            return ast.Constant(re.sub(r"\s", "", EMOJI.sub("", node.value.replace("‍", ""))))
+        return node
+
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> ast.JoinedStr:
+        self.generic_visit(node)
+        node.values = [v for v in node.values if not (isinstance(v, ast.Constant) and v.value == "")]
+        return node
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.func, ast.Name) and node.func.id in (HELPER, "str") and len(node.args) == 1 and not node.keywords:
+            return node.args[0]
+        return node
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> ast.AST | None:
+        if node.module == HELPER_MODULE:
+            node.names = [a for a in node.names if a.name != HELPER]
+            if not node.names:
+                return None
+        return node
+
+
+def _same_shape(old: str, new: str) -> bool:
+    def norm(text: str) -> str:
+        return ast.dump(_Normal().visit(ast.parse(text)))
+    return norm(old) == norm(new)
+
+
+def _module_path(module: str) -> str:
+    return os.path.join(PYTHON_ROOT, *module.split(".")) + ".py"
+
+
+def _helper_closure() -> set[str]:
+    """Files the helper's module imports at load time, directly or not: importing the helper there would be circular."""
+    seen: set[str] = set()
+    todo = [HELPER_MODULE]
+    while todo:
+        module = todo.pop()
+        for path in (_module_path(module), os.path.join(PYTHON_ROOT, *module.split("."), "__init__.py")):
+            if os.path.isfile(path) and os.path.abspath(path) not in seen:
+                seen.add(os.path.abspath(path))
+                with open(path, encoding="utf-8") as f:
+                    body = ast.parse(f.read()).body
+                for stmt in body:
+                    if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module and stmt.module.startswith("app"):
+                        todo.append(stmt.module)
+                        todo += [f"{stmt.module}.{a.name}" for a in stmt.names]
+                    elif isinstance(stmt, ast.Import):
+                        todo += [a.name for a in stmt.names if a.name.startswith("app")]
+                parts = module.split(".")
+                todo += [".".join(parts[:i]) for i in range(1, len(parts))]
+    return seen
+
+
+def rewrite(text: str, *, error_text: bool = True) -> tuple[str, int, int]:
+    """``text`` rewritten, with the number of emoji texts and exception texts it changed."""
+    new, emoji = strip_emoji(text)
+    errors = 0
+    if error_text:
+        new, errors = fix_error_text(new)
+    if new != text and not _same_shape(text, new):
+        raise ValueError("the rewrite changed more than log text")
+    return new, emoji, errors
+
+
+def _files(paths: list[str]):
+    for path in paths:
+        if os.path.isdir(path):
+            for root, _, names in os.walk(path):
+                yield from sorted(os.path.join(root, n) for n in names if n.endswith(".py"))
+        else:
+            yield path
+
+
+def main(paths: list[str]) -> int:
+    closure = _helper_closure()
+    total = [0, 0, 0]
+    failed = 0
+    for path in _files(paths):
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        bom = "\ufeff" if text.startswith("\ufeff") else ""
+        text = text[len(bom):]
+        try:
+            new, emoji, errors = rewrite(text, error_text=os.path.abspath(path) not in closure)
+        except (SyntaxError, ValueError) as e:
+            print(f"skipped {path}: {e}", file=sys.stderr)
+            failed += 1
+            continue
+        if new != text:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(bom + new)
+            total[0] += 1
+            print(f"{path}: {emoji} emoji texts, {errors} exception texts")
+        total[1] += emoji
+        total[2] += errors
+    print(f"{total[0]} files changed, {total[1]} emoji texts, {total[2]} exception texts, {failed} skipped")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

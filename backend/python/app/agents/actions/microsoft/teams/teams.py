@@ -42,6 +42,7 @@ from msgraph.generated.models.recurrence_pattern import RecurrencePattern
 from msgraph.generated.models.recurrence_pattern_type import RecurrencePatternType
 from msgraph.generated.models.recurrence_range import RecurrenceRange
 from msgraph.generated.models.recurrence_range_type import RecurrenceRangeType
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -881,7 +882,7 @@ class Teams:
                 "Teams client initialization failed; client_type=%s has_get_client=%s error=%s",
                 type(client).__name__,
                 hasattr(client, "get_client"),
-                str(e),
+                error_text(e),
             )
             self.client = None
 
@@ -1042,7 +1043,7 @@ class Teams:
                     if matched_team:
                         return matched_team
             except Exception as e:
-                logger.debug("create_team polling attempt %s failed: %s", attempt + 1, e)
+                logger.debug("create_team polling attempt %s failed: %s", attempt + 1, error_text(e))
 
             if attempt < attempts - 1:
                 await asyncio.sleep(delay_seconds)
@@ -1185,7 +1186,7 @@ class Teams:
         except (TeamsAmbiguousUserError, TeamsUserLookupError):
             raise
         except Exception as e:
-            logger.error(f"Error resolving Teams user identifier '{user_identifier}': {e}")
+            logger.error(f"Error resolving Teams user identifier '{user_identifier}': {error_text(e)}")
             return None
 
     @staticmethod

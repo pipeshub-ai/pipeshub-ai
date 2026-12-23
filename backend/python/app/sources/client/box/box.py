@@ -33,6 +33,7 @@ except ImportError:
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -788,7 +789,7 @@ class BoxClient(IClient):
                 raise ValueError(f"Unsupported auth_type: {auth_type}")
 
         except Exception as e:
-            logger.error(f"Failed to build Box client from services: {e}")
+            logger.error(f"Failed to build Box client from services: {error_text(e)}")
             raise ValueError(f"Failed to build Box client: {str(e)}")
 
     @staticmethod

@@ -3,6 +3,7 @@ from typing import Any
 from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # How many ids one lookup or one write asks about.
@@ -188,7 +189,7 @@ class ServiceAccountKindMigrationService:
             current = await self._read_state()
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Could not re-read the service-account kind state ({e}); "
+                f"Could not re-read the service-account kind state ({error_text(e)}); "
                 "leaving it alone, which repeats harmlessly next startup"
             )
             return None
@@ -213,7 +214,7 @@ class ServiceAccountKindMigrationService:
         """
         if await self._unchanged(processed, disabled) is None:
             self.logger.info(
-                "ℹ️ The staged service-account list changed while it was being "
+                "The staged service-account list changed while it was being "
                 "applied; finishing on the next startup"
             )
             return
@@ -235,7 +236,7 @@ class ServiceAccountKindMigrationService:
                 })
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Failed to set the service-account kind flag: {e}; it will re-run (harmlessly)"
+                f"Failed to set the service-account kind flag: {error_text(e)}; it will re-run (harmlessly)"
             )
 
     async def _record_progress(
@@ -266,7 +267,7 @@ class ServiceAccountKindMigrationService:
             await self.config_service.update_config(self.MIGRATION_FLAG_KEY, add_stamped)
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Could not record service-account kind progress: {e}; "
+                f"Could not record service-account kind progress: {error_text(e)}; "
                 "the next startup repeats work that changes nothing"
             )
 
@@ -274,7 +275,7 @@ class ServiceAccountKindMigrationService:
         try:
             state = await self._read_state()
         except Exception as e:
-            self.logger.error(f"❌ Could not read the service-account kind state: {e}")
+            self.logger.error(f"Could not read the service-account kind state: {error_text(e)}")
             return {"success": False, "stamped": 0, "error": str(e)}
 
         if state is None:
@@ -302,14 +303,14 @@ class ServiceAccountKindMigrationService:
         try:
             stamped, resolved, missing = await self._stamp_everywhere(processed, already, disabled)
         except Exception as e:
-            self.logger.error(f"❌ Service-account kind migration failed: {e}", exc_info=True)
+            self.logger.error(f"Service-account kind migration failed: {error_text(e)}", exc_info=True)
             return {"success": False, "stamped": 0, "error": str(e)}
 
         if missing:
             # Marked what we could, and recorded it so the next startup writes
             # only the stragglers. `done` is withheld until none are left.
             self.logger.warning(
-                f"⚠️ {len(missing)} staged service account(s) have no user node yet; "
+                f"{len(missing)} staged service account(s) have no user node yet; "
                 "marked the rest and will finish on a later startup"
             )
             if resolved:

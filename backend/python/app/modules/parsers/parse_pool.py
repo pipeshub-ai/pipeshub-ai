@@ -52,6 +52,7 @@ from app.services.parsing.interface import ParseError, ParseErrorCode
 from app.services.resource_governor.lanes import parse_lanes_mode
 from app.utils.cpu_offload import DEFAULT_OFFLOAD_THRESHOLD_BYTES
 from app.utils.env_config import env_int
+from app.utils.error_class import error_text
 from app.utils.user_errors import (
     PARSE_WORKER_KILLED_RETRYING,
     PARSE_WORKER_OUT_OF_MEMORY,
@@ -407,7 +408,7 @@ class _Lane:
                 raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable") from exc
             _logger.error(
                 "Could not start a parse worker (%s); parsing %s in a thread instead",
-                exc, job.label,
+                error_text(exc), job.label,
             )
             return job.fn(*job.args)
         except OSError as exc:

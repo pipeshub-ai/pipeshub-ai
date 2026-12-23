@@ -301,6 +301,7 @@ from app.modules.agents.service.models import (
     AgentPatch,
     ChatProvenance,
 )
+from app.utils.error_class import error_text
 
 _log = logging.getLogger(__name__)
 
@@ -592,7 +593,7 @@ async def _get_org_info(user_info: dict[str, Any], graph_provider: IGraphDBProvi
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error fetching organization info: {e}")
+        logger.error(f"Error fetching organization info: {error_text(e)}")
         raise HTTPException(status_code=500, detail="Failed to retrieve organization information") from e
 
 
@@ -1853,7 +1854,7 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             versioning = await _versioning(AgentVersionStore(services["graph_provider"]), org_key, agent_id, agent)
         except Exception as e:
             # The builder still opens the draft; only its version summary is missing.
-            services["logger"].warning(f"Versions of agent {agent_id} could not be read: {e}")
+            services["logger"].warning(f"Versions of agent {agent_id} could not be read: {error_text(e)}")
             versioning = None
 
         agent.update(perm)
@@ -1967,7 +1968,7 @@ async def list_agent_versions(request: Request, agent_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error listing agent versions: {e}", exc_info=True)
+        _log.error(f"Error listing agent versions: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this agent's versions")) from e
 
 
@@ -1997,7 +1998,7 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error reading agent version: {e}", exc_info=True)
+        _log.error(f"Error reading agent version: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this version")) from e
 
 
@@ -2020,7 +2021,7 @@ async def publish_agent_version(request: Request, agent_id: str) -> JSONResponse
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error publishing agent: {e}", exc_info=True)
+        _log.error(f"Error publishing agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("publish this agent")) from e
 
 
@@ -2089,7 +2090,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         except HTTPException:
             raise
         except Exception as e:
-            _log.error(f"Rolling agent {agent_id} back to version {version} failed writing its draft: {e}", exc_info=True)
+            _log.error(f"Rolling agent {agent_id} back to version {version} failed writing its draft: {error_text(e)}", exc_info=True)
             raise HTTPException(
                 status_code=500,
                 detail="The rollback did not finish and the live version is unchanged. Try again.",
@@ -2118,7 +2119,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error rolling back agent: {e}", exc_info=True)
+        _log.error(f"Error rolling back agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("roll back this agent")) from e
 
 
@@ -2187,7 +2188,7 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error exporting agent: {e}", exc_info=True)
+        _log.error(f"Error exporting agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("export this agent")) from e
 
 
@@ -2248,7 +2249,7 @@ async def _mcp_tool_list(instance: dict[str, Any], user_id: str, config: Any) ->
                 discover_tools_for_owner(instance, auth, owner, config), timeout=_DRAFTED_MCP_LIST_SECONDS,
             )
     except Exception as e:
-        _log.info(f"Couldn't list the tools of MCP instance {instance.get('_id')} for a drafted agent: {e}")
+        _log.info(f"Couldn't list the tools of MCP instance {instance.get('_id')} for a drafted agent: {error_text(e)}")
         return None
     return [{"name": t.name, "fullName": t.namespaced_name, "description": t.description or ""} for t in tools]
 
@@ -2324,7 +2325,7 @@ async def import_agent(request: Request) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error importing agent: {e}", exc_info=True)
+        _log.error(f"Error importing agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("import this agent")) from e
 
 
@@ -2474,7 +2475,7 @@ async def get_agent_run_definition(
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error resolving agent run definition: {e}", exc_info=True)
+        _log.error(f"Error resolving agent run definition: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this agent")) from e
 
 
@@ -3053,7 +3054,7 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
     except HTTPException:
         raise
     except Exception as e:
-        _log.error("get_agent_readiness failed: %s", e, exc_info=True)
+        _log.error("get_agent_readiness failed: %s", error_text(e), exc_info=True)
         raise HTTPException(status_code=400, detail=action_failed("check this agent's readiness")) from e
 
 
@@ -3147,7 +3148,7 @@ async def _resolve_toolset_configs(
         except SecretUnavailable:
             raise
         except Exception as exc:
-            logger.warning(f"Failed to load config for toolset '{toolset_name}' (lookup_key='{lookup_key}'): {exc}")
+            logger.warning(f"Failed to load config for toolset '{toolset_name}' (lookup_key='{lookup_key}'): {error_text(exc)}")
             return toolset, None
 
     # Fetch ALL toolset configs in parallel
@@ -3248,7 +3249,7 @@ async def _resolve_mcp_server_configs(
             )
             return mcp_server, instance, effective_auth
         except Exception as exc:
-            logger.warning(f"Failed to load MCP server config for instance '{instance_id}': {exc}")
+            logger.warning(f"Failed to load MCP server config for instance '{instance_id}': {error_text(exc)}")
             return mcp_server, None, None
 
     mcp_fetch_results = await asyncio.gather(*[_fetch_mcp_server_config(m) for m in named_mcp_servers])
@@ -4090,7 +4091,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error in chat_stream: {e}", exc_info=True)
+        _log.error(f"Error in chat_stream: {error_text(e)}", exc_info=True)
         # The status the non-streaming route gives the same code: an unexpected failure is ours (500), not the
         # caller's request (400). Every refusal of the request above is an HTTPException and passes through.
         error_code, user_message = classify_exception(e)
@@ -4138,7 +4139,7 @@ async def _assistant_api_toolset_tools(
         return await connected_tool_refs(ApiToolsetStore(config_service), org_id, user_id)
     except Exception as e:
         # The assistant still answers without them, like it does without toolsets above.
-        logger.error(f"Error fetching API toolsets for the assistant: {e}", exc_info=True)
+        logger.error(f"Error fetching API toolsets for the assistant: {error_text(e)}", exc_info=True)
         return []
 
 

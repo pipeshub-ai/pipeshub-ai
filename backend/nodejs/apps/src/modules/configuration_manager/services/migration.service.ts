@@ -107,7 +107,7 @@ export class MigrationService {
     await this.delegationLogRetentionMigration();
     await this.supersededChatIndexesMigration();
     await this.documentOrgIdMigration();
-    this.logger.info('✅ Migration completed');
+    this.logger.info('Migration completed');
   }
 
   async serviceAccountKindBackfillMigration(): Promise<void> {
@@ -122,7 +122,7 @@ export class MigrationService {
       if (result.skipped) return;
 
       this.logger.info(
-        '✅ Service accounts staged for the connector service to mark in the graph',
+        'Service accounts staged for the connector service to mark in the graph',
         result,
       );
     } catch (error) {
@@ -159,11 +159,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Admin-role migration finished with errors — will retry on next boot',
+          'Admin-role migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Admin role migrated', result);
+        this.logger.info('Admin role migrated', result);
       }
     } catch (error) {
       this.logger.error('Admin-role migration failed', {
@@ -184,11 +184,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Sign-in methods removal finished with errors — will retry on next boot',
+          'Sign-in methods removal finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Sign-in methods removed', result);
+        this.logger.info('Sign-in methods removed', result);
       }
     } catch (error) {
       this.logger.error('Sign-in methods removal failed', {
@@ -209,11 +209,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Web search default migration finished with errors — will retry on next boot',
+          'Web search default migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Web search default handled', result);
+        this.logger.info('Web search default handled', result);
       }
     } catch (error) {
       this.logger.error('Web search default migration failed', {
@@ -258,11 +258,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Chat KB-filters migration finished with errors — will retry on next boot',
+          'Chat KB-filters migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Chat KB filters migrated', result);
+        this.logger.info('Chat KB filters migrated', result);
       }
     } catch (error) {
       this.logger.error('Chat KB-filters migration failed', {
@@ -291,11 +291,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Chat sessions migration finished with errors — will retry unmigrated documents on next boot',
+          'Chat sessions migration finished with errors — will retry unmigrated documents on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Chat sessions migrated', result);
+        this.logger.info('Chat sessions migrated', result);
       }
     } catch (error) {
       this.logger.error('Chat sessions migration failed', {
@@ -315,11 +315,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Document orgId migration finished with errors — will retry on next boot',
+          'Document orgId migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Document orgId migrated', result);
+        this.logger.info('Document orgId migrated', result);
       }
     } catch (error) {
       this.logger.error('Document orgId migration failed', {
@@ -362,11 +362,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Connector sync schedule migration finished with errors — will retry on next boot',
+          'Connector sync schedule migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Connector sync schedules migrated', result);
+        this.logger.info('Connector sync schedules migrated', result);
       }
     } catch (error) {
       this.logger.error('Connector sync schedule migration failed', {
@@ -461,6 +461,6 @@ export class MigrationService {
       aiModels,
     );
 
-    this.logger.info('✅ Ai models configurations migrated');
+    this.logger.info('Ai models configurations migrated');
   }
 }

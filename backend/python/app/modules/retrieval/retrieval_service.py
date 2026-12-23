@@ -189,7 +189,7 @@ from app.utils.chat_helpers import (
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.llm import (
     LLMUnavailableError,
@@ -1071,7 +1071,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except Exception as e:
-            self.logger.error(f"Error getting LLM: {str(e)}")
+            self.logger.error(f"Error getting LLM: {error_text(e)}")
             return None
 
     async def get_embedding_model_instance(self, use_cache: bool = False) -> Embeddings | None:
@@ -1158,7 +1158,7 @@ class RetrievalService:
             # Says why nothing was embedded; folded into ``None`` it would read as "no embedding model".
             raise
         except Exception as e:
-            self.logger.error(f"Error getting embedding model: {str(e)}")
+            self.logger.error(f"Error getting embedding model: {error_text(e)}")
             return None
 
     async def get_current_embedding_model_name(self, use_cache: bool = False) -> str | None:
@@ -1175,7 +1175,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except Exception as e:
-            self.logger.error(f"Error getting current embedding model name: {str(e)}")
+            self.logger.error(f"Error getting current embedding model name: {error_text(e)}")
             return fallback_embedding_model()
 
     def _query_embedding_model(self, dense: Embeddings | None = None) -> str | None:
@@ -2444,7 +2444,7 @@ class RetrievalService:
                             self.graph_provider, user_key or "", org_id, filter_groups,
                         )
                     except Exception as limit_exc:
-                        self.logger.warning("fetch_locations: limit unresolved — %s", limit_exc)
+                        self.logger.warning("fetch_locations: limit unresolved — %s", error_text(limit_exc))
                         return {}
 
                     result = await resolve_ancestor_locations(
@@ -2464,7 +2464,7 @@ class RetrievalService:
                     )
                     return result
                 except Exception as loc_exc:
-                    self.logger.warning("fetch_locations: skipped — %s", loc_exc, exc_info=True)
+                    self.logger.warning("fetch_locations: skipped — %s", error_text(loc_exc), exc_info=True)
                     return {}
 
             locations_map: dict[str, str] = {}
@@ -2683,7 +2683,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except VectorSearchUnavailableError as exc:
-            self.logger.error("Filtered search could not reach the vector store: %s", exc)
+            self.logger.error("Filtered search could not reach the vector store: %s", error_text(exc))
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
@@ -2712,7 +2712,7 @@ class RetrievalService:
                     Status.VECTOR_DB_EMPTY,
                 )
         except ValueError as e:
-            self.logger.error("Filtered search failed with a ValueError: %s", e, exc_info=True)
+            self.logger.error("Filtered search failed with a ValueError: %s", error_text(e), exc_info=True)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -3467,7 +3467,7 @@ class RetrievalService:
                 # A wider re-query that cannot run must not cost the answer the
                 # first attempt already has.
                 self.logger.warning(
-                    "container_search: re-query failed, keeping attempt 1: %s", exc,
+                    "container_search: re-query failed, keeping attempt 1: %s", error_text(exc),
                 )
                 break
             returned_vids = {
