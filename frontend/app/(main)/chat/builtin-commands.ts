@@ -73,7 +73,7 @@ export interface BuiltinContext {
    * Why `/repo` cannot pick a repository here (WP-26): the org turned no engine on, this chat has none, or it already
    * works on one. Absent or null: it can.
    */
-  repo?: 'orgOff' | 'noEngine' | 'hasRepository' | null;
+  repo?: 'orgOff' | 'actionsOff' | 'noEngine' | 'hasRepository' | null;
 }
 
 export type BuiltinReason =
@@ -97,6 +97,7 @@ export type BuiltinReason =
   | 'engineFixed'
   | 'quickChat'
   | 'repoOrgOff'
+  | 'repoActionsOff'
   | 'repoNoEngine'
   | 'repoTaken';
 
@@ -105,6 +106,8 @@ export function repoBuiltinReason(repo: BuiltinContext['repo']): BuiltinReason |
   switch (repo) {
     case 'orgOff':
       return 'repoOrgOff';
+    case 'actionsOff':
+      return 'repoActionsOff';
     case 'noEngine':
       return 'repoNoEngine';
     case 'hasRepository':

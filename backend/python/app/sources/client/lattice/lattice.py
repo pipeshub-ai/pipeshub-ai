@@ -5,6 +5,7 @@ from pydantic import BaseModel  # type: ignore
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class LatticeResponse(BaseModel):
@@ -165,7 +166,7 @@ class LatticeClient(IClient):
 
         except Exception as e:
             logger.error(
-                f"Failed to build Lattice client from services: {str(e)}"
+                f"Failed to build Lattice client from services: {error_text(e)}"
             )
             raise
 
@@ -184,7 +185,7 @@ class LatticeClient(IClient):
         except Exception as e:
             logger.error(
                 f"Failed to fetch Lattice connector config "
-                f"from {config_key}: {e}"
+                f"from {config_key}: {error_text(e)}"
             )
             raise ValueError(
                 f"Failed to get Lattice connector configuration "

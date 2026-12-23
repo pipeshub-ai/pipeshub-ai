@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Card, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { GraphApi } from '../api';
 import type { CodeRepoInfo } from '../types';
@@ -90,7 +91,7 @@ export function CodeStart(props: { includeTests: boolean; initialRepo?: string |
               {nodes ? <Badge color="gray" variant="soft">{nodes.length}</Badge> : null}
             </Flex>
             <div role="list" aria-label={repo.repo} style={{ maxHeight: LIST_HEIGHT, overflowY: 'auto', padding: 4 }}>
-              {nodes === undefined ? <Text as="p" size="1" color="gray" style={{ margin: 0, padding: '8px' }}>{t('graph.code.finding', { defaultValue: 'Finding where this repository starts…' })}</Text> : null}
+              {nodes === undefined ? <ListSkeleton variant="menu-row" count={3} statusLabel={t('graph.code.finding', { defaultValue: 'Finding where this repository starts…' })} /> : null}
               {nodes && nodes.length === 0 ? <Text as="p" size="1" color="gray" style={{ margin: 0, padding: '8px' }}>{t('graph.code.noStart', { defaultValue: 'Nothing in this repository can be opened yet.' })}</Text> : null}
               {nodes?.map((node) => (
                 <div role="listitem" key={`${node.filePath}#${node.qualifiedName ?? ''}`}>

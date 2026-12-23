@@ -99,6 +99,15 @@ function unavailableCitation(citationId: string, chunkIndex: number, deleted = f
   };
 }
 
+/**
+ * A citation of a chat message (`sourceKind: chat`) holds no text and names no record the viewer opens: until the
+ * client resolves it to the message (CIT-6) it shows as unavailable, never as an empty record citation.
+ */
+function isChatCitation(metadata: unknown): boolean {
+  const kind = (metadata as { sourceKind?: unknown } | null | undefined)?.sourceKind;
+  return typeof kind === 'string' && kind.trim().toLowerCase() === 'chat';
+}
+
 export function buildCitationMapsFromApi(
   rawCitations: CitationApiResponse[]
 ): CitationMaps {
@@ -112,7 +121,7 @@ export function buildCitationMapsFromApi(
     const data = raw.citationData;
     // A citation of a deleted record shows as unavailable too (its text and name are gone), labelled as deleted.
     const deleted = data?.metadata?.recordDeleted === true;
-    if (data?.unavailable || deleted) {
+    if (data?.unavailable || deleted || isChatCitation(data?.metadata)) {
       if (typeof data.chunkIndex === 'number') {
         citations[citationId] = unavailableCitation(citationId, data.chunkIndex, deleted);
         citationsOrder[data.chunkIndex] = citationId;
@@ -147,6 +156,7 @@ export function buildCitationMapsFromApi(
       // Not data.updatedAt: that is when the answer was saved, not when the record last synced.
       updatedAt: metadata.updatedAt || undefined,
       ...provenanceOf(metadata),
+      ...positionOf(metadata),
     };
 
     citations[citationId] = normalized;
@@ -174,6 +184,22 @@ const personOf = (value: unknown): CitationData['author'] => {
 };
 const epochOf = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
+/** Where in a spreadsheet or deck the citation is, when the server says: its sheet, or its slide. */
+export function positionOf(metadata: unknown): Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber' | 'pageNum'> {
+  const m = (metadata ?? {}) as Record<string, unknown>;
+  const positive = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined);
+  const out: Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber' | 'pageNum'> = {};
+  if (typeof m.sheetName === 'string' && m.sheetName) out.sheetName = m.sheetName;
+  if (positive(m.sheetNum)) out.sheetNum = positive(m.sheetNum);
+  const slide = positive(m.slideNumber);
+  if (slide) {
+    // A deck's page is its slide (its page in the converted PDF): every badge and the preview read the one number.
+    out.slideNumber = slide;
+    out.pageNum = [slide];
+  }
+  return out;
+}
+
 /** Source dates, folder trail and people, when the server sends them on a citation's metadata; null otherwise. */
 export function provenanceOf(metadata: unknown): Pick<CitationData, ProvenanceKeys> {
   const m = (metadata ?? {}) as Record<string, unknown>;
@@ -196,7 +222,7 @@ export function buildCitationMapsFromStreaming(
 
   for (const raw of rawCitations) {
     const tempId = `streaming-${raw.chunkIndex}`;
-    if (raw.unavailable) {
+    if (raw.unavailable || isChatCitation(raw.metadata)) {
       if (typeof raw.chunkIndex === 'number') {
         citations[tempId] = unavailableCitation(tempId, raw.chunkIndex);
         citationsOrder[raw.chunkIndex] = tempId;
@@ -228,6 +254,7 @@ export function buildCitationMapsFromStreaming(
       boundingBox: metadata.bounding_box,
       updatedAt: metadata.updatedAt || undefined,
       ...provenanceOf(metadata),
+      ...positionOf(metadata),
     };
 
     citations[tempId] = normalized;

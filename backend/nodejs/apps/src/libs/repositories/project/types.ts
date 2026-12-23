@@ -149,13 +149,14 @@ export interface ProjectRepository {
   readonly refusesAclVersions?: true;
   /**
    * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
-   * them in `onlyIds`; returns the ids.
+   * them in `onlyIds`; returns the ids. No write starts once `signal` has aborted (it rejects with its reason then).
    */
   transferOwner(
     orgId: string,
     fromUserId: string,
     toUserId: string,
     onlyIds?: string[],
+    signal?: AbortSignal,
   ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of

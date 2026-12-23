@@ -20,6 +20,7 @@ import {
 import { MCP_AUTH_MODE_LABEL_KEYS, isPersonalMcpInstance, type McpMyServerEntry, type McpServerTemplate } from '../types';
 import { McpDisabledBadge, isMcpInstanceDisabled } from './mcp-stdio-policy';
 import { McpServerIcon } from './mcp-server-icon';
+import { appLocale } from '@/lib/utils/app-locale';
 
 type Filter = 'all' | McpStatusGroup;
 const FILTERS: Filter[] = ['all', 'ready', 'action', 'unavailable'];
@@ -232,7 +233,7 @@ function McpServerRow({
           truncate
           title={
             instance.toolsCachedAt
-              ? t('workspace.mcpServers.toolsCachedAt', { time: new Date(instance.toolsCachedAt).toLocaleString() })
+              ? t('workspace.mcpServers.toolsCachedAt', { time: new Date(instance.toolsCachedAt).toLocaleString(appLocale()) })
               : undefined
           }
           style={{ color: 'var(--gray-11)' }}
