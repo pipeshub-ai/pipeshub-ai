@@ -91,7 +91,7 @@ class PgVectorConfig:
             raise ValueError(f"pgvector placement_wait must be a positive number of seconds, not {placement_wait!r}")
         if not math.isfinite(catalog_ttl) or catalog_ttl < 0:
             raise ValueError(f"pgvector catalog_ttl must be zero or a positive number of seconds, not {catalog_ttl!r}")
-        raw_pool = pick("pool_max", pick("max_size", 10))
+        raw_pool = pick("pool_max", pick("max_size", os.getenv("PG_POOL_MAX") or 10))      # the process's pool size, as its other database pool
         try:
             pool_max = int(raw_pool)  # type: ignore[call-overload]
         except (TypeError, ValueError):

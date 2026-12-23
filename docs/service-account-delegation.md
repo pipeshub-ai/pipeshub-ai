@@ -120,7 +120,7 @@ somebody else can now become.
 
 ## What it does not do
 
-Delegation is read-only, like service tokens themselves: `agent:execute` is the
-write surface and is never delegated. There is no per-person consent — an
+Delegation is read-only, like service tokens themselves: a scope that changes
+something, such as `kb:write` or `agent:execute`, is never delegated. There is no per-person consent — an
 administrator decides, and the person being acted as is not asked. If that
 matters for your organisation, the log is where you would see it happening.

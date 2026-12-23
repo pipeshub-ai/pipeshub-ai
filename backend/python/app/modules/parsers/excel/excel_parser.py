@@ -7,7 +7,7 @@ import re
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -484,7 +484,16 @@ def _lowercase_preserving_quoted_literals(format_str: str) -> str:
     return "".join(part if part.startswith('"') else part.lower() for part in parts)
 
 
-def format_excel_datetime(dt_value: datetime | time | str | int | float | None, number_format: str) -> str | int | float | None:
+def _duration(value: timedelta) -> str:
+    """A length of time (a cell under ``[h]:mm``) as hours, minutes and, when there are any, seconds: ``30:15``."""
+    seconds = round(abs(value.total_seconds()))
+    shown = f"{seconds // 3600}:{seconds // 60 % 60:02}" + (f":{seconds % 60:02}" if seconds % 60 else "")
+    return f"-{shown}" if value < timedelta() else shown
+
+
+def format_excel_datetime(
+    dt_value: datetime | time | timedelta | str | int | float | None, number_format: str,
+) -> str | int | float | None:
     """
     Apply Excel number format to datetime value using whitelist-based approach.
 
@@ -505,7 +514,10 @@ def format_excel_datetime(dt_value: datetime | time | str | int | float | None, 
         Formatted string if datetime with valid format, otherwise original value
     """
     # Early returns for non-datetime values. openpyxl represents time-only
-    # cells (e.g. number_format "h:mm:ss") as datetime.time, not datetime.datetime.
+    # cells (e.g. number_format "h:mm:ss") as datetime.time, not datetime.datetime,
+    # and lengths of time ("[h]:mm") as timedelta.
+    if isinstance(dt_value, timedelta):
+        return _duration(dt_value)
     if not isinstance(dt_value, (datetime, time)):
         return dt_value
 
@@ -573,7 +585,7 @@ def shown_value(cell: Cell | MergedCell | ModelMergedCell, *, percent: bool = Tr
     value = cell.value
     if not hasattr(cell, "number_format"):
         return value
-    if isinstance(value, (datetime, time)):
+    if isinstance(value, (datetime, time, timedelta)):
         return format_excel_datetime(value, cell.number_format)
     return _percent(value, cell.number_format or "") if percent else value
 
@@ -698,9 +710,9 @@ class ExcelParser:
         """Create blocks from loaded workbook (involves LLM calls).
 
         This is the second phase - involves LLM calls for table summaries and row descriptions.
-        Must call load_workbook_from_binary() first. ``private_mode`` (a Private AI mode) makes a table cut at
-        ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` say so in its summary and its ``row_cap`` entry, as the plain path does,
-        and shows a percentage as the sheet does; without it the output is the cloud's, unchanged.
+        Must call load_workbook_from_binary() first. A table cut at ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` gets a ``row_cap``
+        entry, from which the record's note is made. ``private_mode`` (a Private AI mode) also says so in the table's
+        summary, as the plain path does, and shows a percentage as the sheet does.
         """
         self.logger.info("Starting block creation from workbook with LLM")
         self._private_mode = private_mode
@@ -2147,8 +2159,9 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     format=DataFormat.JSON,
                 )
                 indexed, total = table.get("rows_indexed", 0), table.get("rows_total", 0)
-                if getattr(self, "_private_mode", False) and total > indexed:
-                    table_group.data["table_summary"] = f"{row_cap_lead(indexed, total)} {table_group.data['table_summary']}"
+                if total > indexed:
+                    if getattr(self, "_private_mode", False):
+                        table_group.data["table_summary"] = f"{row_cap_lead(indexed, total)} {table_group.data['table_summary']}"
                     table_group.data[ROW_CAP_KEY] = {"indexed": indexed, "total": total, "where": f"sheet {sheet_name}"}
                 block_groups.append(table_group)
                 sheet_table_group_indices.append(table_group_index)

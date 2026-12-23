@@ -18,7 +18,6 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FootNote } from '@/app/components/ui/foot-note';
 import { ConnectorIcon } from '@/app/components/ui';
 import { resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { DocumentationSection } from '@/app/(main)/workspace/connectors/components/authenticate-tab/documentation-section';
 import { SchemaFormField } from '@/app/(main)/workspace/connectors/components/schema-form-field';
 import type { AuthSchemaField, DocumentationLink, SchemaField } from '@/app/(main)/workspace/connectors/types';
@@ -53,6 +52,7 @@ import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import { StoredSettingsBanner, StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { ActionSetupSkeleton } from '@/app/(main)/workspace/connectors/components/setup-form-skeletons';
 
 const NEW_OAUTH_VALUE = '__new__';
 
@@ -735,9 +735,13 @@ export function ActionSetupPanel({
       onSecondaryClick={() => onOpenChange(false)}
     >
       {schemaLoading ? (
-        <Flex align="center" justify="center" py="8" style={{ width: '100%' }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('agentBuilder.loadingSchema')} />
-        </Flex>
+        <ActionSetupSkeleton
+          label={t('agentBuilder.loadingSchema')}
+          authType={authType}
+          authMethods={editing ? 1 : authOptions.length}
+          docLinks={docLinks.length}
+          redirectUrl={showOAuthRedirectUri}
+        />
       ) : adminOnly ? (
         <Flex direction="column" gap="4" style={{ minWidth: 0, padding: '4px 0' }}>
           {authTypeField}
@@ -1043,7 +1047,7 @@ export function ActionSetupPanel({
             <AlertDialog.Description size="2">{t('workspace.actions.personal.deleteBody')}</AlertDialog.Description>
             <Flex gap="3" justify="end" mt="4">
               <AlertDialog.Cancel>
-                <Button variant="soft" color="gray">
+                <Button variant="outline" color="gray">
                   {t('action.cancel')}
                 </Button>
               </AlertDialog.Cancel>

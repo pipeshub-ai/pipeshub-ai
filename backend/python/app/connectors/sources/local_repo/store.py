@@ -1625,7 +1625,10 @@ class Repo:
                 with run.cond:
                     run.cond.notify_all()  # the callers waiting for this epoch
                 self._call_published(run, requested)  # an epoch that is published is told at once, whatever a later one does
-        except BaseException as exc:  # the failure is recorded and raised to whoever waits; the thread must not die silently
+        except BaseException as error:  # the failure is recorded and raised to whoever waits; the thread must not die silently
+            exc = error
+            if isinstance(exc, StoreError) and exc.reason == "state_unreadable" and not self.exists():
+                exc = FileNotFoundError(str(self.dir))  # what looks damaged under a removal is the removal (see ``_db``)
             run.error = exc
             if isinstance(exc, FileNotFoundError) and not self.exists():
                 logger.info("local_repo.commit_removed", extra={"repo_key": self.key, "outcome": "removed"})  # a removal the user asked for, not a failure: no traceback

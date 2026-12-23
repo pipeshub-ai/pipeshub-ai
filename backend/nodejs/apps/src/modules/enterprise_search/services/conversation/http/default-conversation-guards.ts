@@ -16,6 +16,7 @@ import { toCanonical } from '../../../../authz/domain/role-mapper';
 import { AccessPath, ProjectFacts } from '../../../../authz/domain/types';
 import { projectFactsOf } from '../../../../authz/loaders/project.loader';
 import { IProjectAccessPort } from '../../../../authz/ports/project-access.port';
+import { ProjectsFeature } from '../../../../projects/utils/projects-feature';
 import { getProjectRepository } from '../../../../../libs/repositories/project';
 import { toDriverId } from '../../../../../libs/repositories/mongo';
 import {
@@ -170,15 +171,18 @@ export class DefaultConversationGuards implements IConversationGuards {
         const includeOwned = resolveOption(options.includeOwned, req, false);
         const includeShared = resolveOption(options.includeShared, req, false);
         // The sidebar's shared list (shared only, no search, no project asked for) leaves a project's chats to that
-        // project's own list: listed there too, a row would open the chat inside its project from outside it.
+        // project's own list: listed there too, a row would open the chat inside its project from outside it. Only for
+        // the projects the caller can open: any other chat shared with them would be in no list at all.
         const query = req.query as
           { search?: unknown; projectId?: unknown } | undefined;
         const asked = Boolean(query?.search) || Boolean(query?.projectId);
-        const noProjectChats = includeShared && !includeOwned && !asked;
-        const needsProjects =
-          !noProjectChats &&
+        const leavesProjectChats =
           includeShared &&
-          resolveOption(options.includeProjects, req, false);
+          !includeOwned &&
+          !asked &&
+          (await ProjectsFeature.isEnabled());
+        const needsProjects =
+          includeShared && resolveOption(options.includeProjects, req, false);
         // A team member of a project reaches the chats shared to it, as a direct member does.
         const accessibleProjectIds = needsProjects
           ? await this.deps.projects.accessibleProjectIds({
@@ -192,8 +196,11 @@ export class DefaultConversationGuards implements IConversationGuards {
           ...target,
           owned: includeOwned,
           shareRows: includeShared && options.shareRows !== 'never',
-          projectIds: includeShared ? accessibleProjectIds : [],
-          ...(noProjectChats && { noProjectChats: true }),
+          projectIds:
+            includeShared && !leavesProjectChats ? accessibleProjectIds : [],
+          ...(leavesProjectChats && {
+            excludedProjectIds: accessibleProjectIds,
+          }),
         };
         const sharedListAccess: ListAccess | undefined =
           options.sharedWithMeList
