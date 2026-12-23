@@ -4922,7 +4922,7 @@ class DataSourceEntitiesProcessor:
             # Read it again outside the transaction, so a marker committed since is seen. A store whose
             # transactions see it reads it in this one: a second connection per push can use up the pool.
             sees_marker = getattr(self.data_store_provider.graph_provider, "transaction_sees_later_commits", False) is True
-            await self._refuse_if_kb_not_live(record.connector_id, transaction=tx_store.txn if sees_marker else None)
+            await self._refuse_if_kb_not_live(record.connector_id, **({"transaction": tx_store.txn} if sees_marker else {}))
             event = "newRecord" if expected is None else "updateRecord"
             # moved files first (see _write_records_slice)
             published = content_changed and not pending_moves and await self._publish_with_commit(
