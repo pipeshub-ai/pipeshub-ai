@@ -146,6 +146,7 @@ import { StreamRelay } from './relay-events';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
 import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 
@@ -1219,6 +1220,12 @@ const errorDetailOf = (data: IAIResponse): Pick<IMessage, 'errorDetail'> =>
     ? { errorDetail: data.errorDetail.trim().slice(0, ERROR_DETAIL_MAX_LENGTH) }
     : {};
 
+/** A completion replayed from a journal whose answer a record redaction removed (`sourceRemoved`), kept for the notice. */
+const sourceRemovedOf = (
+  data: Record<string, unknown>,
+): { sourceRemoved?: true } =>
+  data.sourceRemoved === true ? { sourceRemoved: true } : {};
+
 export const buildAIResponseMessage = (
   aiResponse: AIServiceResponse<IAIResponse>,
   // Saved citation documents, or the repository's (the harness's writers): each answer row names them by id as given.
@@ -1230,11 +1237,13 @@ export const buildAIResponseMessage = (
   // an empty answer is valid there (see AnswerFinalizer's cancelled branch).
   // `waiting_input` is the ask_user_question pause: the card is the turn,
   // not a prose answer.
-  // WP-89: a run whose outcome the web app words (a file it still owes, nothing gathered) may have no prose.
+  // WP-89: a run whose outcome the web app words (a file it still owes, nothing gathered) may have no prose, nor one
+  // whose answer a record redaction removed (`sourceRemoved`).
   const allowsEmptyAnswer =
     data?.status === 'stopped' ||
     data?.status === 'waiting_input' ||
-    data?.runOutcome !== undefined;
+    data?.runOutcome !== undefined ||
+    (data as { sourceRemoved?: unknown } | undefined)?.sourceRemoved === true;
   if (!data || (!data.answer && !allowsEmptyAnswer)) {
     throw new InternalServerError('AI response must include an answer');
   }
@@ -1264,6 +1273,7 @@ export const buildAIResponseMessage = (
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
     ...notFoundOf(data as unknown as Record<string, unknown>),
     ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    ...sourceRemovedOf(data as unknown as Record<string, unknown>),
     followUpQuestions:
       data.followUpQuestions?.map((q) => ({
         question: q.question,
@@ -1483,8 +1493,11 @@ const turnAskToolResults = (
   return askResultsForTurn(messages, botIndex);
 };
 
-/** Why a history turn is not a whole answer: the user stopped it, or the turn failed before one. */
-type HistoryTurnStatus = 'stopped' | 'failed';
+/**
+ * Why a history turn is not a whole answer: the user stopped it, the turn failed before one, or the answer was removed
+ * because a file it used was deleted (`sourceRemoved`).
+ */
+type HistoryTurnStatus = 'stopped' | 'failed' | 'source_removed';
 
 /** One turn of the history sent to the AI service; a type alias, not an interface, so it stays assignable to a plain record. */
 export type HistoryTurn = {
@@ -1506,12 +1519,16 @@ const historyTurn = (
   parts: IMessagePart[] | undefined,
   askResults: PreviousToolResult[] = [],
 ): HistoryTurn => {
+  // Its text went with the deleted file: the AI service says so in its place, never as an empty answer, and is given
+  // nothing of how it was made.
+  const removed =
+    msg.messageType === 'bot_response' && msg.sourceRemoved === true;
   const toolResults =
-    msg.messageType === 'bot_response'
+    msg.messageType === 'bot_response' && !removed
       ? [...toolResultsFromParts(parts), ...askResults]
       : [];
   return {
-    content: msg.content,
+    content: removed ? '' : msg.content,
     role: msg.messageType,
     // Whose turn it is when not the owner's (SS2): history read for another
     // actor stubs it.
@@ -1524,7 +1541,8 @@ const historyTurn = (
         attachments: msg.attachments,
       }),
     // Include referenceData for follow-up queries (IDs from tool responses)
-    ...(msg.referenceData &&
+    ...(!removed &&
+      msg.referenceData &&
       msg.referenceData.length > 0 && {
         referenceData: msg.referenceData,
       }),
@@ -1535,6 +1553,7 @@ const historyTurn = (
     // A reply the user stopped did not finish its card's work, so the card can be answered again.
     ...(msg.messageType === 'bot_response' &&
       msg.status === 'stopped' && { status: 'stopped' }),
+    ...(removed && { status: 'source_removed' }),
     // Which model wrote each answer, for the AI service.
     ...(msg.messageType === 'bot_response' &&
       msg.modelInfo?.modelKey && {
@@ -1733,7 +1752,8 @@ const checkedHistoryTurns = (
  * It is sent as an answer with `status: 'failed'`: dropped, its question
  * replayed as still open, and providers that merge consecutive user turns
  * joined it to the current question. An answer the user stopped carries
- * `status: 'stopped'`. The AI service renders both as short markers.
+ * `status: 'stopped'`, and one removed because a file it used was deleted `status: 'source_removed'` with no content.
+ * The AI service renders each as a short marker.
  */
 export const formatPreviousConversations = (
   messages: IMessage[],
@@ -2471,7 +2491,10 @@ export const sortMessages = (
     if (sortOptions.field === 'createdAt') {
       return (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0);
     }
-    return String(a[sortOptions.field]) > String(b[sortOptions.field]) ? 1 : -1;
+    // A field may hold an object (e.g. `sourceRemoved`): compare its JSON, not "[object Object]".
+    const text = (v: unknown): string =>
+      typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);
+    return text(a[sortOptions.field]) > text(b[sortOptions.field]) ? 1 : -1;
   });
 };
 
@@ -2893,8 +2916,10 @@ export const saveCompletedTurn = async (
       options.frame,
     )) as Record<string, unknown>;
   } catch (error: unknown) {
-    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6).
-    const level = error instanceof LeaseLostError ? 'info' : 'error';
+    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6). A write the store refused (the chat
+    // was deleted while its answer streamed) is WARNING, as any 4xx-class failure; only our own failure is ERROR.
+    const level =
+      error instanceof LeaseLostError ? 'info' : levelFor(classifyError(error));
     logger[level](`Error saving complete ${noun}`, {
       conversationId: conversation._id,
       ...(options.agent && { agentKey: conversation.agentKey }),
@@ -3153,8 +3178,8 @@ const persistFailedTurn = async (
       conversationId: conversation._id,
     });
   } catch (error: unknown) {
-    // Each family keeps the line its own mark function has always logged.
-    logger.error(
+    // Each family keeps the line its own mark function has always logged, at its class's level.
+    logger[levelFor(classifyError(error))](
       options.agent
         ? 'Failed to mark agent conversation as failed'
         : 'Error marking conversation as failed',

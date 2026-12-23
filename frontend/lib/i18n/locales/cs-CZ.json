@@ -507,7 +507,11 @@
     "clearFilters": "Vymazat filtry",
     "gridView": "Zobrazení v mřížce",
     "listView": "Zobrazení v seznamu",
-    "closeSearch": "Zavřít hledání"
+    "closeSearch": "Zavřít hledání",
+    "sourceRemoved": {
+      "label": "Zdroj smazán",
+      "hint": "Obsah byl odstraněn, protože byl smazán zdroj, ze kterého vznikl. Spusťte chat znovu a vytvořte ho znovu."
+    }
   },
   "notifications": {
     "title": "Oznámení",
@@ -541,7 +545,11 @@
     "loadingList": "Načítání oznámení…",
     "emptyBody": "Zde se zobrazí sdílení, zmínky a změny ve vašich chatech.",
     "showMore": "Zobrazit více",
-    "showLess": "Zobrazit méně"
+    "showLess": "Zobrazit méně",
+    "projectAdded": {
+      "title": "{{name}} vás přidal(a) do projektu {{project}}",
+      "body": "Nyní můžete otevřít jeho chaty a soubory."
+    }
   },
   "action": {
     "find": "Najít",
@@ -662,6 +670,8 @@
     "deleteCollectionBody": "'{{name}}' a vše v ní bude trvale smazáno. Bude také odebrána ze všech agentů, kteří ji používají. Tuto akci nelze vrátit zpět.",
     "deleteFolderBody": "'{{name}}' a vše v ní bude z této kolekce smazáno.",
     "deleteFileBody": "'{{name}}' bude z této kolekce smazán.",
+    "deleteAnswersNote": "Odpovědi, které ho použily, budou odstraněny. Na tyto otázky se můžete zeptat znovu.",
+    "deleteAnswersNoteBulk": "Odpovědi, které je použily, budou odstraněny. Na tyto otázky se můžete zeptat znovu.",
     "typedConfirmMismatch": "Neshoduje se. Napište to přesně tak, jak je uvedeno.",
     "deleteCollectionTitle": "Smazat kolekci?",
     "deleteFolderTitle": "Smazat složku?",
@@ -1139,7 +1149,8 @@
       "notConnected": "Nepřipojeno",
       "connect": "Připojit",
       "actionConnected": "{{name}} je připojeno",
-      "limitedToCount": "· vybráno: {{count}}"
+      "limitedToCount": "· vybráno: {{count}}",
+      "allTabsOff": "Interní vyhledávání i akce jsou vypnuté. Zapněte jedno z nich v nabídce +, abyste mohli vybrat, co tento chat používá."
     },
     "projectResources": {
       "noConnectors": "Pro tento projekt nejsou povoleny žádné konektory.",
@@ -1573,10 +1584,11 @@
       "deleteProject": "Smazat projekt",
       "shareProject": "Sdílet projekt",
       "backToProjects": "Všechny projekty",
+      "unavailable": "Tento projekt pro vás není dostupný",
+      "unavailableBody": "Mohl být smazán, nebo k němu nemáte přístup.",
       "backToProject": "Zpět na projekt",
       "newChatInProject": "Nový chat",
       "recentChats": "Nedávné chaty",
-      "noChats": "V tomto projektu zatím nejsou žádné chaty",
       "startChatInProject": "Zahájit chat v tomto projektu",
       "createDialog": {
         "title": "Nový projekt",
@@ -1771,7 +1783,8 @@
       "archiveSuccess": "Projekt archivován",
       "archivedNoNewChats": "Tento projekt je archivovaný, nelze v něm zahájit nové chaty.",
       "archivedBanner": "Tento projekt je archivovaný. Chcete-li zahájit nové chaty, zrušte archivaci.",
-      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace."
+      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace.",
+      "newOnlyYouChat": "Nový chat, který uvidíte jen vy"
     },
     "scrollAttachmentsLeft": "Posunout přílohy doleva",
     "scrollAttachmentsRight": "Posunout přílohy doprava",
@@ -1814,6 +1827,7 @@
     },
     "voiceSttNotConfigured": "Pro povolení hlasového vstupu nakonfigurujte v nastavení Modely AI model pro převod řeči na text (STT).",
     "voiceSttLoading": "Zjišťování možností rozpoznávání řeči…",
+    "voiceSttCheckFailed": "Hlasový vstup se teď nepodařilo ověřit. Zkuste to za chvíli znovu.",
     "expandComposer": "Rozbalit editor zprávy",
     "stopGenerating": "Zastavit generování",
     "backToChat": "Zpět na chat",
@@ -1895,7 +1909,9 @@
       "newHarnessAgentNeeds": "Tento agent potřebuje nový harness agenta",
       "newHarnessNewChats": "Platí pro nové chaty",
       "newHarnessPaused": "Nové běhy agent harness jsou pro vaši organizaci pozastaveny. Do jejich obnovení chaty používají klasický chat.",
-      "newHarnessPausedHint": "Zatím pozastaveno: chaty používají klasický chat"
+      "newHarnessPausedHint": "Zatím pozastaveno: chaty používají klasický chat",
+      "actions": "Akce",
+      "actionsTooltip": "Akce: agent může používat připojené aplikace a MCP servery"
     },
     "resizePanels": "Změnit velikost panelů chatu a náhledu",
     "sendMessage": "Odeslat zprávu",
@@ -2107,7 +2123,11 @@
       "noMatches": "Žádné shody",
       "keysHint": "↑ ↓ pohyb · Enter výběr · → otevřít zdroj · Esc zavřít",
       "keysHintTick": "↑ ↓ pohyb · Enter výběr · Alt+Enter zaškrtnutí · → otevřít zdroj · Esc zavřít",
-      "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu."
+      "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu.",
+      "projectFiles": "Soubory projektu",
+      "notInProject": "Není v tomto projektu, proto se neodešle: {{names}}",
+      "projectSourcesFailed": "Některé zdroje projektu se nepodařilo načíst.",
+      "someSourcesNotSearched": "Některé zdroje nebyly prohledány. Otevřete zdroj a hledejte v něm."
     },
     "answerFailedTitle": "Tato odpověď selhala",
     "answerFailedRetry": "Zkusit znovu",
@@ -2228,6 +2248,7 @@
     },
     "citationPopover": {
       "page": "Strana {{page}}",
+      "slide": "Snímek {{page}}",
       "paragraph": "Odstavec {{paragraph}}"
     },
     "searchDegraded": "Výsledky mohou být neúplné.",
@@ -2347,6 +2368,9 @@
       "sources_many": "Přečetl {{count}} zdroje."
     },
     "responseTabs": "Zobrazení odpovědi",
+    "sourceRemoved": {
+      "notice": "Tato odpověď byla odstraněna, protože byl smazán soubor, který použila."
+    },
     "notFound": {
       "title": "Ve vašich znalostech jsem o „{{subject}}“ nic nenašel.",
       "nothing": "Tato odpověď nevychází z žádného vašeho dokumentu, který by se toho týkal.",
@@ -7293,6 +7317,7 @@
     "fileInformation": "Informace o souboru",
     "citationLabel": "Citace {{index}}",
     "page": "Strana {{number}}",
+    "slide": "Snímek {{number}}",
     "paragraph": "Odstavec {{number}}",
     "showMore": "Zobrazit více",
     "showLess": "Zobrazit méně",

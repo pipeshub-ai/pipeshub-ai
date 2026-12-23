@@ -39,6 +39,7 @@ from app.connectors.sources.microsoft.common.expired_group_delta import (
     remove_groups_gone_from_directory,
 )
 from app.connectors.sources.microsoft.common.msgraph_client import (
+    EmptyGraphAnswer,
     map_msgraph_roles_to_permission_type,
 )
 from app.connectors.sources.microsoft.common.outlook_constants import (
@@ -65,6 +66,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 SP_PRINCIPAL_USER = 1
@@ -200,17 +202,19 @@ class SharePointPermissionsMixin:
                 raise
             self.logger.warning(f"Entra group {group_id} no longer exists; it grants nobody")
             return []
-        while response:
+        while True:
+            if response is None:
+                # Not the end of the list: a page with no body would save the members read so far as the whole group.
+                raise EmptyGraphAnswer(f"Graph answered a members page of group {group_id} with no body")
             for item in response.value or []:
                 user = self._graph_member_user(item)
                 if user and user['email'].lower() not in self._inactive_emails and self._names_current_holder(user):
                     users.append(user)
             next_link = getattr(response, 'odata_next_link', None)
             if not next_link:
-                break
+                return users
             async with self.rate_limiter:
                 response = await builder.with_url(next_link).get()
-        return users
 
     async def _get_drive_permissions(self, site_id: str, drive_id: str) -> list[Permission]:
         """Get permissions for a document library."""
@@ -237,7 +241,7 @@ class SharePointPermissionsMixin:
             return permissions
 
         except Exception as e:
-            self.logger.debug(f"Could not get drive permissions: {e}")
+            self.logger.debug(f"Could not get drive permissions: {error_text(e)}")
             return []
 
     async def _get_item_permissions(self, site_id: str, drive_id: str, item_id: str) -> list[Permission] | None:
@@ -246,7 +250,7 @@ class SharePointPermissionsMixin:
             graph_permissions = await self.msgraph_client.get_file_permission(drive_id, item_id, raise_on_error=True)
             return await self._convert_to_permissions(graph_permissions, site_id=site_id)
         except Exception as e:
-            self.logger.warning(f"Could not read the permissions of item {item_id}: {e}")
+            self.logger.warning(f"Could not read the permissions of item {item_id}: {error_text(e)}")
             self._note_unreadable(e)
             return None
 
@@ -262,7 +266,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"Could not get list permissions: {e}")
+            self.logger.debug(f"Could not get list permissions: {error_text(e)}")
             return []
 
     async def _get_list_item_permissions(self, site_id: str, list_id: str, item_id: str) -> list[Permission]:
@@ -277,7 +281,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"Could not get list item permissions: {e}")
+            self.logger.debug(f"Could not get list item permissions: {error_text(e)}")
             return []
 
     async def _get_page_permissions(self, site_id: str, page_id: str) -> list[Permission]:
@@ -292,7 +296,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"Could not get page permissions: {e}")
+            self.logger.debug(f"Could not get page permissions: {error_text(e)}")
             return []
 
     async def _convert_to_permissions(self, msgraph_permissions: list, site_id: str | None = None) -> list[Permission]:
@@ -358,7 +362,7 @@ class SharePointPermissionsMixin:
 
             except (AttributeError, TypeError, ValueError) as e:
                 # A permission in a shape this code does not know grants nobody here.
-                self.logger.error(f"Error converting permission: {e}", exc_info=True)
+                self.logger.error(f"Error converting permission: {error_text(e)}", exc_info=True)
                 continue
 
         return permissions
@@ -423,7 +427,7 @@ class SharePointPermissionsMixin:
             is_unified = "Unified" in (getattr(graph_group, 'group_types', None) or [])
         except Exception as e:
             self.logger.warning(
-                f"Could not read the type of group {group_id}; its Owners grant is narrowed to the group owners: {e}"
+                f"Could not read the type of group {group_id}; its Owners grant is narrowed to the group owners: {error_text(e)}"
             )
         self._unified_groups[group_id] = is_unified
         return is_unified
@@ -463,7 +467,7 @@ class SharePointPermissionsMixin:
     async def _m365_owner_permissions(self, group_id: str, role: PermissionType) -> list[Permission]:
         await self.source_accounts.ensure_loaded()
         if group_id not in self._m365_group_owners:
-            self._m365_group_owners[group_id] = await self._fetch_graph_group_members(group_id, is_owner=True)
+            self._m365_group_owners[group_id] = await self._claim_group_members(group_id, is_owner=True)
         return [
             Permission(external_id=owner['id'], email=owner['email'], type=role, entity_type=EntityType.USER)
             for owner in self._m365_group_owners[group_id] if self._names_current_holder(owner)
@@ -534,7 +538,7 @@ class SharePointPermissionsMixin:
             odata_type = getattr(directory_object, 'odata_type', None)
             object_type = odata_type if isinstance(odata_type, str) else None
         except Exception as e:
-            self.logger.warning(f"Could not resolve directory object {object_id}; treating it as a group: {e}")
+            self.logger.warning(f"Could not resolve directory object {object_id}; treating it as a group: {error_text(e)}")
         self._directory_object_types[object_id] = object_type
         return object_type
 
@@ -556,7 +560,7 @@ class SharePointPermissionsMixin:
                     if user['email'].lower() not in self._inactive_emails and self._names_current_holder(user):
                         users.append(user)
                 elif 'group' in (getattr(member, 'odata_type', None) or '').lower() and getattr(member, 'id', None):
-                    users.extend(await self._fetch_graph_group_members(member.id))
+                    users.extend(await self._claim_group_members(member.id))
             next_link = getattr(response, 'odata_next_link', None)
             if not next_link:
                 break
@@ -589,7 +593,7 @@ class SharePointPermissionsMixin:
         except Exception as e:
             self.logger.warning(
                 f"Could not read unique permissions of {list_url}; new content is saved without inheritance "
-                f"and stored content keeps its access for this run: {e}"
+                f"and stored content keeps its access for this run: {error_text(e)}"
             )
             self._note_unreadable(e)
             return None
@@ -603,7 +607,7 @@ class SharePointPermissionsMixin:
                 )
             return getattr(drive, 'share_point_ids', None)
         except Exception as e:
-            self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {e}")
+            self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {error_text(e)}")
             self._note_unreadable(e)
             return None
 
@@ -667,7 +671,7 @@ class SharePointPermissionsMixin:
                 assignments.extend(body.get('results', []))
             return await self._role_assignments_to_permissions(assignments, site_id)
         except Exception as e:
-            self.logger.warning(f"Could not read role assignments {role_assignments_url}: {e}")
+            self.logger.warning(f"Could not read role assignments {role_assignments_url}: {error_text(e)}")
             self._note_unreadable(e)
             return None
 
@@ -763,12 +767,51 @@ class SharePointPermissionsMixin:
         """
         if await self._copies_no_source_access():
             return
+        # The grace counts every member read of the run, the role-assignment reads after this included; run_sync
+        # finishes it at the end.
+        await self._group_grace.load()
         try:
             await self._sync_azure_ad_groups()
         except Exception as groups_error:
-            self.logger.error(f"Error syncing Azure AD Groups with delta: {groups_error}")
+            self.logger.error(f"Error syncing Azure AD Groups with delta: {error_text(groups_error)}")
             self._health.skipped("Entra groups", groups_error)
+        try:
+            await self._reread_closed_groups()
+        except Exception as reread_error:
+            # Nothing was cleared (the count is cleared after the write), so the next sync reads them again.
+            self.logger.error(f"Error writing re-read closed Entra groups: {error_text(reread_error)}")
+            self._health.skipped("re-read closed Entra groups", reread_error)
+        await self._sync_site_groups(sites)
 
+    async def _reread_closed_groups(self) -> None:
+        """Entra groups closed past the grace are no longer held on a group-change page, so each sync reads their
+        members again here: the first read that succeeds writes them back."""
+        refreshed = []
+        # "<id>/members" and "<id>/owners" count claim reads, which run every sync anyway.
+        for group_id in (g for g in self._group_grace.closed_ids() if "/" not in g):
+            try:
+                async with self.rate_limiter:
+                    group = await self.client.groups.by_group_id(group_id).get()
+                if group is None:
+                    raise EmptyGraphAnswer(f"Graph answered group {group_id} with no body")
+                refreshed.append(await self._group_with_members(group))
+            except Exception as e:
+                if getattr(e, 'response_status_code', None) == HTTPStatus.NOT_FOUND:
+                    self._group_grace.read(group_id)  # deleted: the group-change delta removes it
+                    continue
+                self._health.skipped(f"members of Entra group {group_id}", e)
+                await self._group_grace.refused(group_id, e)
+        await self._write_groups_then_mark_read(refreshed, [g.source_user_group_id for g, _ in refreshed])
+
+    async def _write_groups_then_mark_read(self, groups: list[tuple[AppUserGroup, list[AppUser]]], read: list[str]) -> None:
+        """Write groups, then clear the count of those whose members were read. Cleared first, a write that fails
+        would leave a closed group uncounted: nothing would read it again once its change page has moved on."""
+        if groups:
+            await self.data_entities_processor.on_new_user_groups(groups)
+        for group_id in read:
+            self._group_grace.read(group_id)
+
+    async def _sync_site_groups(self, sites: list[Site] | None) -> None:
         self.logger.info("Starting SharePoint Site Groups fetch...")
         self._org_wide_site_groups = {}
         self._unreadable_site_groups = {}
@@ -837,6 +880,24 @@ class SharePointPermissionsMixin:
         self._site_groups_read.add(site_id)
         return out
 
+    async def _claim_group_members(self, group_id: str, *, is_owner: bool = False) -> list[dict]:
+        """An Entra group's people (or its owners) where they stand for something else: a SharePoint group that holds
+        its claim, a directory role it is nested in, an owners claim in a role assignment. Raises when they can't be
+        read, so what they stand for keeps what is stored, until Microsoft has refused them past the grace: then they
+        count as none. Every such read goes through here, so none keeps stored access with no bound."""
+        # Its own key: a good read here must not clear the count of the Entra group's own node, which only an Entra
+        # group write brings up to date. A claim is read again every sync, so clearing it at once strands nothing.
+        key = f"{group_id}/owners" if is_owner else f"{group_id}/members"
+        try:
+            users = await self._fetch_graph_group_members(group_id, is_owner=is_owner)
+        except Exception as e:
+            if await self._group_grace.refused(key, e):
+                self._health.skipped(f"members of Entra group {key}", e)
+                return []
+            raise
+        self._group_grace.read(key)
+        return users
+
     async def _site_group_member_users(self, site_id: str, group_id: str, principals: list[dict]) -> list[AppUser]:
         """The enabled people a SharePoint group's members stand for. Raises when a member group can't be read.
         A tenant-wide claim is noted for the group (see _site_group_permissions), not expanded."""
@@ -852,9 +913,7 @@ class SharePointPermissionsMixin:
                 if match:
                     # The claim says which half of an M365 group it is; the SharePoint group's
                     # title is free text, and in another language never says "Owner".
-                    users.extend(await self._fetch_graph_group_members(
-                        match.group(1), is_owner=is_m365_owners_claim(login_name)
-                    ))
+                    users.extend(await self._claim_group_members(match.group(1), is_owner=is_m365_owners_claim(login_name)))
             elif principal.get('PrincipalType') == SP_PRINCIPAL_SECURITY_GROUP:
                 match = TENANT_CLAIM_PATTERN.search(login_name)
                 if match:
@@ -862,7 +921,7 @@ class SharePointPermissionsMixin:
                     if await self._get_directory_object_type(claim_id) == DIRECTORY_ROLE_ODATA_TYPE:
                         users.extend(await self._get_directory_role_member_users(claim_id))
                     else:
-                        users.extend(await self._fetch_graph_group_members(claim_id))
+                        users.extend(await self._claim_group_members(claim_id))
             else:
                 email = principal.get('Email') or principal.get('UserPrincipalName')
                 if email and email.lower() not in self._inactive_emails and self.source_accounts.may_grant(email, None):
@@ -967,7 +1026,7 @@ class SharePointPermissionsMixin:
                     self.logger.warning("Delta initialization: no next_link or delta_link received")
                     return None
         except Exception as e:
-            self.logger.error(f"Error obtaining initial delta link: {e}", exc_info=True)
+            self.logger.error(f"Error obtaining initial delta link: {error_text(e)}", exc_info=True)
             self._health.skipped("Entra group changes", e)
             return None
 
@@ -997,16 +1056,19 @@ class SharePointPermissionsMixin:
         """Every Entra group with its members. True when every group's members were read."""
         groups = await self.msgraph_client.get_all_user_groups()
         results = await asyncio.gather(*[self._group_with_members(group) for group in groups], return_exceptions=True)
-        group_with_members = []
+        group_with_members, read = [], []
         complete = True
         for group, result in zip(groups, results):
             if isinstance(result, Exception):
-                complete = False
                 self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result)
+                if await self._group_grace.refused(group.id, result):
+                    group_with_members.append((self._app_user_group(group), []))  # read again by _reread_closed_groups
+                else:
+                    complete = False
             else:
+                read.append(group.id)
                 group_with_members.append(result)
-        if group_with_members:
-            await self.data_entities_processor.on_new_user_groups(group_with_members)
+        await self._write_groups_then_mark_read(group_with_members, read)
         self.logger.info(f"Initial full sync completed: processed {len(groups)} Azure AD groups")
         return complete
 
@@ -1015,7 +1077,7 @@ class SharePointPermissionsMixin:
         try:
             return await self._group_with_members(group)
         except Exception as e:
-            self.logger.error(f"Error processing group {getattr(group, 'display_name', group.id)}: {e}")
+            self.logger.error(f"Error processing group {getattr(group, 'display_name', group.id)}: {error_text(e)}")
             return None
 
     async def _containing_groups(self, group_id: str) -> list[object]:
@@ -1059,15 +1121,20 @@ class SharePointPermissionsMixin:
                 except Exception as e:
                     applied = False
                     self._health.skipped(f"groups containing Entra group {group_id}", e)
-            refreshed = []
+            refreshed, read = [], []
             for group in changed.values():
                 try:
                     refreshed.append(await self._group_with_members(group))
+                    read.append(group.id)
                 except Exception as e:
-                    applied = False
                     self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e)
-            if refreshed:
-                await self.data_entities_processor.on_new_user_groups(refreshed)
+                    if await self._group_grace.refused(group.id, e):
+                        # Past the grace the page moves on: a group refused for good (hidden membership) would
+                        # otherwise hold every later change. _reread_closed_groups reads it again each sync.
+                        refreshed.append((self._app_user_group(group), []))
+                    else:
+                        applied = False
+            await self._write_groups_then_mark_read(refreshed, read)
             if not applied:
                 return False
             if result.get('next_link'):
@@ -1088,7 +1155,7 @@ class SharePointPermissionsMixin:
             await self.data_entities_processor.on_new_user_groups([await self._group_with_members(group)])
             return True
         except Exception as e:
-            self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {error_text(e)}", exc_info=True)
             return False
 
     def _create_app_user_from_member(self, member: object) -> Optional[AppUser]:
@@ -1143,7 +1210,7 @@ class SharePointPermissionsMixin:
             return True
 
         except Exception as e:
-            self.logger.error(f"Error handling group delete for {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group delete for {group_id}: {error_text(e)}", exc_info=True)
             return False
 
     def _map_group_to_permission_type(self, group_name: str) -> PermissionType:

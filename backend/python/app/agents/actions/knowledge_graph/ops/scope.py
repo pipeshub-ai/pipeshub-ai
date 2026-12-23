@@ -35,6 +35,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
 )
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -656,7 +657,7 @@ async def _catalog_fallback(state: "ChatState") -> KnowledgeScope | None:
         app_ids = tuple(catalog.connector_ids())
         return KnowledgeScope(app_ids=app_ids, kb_ids=())
     except Exception as err:
-        logger.warning("resolve_scope: catalog fallback failed: %s", err)
+        logger.warning("resolve_scope: catalog fallback failed: %s", error_text(err))
         return None
 
 
