@@ -4681,7 +4681,7 @@ class DataSourceEntitiesProcessor:
         if deindex is not None and (deindex.events or deindex.would):
             outcome = "deindexed" if deindex.events else "dry_run"
             count = len(deindex.events) or deindex.would
-            self.logger.info("deindex records=%d dry_run=%s", count, outcome == "dry_run")
+            self.logger.debug("deindex records=%d dry_run=%s", count, outcome == "dry_run")
             platform_events.emit("indexing_filter.records.deindexed", outcome=outcome, count=count)
         # Committed: the slice may have rewritten its records' grants, and a saved verdict on them must not wait for
         # the end of the sync to stop being used.

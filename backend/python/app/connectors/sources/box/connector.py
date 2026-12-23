@@ -3328,7 +3328,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             tried.add(owner)
             response = await self.data_source.for_user(owner).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
             if not response.success:
-                self.logger.info("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
+                self.logger.debug("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
                 if response.status == 404 and response.code == 'trashed':
                     self._trashed_chosen(folder_id)
                 continue
