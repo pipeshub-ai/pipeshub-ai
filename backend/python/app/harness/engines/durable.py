@@ -827,7 +827,7 @@ class PipesHubEngineAssembler:
                     else runtime.child_result
                 ),
                 task_facts="\n\n".join(
-                    line for line in (named_repositories_line(named), engine_time_line(run.prompt_time, run.timezone)) if line
+                    line for line in (named_repositories_line(named), engine_time_line(run.engine_time, run.timezone)) if line
                 ),
             )
             log.info(

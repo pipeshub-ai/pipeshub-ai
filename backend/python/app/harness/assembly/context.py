@@ -284,10 +284,24 @@ class RunContext(_Frozen):
         """The current time the prompt shows: the client's, else, when the client gave a time
         zone, the run's admission time. Never the wall clock: a time read per turn makes
         every system prompt of the run different and the provider's prompt cache miss (EV4)."""
-        if self.current_time or not self.timezone or self.admitted_at is None:
+        return self.engine_time if self.current_time or self.timezone else None
+
+    @property
+    def engine_time(self) -> str | None:
+        """The current time a coding engine is told: ``prompt_time``, and the admission time too when the client gave
+        neither a time nor a zone. The loop's prompt names only the day then (``admitted_on``)."""
+        if self.current_time or self.admitted_at is None:
             return self.current_time
         admitted = datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC)
         return admitted.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    @property
+    def admitted_on(self) -> str | None:
+        """The UTC day the run was admitted, which the prompt names when the client gave neither a time nor a zone:
+        a run resumed after midnight keeps the prompt it started with."""
+        if self.admitted_at is None:
+            return None
+        return datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC).date().isoformat()
 
     @property
     def history_audience(self) -> HistoryAudience | None:
