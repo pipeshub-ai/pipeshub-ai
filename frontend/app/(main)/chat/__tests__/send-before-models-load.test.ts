@@ -31,6 +31,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 
 const { useChatStore, ASSISTANT_CTX } = await import('../store');
 const { buildExternalStoreConfig } = await import('../runtime');
+const { temporaryChatStarted } = await import('../utils/delete-temporary-chat');
 
 const MODEL = { modelKey: 'model-1', modelName: 'gpt-5', modelFriendlyName: 'GPT-5' };
 const initialSettings = useChatStore.getState().settings;
@@ -88,5 +89,23 @@ describe('sending before the model list has loaded', () => {
 
     expect(toastWarning).not.toHaveBeenCalled();
     expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject({ modelKey: '', modelName: '' });
+  });
+
+  it('sends nothing when a temporary chat is closed while the send waits for the list', async () => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { isTemporaryChat: true });
+    useChatStore.setState({ activeSlotId: slotId });
+
+    const sending = send(slotId);
+    await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    expect(temporaryChatStarted(useChatStore.getState().slots[slotId])).toBe(true);
+    useChatStore.getState().updateSlot(slotId, { temporaryChatDeleted: true });
+    loaded();
+    await sending;
+
+    expect(streamMessageForSlot).not.toHaveBeenCalled();
+    expect(useChatStore.getState().slots[slotId].sendPending).toBe(false);
   });
 });

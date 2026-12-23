@@ -6,14 +6,9 @@ import { cancelStreamForSlot } from '../streaming';
 import type { ChatSlot } from '../types';
 import { clearTemporaryChatPurgePending, clearTemporaryChatSession } from './temporary-chat-session';
 
-/** True once the first question was sent: the server has the chat, or is about to, though its id may still be on the way. */
+/** True once the first question was sent or is on its way: the server has the chat, or may be about to. */
 export const temporaryChatStarted = (slot: ChatSlot): boolean =>
-  Boolean(slot.convId || slot.isStreaming || slot.stopping);
-
-function purge(convId: string): void {
-  clearTemporaryChatPurgePending(convId);
-  void ChatApi.purgeTemporaryConversation(convId).catch(() => undefined);
-}
+  Boolean(slot.convId || slot.sendPending || slot.isStreaming || slot.stopping || slot.messages.length > 0);
 
 /** Deletes the temporary chat of `slotId`, which the person closed: its answer may still end in this tab, unannounced. */
 export function deleteTemporaryChat(slotId: string): void {
@@ -24,16 +19,10 @@ export function deleteTemporaryChat(slotId: string): void {
   updateSlot(slotId, { temporaryChatDeleted: true });
   // The delete stops the answer to the last question; a regenerate's run is stored nowhere, so only this tab can.
   if (slot.regenerateMessageId) cancelStreamForSlot(slotId);
+  // Without an id yet, the stream deletes the chat as soon as the server names it (`deleteIfClosed`).
   if (slot.convId) {
-    purge(slot.convId);
-  } else {
-    // Closed before the server named it: deleted as soon as it does. A question that fails first left no chat behind.
-    const stopWaiting = useChatStore.subscribe((state) => {
-      const now = state.slots[slotId];
-      if (now && !now.convId && temporaryChatStarted(now)) return;
-      stopWaiting();
-      if (now?.convId) purge(now.convId);
-    });
+    clearTemporaryChatPurgePending(slot.convId);
+    void ChatApi.purgeTemporaryConversation(slot.convId).catch(() => undefined);
   }
   toast.info(i18n.t('chat.temporaryChatDeleted'));
 }

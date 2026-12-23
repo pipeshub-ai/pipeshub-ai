@@ -754,6 +754,7 @@ const DETAIL_FIELDS = [
   'projectVisibility',
   'metadata',
   'agentKey',
+  'isTemporary',
 ] as const;
 
 /** An edition's row conditions are document-store terms: this store refuses them rather than show rows they would hide. */

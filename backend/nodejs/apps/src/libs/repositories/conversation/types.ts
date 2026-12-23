@@ -328,6 +328,7 @@ export interface SessionDetailDto {
   projectVisibility?: 'private' | 'project';
   metadata?: Map<string, unknown> | Record<string, unknown>;
   agentKey?: string;
+  isTemporary?: boolean;
   /** The session's change counter as read before the rows: a change that lands meanwhile moves it past this value. */
   rev: number;
 }

@@ -59400,6 +59400,11 @@ paths:
                         description: |
                           The conversation runs on the durable agent harness. A client reads
                           which harness the chat is on from this, not from its latest answer.
+                      isTemporary:
+                        type: boolean
+                        description: |
+                          `true` on a temporary chat: it is in no list and is deleted after a day at
+                          the latest. Absent on any other conversation.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:

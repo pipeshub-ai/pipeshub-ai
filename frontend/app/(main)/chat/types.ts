@@ -2264,6 +2264,13 @@ export interface ChatSlot {
   isTemporaryChat: boolean;
   /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
   temporaryChatDeleted?: boolean;
+  /** The first question of a temporary chat waits for what it needs (the model list) before it is sent. */
+  sendPending?: boolean;
+  /**
+   * A temporary chat opened by its address, not started here: marked as one, and deleted only by its close button.
+   * Leaving it deletes nothing, because it may still be open in the tab that started it.
+   */
+  openedTemporaryChat?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */

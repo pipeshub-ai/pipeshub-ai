@@ -2202,6 +2202,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(before).to.include({ _id: s._id, title: 'first', failReason: 'x', failedRunBy: user });
       expect(before.conversationErrors!.map((e) => e.message)).to.deep.equal(['e2']);
       expect(before.rev).to.be.a('number');
+      expect(before).to.not.have.property('isTemporary');
+      const temporary = await open(org, user, { isTemporary: true });
+      expect((await repo.findDetail(CHAT, temporary._id, org))!.isTemporary).to.equal(true);
       const updatedAt = (await repo.findById(s._id))!.updatedAt;
       const renamed = await repo.renameSession(CHAT, s._id, org, 'second');
       expect(renamed).to.include({ _id: s._id, title: 'second' });

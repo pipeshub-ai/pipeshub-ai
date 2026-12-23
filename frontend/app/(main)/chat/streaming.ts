@@ -245,6 +245,12 @@ interface PendingStop {
  */
 const pendingStops = new Map<string, PendingStop>();
 
+/** The person closed this temporary chat before the server named it: deleted now that it has. */
+function deleteIfClosed(slotId: string, convId: string): void {
+  if (!useChatStore.getState().slots[slotId]?.temporaryChatDeleted) return;
+  void ChatApi.purgeTemporaryConversation(convId).catch(() => undefined);
+}
+
 /** The server gave the run its own id: the cancel must name that id, and later lookups use it. */
 function movePendingStop(fromRunId: string | null, toRunId: string): void {
   const stop = fromRunId ? pendingStops.get(fromRunId) : undefined;
@@ -1619,10 +1625,11 @@ export async function streamMessageForSlot(
           const stopId = typeof stopRaw === 'string' ? stopRaw.trim() : '';
           if (stopId) stop.convId = stopId;
         }
+        const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
+        const earlyId = typeof raw === 'string' ? raw.trim() : '';
+        if (isNewConversation && earlyId) deleteIfClosed(slotId, earlyId);
         if (!slotIsOnRun(slotId, streamRunId)) return;
         if (isNewConversation) {
-          const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
-          const earlyId = typeof raw === 'string' ? raw.trim() : '';
           if (earlyId) {
             // Sidebar title comes from the SSE `connected` payload (same value persisted
             // on the conversation row). No extra GET — avoids loading full message history.
@@ -2112,6 +2119,7 @@ export async function streamMessageForSlot(
         // Resolve temp → real convId
         const currentStore = useChatStore.getState();
         if (isNewConversation && newConvId) {
+          if (!slotBeforeComplete?.convId) deleteIfClosed(slotId, newConvId);
           currentStore.resolveSlotConvId(slotId, newConvId);
           if (!slot.isTemporaryChat) {
             currentStore.resolvePendingConversation(

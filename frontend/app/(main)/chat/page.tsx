@@ -320,6 +320,10 @@ function ChatContent() {
   const activeSlotIsTemp = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isTemp ?? false : false
   );
+  const showsTemporaryChat = useChatStore((s) => {
+    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return Boolean(slot?.isTemporaryChat || slot?.openedTemporaryChat);
+  });
   const activeSlotIsTemporaryChat = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isTemporaryChat ?? false : false
   );
@@ -977,9 +981,6 @@ function ChatContent() {
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',
         });
-        // Opened by its address: marked, and kept through a refresh, like the one started in this tab.
-        const isTemporaryChat = (detail.conversation as { isTemporary?: boolean }).isTemporary === true;
-        if (isTemporaryChat) writeTemporaryChatSession(convId);
         const remoteRunId = detail.conversation.status === 'Inprogress' && isOwner ? remoteRunIdOf(messages) : null;
         useChatStore.getState().updateSlot(activeSlotId, {
           messages: formattedMessages,
@@ -993,7 +994,7 @@ function ChatContent() {
           remoteStopRequested: Boolean(remoteRunId && slotBefore?.remoteStopRequested && slotBefore.remoteRunId === remoteRunId),
           isOwner,
           isShared,
-          ...(isTemporaryChat ? { isTemporaryChat } : {}),
+          openedTemporaryChat: (detail.conversation as { isTemporary?: boolean }).isTemporary === true,
           durable: (detail.conversation as { durable?: boolean }).durable === true,
           ...(typeof detail.conversation.access?.accessLevel === 'string'
             ? { accessLevel: detail.conversation.access.accessLevel }
@@ -1735,12 +1736,15 @@ function ChatContent() {
     const slotId = store.activeSlotId;
     const current = slotId ? store.slots[slotId] : undefined;
     if (!slotId || !current) return;
-    if (temporaryChatStarted(current)) {
-      useCommandStore.getState().dispatch('newChat');
+    if (current.isTemporaryChat && !temporaryChatStarted(current)) {
+      store.setTemporaryChat(slotId, false);
+      clearTemporaryChatSession();
       return;
     }
-    store.setTemporaryChat(slotId, false);
-    clearTemporaryChatSession();
+    // New chat deletes one that was started here; one opened by its address is deleted by this button alone.
+    if (!current.isTemporaryChat) deleteTemporaryChat(slotId);
+    useCommandStore.getState().dispatch('newChat');
+    if (!current.isTemporaryChat) store.evictSlot(slotId);
   };
 
   // ── Chat column body (shared between split-pane and full-width modes) ──────
@@ -1788,8 +1792,8 @@ function ChatContent() {
         )}
         panelToggle={<ContextButton slotId={activeSlotId} />}
         temporaryToggle={
-          !agentId && !projectId && (showNewChatView || activeSlotIsTemporaryChat) ? (
-            activeSlotIsTemporaryChat ? (
+          !agentId && !projectId && (showNewChatView || showsTemporaryChat) ? (
+            showsTemporaryChat ? (
               // On: a state chip in the temporary chat's orange, saying what this is; its × closes it.
               <Button
                 variant="soft"

@@ -358,6 +358,7 @@ const DETAIL_FIELDS = {
   projectVisibility: 1,
   metadata: 1,
   agentKey: 1,
+  isTemporary: 1,
   rev: 1,
 };
 

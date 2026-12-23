@@ -272,6 +272,48 @@ describe('cancelStreamForSlot — Stop before the conversation id is known (firs
   });
 });
 
+describe('a temporary chat closed before the server has named it', () => {
+  type Callbacks = { onConnected?: (data: unknown) => void; onComplete?: (data: unknown) => void };
+  const start = (): { callbacks: Callbacks; purge: ReturnType<typeof vi.spyOn> } => {
+    const started = { callbacks: {} as Callbacks };
+    vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: Callbacks) => {
+      started.callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
+    seedSlot({ convId: null, isTemp: true, isTemporaryChat: true, isStreaming: false, runId: null, messages: [] });
+    void streamMessageForSlot(SLOT_ID, 'first question', { query: 'first question' } as never);
+    return { get callbacks() { return started.callbacks; }, purge };
+  };
+  const close = () => useChatStore.getState().updateSlot(SLOT_ID, { temporaryChatDeleted: true });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is deleted once, when its id arrives', async () => {
+    const run = start();
+    close();
+    run.callbacks.onConnected?.({ conversationId: 'conv-new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.purge.mock.calls).toEqual([['conv-new']]);
+  });
+
+  it('is deleted too when it was stopped first and the id comes after the stop has settled', async () => {
+    const run = start();
+    cancelStreamForSlot(SLOT_ID);
+    await vi.advanceTimersByTimeAsync(5000);
+    close();
+    run.callbacks.onConnected?.({ conversationId: 'conv-late' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.purge.mock.calls).toEqual([['conv-late']]);
+  });
+
+  it('is not deleted while the person has not closed it', async () => {
+    const run = start();
+    run.callbacks.onConnected?.({ conversationId: 'conv-new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.purge).not.toHaveBeenCalled();
+  });
+});
+
 describe('cancelStreamForSlot — early Stop when the stream adopts the server run id (collaborative chats)', () => {
   let callbacks: { onRunId?: (id: string) => void; onConnected?: (data: unknown) => void } = {};
   let streamSpy: ReturnType<typeof vi.spyOn>;

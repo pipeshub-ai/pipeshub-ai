@@ -222,7 +222,6 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
 import { ASSISTANT_CTX, useChatStore } from '../store';
-import { clearTemporaryChatSession, readTemporaryChatSession } from '@/chat/utils/temporary-chat-session';
 import { useUserStore } from '@/lib/store/user-store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -589,13 +588,26 @@ describe('Chat page — opening a conversation', () => {
     expect(slots.find((slot) => slot.convId === 'conv-1')?.projectId).toBe('proj-7');
   });
 
-  it('marks a temporary chat opened by its address, and keeps it through a refresh', async () => {
-    const detail = conversationDetail();
-    fetchConversation.mockResolvedValueOnce({ ...detail, conversation: { ...detail.conversation, isTemporary: true } });
-    renderPage('conversationId=conv-1');
-    expect(await screen.findByRole('button', { name: 'Close temporary chat' })).toBeTruthy();
-    expect(readTemporaryChatSession()).toEqual({ conversationId: 'conv-1' });
-    clearTemporaryChatSession();
+  describe('a temporary chat opened by its address', () => {
+    const openByAddress = async () => {
+      purgeTemporaryConversation.mockReset().mockResolvedValue(undefined);
+      const detail = conversationDetail();
+      fetchConversation.mockResolvedValueOnce({ ...detail, conversation: { ...detail.conversation, isTemporary: true } });
+      renderPage('conversationId=conv-1');
+      return screen.findByRole('button', { name: 'Close temporary chat' });
+    };
+
+    it('is marked as one, and its close button deletes it', async () => {
+      fireEvent.click(await openByAddress());
+      expect(purgeTemporaryConversation.mock.calls).toEqual([['conv-1']]);
+      expect(useChatStore.getState().getSlotByConvId('conv-1')).toBeNull();
+    });
+
+    it('is not deleted by leaving it: it may be open in the tab that started it', async () => {
+      await openByAddress();
+      act(() => useCommandStore.getState().dispatch('newChat'));
+      expect(purgeTemporaryConversation).not.toHaveBeenCalled();
+    });
   });
 
   describe('a run that is still going on the server', () => {
@@ -1428,46 +1440,38 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
 
   describe('leaving a temporary chat before the server has named it', () => {
     let slotId = '';
-    const open = () => {
+    const open = (patch: { isStreaming?: boolean } = { isStreaming: true }) => {
       purgeTemporaryConversation.mockReset().mockResolvedValue(undefined);
       const store = useChatStore.getState();
       slotId = store.createSlot(null);
-      store.updateSlot(slotId, { isTemporaryChat: true, isStreaming: true, messages: [{ id: 'q', role: 'user', content: [] }] as never });
+      store.updateSlot(slotId, { isTemporaryChat: true, messages: [{ id: 'q', role: 'user', content: [] }] as never, ...patch });
       store.setActiveSlot(slotId);
     };
-    const named = () => useChatStore.getState().connectNewConversation(slotId, 'conv-late', null);
+    const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close temporary chat' }));
 
     it.each([
-      ['the close button', () => fireEvent.click(screen.getByRole('button', { name: 'Close temporary chat' }))],
+      ['the close button', close],
       ['New chat', () => useCommandStore.getState().dispatch('newChat')],
-    ])('%s leaves it at once and deletes it when its id arrives', (_name, leave) => {
+    ])('%s leaves it at once and marks it for its deletion', (_name, leave) => {
       renderPage();
-      act(open);
+      act(() => open());
       act(leave);
       expect(useChatStore.getState().activeSlotId).toBeNull();
       expect(useChatStore.getState().slots[slotId].temporaryChatDeleted).toBe(true);
-      expect(purgeTemporaryConversation).not.toHaveBeenCalled();
-      act(named);
-      act(() => useChatStore.getState().updateSlot(slotId, { isStreaming: false }));
-      expect(purgeTemporaryConversation).toHaveBeenCalledTimes(1);
-      expect(purgeTemporaryConversation).toHaveBeenCalledWith('conv-late');
     });
 
     it('opening another chat does the same', () => {
       fetchConversation.mockReturnValue(new Promise(() => undefined));
-      act(open);
+      act(() => open());
       renderPage('conversationId=conv-other');
-      act(named);
-      expect(purgeTemporaryConversation).toHaveBeenCalledWith('conv-late');
+      expect(useChatStore.getState().slots[slotId].temporaryChatDeleted).toBe(true);
     });
 
-    it('stops waiting when the question fails before the chat exists', () => {
+    it('the close button also leaves one whose first question failed', () => {
       renderPage();
-      act(open);
-      act(() => useCommandStore.getState().dispatch('newChat'));
-      act(() => useChatStore.getState().updateSlot(slotId, { isStreaming: false }));
-      act(named);
-      expect(purgeTemporaryConversation).not.toHaveBeenCalled();
+      act(() => open({ isStreaming: false }));
+      act(close);
+      expect(useChatStore.getState().activeSlotId).toBeNull();
     });
   });
 

@@ -1457,6 +1457,13 @@ export function buildExternalStoreConfig(
         return;
       }
 
+      // Closed while the send still waits below, a temporary chat must not go out, least of all as an ordinary one.
+      const startsTemporary = currentSlot.isTemporaryChat && !currentSlot.convId;
+      const waiting = (sendPending: boolean) => {
+        if (startsTemporary) useChatStore.getState().updateSlot(targetSlotId, { sendPending });
+      };
+      waiting(true);
+
       // Sending on without choosing keeps the primary answer and drops the branch.
       const settling = settleBeforeSend(targetSlotId);
       if (settling) await settling;
@@ -1472,6 +1479,7 @@ export function buildExternalStoreConfig(
           message,
         })
       ) {
+        waiting(false);
         return;
       }
 
@@ -1480,7 +1488,10 @@ export function buildExternalStoreConfig(
         (msgAttachments && msgAttachments.length > 0
           ? ATTACHMENT_ONLY_STREAM_QUERY
           : '');
-      if (!apiQuery) return;
+      if (!apiQuery) {
+        waiting(false);
+        return;
+      }
 
       // A message sent before the page's model list arrives would go out with no
       // model and be rejected; wait for the list, as regenerate does.
@@ -1490,6 +1501,9 @@ export function buildExternalStoreConfig(
           console.warn('[runtime] Failed to fetch models before sending:', error);
         });
       }
+
+      waiting(false);
+      if (useChatStore.getState().slots[targetSlotId]?.temporaryChatDeleted) return;
 
       const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
       if (!request) return;
