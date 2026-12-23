@@ -20,6 +20,10 @@
 # succeeded. A hold nobody clears is released after PG_BACKUP_GAP_HOLD_DAYS (default 14), so the repository cannot grow until backups
 # fail; its backup then falls under normal retention.
 set -uo pipefail
+# checked first: arithmetic on anything else ends in a bash error that names no setting, and 0 would back up without a pause
+for v in PG_BACKUP_FULL_DAYS PG_BACKUP_INCR_HOURS PG_BACKUP_RETRY_SECS; do
+  [[ "${!v:-1}" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "pg-backup: $v must be a whole number from 1; it is '${!v}'. Correct it in .env. Not starting." >&2; exit 78; }
+done
 full_s=$(( ${PG_BACKUP_FULL_DAYS:-7} * 86400 ))
 incr_s=$(( ${PG_BACKUP_INCR_HOURS:-6} * 3600 ))
 retry_s="${PG_BACKUP_RETRY_SECS:-300}"

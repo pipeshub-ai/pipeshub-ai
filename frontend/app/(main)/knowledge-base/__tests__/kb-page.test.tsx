@@ -73,6 +73,7 @@ const api = vi.hoisted(() => ({
     loadFolderData: vi.fn(),
     getAllRootItems: vi.fn(),
     getNodeChildren: vi.fn(),
+    searchNodes: vi.fn(),
   },
   kb: {
     getUploadLimits: vi.fn(),
@@ -430,6 +431,7 @@ function engineeringContents(items = [DESIGNS, SPEC, NOTES]) {
 }
 
 function withCollections(list = [ENGINEERING, SALES]) {
+  api.hub.searchNodes.mockResolvedValue(hubResponse([]));
   api.hub.getNavigationNodes.mockResolvedValue(hubResponse(list));
 }
 
@@ -520,6 +522,19 @@ describe('Knowledge base page — collections list', () => {
     await waitFor(() =>
       expect(toastTexts()).toContain('Failed to load Collections — Could not load collections. Please refresh the page.'),
     );
+  });
+
+  it('offers to try again, and never says there are none, when the collections could not be loaded', async () => {
+    api.hub.getNavigationNodes.mockRejectedValue({ type: 'RATE_LIMITED', message: 'Too many requests.', statusCode: 429 });
+    openAt('/knowledge-base');
+
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.getByRole('alert').textContent).toContain("We couldn't load your collections.");
+    expect(screen.queryByText('No collections available')).toBeNull();
+
+    api.hub.getNavigationNodes.mockResolvedValue(hubResponse([ENGINEERING, SALES]));
+    fireEvent.click(retry);
+    expect(await screen.findByRole('row', { name: 'Engineering' })).toBeTruthy();
   });
 });
 
@@ -806,6 +821,25 @@ describe('Knowledge base page — inside a collection', () => {
     await waitFor(() => expect(toastTexts()).toContain('Renamed successfully — Renamed to "requirements.pdf"'));
   });
 
+  it('gives the focus back to the row after a rename, saved or left with Escape', async () => {
+    await openEngineering();
+    api.kb.renameRecord.mockImplementation(async () => {
+      api.hub.loadFolderData.mockResolvedValue(engineeringContents([DESIGNS, { ...SPEC, name: 'requirements.pdf' }, NOTES]));
+      return {};
+    });
+
+    fireEvent.click(within(row('spec.pdf')).getByText('spec.pdf'));
+    fireEvent.keyDown(within(row('spec.pdf')).getByRole('textbox'), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(row('spec.pdf')));
+
+    fireEvent.click(within(row('spec.pdf')).getByText('spec.pdf'));
+    const input = within(row('spec.pdf')).getByRole('textbox');
+    typeInto(input, 'requirements');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByRole('row', { name: 'requirements.pdf' });
+    await waitFor(() => expect(document.activeElement).toBe(row('requirements.pdf')));
+  });
+
   it('renames the open collection from its breadcrumb', async () => {
     await openEngineering();
     api.kb.renameKnowledgeBase.mockResolvedValue({});
@@ -827,7 +861,11 @@ describe('Knowledge base page — inside a collection', () => {
 
     await chooseRowAction('spec.pdf', 'Delete');
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText("'spec.pdf' will be deleted from this collection.")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "'spec.pdf' will be deleted from this collection. Answers that used it will be removed. You can ask those questions again.",
+      ),
+    ).toBeTruthy();
     const confirm = within(dialog).getByRole('button', { name: 'Delete' });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
 
@@ -838,6 +876,8 @@ describe('Knowledge base page — inside a collection', () => {
       expect(api.kb.deleteNode).toHaveBeenCalledWith({ nodeId: 'rec-spec', nodeType: 'record', rootKbId: 'kb-eng' }),
     );
     await waitFor(() => expect(queryRow('spec.pdf')).toBeNull());
+    // The keyboard goes on at the row that took its place.
+    await waitFor(() => expect(document.activeElement).toBe(row('notes.txt')));
   });
 
   it('searches inside the collection and clears the search on close', async () => {
@@ -958,7 +998,52 @@ describe('Knowledge base page — inside a collection', () => {
     openAt('/knowledge-base?nodeType=app&nodeId=kb-gone');
 
     await waitFor(() => expect(currentUrl()).not.toContain('kb-gone'));
+    expect(toastTexts()).toEqual([
+      "You don't have access to this item — It may have been moved, deleted or restricted. Ask the owner, or open it where it came from if you have the link.",
+    ]);
     expect(await screen.findByRole('row', { name: 'Engineering' })).toBeTruthy();
+  });
+});
+
+describe('Knowledge base page — find in Collections', () => {
+  it('lists the collections of that name in front of what is in them, and counts them', async () => {
+    const SALES_DECK = hubNode({ id: 'rec-deck', name: 'sales-deck.pdf', nodeType: 'record', parentId: 'kb-eng' });
+    withCollections();
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+    api.hub.getNavigationNodes.mockResolvedValue(hubResponse([SALES_DECK]));
+    api.hub.searchNodes.mockResolvedValue(hubResponse([SALES]));
+
+    fireEvent.click(screen.getByRole('button', { name: /Find/ }));
+    typeInto(screen.getByPlaceholderText('eg: Sales Docs'), 'sales');
+
+    await screen.findByRole('row', { name: 'sales-deck.pdf' });
+    expect(screen.getAllByRole('row').map((r) => r.getAttribute('aria-label')).filter(Boolean)).toEqual(['Sales', 'sales-deck.pdf']);
+    // The server searches every collection, not only the ones a page of the sidebar has loaded.
+    expect(api.hub.searchNodes).toHaveBeenCalledWith(
+      expect.objectContaining({ q: 'sales', origins: 'COLLECTION', flattened: false }),
+    );
+    expect(useKnowledgeBaseStore.getState().collectionsPagination.totalItems).toBe(2);
+  });
+
+  it('keeps the search box while a new word is typed after a search without results', async () => {
+    api.hub.getNavigationNodes.mockImplementation(async (params: { q?: string }) => hubResponse(params?.q ? [] : [ENGINEERING, SALES]));
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+    fireEvent.click(screen.getByRole('button', { name: /Find/ }));
+    const box = screen.getByPlaceholderText('eg: Sales Docs');
+    typeInto(box, 'zzzz');
+    await waitFor(() => expect(queryRow('Engineering')).toBeNull());
+
+    // One letter is no search yet, and the list is still the empty one.
+    api.hub.getNavigationNodes.mockImplementation(() => new Promise(() => {}));
+    typeInto(box, 'b');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(screen.getByPlaceholderText('eg: Sales Docs')).toBe(box);
+    expect((box as HTMLInputElement).value).toBe('b');
   });
 });
 
@@ -1114,7 +1199,7 @@ describe('Knowledge base page — failures the user must be able to recover from
     // A collection is named as one, never as a folder; the agents that use it lose it too, and it is gone for good.
     expect(
       within(dialog).getByText(
-        "'Engineering' and everything in it will be permanently deleted. It will also be removed from any agents that use it. This can't be undone.",
+        "'Engineering' and everything in it will be permanently deleted. It will also be removed from any agents that use it. This can't be undone. Answers that used it will be removed. You can ask those questions again.",
       ),
     ).toBeTruthy();
     typeInto(within(dialog).getByRole('textbox'), 'DELETE');
@@ -1712,6 +1797,21 @@ describe('Knowledge base page — working with files', () => {
     await waitFor(() => expect(toastTexts()).toContain('Item moved successfully — "spec.pdf" has been moved'));
   });
 
+  it('takes a moved file out of the list while the server still names it there, and asks again', async () => {
+    await openEngineering();
+    api.kb.moveItem.mockResolvedValue({});
+    const before = api.hub.loadFolderData.mock.calls.length;
+
+    await chooseRowAction('spec.pdf', 'Move');
+    fireEvent.click(await screen.findByRole('button', { name: 'Move into Archive' }));
+
+    await waitFor(() => expect(api.hub.loadFolderData.mock.calls.length).toBe(before + 1));
+    await waitFor(() => expect(queryRow('spec.pdf')).toBeNull());
+    expect(queryRow('notes.txt')).toBeTruthy();
+    await waitFor(() => expect(api.hub.loadFolderData.mock.calls.length).toBe(before + 2), { timeout: 4000 });
+    expect(queryRow('spec.pdf')).toBeNull();
+  });
+
   it('replaces a file with a new version', async () => {
     await openEngineering();
     api.kb.replaceRecord.mockResolvedValue({});
@@ -1981,7 +2081,7 @@ describe('Knowledge base page — selecting several items', () => {
     await selectSpecAndNotes();
 
     const bar = screen.getByText('2 selected').parentElement!;
-    fireEvent.click(within(bar).getByRole('checkbox'));
+    fireEvent.click(within(bar).getByRole('button', { name: 'Clear selection' }));
 
     await waitFor(() => expect(screen.queryByText('2 selected')).toBeNull());
   });
@@ -2037,6 +2137,38 @@ describe('Knowledge base page — uploading', () => {
     });
     expect(await screen.findByRole('menuitem', { name: /New folder$/ })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: /Upload data$/ })).toBeNull();
+  });
+
+  it('opens the upload panel for files dropped on the list', async () => {
+    await openEngineering();
+    const file = fileOfSize('readme.txt', 10);
+    const dataTransfer = { types: ['Files'], items: [{ getAsFile: () => file }], files: [file] };
+
+    // false: the page took the drop, so the browser does not open the file.
+    expect(fireEvent.drop(row('spec.pdf'), { dataTransfer })).toBe(false);
+
+    expect(await screen.findByRole('button', { name: 'Upload chosen files' })).toBeTruthy();
+  });
+
+  it('only keeps the browser from opening a dropped file where the person may not upload', async () => {
+    permissions.denied.add('editCollection');
+    await openEngineering();
+    const file = fileOfSize('readme.txt', 10);
+    const dataTransfer = { types: ['Files'], items: [{ getAsFile: () => file }], files: [file] };
+
+    expect(fireEvent.drop(row('spec.pdf'), { dataTransfer })).toBe(false);
+
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Upload chosen files' })).toBeNull();
+  });
+
+  it('lists the files again once the network is back', async () => {
+    await openEngineering();
+    api.hub.loadFolderData.mockClear();
+
+    fireEvent(window, new Event('online'));
+
+    await waitFor(() => expect(api.hub.loadFolderData).toHaveBeenCalled());
   });
 
   it('marks every file failed when the upload connection drops', async () => {

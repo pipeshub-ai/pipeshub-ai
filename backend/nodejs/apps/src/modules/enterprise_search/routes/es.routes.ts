@@ -29,6 +29,9 @@ import {
   sharedArtifacts,
   sharedCitations,
   journalRecords,
+  runHistoryRecords,
+  recordApprovals,
+  AGENT_HARNESS_ADMITTED_HISTORY_CHECK,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
@@ -103,6 +106,9 @@ import {
   citedRecordsInternal,
   readRecordsInternal,
   redactedRecordsInternal,
+  unfinishedRecordsInternal,
+  finishRecordsInternal,
+  admittedHistoryCheck,
   updateAgent,
   agentVersions,
   listAgents,
@@ -130,6 +136,7 @@ import {
   unshareAgentConversation,
 } from '../controller/es_controller';
 import { isTemporaryConversation } from '../utils/temporary-chat';
+import { oncePerRunId } from '../utils/run-claim';
 import {
   deleteArtifactById,
   deleteConversationArtifacts,
@@ -152,6 +159,8 @@ import {
   redactRecordsSchema,
   citedRecordsSchema,
   readRecordsSchema,
+  unfinishedRecordsSchema,
+  finishRecordsSchema,
   agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
   slackStreamCreateSchema,
@@ -230,6 +239,7 @@ import {
   carriedAttachmentsSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
+import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { carriedAttachments } from '../lifecycle/carried-attachments';
 import {
@@ -303,6 +313,26 @@ const regenerateCommandOf = (
 export function createConversationalRouter(container: Container): Router {
   const router = Router();
   guardPathParams(router, 'recordId');
+  // The query service's artifacts a record delete tombstones (`/internal/records/redact`, the admitted-run check).
+  const artifactEraser = new HarnessArtifactEraser(() => {
+    const config = container.get<AppConfig>('AppConfig');
+    return {
+      aiBackend: config.aiBackend,
+      jwtSecret: config.jwtSecret,
+      scopedJwtSecret: config.scopedJwtSecret,
+    };
+  });
+  // Every run the harness admits is checked against record deletes once committed; looked up when a run is admitted.
+  if (!container.isBound(AGENT_HARNESS_ADMITTED_HISTORY_CHECK)) {
+    container.bind(AGENT_HARNESS_ADMITTED_HISTORY_CHECK).toConstantValue(
+      admittedHistoryCheck({
+        journal: journalRecords(container),
+        runHistory: runHistoryRecords(container),
+        approvals: recordApprovals(container),
+        artifacts: artifactEraser,
+      }),
+    );
+  }
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
@@ -414,7 +444,7 @@ export function createConversationalRouter(container: Container): Router {
     defaultChatModel,
     ...firstSend,
     guards.caller(),
-    createConversation(appConfig, turnDeps),
+    oncePerRunId(createConversation(appConfig, turnDeps)),
   );
 
   /**
@@ -475,7 +505,12 @@ export function createConversationalRouter(container: Container): Router {
     '/internal/records/redact',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(redactRecordsSchema),
-    redactRecordsInternal(journalRecords(container)),
+    redactRecordsInternal(
+      journalRecords(container),
+      runHistoryRecords(container),
+      recordApprovals(container),
+      artifactEraser,
+    ),
   );
 
   // The connectors service's deleted-record sweep: which records the org's unredacted citations or its journal name.
@@ -492,6 +527,22 @@ export function createConversationalRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(redactRecordsSchema),
     redactedRecordsInternal,
+  );
+
+  // A redaction that expired approval cards: its caller settled their saved calls, and the records are finished.
+  router.post(
+    '/internal/records/finish',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(finishRecordsSchema),
+    finishRecordsInternal,
+  );
+
+  // The same sweep's pass over the records whose redaction was left unfinished, or finished by an older release.
+  router.post(
+    '/internal/records/unfinished',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(unfinishedRecordsSchema),
+    unfinishedRecordsInternal,
   );
 
   // The same sweep's pass over the records answers read without citing them.
@@ -552,7 +603,7 @@ export function createConversationalRouter(container: Container): Router {
     guards.caller(),
     chatTurn,
     legacyChatTurn,
-    streamChat(appConfig, turnDeps),
+    oncePerRunId(streamChat(appConfig, turnDeps)),
   );
 
   router.post(
@@ -597,7 +648,7 @@ export function createConversationalRouter(container: Container): Router {
     defaultChatModel,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
-    addMessage(appConfig, turnDeps),
+    oncePerRunId(addMessage(appConfig, turnDeps)),
   );
 
   /**
@@ -653,7 +704,7 @@ export function createConversationalRouter(container: Container): Router {
     legacyChatTurn,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
-    addMessageStream(appConfig, turnDeps),
+    oncePerRunId(addMessageStream(appConfig, turnDeps)),
   );
 
   router.post(
@@ -860,7 +911,7 @@ export function createConversationalRouter(container: Container): Router {
     legacyChatTurn,
     guards.authorize('regenerate', 'chat'),
     guards.runLease('chat', { op: 'regenerate' }),
-    regenerateAnswers(appConfig, turnDeps),
+    oncePerRunId(regenerateAnswers(appConfig, turnDeps)),
   );
 
   const authenticate = authMiddleware.authenticate;
@@ -1365,7 +1416,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentModel,
     ...firstSend,
     guards.caller(),
-    createAgentConversation(appConfig, turnDeps),
+    oncePerRunId(createAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1385,7 +1436,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     guards.caller(),
     agentTurn,
     legacyAgentTurn,
-    streamAgentConversation(appConfig, turnDeps),
+    oncePerRunId(streamAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1402,7 +1453,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     turnRoleGuard,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    addMessageToAgentConversation(appConfig, turnDeps),
+    oncePerRunId(addMessageToAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1422,7 +1473,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    addMessageStreamToAgentConversation(appConfig, turnDeps),
+    oncePerRunId(addMessageStreamToAgentConversation(appConfig, turnDeps)),
   );
 
   // Slack bot entry points. They carry a scoped token, not an OAuth/PAT token, so
@@ -1524,7 +1575,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     legacyAgentTurn,
     guards.authorize('regenerate', 'agent'),
     guards.runLease('agent', { op: 'regenerate' }),
-    regenerateAgentAnswers(appConfig, turnDeps),
+    oncePerRunId(regenerateAgentAnswers(appConfig, turnDeps)),
   );
 
   const authenticate = authMiddleware.authenticate;

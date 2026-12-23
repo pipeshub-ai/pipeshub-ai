@@ -68,6 +68,19 @@ describe('ConnectorScheduleSweepService', () => {
     expect(run?.data.orgId).to.equal('org-b')
   })
 
+  it('leaves a paused connector paused, also after a restart', async () => {
+    await seed(record('c1'))
+    await scheduler.pauseJob('Web', 'c1', 'org-a')
+    const restarted = schedulerOver(store).service
+
+    const summary = await new ConnectorScheduleSweepService(restarted, {} as any, REDIS_CONFIG as any).sweep()
+
+    expect(summary.repaired).to.equal(0)
+    expect(schedulesFor('c1')).to.have.length(0)
+    await restarted.resumeJob('Web', 'c1', 'org-a')
+    expect(schedulesFor('c1')).to.have.length(1)
+  })
+
   it('leaves a schedule that already matches alone', async () => {
     await seed(record('c1'))
     const upsert = sinon.spy(scheduler, 'upsertRepeatingSchedule')

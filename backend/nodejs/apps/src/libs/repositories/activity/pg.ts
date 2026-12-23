@@ -18,6 +18,7 @@ import {
 } from '../pg-util';
 import { getCurrentOrgId, spawnDetached } from '../../context/orgContext';
 import {
+  LAST_ACTIVE_ACTIVITIES,
   SESSION_INVALIDATING_ACTIVITIES,
   USER_ACTIVITY_TYPES,
   USER_LOGIN_MODES,
@@ -343,6 +344,27 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     orgId: string,
   ): Promise<ActivityDto | null> {
     return this.latest(userId, orgId, [...SESSION_INVALIDATING_ACTIVITIES]);
+  }
+
+  async lastActive(
+    orgId: string,
+    userIds: readonly string[],
+  ): Promise<Array<{ userId: string; at: Date }>> {
+    const ids = userIds.map(oidOf).filter((id) => id !== undefined);
+    if (ids.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ user_id: string; at: Date }>(
+        `/* pipeshub:identity.activity_last_active */ SELECT p.id AS user_id, max(a.created_at) AS at
+           FROM unnest($2::text[]) AS p(id) CROSS JOIN unnest($3::text[]) AS t(type)
+           CROSS JOIN LATERAL (SELECT a.created_at FROM identity.user_activities a
+              WHERE a.org_id = $1 AND a.user_id = p.id AND NOT a.is_deleted AND a.activity_type = t.type
+              ORDER BY a.created_at DESC, a.id DESC LIMIT 1) a
+          GROUP BY p.id`,
+        [k.orgId, ids, [...LAST_ACTIVE_ACTIVITIES]],
+      );
+      return rows.map((r) => ({ userId: r.user_id, at: r.at }));
+    });
   }
 
   async latestPasswordChange(

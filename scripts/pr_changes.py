@@ -259,6 +259,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
+    # The synthetic world generator (tests/integration/graph_db/postgres/test_worldgen_pg.py).
+    f"{PYTHON}/tests/worldgen/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
     f"{PYTHON}/tests/harness_replay/search.py",
     f"{PYTHON}/tests/harness_replay/world.py",
@@ -504,7 +506,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "box_personal", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
         )

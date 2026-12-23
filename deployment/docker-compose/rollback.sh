@@ -48,9 +48,9 @@ env_val() { grep -E "^${1}=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '\r"';
 CURRENT="$(env_val IMAGE_TAG)"
 [[ -n "$CURRENT" ]] || die "IMAGE_TAG is not set in $ENV_FILE"
 
-# The history file is append-only and written by record_current below, so a
-# deployment that has never been upgraded by these scripts still has a usable
-# rollback target as soon as it is upgraded once.
+# The history file is append-only. install.sh and the one-click helper add the
+# release they replace, and record_current below the one running now, so there
+# is a rollback target as soon as the deployment is upgraded once.
 record_current() {
   local tag="$1"
   [[ -f "$HISTORY_FILE" ]] || : > "$HISTORY_FILE"
@@ -198,10 +198,16 @@ fi
 log "set IMAGE_TAG=${TARGET} (previous .env saved as ${ENV_FILE}.before-rollback)"
 
 log "re-running the installer's upgrade path"
-if ! (cd "$SCRIPT_DIR" && bash ./install.sh --yes --upgrade); then
-  log "upgrade path failed; restoring the previous .env"
+# PIPESHUB_REQUIRE_HEALTHY: without it the installer also ends with 0 when the app never becomes healthy.
+if ! (cd "$SCRIPT_DIR" && PIPESHUB_REQUIRE_HEALTHY=1 bash ./install.sh --yes --upgrade); then
   mv "${ENV_FILE}.before-rollback" "$ENV_FILE"
-  die "rollback to ${TARGET} failed. .env restored; the stack may be in a mixed state — check 'docker compose ps'."
+  log "ROLLBACK FAILED: ${TARGET} did not start and become healthy (output above)."
+  log ".env is back on ${CURRENT}; starting ${CURRENT} again"
+  # --no-pull: the image that ran before, not a newer one behind a rolling tag.
+  if (cd "$SCRIPT_DIR" && PIPESHUB_REQUIRE_HEALTHY=1 bash ./install.sh --yes --upgrade --no-pull); then
+    die "rollback to ${TARGET} FAILED. PipesHub runs ${CURRENT} again, as before. If ${CURRENT} changed stored data, going back needs a backup from before it, not a rollback."
+  fi
+  die "rollback to ${TARGET} FAILED, and ${CURRENT} did not become healthy again either (output above). .env is back on ${CURRENT}. Read the app's log (docker compose logs pipeshub-ai), then run: ./install.sh"
 fi
 
 record_current "$TARGET"

@@ -688,6 +688,8 @@ contains "the sandbox plane is prepared before the prebuilt start" "$inner" '  p
   info "Starting containers..."'
 eq "isolation label on runc says reduced" "$(sandbox_isolation_label broker skip:docker_desktop)" "hardened Docker (runc) via the sandbox broker: reduced isolation, shared host kernel"
 eq "isolation label with gVisor" "$(sandbox_isolation_label migrate present)" "gVisor (runsc) via the sandbox broker"
+eq "isolation label without the broker" "$(SANDBOX_MODE=docker sandbox_isolation_label docker '')" \
+  "hardened Docker (runc) through the Docker API proxy (SANDBOX_MODE=docker): reduced isolation, shared host kernel"
 eq "isolation label for eval" "$(sandbox_isolation_label disabled '')" "off (run_code unavailable)"
 
 echo "== IN-8 the real installer on an existing .env (--upgrade --print-env-only) =="

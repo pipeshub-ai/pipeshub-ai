@@ -56,6 +56,7 @@ from app.connectors.sources.azure_blob.connector import AzureBlobConnector
 from app.connectors.sources.azure_files.connector import AzureFilesConnector
 from app.connectors.sources.bookstack.connector import BookStackConnector
 from app.connectors.sources.box.connector import BoxConnector
+from app.connectors.sources.box_personal.connector import BoxPersonalConnector
 from app.connectors.sources.cloudflare_r2.connector import CloudflareR2Connector
 from app.connectors.sources.demo.connector import DemoConnector
 from app.connectors.sources.dropbox.connector import DropboxConnector
@@ -136,6 +137,7 @@ class ConnectorFactory:
         "jiradatacenter": JiraDataCenterConnector,
         "jiradatacenterpersonal": JiraDataCenterPersonalConnector,
         "box": BoxConnector,
+        "boxpersonal": BoxPersonalConnector,
         "drive": GoogleDriveIndividualConnector,
         "driveworkspace": GoogleDriveTeamConnector,
         "gmail": GoogleGmailIndividualConnector,
@@ -410,7 +412,8 @@ class ConnectorFactory:
             try:
                 success = await connector.init()
                 if not success:
-                    logger.error(
+                    # The connector logged why; a refused setup is the customer's to fix.
+                    logger.warning(
                         f"Failed to initialize {name} {connector_id} connector"
                     )
                     await connector.on_background_init_failed(None)

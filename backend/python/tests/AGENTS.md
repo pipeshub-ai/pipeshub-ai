@@ -41,6 +41,7 @@ flowchart LR
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
 | `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
+| `worldgen/` | The synthetic world generator: one org's seeded world built through the write paths, with a manifest of oracle facts (`python -m tests.worldgen`, its `README.md`) |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
 
 ## Rules
@@ -58,6 +59,8 @@ flowchart LR
 **Undo a test's own patches with `monkeypatch.context()`, not `monkeypatch.undo()`.** Autouse fixtures, in `conftest.py` and in the test's own module, patch through the same `monkeypatch` the test gets, so `undo()` also drops their patches: after it, a scope back-fill reached the real membership token store with nothing registered and failed (`test_scope_rewrite_stores.py`, held-up writer).
 
 **Never give an `anyio`-marked test an async fixture.** `pytest.ini` sets `asyncio_mode = auto`, so pytest-asyncio and anyio can both run an async fixture, and which one does depends on the order the plugins are registered. That order is the order of the `dist-info` folders in `site-packages`, which differs between machines. When pytest-asyncio wins, the fixture runs on a different event loop from the test, and a server the fixture started (such as `git_sync_rig`'s host) never answers. Use plain pytest-asyncio (no `anyio` mark) for a test with an async fixture.
+
+**A test that needs Node or a git ref must fail, not skip, where CI runs it.** The unit shards install no Node and check out one shallow commit, so a test that skips without them never runs on a pull request: two such skips hid broken tests on main. Skip without Node only when `PXH_REQUIRE_NODE` is not `1` (`node_server` in `unit/harness/test_node_journal_contract.py`, `node_commits.require_node`), and run the file in a job that installs Node and sets it (the `node_server` step of `contracts-codegen.yml`, which checks its skips with `assert_no_skips.py`; `cohesion/test_cpd0_ci.py` fails when a `node_server` file is not in it). A test that reads an old tree from git fails when the ref is missing, and every job that runs it fetches the ref from the public repo by URL, not `origin`, so a fork without the tag still works (the legacy skew test, CPD10-83, and `v1.3.0`).
 
 **Wait on an event, never a fixed sleep.** Use `until(...)` or `done_without_waiting(...)` from `support/eventually.py`, a done callback or an `asyncio.Event`.
 
