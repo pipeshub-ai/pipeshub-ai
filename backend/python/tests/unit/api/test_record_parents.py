@@ -20,7 +20,13 @@ from app.api.record_parents import hide_record_parents_from_reader
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models import entities
-from app.models.entities import FileRecord, RecordType, keeps_source_link, shown_web_url
+from app.models.entities import (
+    SOURCE_PATH_AS_STORED,
+    FileRecord,
+    RecordType,
+    keeps_source_link,
+    shown_web_url,
+)
 from tests.support.log_capture import failure_line
 
 # app > drive > root > hidden > visible > file
@@ -255,10 +261,14 @@ async def test_a_link_the_record_hides_is_its_page_even_for_a_source_that_keeps_
 
 
 @pytest.mark.asyncio
-async def test_a_container_level_source_keeps_its_stored_path() -> None:
-    details = _details(Connectors.LOCAL_FS.value)
-    told = await _run(_graph({"file"}), details)
-    assert (told["path"], told["localFsRelativePath"]) == ("/drive/root:/Hidden Name/Visible", "Hidden Name/Visible")
+@pytest.mark.parametrize("connector", sorted(SOURCE_PATH_AS_STORED))
+async def test_a_source_that_keeps_its_links_still_answers_paths_only_up_to_what_the_reader_opens(connector: str) -> None:
+    """One rule for every source: an item can be shared without its folders on any of them (a Nextcloud or Dropbox
+    share, a repository file, a bucket object), so the stored path is rebuilt from the reader's own trail."""
+    told = await _run(_graph({"file"}), _details(connector))
+    assert (told["path"], told["localFsRelativePath"]) == ("/", None), told
+    full = await _run(_graph({"file", "visible", "hidden", "root", "drive"}), _details(connector))
+    assert full["path"] == "/Ops Drive/Hidden Name/Visible", full
 
 
 @pytest.mark.asyncio

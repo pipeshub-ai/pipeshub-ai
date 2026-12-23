@@ -19804,6 +19804,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/test_record_docs_census.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/test_record_internal_fields_in_responses.py",
      "level": "unit",
      "markers": []

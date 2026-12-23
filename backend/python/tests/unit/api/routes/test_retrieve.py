@@ -575,3 +575,24 @@ class TestDeadline:
         monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "0")
         code, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(_hit("r1", 0, "x")))
         assert (code, len(body["chunks"])) == (200, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_records_go_through_the_readers_parent_and_path_cut() -> None:
+    """``/retrieve`` answers record documents too: their parents and paths are the reader's own, as ``/search``'s."""
+    results = _results(_hit("r1", 0, "Rotate the keys every quarter."))
+    results["records"][0].update(parentNodeId="hidden-folder", recordGroupId="hidden-drive", connectorId="app-1",
+                                 fileRecord={"path": "/drive/root:/Board Only", "webUrl": None})
+    seen: list[tuple[str | None, str | None]] = []
+
+    async def cut(graph_provider: object, org_id: str | None, user_id: str | None, payload: dict, **_: object) -> None:
+        seen.append((org_id, user_id))
+        for doc in payload["records"]:
+            doc.update(parentNodeId=None, recordGroupId=None)
+            doc["fileRecord"]["path"] = "/"
+
+    with patch("app.api.routes.search.hide_record_parents_from_reader", AsyncMock(side_effect=cut)):
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="key rotation"), results)
+
+    assert status == 200 and seen == [("org1", "user1")]
+    assert "hidden-folder" not in json.dumps(body) and "Board Only" not in json.dumps(body)

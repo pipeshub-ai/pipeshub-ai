@@ -3991,6 +3991,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/test_framework_behaviour.py` unit
 - `backend/python/tests/unit/api/test_grep_below_app_limit.py` unit
 - `backend/python/tests/unit/api/test_mcp_route_scopes.py` unit
+- `backend/python/tests/unit/api/test_record_docs_census.py` unit
 - `backend/python/tests/unit/api/test_record_internal_fields_in_responses.py` unit
 - `backend/python/tests/unit/api/test_record_parents.py` unit
 - `backend/python/tests/unit/api/test_request_body.py` unit
