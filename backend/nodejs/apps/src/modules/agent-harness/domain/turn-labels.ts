@@ -232,7 +232,8 @@ const TOOK_IN: Readonly<
 > = {
   // The steps before the first model call.
   'loop.state_saved': ({ slots }) =>
-    holds(slots) && Object.keys(slots).some((key) => key.startsWith('pre_run.')),
+    holds(slots) &&
+    Object.keys(slots).some((key) => key.startsWith('pre_run.')),
   // An engine's own answer takes nothing in that its calls and its files did not.
   'model.response': ({ provider }) => provider !== 'engine',
   'turn.started': ({ inputs }) => Array.isArray(inputs) && inputs.length > 0,
