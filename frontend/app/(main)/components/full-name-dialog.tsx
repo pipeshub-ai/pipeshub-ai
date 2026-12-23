@@ -123,6 +123,7 @@ export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
               aria-describedby={error ? errorId : undefined}
               placeholder={t('fullNameDialog.placeholder')}
               value={fullName}
+              maxLength={100}
               onChange={(e) => {
                 setFullName(e.target.value);
                 if (error) setError(undefined);

@@ -268,7 +268,7 @@ describe('User routes over HTTP: sign-in address and admin role need an interact
     });
   });
 
-  describe('asking for a new address', () => {
+  describe('asking for a new address, and names', () => {
     const saved = process.env.ADDRESS_RATE_LIMIT_PER_MINUTE;
     before(() => {
       process.env.ADDRESS_RATE_LIMIT_PER_MINUTE = '2';
@@ -309,6 +309,19 @@ describe('User routes over HTTP: sign-in address and admin role need an interact
         const kept = await put({ email: `${MEMBER}@example.invalid`, fullName: 'Ada' });
         expect(kept.status, kept.text).to.equal(200);
       }
+    });
+
+    it('refuses a blank name and one over 100 characters on PUT and PATCH', async () => {
+      const mine = session(MEMBER, 'member');
+      for (const fullName of ['', '   ', 'x'.repeat(101)]) {
+        const put = await call('PUT', `/users/${MEMBER}`, mine, { fullName });
+        expect(put.status, put.text).to.equal(400);
+        const patch = await call('PATCH', `/users/${MEMBER}/fullname`, mine, { fullName });
+        expect(patch.status, patch.text).to.equal(400);
+      }
+      expect(reached).to.deep.equal([]);
+      const ok = await call('PUT', `/users/${MEMBER}`, mine, { fullName: 'x'.repeat(100) });
+      expect(ok.status, ok.text).to.equal(200);
     });
   });
 
