@@ -23,8 +23,10 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
     SkillConflictError,
+    SkillPermissionError,
     SkillStatus,
 )
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
@@ -215,24 +217,33 @@ async def _race(
 
 
 async def _detach_then_delete(store: GraphSkillStore) -> bool:
-    """`SkillManager.delete(detach=True)`: detach, then delete. An admin may moderate the new
-    skill too, so only the binding to the doc that was read keeps it."""
+    """`SkillManager.delete(detach=True)`: detach, then delete."""
     await store.detach_from_agents(NAME)
     return await store.delete_skill(NAME)
 
 
+Outcome = tuple[type[BaseException], ...] | bool
+
 # id -> (the held write, actor, admin, outcome). A lost compare-and-swap reports False.
-CASES: dict[str, tuple[Callable[[GraphSkillStore], Awaitable[object]], str, bool, tuple[type[BaseException], ...] | bool]] = {
+CASES: dict[str, tuple[Callable[[GraphSkillStore], Awaitable[object]], str, bool, Outcome | dict[str, Outcome]]] = {
     "write-resource": (lambda s: s.write_resource(NAME, "notes.md", "from a"), "user-a", False, (SkillConflictError,)),
     "remove-resource": (lambda s: s.remove_resource(NAME, "a.md"), "user-a", False, (SkillConflictError,)),
     "overlapping-delete": (lambda s: s.delete_skill(NAME), "user-a", False, (SkillConflictError,)),
-    "admin-detach-and-delete": (_detach_then_delete, "admin-c", True, (SkillConflictError,)),
-    "admin-status": (lambda s: s.set_skill_status(NAME, SkillStatus.DISABLED), "admin-c", True, (SkillConflictError,)),
-    "admin-disable": (
-        lambda s: s.set_skill_status(NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE), "admin-c", True, False,
-    ),
     "update": (lambda s: s.update_skill(NAME, _md("owner-a-v3")), "user-a", False, (SkillConflictError,)),
-    "rollback": (lambda s: s.rollback(NAME, "1.0.0"), "user-a", False, (SkillConflictError,)),
+    # The versions are looked up by the creation that was read, and a delete erases them: past
+    # the read there is nothing to roll back to; at the write, the swap is what loses.
+    "rollback": (
+        lambda s: s.rollback(NAME, "1.0.0"), "user-a", False, {"read": (RegistryError,), "write": (SkillConflictError,)},
+    ),
+}
+
+ADMIN_WRITES: dict[str, Callable[[GraphSkillStore], Awaitable[object]]] = {
+    "detach-and-delete": _detach_then_delete,
+    "status": lambda s: s.set_skill_status(NAME, SkillStatus.DISABLED),
+    "disable": lambda s: s.set_skill_status(NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE),
+    "update": lambda s: s.update_skill(NAME, _md("admin-edit")),
+    "write-resource": lambda s: s.write_resource(NAME, "notes.md", "from the admin"),
+    "rollback": lambda s: s.rollback(NAME, "1.0.0"),
 }
 
 
@@ -248,6 +259,8 @@ async def run_case(
     provider: IGraphDBProvider, org: str, monkeypatch: pytest.MonkeyPatch, case: str, *, same_millisecond: bool, hold_at: str,
 ) -> None:
     write, actor, admin, outcome = CASES[case]
+    if isinstance(outcome, dict):
+        outcome = outcome[hold_at]
     await _race(provider, org, monkeypatch, write, actor=actor, admin=admin,
                 same_millisecond=same_millisecond, hold_at=hold_at, expected=outcome)
 
@@ -256,6 +269,25 @@ async def run_case(
 async def test_a_held_write_leaves_the_skill_created_again_alone(graph, monkeypatch, case, same_millisecond, hold_at) -> None:
     provider, org = graph
     await run_case(provider, org, monkeypatch, case, same_millisecond=same_millisecond, hold_at=hold_at)
+
+
+async def test_an_admin_cannot_write_a_members_skill(graph) -> None:
+    """Admins hold no role of their own on a member's skill: every write is refused before it
+    reaches the graph, and the skill, its revisions and its agent are left as they were."""
+    provider, org = graph
+    owner = _store(provider, org, "user-a")
+    await owner.create_skill(NAME, _md("owner-a"), resources={"a.md": "from a"})
+    await owner.update_skill(NAME, _md("owner-a-v2"))
+    await _add_agent(provider, org, "agent-a", "user-a")
+    before = await _skill_state(provider, org)
+    versions = await provider.get_nodes_by_filters(VERSIONS, {"orgId": org, "name": NAME})
+
+    admin = _store(provider, org, "admin-c", admin=True)
+    for case, write in ADMIN_WRITES.items():
+        with pytest.raises(SkillPermissionError):
+            await write(admin)
+        assert await _skill_state(provider, org) == before, case
+    assert await provider.get_nodes_by_filters(VERSIONS, {"orgId": org, "name": NAME}) == versions
 
 
 class _HeldManagerStore:
