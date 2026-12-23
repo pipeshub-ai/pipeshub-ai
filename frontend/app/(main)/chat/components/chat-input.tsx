@@ -2159,10 +2159,12 @@ export function ChatInput({
     }
     // Escape cancels whichever action mode is active (edit or regenerate)
     if (e.key === 'Escape' && isActionMode) {
+      e.preventDefault();
       handleDismissAction();
       return;
     }
     if (e.key === 'Escape' && quotedExcerpt) {
+      e.preventDefault();
       handleDismissQuote();
       return;
     }

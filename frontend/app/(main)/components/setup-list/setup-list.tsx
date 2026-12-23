@@ -342,7 +342,9 @@ function SetupSpotlight({
     // Capture: the rail scrolls, not the window, and scroll events do not bubble.
     window.addEventListener('scroll', measure, true);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onLater();
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      onLater();
     };
     window.addEventListener('keydown', onKey);
     const onPointer = (e: PointerEvent) => {

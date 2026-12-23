@@ -58,6 +58,7 @@ import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { pressable } from '@/app/components/ui/pressable';
+import { useEscapeToClose } from '@/lib/hooks/use-escape-to-close';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -301,6 +302,8 @@ function ChatContent() {
   const panelPreview = useLingeringValue(previewMode === 'panel' ? previewFile : null);
   const setPreviewMode = useChatStore((s) => s.setPreviewMode);
   const clearPreview = useChatStore((s) => s.clearPreview);
+  // The slide-over ('panel') is a dialog, which closes on Escape by itself.
+  useEscapeToClose(previewFile !== null && previewMode !== 'panel', clearPreview);
 
   // Nav sidebar collapse state — used to show the expand button when collapsed
   const isNavCollapsed = useSidebarWidthStore((s) => s.isNavCollapsed);

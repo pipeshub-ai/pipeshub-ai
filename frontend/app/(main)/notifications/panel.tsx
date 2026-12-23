@@ -337,6 +337,7 @@ export function NotificationsPanel() {
       // to its trigger also marks Escape handled, and must not keep the panel open.
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')) return;
+      e.preventDefault();
       closePanel();
     };
     window.addEventListener('keydown', handler);
