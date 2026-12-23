@@ -6006,7 +6006,6 @@
       "passwordSecurity": {
         "title": "Password & security",
         "accountPassword": "Contraseña de la cuenta",
-        "followEmailDescription": "Sigue las instrucciones del correo para terminar de configurar tu contraseña",
         "changePassword": "Cambiar contraseña",
         "setPassword": "Establecer contraseña",
         "setPasswordDescription": "Aún no has establecido una contraseña. Te enviaremos un enlace por correo para establecerla; así podrás iniciar sesión también con tu correo y contraseña, si tu espacio de trabajo lo permite.",

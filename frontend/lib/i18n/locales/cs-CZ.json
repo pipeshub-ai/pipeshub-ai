@@ -6484,7 +6484,6 @@
       "passwordSecurity": {
         "title": "Heslo a zabezpečení",
         "accountPassword": "Heslo účtu",
-        "followEmailDescription": "Dokončete nastavení hesla podle pokynů v e-mailu",
         "changePassword": "Změnit heslo",
         "setPassword": "Nastavit heslo",
         "setPasswordDescription": "Zatím jste si nenastavili heslo. Pošleme vám e-mailem odkaz pro jeho nastavení; pokud to váš pracovní prostor povoluje, budete se pak moci přihlašovat také e-mailem a heslem.",
