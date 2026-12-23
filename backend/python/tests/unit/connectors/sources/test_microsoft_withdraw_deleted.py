@@ -26,6 +26,7 @@ from app.models.entities import AppUser
 from app.sources.external.microsoft.users_groups.users_groups import (
     UsersGroupsDataSource,
 )
+from app.utils.error_class import skipped_part_level
 from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
@@ -259,10 +260,10 @@ async def test_outlook_absent_account_found_disabled_is_withdrawn() -> None:
 @pytest.mark.parametrize("failure", [_odata_error(429), _odata_error(500), RuntimeError("down")])
 async def test_outlook_absent_account_that_cannot_be_confirmed_keeps_access(failure: Exception, caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _outlook(["a", "x"], [_page([_graph_user("a")])], status=failure)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     assert set(stored) == {"a", "x"}
-    assert any("x" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    assert any("user x" in r.message and r.levelno == skipped_part_level(failure) for r in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -337,10 +338,10 @@ async def test_sharepoint_stale_listing_with_a_matching_count_withdraws_nobody()
 @pytest.mark.parametrize("failure", [_odata_error(429), _odata_error(500)])
 async def test_sharepoint_absent_account_that_cannot_be_confirmed_keeps_access(failure: Exception, caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _sharepoint(["a", "x"], [_app_user("a")], status=failure)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     assert set(stored) == {"a", "x"}
-    assert any("x" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    assert any("user x" in r.message and r.levelno == skipped_part_level(failure) for r in caplog.records)
 
 
 @pytest.mark.asyncio
