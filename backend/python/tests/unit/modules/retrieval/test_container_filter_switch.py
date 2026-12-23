@@ -35,6 +35,16 @@ def test_any_other_value_keeps_the_record_scoped_path(monkeypatch: pytest.Monkey
     assert mod._container_filter_enabled() is False
 
 
+def test_a_test_starts_on_the_record_scoped_route_whatever_the_shell_exported() -> None:
+    # The module read SEARCH_CONTAINER_FILTER when pytest imported it; the root conftest pins the shipped default.
+    assert mod.SEARCH_CONTAINER_FILTER is False
+
+
+@pytest.mark.usefixtures("container_filter_on")
+def test_the_container_fixture_turns_the_route_on_after_the_pin() -> None:
+    assert mod.SEARCH_CONTAINER_FILTER is True
+
+
 def test_a_failed_read_keeps_the_record_scoped_path() -> None:
     with patch.object(mod.os, "getenv", side_effect=RuntimeError("environment unreadable")):
         assert mod._container_filter_enabled() is False

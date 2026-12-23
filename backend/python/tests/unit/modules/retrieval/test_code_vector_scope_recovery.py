@@ -47,16 +47,20 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     mod.narrow_access_memo.clear()
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.parametrize("kind", ["backfilling", "field missing"])
 async def test_a_not_ready_record_id_retry_refuses_the_search_instead_of_keeping_the_admitted_page(kind: str) -> None:
     corpus = _corpus(9, records=400)
     readable = set(random.Random(9).sample(corpus.vrids, 200))       # half readable: the container attempt falls short and the search moves
     store = _FakeStore(list(corpus.points))
     answer = store.query_nearest_points
+    routes: list[str] = []
 
     async def by_filter(collection_name: str, requests: list) -> list:
         if any("virtualRecordId" in r.filter["must"] for r in requests):      # the record-id filter: only the retry uses it
+            routes.append("record_ids")
             raise _not_ready(kind)
+        routes.append("containers")
         return await answer(collection_name, requests)
 
     store.query_nearest_points = by_filter      # type: ignore[method-assign]
@@ -64,6 +68,8 @@ async def test_a_not_ready_record_id_retry_refuses_the_search_instead_of_keeping
 
     response = await service.search_with_filters(["q"], "alice", ORG, limit=10)
 
+    # The container page was admitted first; the record-id retry's refusal still wins over it.
+    assert routes[0] == "containers" and routes[-1] == "record_ids", routes
     assert response["status"] == "code_vector_scope_not_ready" and response["status_code"] == 422 and response["searchResults"] == []
 
 

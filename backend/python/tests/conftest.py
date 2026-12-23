@@ -753,6 +753,16 @@ def logger():
     log.setLevel(previous_level)
 
 
+@pytest.fixture(autouse=True)
+def _search_route_is_the_shipped_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SEARCH_CONTAINER_FILTER`` is read once at import, from the shell that started pytest. Every test starts on the
+    shipped record-scoped route whatever that shell exported, so a developer with the switch on sees the same results as
+    CI; ``container_filter_on`` (requested after this runs) turns the container route on."""
+    module = sys.modules.get("app.modules.retrieval.retrieval_service")
+    if module is not None:
+        monkeypatch.setattr(module, "SEARCH_CONTAINER_FILTER", False)
+
+
 @pytest.fixture
 def container_filter_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Searches may take the container filter, as with ``SEARCH_CONTAINER_FILTER=on``: what the tests of that
