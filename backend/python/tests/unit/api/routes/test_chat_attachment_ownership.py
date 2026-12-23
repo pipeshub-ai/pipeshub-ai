@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from app.api.routes.chatbot import (
     _grant_reader_permissions,
+    _revoke_reader_permissions,
     delete_chat_attachment,
     grant_attachment_permissions,
     revoke_attachment_permissions,
@@ -134,6 +135,34 @@ async def test_revoke_never_removes_the_uploaders_own_edge() -> None:
     edges = graph.batch_delete_edges.await_args.args[0]
     assert [(e["from_id"], e["to_id"]) for e in edges] == [("k-col", "mine")]
     assert out == {"revoked": 1}
+
+
+@pytest.mark.asyncio
+async def test_what_a_grantor_whose_account_is_gone_gave_can_be_taken_back() -> None:
+    records = {
+        "theirs": {**_attachment(), "uploaderUserId": "gone"},
+        "made": {"orgId": ORG, "recordType": "ARTIFACT", "uploaderUserId": "gone"},
+        "someone-elses": {**_attachment(), "uploaderUserId": "me"},
+        "other-org": {**_attachment("org-2"), "uploaderUserId": "gone"},
+    }
+    graph = _graph(records, owned=set(), users=USERS, readers=frozenset(("k-col", rid) for rid in records))
+    graph.get_nodes_by_field_in = AsyncMock(
+        side_effect=lambda _collection, _field, ids, **_: [{"_key": rid, **records[rid]} for rid in ids],
+    )
+    body = {"userIds": ["colleague"], "recordIds": list(records)}
+
+    out = await revoke_attachment_permissions(_request(body), graph, {"orgId": ORG, "userId": "gone"})
+
+    assert [(e["from_id"], e["to_id"]) for e in graph.batch_delete_edges.await_args.args[0]] == [("k-col", "theirs")]
+    assert out == {"revoked": 1}
+    # The artifact route takes a made file back through the same helper.
+    assert await _revoke_reader_permissions(graph, ORG, "gone", ["colleague"], list(records)) == 2
+    assert {e["to_id"] for e in graph.batch_delete_edges.await_args.args[0]} == {"theirs", "made"}
+
+    # While the account is there, only its OWNER edge counts.
+    graph.batch_delete_edges.reset_mock()
+    assert await _revoke_reader_permissions(graph, ORG, "me", ["colleague"], ["someone-elses"]) == 0
+    graph.batch_delete_edges.assert_not_called()
 
 
 # A refused delete answers 404 whatever the reason, so the id is not confirmed.

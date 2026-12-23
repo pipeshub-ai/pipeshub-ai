@@ -31870,7 +31870,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_team_with_users")
             return None
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         team_label = collection_to_label(CollectionNames.TEAMS.value)
         user_label = collection_to_label(CollectionNames.USERS.value)
         permission_rel = edge_collection_to_relationship(CollectionNames.PERMISSION.value)
@@ -31880,7 +31880,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         RETURN team.id AS teamId, p.role AS role
         ORDER BY teamId
         """
-        results = await self.client.execute_query(query, parameters={"user_key": user_key, "org_id": org_id})
+        results = await self.client.execute_query(
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        )
         return [{"teamId": row["teamId"], "role": row["role"]} for row in results or []]
 
     async def get_user_teams(

@@ -402,7 +402,11 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
       });
     }
     // On every page the viewer loads: an attachment added after the share can already sit on an older page.
-    const attachmentRecordIds = collectChatAttachmentRecordIds(view.messages);
+    const takenOver = fileOwnerId !== view.ownerId;
+    const attachmentRecordIds =
+      takenOver && view.page === 1
+        ? await this.attachmentsOfTheChat(view)
+        : collectChatAttachmentRecordIds(view.messages);
     if (attachmentRecordIds.length > 0) {
       syncs.push({
         ...grantor,
@@ -410,7 +414,7 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
         body: { userIds: [viewerId], recordIds: attachmentRecordIds },
       });
     }
-    if (fileOwnerId !== view.ownerId) {
+    if (takenOver) {
       // The attachments first: a file made from one is given only to a reader of it, and nothing was given to the new
       // owner before.
       for (const sync of syncs.reverse()) await syncOnView(sync);
@@ -418,6 +422,25 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
     }
     // Side by side: a slow service holds the read for one sync's budget, and none while they keep failing.
     await Promise.all(syncs.map(syncOnView));
+  }
+
+  /** Every page's: a file made in the chat may come from an attachment on a page the viewer has not loaded. */
+  private async attachmentsOfTheChat(
+    view: ConversationView,
+  ): Promise<string[]> {
+    try {
+      return await loadConversationChatAttachmentRecordIds(view.conversationId);
+    } catch (error) {
+      logger.warn(
+        "Could not read a chat's attachments on view; asking for this page's",
+        {
+          requestId: view.requestId,
+          conversationId: view.conversationId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      return collectChatAttachmentRecordIds(view.messages);
+    }
   }
 
   private async sync(

@@ -4091,6 +4091,7 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        viewWriter: (row) => row,
       },
     })
     try {
@@ -4120,6 +4121,7 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        viewWriter: (row) => row,
       },
     })
     try {

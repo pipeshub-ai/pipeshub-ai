@@ -173,7 +173,7 @@ class FakeGraphProvider:
             return await self.access.get_nodes_by_field_in(collection, field_name, field_values, return_fields=return_fields)
         return [{field: row.get(field) for field in return_fields} for row in rows] if return_fields else rows
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         return []
 
     async def get_edges_to_node(

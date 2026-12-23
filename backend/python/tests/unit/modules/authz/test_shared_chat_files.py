@@ -113,6 +113,13 @@ async def test_an_edge_as_arangodb_returns_it_is_read_the_same(chats: SharedChat
     assert await _opens(_provider({FILE: edges}))
 
 
+async def test_the_teams_are_read_in_the_transaction_of_the_check(chats: SharedChats) -> None:
+    provider = _provider(SHARED)
+    chats.opens = {(ORG, "u-carol", FILE)}
+    assert (await closed_chat_files(provider, CAROL, ORG, [FILE], "txn-1")).closed == set()
+    provider.get_user_team_roles.assert_awaited_once_with(CAROL, ORG, transaction="txn-1")
+
+
 async def test_no_answer_is_an_outage_never_access(chats: SharedChats) -> None:
     provider = _provider(SHARED)
     chats.opens = {(ORG, "u-carol", FILE)}
