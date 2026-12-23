@@ -230,7 +230,7 @@ describe("the harness's checks of a person's own answers", () => {
       const EXCERPT = 'The merger closes in May'
       const lost = [ask(1, 'budget?', { authorUserId: DANA }), answer(2, FACT, { requestedBy: DANA, citations: [cite('rec-1')] })]
       /** CAROL's turn, whose source is open to everyone here. */
-      const carols = (names: { asked: object; answered: object }) => [
+      const carols = (names: { asked: Record<string, unknown>; answered: Record<string, unknown> }) => [
         ask(3, `Quoted excerpt:\n"""\n${EXCERPT}\n"""\n\nIs that settled?`, names.asked),
         answer(4, 'It is settled.', { ...names.answered, citations: [cite('rec-2')] }),
       ]
