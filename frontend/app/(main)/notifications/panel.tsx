@@ -573,10 +573,9 @@ export function NotificationsPanel() {
           top: 50%;
           transform: translateY(-50%);
           opacity: 0;
-          visibility: hidden;
           pointer-events: none;
         }
-        [data-ph-notification-row]:hover [data-ph-notification-row-actions] {
+        [data-ph-notification-row]:is(:hover, :focus-within) [data-ph-notification-row-actions] {
           opacity: 1;
           visibility: visible;
           pointer-events: auto;
@@ -595,7 +594,7 @@ export function NotificationsPanel() {
           visibility: visible;
           white-space: nowrap;
         }
-        [data-ph-notification-row]:hover [data-ph-notification-row-time] {
+        [data-ph-notification-row]:is(:hover, :focus-within) [data-ph-notification-row-time] {
           opacity: 0;
           visibility: hidden;
           pointer-events: none;
