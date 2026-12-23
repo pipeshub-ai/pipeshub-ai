@@ -209,6 +209,10 @@ async def test_a_report_with_a_source_its_reader_can_t_open_is_not_known_to_the_
     assert (journaled["knownRecordIds"], journaled["skillLabels"]) == (
         ["rec-A"], [{"skill": "artifact", "label": {"complete": False, "sources": []}}],
     )
+    # Another process, which reads that back, can't say what it was, whatever it reads itself.
+    resumed = world.turn(calls=(RUN_CODE,), **{SKILL_LABELS_STATE: list(journaled["skillLabels"])})
+    await note_artifact_inputs(resumed, world.registry, MAKER, [{"artifact_id": first, "version": 1}])
+    assert request_sources(resumed) is None
 
 
 async def test_an_answer_that_read_a_report_names_the_report_s_sources(world: _World) -> None:
