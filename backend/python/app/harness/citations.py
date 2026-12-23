@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 from app.models.citation_source import is_live_record_id
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
 from harness_core.contracts import canonical_digest
+from harness_core.journal.bounds import CONTAINER_MAX_ITEMS, json_items
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.kernel.durable.driver import (
     _journal_usage,  # pyright: ignore[reportPrivateUsage]
@@ -50,6 +51,13 @@ TELEMETRY_EVENT = "x.pipeshub.telemetry.recorded"
 # One delta as journaled. Tool output fills it (a page's blocks, a tool's records), and a journal write over the content
 # store's 8 MiB is refused (WP-62); past this the newest blocks are not recorded, and cannot be cited after a resume.
 DELTA_MAX_BYTES = 4 * 1024 * 1024
+# What one delta may hold of the array items and object keys Node reads in a commit (``COMMIT_EVENTS_MAX_ITEMS``): the
+# rest is for the outcome and the run's ending, which may have to commit with it.
+DELTA_MAX_ITEMS = 60_000
+# What indexing keeps on a block for itself and nothing reads after retrieval: a source file's unresolved references and
+# name tables (the code graph reads them from the stored record), a table row's second copy of its cells.
+_INDEXING_CODE_KEYS = ("pending_edges", "type_table", "macro_table")
+_INDEXING_ROW_KEY = "cell_details"
 # Dropped from in this order: the blocks first, then whole records (a record's blob holds the document's blocks) and
 # the citation refs, which nothing upstream bounds either.
 _BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "records", "refs")
@@ -106,6 +114,48 @@ def _entries(data: dict[str, Any], field: str) -> list[tuple[Any, Any]]:
     if isinstance(items, list):
         return [(i, items[i]) for i in range(len(items) - 1, -1, -1)]
     return []
+
+
+def _bound_items(data: dict[str, Any]) -> int:
+    """Trims ``data`` toward ``DELTA_MAX_ITEMS`` in place; how many entries it trimmed.
+
+    A record's blob holds nearly all of them, so whole records go down to their stub first, the largest first: the
+    blocks a search answered (``finalResults``) keep the text an answer cites. An entry with a longer array than Node
+    reads always goes down to its stub, and a field with more entries than that loses its newest."""
+    trimmed = 0
+    for field in _BOUNDED_FIELDS:
+        for key, _ in _entries(data, field)[: max(0, len(data.get(field) or ()) - CONTAINER_MAX_ITEMS)]:
+            del data[field][key]
+            trimmed += 1
+    total, _ = json_items(data)
+    entries: list[tuple[bool, int, bool, str, Any, Any]] = []
+    for field in ("records", "toolRecords", "webRecords", "finalResults"):
+        for key, entry in _entries(data, field):
+            if isinstance(entry, dict) and not entry.get(TRIMMED_KEY):
+                items, longest = json_items(entry)
+                fits = longest <= CONTAINER_MAX_ITEMS
+                entries.append((field not in ("records", "toolRecords"), -items, fits, field, key, entry))
+    for _, items, fits, field, key, entry in sorted(entries, key=lambda e: e[:2]):
+        if fits and total <= DELTA_MAX_ITEMS:
+            continue
+        stub = _web_stub(entry) if field == "webRecords" else _stub(entry)
+        saved = -items - json_items(stub)[0]
+        if saved > 0:
+            data[field][key] = stub
+            total -= saved
+            trimmed += 1
+    for field in ("webLinks", "refs", "webRecords", "toolRecords", "records", "finalResults"):
+        for key, entry in _entries(data, field):
+            if total <= DELTA_MAX_ITEMS:
+                break
+            del data[field][key]
+            total -= json_items(entry)[0] + 1
+            trimmed += 1
+    return trimmed
+
+
+def _web_stub(entry: dict[str, Any]) -> dict[str, Any]:
+    return {**{k: entry[k] for k in _WEB_STUB_KEYS if k in entry}, TRIMMED_KEY: True}
 
 
 def _named_id(entry: object) -> str | None:
@@ -180,11 +230,7 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
                 break
             if field == "webRecords" or field in _SOURCE_FIELDS:
                 if isinstance(entry, dict) and not entry.get(TRIMMED_KEY):
-                    stub = (
-                        {**{k: entry[k] for k in _WEB_STUB_KEYS if k in entry}, TRIMMED_KEY: True}
-                        if field == "webRecords"
-                        else _stub(entry)
-                    )
+                    stub = _web_stub(entry) if field == "webRecords" else _stub(entry)
                     saved = len(canonical_json(entry)) - len(canonical_json(stub))
                     if saved > 0:
                         swap(field, key, stub, saved)
@@ -272,7 +318,16 @@ def _any_id(entry: dict[str, Any]) -> str | None:
 
 
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
-    """``data`` held to ``DELTA_MAX_BYTES`` in place (``_bound``), logged with its size after whenever it was over."""
+    """``data`` held to ``DELTA_MAX_ITEMS`` and ``DELTA_MAX_BYTES`` in place, logged whenever it was over."""
+    trimmed_items = _bound_items(data)
+    if trimmed_items:
+        log.warning(
+            "citations.delta_items_bounded",
+            callId=call_id,
+            trimmed=trimmed_items,
+            maxItems=DELTA_MAX_ITEMS,
+            itemsAfter=json_items(data)[0],
+        )
     trimmed, before, after = _bound(data)
     if before > DELTA_MAX_BYTES:
         log.warning(
@@ -288,6 +343,25 @@ def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = 
 
 def _plain(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of tool state
     return json.loads(json.dumps(value, default=str))
+
+
+def _plain_record(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of a record
+    """``_plain`` without what its blocks carry for indexing alone, which can be most of a large file's record."""
+    record = _plain(value)
+    containers = record.get("block_containers") if isinstance(record, dict) else None
+    if not isinstance(containers, dict):
+        return record
+    for bucket in ("blocks", "block_groups"):
+        blocks = containers.get(bucket)
+        for block in blocks if isinstance(blocks, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if isinstance(code := block.get("code_metadata"), dict):
+                for key in _INDEXING_CODE_KEYS:
+                    code.pop(key, None)
+            if isinstance(row := block.get("data"), dict):
+                row.pop(_INDEXING_ROW_KEY, None)
+    return record
 
 
 class CitationJournal:
@@ -333,7 +407,7 @@ class CitationJournal:
     # ---- recording ----
 
     def delta(self, call_id: str | None = None) -> dict[str, JsonValue] | None:
-        """What changed since the last delta, held to ``DELTA_MAX_BYTES``; ``None`` when nothing did.
+        """What changed since the last delta, held to its bounds (``bound_delta``); ``None`` when nothing did.
 
         One that cannot be built names a source nobody can check, so the run's label and the sources its answer read
         are incomplete rather than empty; what it would have carried goes with the next delta that can be built."""
@@ -382,7 +456,7 @@ class CitationJournal:
         if isinstance(records, dict) and records:
             changed: dict[str, Any] = {}
             for vrid, record in records.items():
-                plain = _plain(record)
+                plain = _plain_record(record)
                 digest = canonical_digest(plain)
                 if self._records.get(str(vrid)) != digest:
                     self._records[str(vrid)] = digest
@@ -397,7 +471,8 @@ class CitationJournal:
             items = state.get(key)
             seen = getattr(self, attr)
             if isinstance(items, list) and len(items) > seen:
-                data[field] = [_plain(item) for item in items[seen:]]
+                plain_item = _plain_record if key == "tool_records" else _plain
+                data[field] = [plain_item(item) for item in items[seen:]]
                 setattr(self, attr, len(items))
         for field in ("finalResults", "toolRecords", "webRecords"):
             items = stubs.get(field)
