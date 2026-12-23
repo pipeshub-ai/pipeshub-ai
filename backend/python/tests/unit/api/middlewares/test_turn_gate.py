@@ -65,6 +65,8 @@ async def test_a_turn_that_waited_too_long_is_told_to_try_again() -> None:
     gate = TurnGate(app, limit=1, max_wait=0.01)
     first, late = _turn(gate, 0), _turn(gate, 1, sent=sent)
     await late
+    # the same sentence is on Node's list of texts a reader may see (reader-friendly.ts): change both
+    assert b"PipesHub is answering a lot of questions right now. Please try again in a minute." in sent[1]["body"]
     assert sent[0]["status"] == 503 and (b"retry-after", b"30") in sent[0]["headers"] and app.order == [0]
     app.go.set()
     await first
