@@ -1,6 +1,6 @@
 /**
  * Runnable with:
- *   node --test frontend/app/\(main\)/onboarding/utils/__tests__/storage-save-error.node.test.mjs
+ *   node --test frontend/app/components/storage-config/__tests__/storage-save-error.node.test.mjs
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';

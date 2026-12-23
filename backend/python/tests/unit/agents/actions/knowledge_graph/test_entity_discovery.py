@@ -846,7 +846,9 @@ class TestTheAppsItNames:
         _, text = await execute_search_entities(state, "who")
 
         assert "r4" not in text and "name p4" in text
-        assert sources_read_of_state(state) == {"recordIds": ["kb-9", "r1", "r2", "r3", "r4"], "complete": True}
+        # p4's record is not listed, but the result names the app it is in: the app is among what was read too.
+        assert json.loads(text)["results"][3]["apps"] == ["Confluence"]
+        assert sources_read_of_state(state) == {"recordIds": ["conf-1", "kb-9", "r1", "r2", "r3", "r4"], "complete": True}
 
     @pytest.mark.asyncio
     async def test_a_group_found_with_records_is_named_itself(self, patched) -> None:

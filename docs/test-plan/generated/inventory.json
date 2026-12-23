@@ -8210,7 +8210,8 @@
    "unmatchedTestGlobs": [
     "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
     "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json",
-    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts"
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts"
    ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
@@ -8236,6 +8237,36 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-forget.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-classify.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-e2e.redis.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-lag.perf.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-poison.redis.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.pg.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -8301,6 +8332,11 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
+     "level": "contract",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
      "level": "contract",
      "markers": []
     },
@@ -13995,6 +14031,7 @@
    "status": "built",
    "unmatchedTestGlobs": [
     "backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census.ts",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/named-run.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/folder-sandbox-broker.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/conversation-seeds.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census-rig.ts",
@@ -19519,6 +19556,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_search_exact_name.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_search_llm_resolver.py",
      "level": "unit",
      "markers": []
@@ -19545,6 +19587,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_people_recent.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_same_answer.py",
      "level": "unit",
      "markers": []
     },
@@ -26085,6 +26132,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/storage/__tests__/storage-page.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/teams/__tests__/api.test.ts",
      "level": "unit",
      "markers": []
@@ -26301,6 +26353,11 @@
     },
     {
      "path": "frontend/tests/e2e/workspace/services.spec.ts",
+     "level": "e2e-browser",
+     "markers": []
+    },
+    {
+     "path": "frontend/tests/e2e/workspace/storage.spec.ts",
      "level": "e2e-browser",
      "markers": []
     },
@@ -26613,6 +26670,11 @@
      "markers": []
     },
     {
+     "path": "deployment/docker-compose/tests/docstore_move_scripts_test.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/docker-compose/tests/engines_installer_test.sh",
      "level": "deployment",
      "markers": []
@@ -26679,6 +26741,11 @@
     },
     {
      "path": "deployment/docker-compose/tests/pg_backup_schedule_test.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/docker-compose/tests/pg_drill_exec_target_test.sh",
      "level": "deployment",
      "markers": []
     },
@@ -26934,6 +27001,11 @@
     },
     {
      "path": "deployment/helm/tests/test_kafka_waits_for_zookeeper.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_kind_generated_secrets.py",
      "level": "deployment",
      "markers": []
     },
