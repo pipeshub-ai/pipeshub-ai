@@ -87,11 +87,15 @@ a connected host):
 | `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile, on by default with PostgreSQL) |
 | `local-llm` | `ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373` (`local-ai` profile; its model file is copied into `LOCAL_LLM_MODELS_DIR`, see `deployment/docker-compose/scripts/local-ai-model.sh`) |
 
-Only the services of your profile run (`slim` uses Neo4j and Redis; `full` adds ArangoDB, etcd and Kafka; web
-search is optional and needs the internet anyway). The PostgreSQL services run only under the `postgres` and `postgres-migrate` profiles, and Compose builds
-their two images (`pull_policy: build`), which needs the internet: build them on a connected host and `docker load` them
-under these names. With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
-`PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring overlay takes `PROMETHEUS_IMAGE` and
+Only the services of your profile run (`slim` uses Neo4j and Redis; `full` adds ArangoDB, etcd and Kafka; web search
+is optional and needs the internet anyway). The PostgreSQL services run only under the `postgres` and
+`postgres-migrate` profiles, and Compose builds their two images, which needs the internet: build them on a connected
+host and `docker load` them under these names. With every image on the host, `install.sh --no-pull` and
+`--offline-bundle` build nothing; by hand, start with `docker compose up -d --no-build`, as Compose otherwise rebuilds
+the migration job's image on every `up`. Such a run also keeps the migration image it finds: after updating the
+checkout, build and load it again (on a connected host, run without `--no-pull`, or with `--build`). With PostgreSQL,
+the installer also turns on the `postgres-metrics` profile unless you run it with `PIPESHUB_PG_METRICS=off`, so mirror
+the two exporter images above as well, or turn the profile off. The monitoring overlay takes `PROMETHEUS_IMAGE` and
 `GRAFANA_IMAGE`.
 
 `local-llm` is named by digest, and `docker load` restores an image's tags, not the digest it was pulled by, on

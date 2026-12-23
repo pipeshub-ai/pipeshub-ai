@@ -621,6 +621,48 @@ eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
   check "the retry after Redis's repair still builds" "$out" "up#3:--build"
 )
 
+echo "== In-tree installer: a start from cached images builds nothing =="
+# On an offline host `up` must not build: the builds fetch from the internet. Compose rebuilds a pull_policy: build image
+# on every `up`, even when its tag is present (docs.docker.com/reference/compose-file/container-spec/#pull_policy).
+_pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
+  "$COMPOSE_DIR"/docker-compose*.yml)"
+check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
+eval "$(extract_fn no_build_when_images_cached "$INNER_INSTALLER")"
+eval "$(extract_fn compose_up "$INNER_INSTALLER")"
+(
+  SCRIPT_DIR="$TMP_ROOT/nobuild"; COMPOSE_FILES=(-f docker-compose.yml); PROJECT_NAME=p; ENV_FILE=.env; _PROGRESS=(--progress plain)
+  docker() {
+    case "$*" in
+      *"config --images") [[ -z "${CONFIG_FAILS:-}" ]] || return 1; printf '%s\n' app:1 pipeshubai/postgres:18-6 migrate:1 ;;
+      "image inspect "*) [[ " $PRESENT " == *" $3 "* ]] ;;
+      *) echo "docker $*" ;;
+    esac
+  }
+  all="app:1 pipeshubai/postgres:18-6 migrate:1"
+  PRESENT="$all"; no_build_when_images_cached false
+  check_exact "no pull, every image here: up builds nothing" "$(compose_up)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d --no-build"
+  PRESENT="$all"; no_build_when_images_cached true
+  check_exact "a run that pulled starts as before (a pull_policy: build image is rebuilt)" "$(compose_up)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d"
+  warned="$TMP_ROOT/nobuild-warn"; warn() { printf '%s\n' "$*" >>"$warned"; }
+  PRESENT="$all"; no_build_when_images_cached false
+  PRESENT="app:1"; no_build_when_images_cached false
+  check_exact "no pull, an image missing (a new revision): Compose may build it" "$(compose_up)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d"
+  check "and the warning names every image to docker load" "$(cat "$warned" 2>/dev/null)" "Not on this host: pipeshubai/postgres:18-6 migrate:1."
+  PRESENT="$all"; no_build_when_images_cached false
+  PRESENT="$all"; CONFIG_FAILS=1 no_build_when_images_cached false
+  check_exact "images that cannot be listed: start as before" "${_UP_ARGS[*]-}" ""
+  _UP_ARGS=(); check_exact "a source install's flags still reach up" "$(compose_up --build)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d --build"
+)
+# --build and --no-build together are refused, so the source install never makes the decision.
+_build_branch="$(awk '/^if \$_USE_BUILD; then/{g=1} g&&/^else/{exit} g{print}' "$INNER_INSTALLER")"
+check "the source install's start is found" "$_build_branch" 'compose_up_with_mongo_heal "up --build" --build'
+check_exact "the source install's start never passes --no-build" "$(grep -c no_build_when_images_cached <<<"$_build_branch")" "0"
+_pin_line="$(grep -n '^  pin_release_images ' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
+_nobuild_line="$(grep -n '^  no_build_when_images_cached "\$_DO_PULL"$' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
+[[ -n "$_pin_line" && -n "$_nobuild_line" && -n "$_start_line" && "$_pin_line" -lt "$_nobuild_line" && "$_nobuild_line" -lt "$_start_line" ]] \
+  && pass "the prebuilt start decides after the images are settled and before up" \
+  || fail "the prebuilt start decides after the images are settled and before up"
+
 # --stop must tear down ALL profile-gated containers (not just the active
 # profile) so leftover graph/broker containers do not block network removal.
 stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"

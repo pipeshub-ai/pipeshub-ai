@@ -1139,7 +1139,8 @@ services:
       nofile:
         soft: 4096
         hard: 4096
-    pull_policy: build
+    # Built only when this tag is missing: a change to ./postgres moves PG_IMAGE_REV (postgres/image-rev.txt), and an
+    # image loaded on an offline host is used as it is.
     build:
       context: ./postgres
       args:

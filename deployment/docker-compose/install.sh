@@ -276,7 +276,9 @@ Options:
       --version TAG    Pin a specific image tag (e.g. 0.7.0, latest, slim)
       --build          Build image locally from source instead of pulling from Docker Hub
       --no-pull        Do not refresh the image; start from the locally cached one
-                       (air-gapped hosts, or to keep a known-good/old image)
+                       (air-gapped hosts, or to keep a known-good/old image). With every
+                       image cached it builds none either, so the migration image stays as
+                       it is: after updating the checkout, run without --no-pull or with --build
       --offline-bundle MANIFEST
                        Air-gapped install from the release's offline bundle: checks its
                        signature offline (needs cosign on the host), then each file's
@@ -6588,8 +6590,28 @@ prepare_local_model_server() {
 }
 
 # The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
-compose_up()        { mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
-                      docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
+compose_up() {
+  mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
+  docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
+}
+_UP_ARGS=()
+# args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, it
+# builds none. Compose rebuilds a pull_policy: build image (the migration job's) on every up, from the internet, which an
+# offline host lacks. An image that is missing is still pulled or built, as before.
+no_build_when_images_cached() {
+  _UP_ARGS=()
+  [[ "$1" != true ]] || return 0
+  local images img missing=""
+  images="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images 2>/dev/null)" || return 0
+  while IFS= read -r img; do
+    [[ -z "$img" ]] || docker image inspect "$img" >/dev/null 2>&1 || missing+=" $img"
+  done <<<"$images"
+  if [[ -n "$missing" ]]; then
+    warn "Not on this host:${missing}. Compose pulls or builds them, which needs the internet; on an air-gapped host, docker load them first (air-gapped-install.md)."
+    return 0
+  fi
+  _UP_ARGS=(--no-build)
+}
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -7085,6 +7107,7 @@ else
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   prefetch_private_models
+  no_build_when_images_cached "$_DO_PULL"
   info "Starting containers..."
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
