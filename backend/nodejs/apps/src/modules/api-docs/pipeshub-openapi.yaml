@@ -16225,7 +16225,8 @@ components:
           description: |
             `no_longer_accessible`: a record the answer used can no longer be read
             by the reader. `deleted`: a source it used was deleted; on the
-            reader's own answer, nothing else hides it.
+            reader's own answer, nothing else hides it. A source that only the question names (a file, or a
+            picked source) gives `no_longer_accessible`, whether it is missing or not accessible.
             `access_check_unavailable`: access could not be confirmed; try again. In a shared chat, someone else's answer, judged
             by its label, gives one class of reason and never which source, tool,
             agent or earlier answer it was: `no_access`, it used something the

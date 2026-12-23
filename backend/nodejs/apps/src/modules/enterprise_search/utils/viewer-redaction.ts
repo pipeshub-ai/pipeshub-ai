@@ -1446,7 +1446,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked. A deleted record is one: whether its asker
-    // could still open it before is not known. With nothing else closed, they are told that it was deleted.
+    // could still open it before is not known. They are told that it was deleted when the answer itself used all that is
+    // closed; a source only the question names, or an earlier answer, is told like one they can't open.
     if (
       (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
       own.denied ||
@@ -1458,8 +1459,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       (u) => readable.asked.has(`u:${u}`) && !okUrl(u),
     );
     if (closed.length > 0 || closedUrls.length > 0) {
+      // Both lists were written as the answer was made, from sources its run was given after an access check.
+      const used = new Set([
+        ...(m.citations ?? []).map(recordIdOf),
+        ...(parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)
+          ?.recordIds ?? []),
+      ]);
       const isDeleted = (id?: string): boolean =>
-        id !== undefined && readable.deleted?.has(id) === true;
+        id !== undefined && used.has(id) && readable.deleted?.has(id) === true;
       // The address of a deleted record it cites is that record's.
       const deletedAt = new Set(
         (m.citations ?? [])
