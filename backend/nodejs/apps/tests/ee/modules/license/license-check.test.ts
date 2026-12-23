@@ -1178,30 +1178,56 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
-    it('when on, does not replace an upgrade another replica recorded after this pass read none', async () => {
-      const theirs = at(NOW, 22 * DAY_MS);
-      // The other replica, its clock 22 days ahead, commits its mark and its record just before this pass commits.
-      const racing: LicenseStore = {
-        read: (key) => store.read(key),
-        write: (key, value) => store.write(key, value),
-        async update(key, next) {
-          if (key === UPGRADE_KEY && (await store.read(key)) === null) {
-            const stamp = theirs.toISOString();
-            await store.write(CLOCK_KEY, { at: stamp, clock: stamp });
-            await store.write(UPGRADE_KEY, {
-              upgradedAt: stamp,
-              affected: null,
-            });
-          }
-          const value = next(await store.read(key));
-          if (value !== undefined) await store.write(key, value);
-        },
+    describe('when on, with another replica committing its record just before this pass commits', () => {
+      /** The shared store, where `theirs` and the clock mark it is dated from land before this pass's commit. */
+      const racingUpgrade = (theirs: UpgradeRecord): LicenseStore => {
+        let raced = false;
+        return {
+          read: (key) => store.read(key),
+          write: (key, value) => store.write(key, value),
+          async update(key, next) {
+            if (key === UPGRADE_KEY && !raced) {
+              raced = true;
+              await store.write(CLOCK_KEY, {
+                at: theirs.upgradedAt,
+                clock: theirs.upgradedAt,
+              });
+              await store.write(UPGRADE_KEY, theirs);
+            }
+            const value = next(await store.read(key));
+            if (value !== undefined) await store.write(key, value);
+          },
+        };
       };
-      const answer = await publishPermissionSync(racing, () => NOW, true);
-      expect((await upgrade()).upgradedAt).to.equal(theirs.toISOString());
-      expect(answer).to.deep.include({
-        allowed: true,
-        until: at(theirs, UPGRADE_GRACE_DAYS * DAY_MS).toISOString(),
+
+      it('does not replace it with a record of its own, after reading none', async () => {
+        // The other replica's clock is 22 days ahead.
+        const theirs = at(NOW, 22 * DAY_MS);
+        const record = { upgradedAt: theirs.toISOString(), affected: null };
+        const answer = await publishPermissionSync(
+          racingUpgrade(record),
+          () => NOW,
+          true,
+        );
+        expect(await upgrade()).to.deep.equal(record);
+        expect(answer).to.deep.include({
+          allowed: true,
+          until: at(theirs, UPGRADE_GRACE_DAYS * DAY_MS).toISOString(),
+        });
+      });
+
+      it('does not replace it with its own update of the record both read', async () => {
+        await enforcedAt(NOW);
+        // This pass would fill in "affected"; the other replica has just recorded the connectors' earlier answer.
+        await reportAffected(true);
+        const record = { upgradedAt: NOW.toISOString(), affected: false };
+        const answer = await publishPermissionSync(
+          racingUpgrade(record),
+          () => at(NOW, 1000),
+          true,
+        );
+        expect(await upgrade()).to.deep.equal(record);
+        expect(answer).to.deep.include({ allowed: false });
       });
     });
 
