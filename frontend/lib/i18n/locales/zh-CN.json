@@ -7120,6 +7120,7 @@
     "resizePreview": "调整文件预览面板大小",
     "viewCitations": "查看引用",
     "preview": "预览",
+    "tooLarge": "此文件过大，无法预览。请下载后打开。",
     "fileDetails": "文件详情",
     "recordDetails": "记录详情",
     "openNamedInSource": "在来源中打开 {{name}}"

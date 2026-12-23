@@ -7352,6 +7352,7 @@
     "resizePreview": "Změnit velikost panelu náhledu souboru",
     "viewCitations": "Zobrazit citace",
     "preview": "Náhled",
+    "tooLarge": "Tento soubor je pro náhled příliš velký. Otevřete ho po stažení.",
     "fileDetails": "Podrobnosti o souboru",
     "recordDetails": "Podrobnosti záznamu",
     "openNamedInSource": "Otevřít {{name}} ve zdroji"

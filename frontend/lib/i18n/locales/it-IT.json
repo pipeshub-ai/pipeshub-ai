@@ -7262,6 +7262,7 @@
     "resizePreview": "Ridimensiona pannello anteprima file",
     "viewCitations": "Visualizza citazioni",
     "preview": "Anteprima",
+    "tooLarge": "Questo file è troppo grande per l'anteprima. Scaricalo per aprirlo.",
     "fileDetails": "Dettagli file",
     "recordDetails": "Dettagli record",
     "openNamedInSource": "Apri {{name}} nell'origine"

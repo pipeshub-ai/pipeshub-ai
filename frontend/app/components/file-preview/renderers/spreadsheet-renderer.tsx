@@ -3,13 +3,19 @@
 import React, { useEffect, useMemo, useRef, useCallback, useReducer, memo } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import * as XLSX from 'xlsx';
+import { useTranslation } from 'react-i18next';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { PreviewLoader } from '../preview-loader';
 import { pressable } from '@/app/components/ui/pressable';
 import type { PreviewCitation } from '../types';
+import { declaredUnpackedBytes } from './zip-size';
 
 // ─── Constants ──────────────────────────────────────────────────────
 const MAX_ROWS = 5_000;
+/** A workbook is unpacked and read whole before MAX_ROWS applies. Past this many bytes that takes down the tab. */
+const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
+/** Kept in place of an error text, so the text follows the language on screen. */
+const TOO_LARGE = 'too-large';
 const COL_DEFAULT_WIDTH = 150;
 const COL_MIN_WIDTH = 30;
 const RESIZE_EDGE_PX = 5;
@@ -331,6 +337,7 @@ interface SpreadsheetRendererProps {
 export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, activeCitationId, citationClickVersion, onHighlightClick }: SpreadsheetRendererProps) {
   const { appearance } = useThemeAppearance();
   const isDark = appearance === 'dark';
+  const { t } = useTranslation();
   const [state, dispatch] = useReducer(viewerReducer, INITIAL_STATE);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableElRef = useRef<HTMLTableElement>(null);
@@ -373,6 +380,11 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
         if (!response.ok) throw new Error('Failed to fetch spreadsheet');
         const arrayBuffer = await response.arrayBuffer();
         if (cancelled) return;
+
+        if (declaredUnpackedBytes(arrayBuffer) > MAX_UNPACKED_BYTES) {
+          dispatch({ type: 'SET_ERROR', error: TOO_LARGE });
+          return;
+        }
 
         const wb = XLSX.read(arrayBuffer, XLSX_READ_OPTIONS);
         if (cancelled) return;
@@ -644,7 +656,9 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     return (
       <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
         <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>error_outline</span>
-        <Text size="3" weight="medium" color="red">{state.error || 'Failed to load spreadsheet'}</Text>
+        <Text size="3" weight="medium" color="red" align="center">
+          {state.error === TOO_LARGE ? t('filePreview.tooLarge') : state.error || 'Failed to load spreadsheet'}
+        </Text>
       </Flex>
     );
   }

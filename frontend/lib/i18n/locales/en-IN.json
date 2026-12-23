@@ -7150,6 +7150,7 @@
     "resizePreview": "Resize file preview panel",
     "viewCitations": "View citations",
     "preview": "Preview",
+    "tooLarge": "This file is too large to preview. Download it to open it.",
     "fileDetails": "File details",
     "recordDetails": "Record details",
     "openNamedInSource": "Open {{name}} in source"
