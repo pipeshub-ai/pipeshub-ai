@@ -643,8 +643,8 @@ def _without_ids(filters: object, gone: set[str]) -> object:
     return json.dumps(out) if isinstance(filters, str) else out
 
 
-def _without_titles(filters: object, ids: AbstractSet[str] | None = None) -> object:
-    """``filters`` with the ``name`` of each saved node (``nodes[].name``; only of those in ``ids``, when given) left out, as a JSON string when it came as one. A
+def _without_titles(filters: object, keep: AbstractSet[str] = frozenset()) -> object:
+    """``filters`` with the ``name`` of each saved node (``nodes[].name``), but for the ids in ``keep``, left out, as a JSON string when it came as one. A
     value that is not such an object is returned as it is: an unreadable limit must stay unreadable, never become no limit."""
     parsed = filters
     if isinstance(filters, str):
@@ -655,7 +655,8 @@ def _without_titles(filters: object, ids: AbstractSet[str] | None = None) -> obj
     if not isinstance(parsed, dict) or not isinstance(parsed.get("nodes"), list):
         return filters
     stripped = {**parsed, "nodes": [
-        {f: v for f, v in n.items() if f != "name"} if isinstance(n, dict) and (ids is None or n.get("id") in ids) else n
+        {f: v for f, v in n.items() if f != "name"}
+        if isinstance(n, dict) and not (isinstance(n.get("id"), str) and n["id"] in keep) else n
         for n in parsed["nodes"]
     ]}
     return json.dumps(stripped) if isinstance(filters, str) else stripped

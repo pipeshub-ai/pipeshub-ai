@@ -1657,14 +1657,14 @@ async def _assert_knowledge_sources_exist(
 
 async def _assert_service_account_knowledge(
     connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, user_id: str, *, bound: bool,
-    licensed: Callable[[], Awaitable[bool]],
+    licensed: Callable[[], Awaitable[bool]], may_name: Callable[[str], bool] | None = None,
 ) -> None:
     """A service-account agent may be used by anyone in the organisation, so it may only be
     given sources shared with the whole organisation: no personal connector, and a collection
     only when it is bound to a service account. Without a licence key, an unbound agent
     searches as its creator, so it may only be given the connectors everyone can already see.
     A source that is not the organisation's (or no longer exists) is refused too. The run
-    applies the same rule."""
+    applies the same rule. A refusal names a source ``may_name`` refuses by its id."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return
@@ -1685,7 +1685,10 @@ async def _assert_service_account_knowledge(
         # Only the editor's own source is named.
         if app.get("createdBy") != user_id:
             return "one that someone else owns"
-        return app.get("name") or str(app.get("_key") or app.get("id"))
+        source_id = str(app.get("_key") or app.get("id"))
+        if may_name is not None and not may_name(source_id):
+            return source_id
+        return app.get("name") or source_id
 
     personal = [
         label(a) for a in apps if a.get("type") != kb and a.get("scope") == ConnectorScope.PERSONAL.value

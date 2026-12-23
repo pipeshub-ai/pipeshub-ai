@@ -79,7 +79,10 @@ from app.api.agent_knowledge_limit import (
     hide_sources_outside_connection,
     knowledge_to_save,
 )
-from app.api.connection_limit import connectors_inside_connection
+from app.api.connection_limit import (
+    connector_outside_connection,
+    connectors_inside_connection,
+)
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
     confirmed_role,
@@ -1697,6 +1700,7 @@ def _write_hooks(
     return AgentWriteHooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
         knowledge_to_save=bounded_knowledge if connection_limit(request.state.user) is not None else None,
+        may_name_source=lambda connector_id: not connector_outside_connection(request, connector_id),
     )
 
 

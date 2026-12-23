@@ -69,7 +69,8 @@ def graph() -> InMemoryGraph:
         return {"groups": [], "records": [{"id": i, "vrid": "", "connectorId": FOLDERS[i]} for i in record_ids if i in FOLDERS]}
 
     async def check_access(_user: str, _org: str, *, node_ids: Iterable[str] = (), scopes: Iterable[Any] = (), **_: object) -> AccessCheck:
-        live = {i for i in node_ids if i in FOLDERS and not g.nodes["records"][i].get("isDeleted")}
+        docs = g.nodes["records"]
+        live = {i for i in node_ids if i in FOLDERS and not docs[i].get("isDeleted") and not docs[i].get("userCannotOpen")}
         inside = {i for i in live if all(s.admits({"id": i, "connectorId": FOLDERS[i]}) for s in scopes)}
         return AccessCheck(node_ids=frozenset(live), node_ids_in_scope=frozenset(inside))
 
@@ -94,6 +95,11 @@ def _stored(graph: InMemoryGraph) -> dict[str, dict[str, Any]]:
     linked = {e["_to"].split("/", 1)[1] for e in graph.edges["agentHasKnowledge"]}
     docs = [d for k, d in graph.nodes["agentKnowledge"].items() if k in linked]
     return {d["connectorId"]: json.loads(d["filters"]) if isinstance(d["filters"], str) else d["filters"] for d in docs}
+
+
+def _without_empty(stored: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """A save may add an empty list to a source's filters."""
+    return {k: {f: v for f, v in filters.items() if v} for k, filters in stored.items()}
 
 
 def _shown(knowledge: list[dict[str, Any]]) -> dict[str, str]:
@@ -190,8 +196,7 @@ def test_a_save_of_what_the_token_was_shown_changes_nothing(graph: InMemoryGraph
     client = _client(graph)
     shown = _call(client, "GET")["agent"]["knowledge"]
     _call(client, "PUT", body={"name": "Renamed", "knowledge": [{"connectorId": k["connectorId"], "filters": k["filters"]} for k in shown]})
-    kept = {k: {f: v for f, v in filters.items() if v} for k, filters in _stored(graph).items()}  # an empty list may be added
-    assert kept == SAVED and graph.nodes[AGENTS]["shared"]["name"] == "Renamed"
+    assert _without_empty(_stored(graph)) == SAVED and graph.nodes[AGENTS]["shared"]["name"] == "Renamed"
 
 
 def test_a_folder_in_the_trash_is_kept_by_a_limited_save(graph: InMemoryGraph) -> None:
@@ -204,6 +209,106 @@ def test_a_save_does_not_change_the_reach_of_a_source_the_token_does_not_cover(
     graph: InMemoryGraph, source: str, filters: dict[str, Any],
 ) -> None:
     assert _refused(graph, "PUT", AGENT, {"knowledge": [{"connectorId": source, "filters": filters}]})[0] == 400
+
+
+def _save(graph: InMemoryGraph, source: str, filters: dict[str, Any]) -> None:
+    graph.nodes["agentKnowledge"][f"k-{source}"].update(filters=json.dumps(filters), filtersParsed=filters)
+
+
+@pytest.mark.parametrize("state", ["isDeleted", "userCannotOpen"])
+def test_a_source_the_limit_names_whole_can_be_used_whole_though_its_folder_cannot_be_opened(graph: InMemoryGraph, state: str) -> None:
+    graph.nodes["records"]["f-whole"][state] = True
+    _call(_client(graph), "PUT", body={"knowledge": _sources(WHOLE)})
+    assert _stored(graph) == {**KEPT, WHOLE: {}}
+
+
+def test_a_source_the_limit_names_whole_can_be_removed_though_the_user_cannot_open_its_folder(graph: InMemoryGraph) -> None:
+    graph.nodes["records"]["f-whole"]["userCannotOpen"] = True
+    test_a_save_of_what_the_token_was_shown_changes_nothing(graph)
+    _call(_client(graph), "PUT", body={"knowledge": []})
+    assert _stored(graph) == KEPT
+
+
+@pytest.mark.parametrize("limit", [None, LIMIT], ids=["no limit", "limit"])
+def test_a_source_that_reaches_only_the_trash_comes_back_from_a_save_that_leaves_it_out(
+    graph: InMemoryGraph, limit: dict[str, list[str]] | None,
+) -> None:
+    graph.nodes["records"]["f-whole"]["isDeleted"] = True
+    _call(_client(graph, limit), "PUT", body={"knowledge": []})
+    assert _stored(graph)[WHOLE]["records"] == ["f-whole"]
+
+
+@pytest.mark.parametrize("other", [
+    {"connectorId": OUT_FOLDERS}, {"orgId": "org-2"}, None,
+], ids=["in another source", "in another organization", "not found"])
+@pytest.mark.parametrize("state", ["isDeleted", "userCannotOpen"])
+def test_a_source_that_reaches_a_folder_not_known_to_lie_in_it_stays_as_stored(
+    graph: InMemoryGraph, other: dict[str, str] | None, state: str,
+) -> None:
+    _save(graph, WHOLE, _folders("f-whole", "f-hidden"))
+    graph.nodes["records"]["f-hidden"].update({"connectorId": WHOLE, state: True, **(other or {})})
+    if other is None:
+        graph.nodes["records"].pop("f-hidden")
+        graph.check_access = AsyncMock(return_value=AccessCheck(node_ids_in_scope=frozenset({"f-whole", "f-in"})))
+    _call(_client(graph), "PUT", body={"knowledge": []})
+    assert _without_empty(_stored(graph)) == {**KEPT, WHOLE: _folders("f-whole", "f-hidden")}
+    assert _refused(graph, "PUT", AGENT, {"knowledge": _sources(WHOLE)})[0] == 400
+
+
+@pytest.mark.parametrize("source", [WHOLE, PART])
+@pytest.mark.parametrize("key", [{}, {"id": ""}], ids=["no id", "empty id"])
+def test_a_saved_title_without_an_id_is_not_shown_and_not_lost(graph: InMemoryGraph, source: str, key: dict[str, str]) -> None:
+    saved = {**SAVED[source], "nodes": [*SAVED[source]["nodes"], {**key, "name": "Title unknown", "nodeType": "folder"}]}
+    _save(graph, source, saved)
+    client = _client(graph)
+    payload = _call(client, "GET")
+    assert "Title unknown" not in json.dumps(payload) and "Title f-in" in json.dumps(payload)
+    shown = [{"connectorId": k["connectorId"], "filters": k["filters"]} for k in payload["agent"]["knowledge"]]
+    _call(client, "PUT", body={"knowledge": shown})
+    assert _stored(graph)[source]["nodes"] == saved["nodes"]
+    assert "Title unknown" in json.dumps(_call(_client(graph, None), "GET"))
+
+
+def test_a_title_left_out_of_a_source_the_token_covers_is_not_lost(graph: InMemoryGraph) -> None:
+    saved = {"records": ["f-whole"], "nodes": _folders("f-whole", "f-hidden")["nodes"]}  # f-hidden is titled, not reached
+    _save(graph, WHOLE, saved)
+    client = _client(graph)
+    knowledge = _call(client, "GET")["agent"]["knowledge"]
+    assert "Title f-hidden" not in json.dumps(knowledge)
+    _call(client, "PUT", body={"knowledge": [{"connectorId": k["connectorId"], "filters": k["filters"]} for k in knowledge]})
+    assert _stored(graph)[WHOLE]["nodes"] == saved["nodes"]
+
+
+_LICENCE_TEXT = (
+    "Without a license key, an agent that isn't bound to a service account searches as its creator, so it can use only "
+    "sources everyone in the organization can see. Remove {}, or bind the agent to a service account."
+)
+
+
+@pytest.mark.parametrize("body", [{}, {"knowledge": []}], ids=["sources not sent", "sources left out"])
+@pytest.mark.parametrize(("change", "text"), [
+    ({"scope": "personal"}, "Personal sources ({}) can't be attached to an agent that runs as a service account."),
+    ({"type": "KB"}, "Collections ({}) can be attached to a service-account agent only when it is bound to a service account."),
+    ({"type": "DRIVE WORKSPACE"}, _LICENCE_TEXT),
+], ids=["personal", "collection", "licence"])
+def test_a_refused_conversion_names_a_source_outside_the_limit_by_its_id(
+    graph: InMemoryGraph, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], change: dict[str, str], text: str,
+) -> None:
+    monkeypatch.setattr("app.modules.agents.service.agent_service.permission_sync_licensed", AsyncMock(return_value=False))
+    for app in graph.nodes["apps"].values():
+        app["type"] = "S3"
+    # The source of each kind the token covers is refused by its name.
+    for source in (OUT, WHOLE) if not body else (OUT,):
+        graph.nodes["apps"][source].update(change)
+
+    def refusal(limit: dict[str, list[str]] | None) -> str:
+        sent = {"isServiceAccount": True, **body, **({"knowledge": _sources(OUT)} if body and limit is None else {})}
+        response = _client(graph, limit).request("PUT", AGENT, headers=as_user("alice"), json=sent)
+        assert response.status_code == 400, response.text
+        return response.json()["detail"].removeprefix("Invalid request: ")
+    named = [f"Name {WHOLE}"] if not body else []
+    assert refusal(LIMIT) == text.format(", ".join([*named, OUT]))
+    assert refusal(None) == text.format(", ".join([*named, f"Name {OUT}"]))
 
 
 def test_a_save_without_a_limit_replaces_the_sources_as_before(graph: InMemoryGraph) -> None:

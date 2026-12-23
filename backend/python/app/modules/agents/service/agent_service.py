@@ -108,6 +108,8 @@ class AgentWriteHooks:
     knowledge_to_save: Callable[
         [dict[str, dict[str, Any]], list[Any]], Awaitable[dict[str, dict[str, Any]]]
     ] | None = None
+    # `may_name_source(connector_id)`: whether a refusal may name that knowledge source; it is named by its id otherwise.
+    may_name_source: Callable[[str], bool] | None = None
 
 
 class AgentService:
@@ -259,6 +261,7 @@ class AgentService:
                 knowledge_sources, graph_provider, org_key, user_context["userId"],
                 bound=bool(service_account_binding),
                 licensed=lambda: permission_sync_licensed(self._config),
+                may_name=self._hooks.may_name_source,
             )
         else:
             # A service agent's sources are checked above; every other agent's are checked here.
@@ -755,6 +758,7 @@ class AgentService:
                 user_context["userId"],
                 bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
                 licensed=lambda: permission_sync_licensed(self._config),
+                may_name=self._hooks.may_name_source,
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
         api_actions_as_agent = (
