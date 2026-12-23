@@ -1849,7 +1849,7 @@ class WebConnector(BaseConnector):
                 earliest = min(self._domain_next_retry_at[d] for d in domain_map)
                 sleep_secs = max(0.0, earliest - now)
                 if sleep_secs > 0:
-                    self.logger.info("Sleeping %.0fs before next domain retry", sleep_secs)
+                    self.logger.debug("Sleeping %.0fs before next domain retry", sleep_secs)
                     await asyncio.sleep(sleep_secs)
 
                 now = asyncio.get_event_loop().time()

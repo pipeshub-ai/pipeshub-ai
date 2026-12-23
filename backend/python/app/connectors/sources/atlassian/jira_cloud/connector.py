@@ -1457,7 +1457,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._ancestor_read_failed = False
         while frontier:
             depth += 1
-            self.logger.info(f"🧹 Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
+            self.logger.debug(f"🧹 Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
             issues = await self._bulk_fetch_ancestor_level(frontier)
             fetched = [issue for issue in issues if issue]
             self._remember_parent_levels(fetched)

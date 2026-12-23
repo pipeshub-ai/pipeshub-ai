@@ -402,7 +402,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         )
                     # Otherwise nothing was learned: the stored answer stands and is asked again next run.
                     if result is not None:
-                        self.logger.info(
+                        self.logger.debug(
                             f"A share with {domain} {'does not reach' if result is False else 'reaches'} the people of "
                             f"{other}{'' if result is False or covered else '; asked again next run, of other people'}"
                         )

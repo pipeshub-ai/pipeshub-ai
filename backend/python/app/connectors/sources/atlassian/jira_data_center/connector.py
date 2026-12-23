@@ -4038,7 +4038,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._ancestor_read_failed = False
         while frontier:
             depth += 1
-            self.logger.info("Placeholder sweep: backfilling %s ancestor stub(s)", len(frontier))
+            self.logger.debug("Placeholder sweep: backfilling %s ancestor stub(s)", len(frontier))
             issues = await self._fetch_ancestor_level(frontier)
 
             backfills: list[tuple[Record, list[Permission]]] = []

@@ -2869,7 +2869,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # If bot has workspace info, use it
                     if workspace_id:
                         bot_user = user
-                        self.logger.info(f"Found bot user with workspace: {user.get('id')}")
+                        self.logger.debug(f"Found bot user with workspace: {user.get('id')}")
                 else:
                     self.logger.debug(
                         f"Skipping user: {user.get('name', 'Unknown')} "

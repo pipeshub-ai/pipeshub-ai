@@ -1435,7 +1435,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         total = 0
         while frontier:
-            self.logger.info(f"Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
+            self.logger.debug(f"Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
             results = await self._fetch_ancestor_level(org_id, frontier)
 
             backfills: list[tuple[Record, list[Permission]]] = []

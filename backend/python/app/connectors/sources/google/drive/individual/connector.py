@@ -1100,7 +1100,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
 
         total = 0
         while frontier:
-            self.logger.info(f"📁 Placeholder sweep: backfilling {len(frontier)} ancestor(s)")
+            self.logger.debug(f"📁 Placeholder sweep: backfilling {len(frontier)} ancestor(s)")
             metadata_by_id = await fetch_ancestor_metadata(
                 frontier,
                 self._fresh_drive_data_source,

@@ -1492,7 +1492,7 @@ class NextcloudConnector(BaseConnector):
                 stale = [r for r in stale if r.id not in kept_ids]
 
         if stale:
-            self.logger.info(
+            self.logger.debug(
                 f"[Full Sync] Removing {len(stale)} record(s) no longer in Nextcloud or in the sync filters"
             )
         removed_all = True

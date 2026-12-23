@@ -658,7 +658,7 @@ class UsersSync:
             enriched[member_id] = user_obj
             done = len(enriched)
             if done - last_progress_logged >= progress_every or done == total:
-                self.logger.info("Enriching GitLab members: %s/%s done", done, total)
+                self.logger.debug("Enriching GitLab members: %s/%s done", done, total)
                 last_progress_logged = done
 
         self.logger.info("Enriched %s GitLab members with full user objects", len(enriched))
