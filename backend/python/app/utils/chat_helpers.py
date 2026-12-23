@@ -1352,8 +1352,9 @@ def _merge_graph_into_blob_record(
     # A link the graph hides stays hidden, whatever the blob copy says; another
     # record's copy does not hide this one's.
     stored_hides = not copy_of_another and merged.get("hide_weburl")
-    merged["hide_weburl"] = bool(stored_hides or hides_web_url(
-        base_doc.get("hideWeburl"), base_doc.get("connectorName"), base_doc.get("connectorId")))
+    # The record's own flag only: a link its source may not keep is replaced where it is shown (``shown_web_url``),
+    # which gives the record's page; read as hidden, the header would give no link at all.
+    merged["hide_weburl"] = bool(stored_hides or base_doc.get("hideWeburl"))
     # The source's fields are this record's own in the graph; a stored copy's are never used.
     merged["edition_fields"] = edition_fields_of(base_doc)
     return merged
@@ -1398,8 +1399,7 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["source_created_at"] = base_doc.get("sourceCreatedAtTimestamp")
     record_dict["source_updated_at"] = base_doc.get("sourceLastModifiedTimestamp")
     record_dict.update(graph_record_dates(base_doc))
-    record_dict["hide_weburl"] = hides_web_url(
-        base_doc.get("hideWeburl"), base_doc.get("connectorName"), base_doc.get("connectorId"))
+    record_dict["hide_weburl"] = bool(base_doc.get("hideWeburl"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
     record_dict["edition_fields"] = edition_fields_of(base_doc)
@@ -3127,8 +3127,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                         rec["preview_renderable"] = graph_rec.get("previewRenderable", True)
                         rec["mime_type"] = graph_rec.get("mimeType")
                         rec["weburl"] = graph_rec.get("webUrl")
-                        rec["hide_weburl"] = hides_web_url(
-                            graph_rec.get("hideWeburl"), graph_rec.get("connectorName"), graph_rec.get("connectorId"))
+                        rec["hide_weburl"] = bool(graph_rec.get("hideWeburl"))
                         rec["source_created_at"] = graph_rec.get("sourceCreatedAtTimestamp")
                         rec["source_updated_at"] = graph_rec.get("sourceLastModifiedTimestamp")
                         _put_graph_dates(rec, graph_rec, copy_of_another=copy_of_another)

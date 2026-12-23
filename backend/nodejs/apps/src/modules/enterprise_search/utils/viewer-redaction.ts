@@ -958,8 +958,9 @@ const withCitationProvenance = <C extends CitationEntry | null>(
     typeof meta.recordId === 'string'
       ? provenance.get(meta.recordId)
       : undefined;
-  // A stored citation of a source whose link spells folders is answered with the record's own page.
-  const link = ownPageLink(meta.recordId, meta.connector);
+  // A stored citation of a source whose link spells folders is answered with the record's own page. A public page
+  // has no record: its recordId is its address, so it keeps the address it was cited with.
+  const link = isPage(meta as CitedMeta) ? null : ownPageLink(meta.recordId, meta.connector);
   if (
     entry === undefined &&
     link === null &&
@@ -2229,7 +2230,7 @@ const hitRecord = (h: unknown): string | undefined =>
 const savedHit = (h: unknown): unknown => {
   const meta = (h as CitedDoc | null)?.metadata as
     Record<string, unknown> | undefined;
-  const link = meta ? ownPageLink(meta.recordId, meta.connector) : null;
+  const link = meta && !isPage(meta as CitedMeta) ? ownPageLink(meta.recordId, meta.connector) : null;
   return link ? { ...(h as object), metadata: { ...meta, ...link } } : h;
 };
 const recordEntries = (s: ViewerSearch): Array<[string, string]> =>

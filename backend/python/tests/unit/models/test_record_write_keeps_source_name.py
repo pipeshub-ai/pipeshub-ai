@@ -233,3 +233,28 @@ def test_a_record_group_with_a_known_name_writes_that_name() -> None:
         _group_doc(connectorName="SHAREPOINT ONLINE")).to_arango_base_record_group()["connectorName"] == "SHAREPOINT ONLINE"
     built = RecordGroup(name="Ops", external_group_id="x", connector_name="BOX", connector_id="box-app", group_type="DRIVE")
     assert built.to_arango_base_record_group()["connectorName"] == "BOX"
+
+
+@pytest.mark.parametrize(("app_type", "source"), [
+    ("Local FS", "LOCAL_FS"), ("LOCAL_FS", "LOCAL_FS"), ("Coding Sandbox", "CODING_SANDBOX"),
+    ("CODING_SANDBOX", "CODING_SANDBOX"), ("Local Repository", "LOCAL REPOSITORY"), ("SharePoint Online", "SHAREPOINT ONLINE"),
+])
+def test_an_app_type_spelled_with_spaces_or_underscores_is_its_connectors_own_value(app_type: str, source: str) -> None:
+    assert app_source(app_type) == source
+
+
+def test_a_local_fs_record_of_its_own_app_keeps_its_link() -> None:
+    from app.models.entities import forget_app_types, learn_app_types
+
+    class Apps:
+        async def get_document(self, key: str, collection: str) -> dict | None:
+            return {"_key": key, "type": "Local FS"} if (key, collection) == ("lfs-app", "apps") else None
+
+    forget_app_types()
+    try:
+        asyncio.run(learn_app_types(Apps(), ["lfs-app"]))
+        assert keeps_source_link("LOCAL_FS", "lfs-app") is True
+        assert answered_link("file:///home/a/notes.md", False, "LOCAL_FS", "r1", connector_id="lfs-app") == \
+            "file:///home/a/notes.md"
+    finally:
+        forget_app_types()

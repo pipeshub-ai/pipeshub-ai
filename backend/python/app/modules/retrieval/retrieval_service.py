@@ -2320,9 +2320,10 @@ class RetrievalService:
                         result["metadata"]["kbId"] = record.get("kbId", None)
                         # A link the record hides, or one that may name folders, is the record's page, for every reader.
                         link = stored_link_fields(record, record_id)
-                        if link["hideWeburl"]:
-                            record.update(link)
                         weburl = link["webUrl"]
+                        if link["hideWeburl"]:
+                            # The shared record keeps its own hide flag: later readers apply the same rule to it.
+                            record["webUrl"] = weburl
                         result["metadata"]["webUrl"] = weburl
                         result["metadata"]["recordName"] = record.get("recordName")
                         result["metadata"]["previewRenderable"] = record.get("previewRenderable", True)

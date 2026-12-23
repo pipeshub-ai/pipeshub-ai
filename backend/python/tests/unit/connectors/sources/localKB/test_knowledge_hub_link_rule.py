@@ -89,3 +89,11 @@ async def test_a_named_node_is_read_with_its_hide_flag(key: str, collection: str
     [node] = await readable_named_nodes(store, "ukey", "o-1", {key: ["n1"]}, [])
     assert node.doc.get("hideWeburl") is True
     assert "hideWeburl" in selection_scope._NAMED_FIELDS[collection]
+
+
+def test_an_app_row_keeps_the_page_the_listing_builds_for_it() -> None:
+    doc: dict[str, Any] = {"id": "app-9", "name": "Box", "nodeType": "app", "connector": "BOX", "connectorId": "app-9",
+                           "webUrl": "/app/app-9", "hideWeburl": None}
+    assert _service()._doc_to_node_item(doc).webUrl == "/app/app-9"
+    other = {**doc, "webUrl": "https://box.example/folder/1"}
+    assert _service()._doc_to_node_item(other).webUrl is None, "only the page built from the app's own id"

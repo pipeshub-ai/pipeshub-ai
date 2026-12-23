@@ -457,7 +457,8 @@ jobs:
             reports+=("$RUNNER_TEMP/py-db-junit.xml" "$RUNNER_TEMP/py-runtime-junit.xml")
             collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
           fi
-          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}"
+          # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
+          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::'
 
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).

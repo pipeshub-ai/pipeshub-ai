@@ -438,13 +438,31 @@ def _record_hops(seeds: Sequence[str], parents: Mapping[str, Any]) -> dict[str, 
 
 
 def _held_whole(seed: str, nodes: Mapping[str, Any], parents: Mapping[str, Any]) -> bool:
-    """Whether every record above ``seed`` is held and within ``_MAX_HOPS`` hops of it."""
+    """Whether every record above ``seed`` is held and within ``_MAX_HOPS`` hops of it, and every group above those
+    records is held: a store's group walk is bounded too, and the reads here go on from records only, so a group
+    parent the adjacency lacks means the trail may miss a readable group above it."""
     hops = _record_hops([seed], parents)
-    return all(
+    if not all(
         pid in nodes and hop < _MAX_HOPS
         for nid, hop in hops.items()
         for e in parents.get(nid) or () if _record_parent(e) and (pid := str(e["parent_id"]))
-    )
+    ):
+        return False
+    seen, level = set(hops), list(hops)
+    while level:
+        above = []
+        for nid in level:
+            for e in parents.get(nid) or ():
+                if e.get("parent_type") != "recordGroup" or not e.get("parent_id"):
+                    continue
+                pid = str(e["parent_id"])
+                if pid not in nodes:
+                    return False
+                if pid not in seen:
+                    seen.add(pid)
+                    above.append(pid)
+        level = above
+    return True
 
 
 def _app_node(

@@ -1,3 +1,5 @@
+import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
+
 /**
  * Fields a stored record carries for the services' own use. The query service
  * leaves them out of the records it returns, and so does this API: a saved
@@ -186,13 +188,21 @@ export const keepsSourceLink = (connector: unknown): boolean =>
   connector !== 'KB' &&
   (SOURCE_PATH_AS_STORED.has(connector) || ITEM_ONLY_LINKS.has(connector));
 
-/** The link fields a stored copy of a record is answered with unless its source keeps its link: its own page. */
+/**
+ * The link fields a stored copy of a record is answered with unless its source keeps its link: its own page. A file a
+ * tool read straight from its connector (a `live:` id) was never saved, so it has no page: it keeps what it was given.
+ */
 export function ownPageLink(
   recordId: unknown,
   connector: unknown,
 ): { webUrl: string; hideWeburl: true } | null {
   if (keepsSourceLink(connector)) return null;
-  if (typeof recordId !== 'string' || recordId === '') return null;
+  if (
+    typeof recordId !== 'string' ||
+    recordId === '' ||
+    recordId.startsWith(LIVE_RECORD_ID_PREFIX)
+  )
+    return null;
   return { webUrl: `/record/${recordId}`, hideWeburl: true };
 }
 

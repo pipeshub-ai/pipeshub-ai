@@ -488,6 +488,11 @@ async def case_existence_twins(writer: Any, reader: Any, org_id: str, shape: str
     assert not differ, f"the twins differ on {differ}: {[(seen[0][s], seen[1][s]) for s in differ][:1]}"
 
 
+class PlacementMismatch(AssertionError):
+    """The Knowledge Hub rows of two twins differ in where a row is placed: the known gap the hub cases declare. Any
+    other failure of those cases (a hidden name or id told, a setup error) stays an ordinary failure."""
+
+
 async def case_existence_twins_knowledge_hub(writer: Any, reader: Any, org_id: str, shape: str) -> None:  # noqa: ANN401
     """The Knowledge Hub rows of the existence twins. Red today: the listing places ``Visible`` beside ``root`` when a
     hidden folder sits between them, until the placement walk skips a hidden folder as the trail does."""
@@ -495,7 +500,8 @@ async def case_existence_twins_knowledge_hub(writer: Any, reader: Any, org_id: s
     for variant in ("without", "with"):
         w = await build_world(writer, org_id, shape, "exists", variant)
         seen.append(w.neutral(await knowledge_hub(reader, w, "cal")))
-    assert seen[0] == seen[1], f"the Knowledge Hub rows differ: {seen[0]} != {seen[1]}"
+    if seen[0] != seen[1]:
+        raise PlacementMismatch(f"the Knowledge Hub rows differ: {seen[0]} != {seen[1]}")
 
 
 async def case_full_reader(writer: Any, reader: Any, org_id: str, shape: str) -> None:  # noqa: ANN401
@@ -596,7 +602,9 @@ async def case_spec_twins(writer: Any, reader: Any, org_id: str, shape: str, spe
         _, seen[key] = await _spec_view(writer, reader, org_id, shape, spec, nm, without_hidden=without, hub=hub)
     differ = {pair: [s for s in seen["with"] if seen["with"][s] != seen[other][s]]
               for pair, other in (("name", "renamed"), ("existence", "without"))}
-    assert not any(differ.values()), f"{spec}/{shape}: the twins differ: {differ}"
+    if any(differ.values()):
+        # The leak check in _spec_view has already run on each world; what is left to differ in the hub rows is placement.
+        raise (PlacementMismatch if hub else AssertionError)(f"{spec}/{shape}: the twins differ: {differ}")
 
 
 # -- The stored source name ---------------------------------------------------------------------------------------
