@@ -566,3 +566,16 @@ describe('Picker tree — browsing as another viewer', () => {
     expect(api.getNodeChildren.mock.calls.some(([, , params]) => 'viewer' in params)).toBe(false);
   });
 });
+
+it('shows a loaded collection the server finds and the match here misses', async () => {
+  const report = root('q3', 'Q3_Report', true);
+  api.listCollectionsForChat.mockResolvedValue({ knowledgeBases: [report], nextCursor: null });
+  api.searchNodes.mockImplementation(async ({ flattened }: { flattened?: boolean }) => page(flattened === false ? [report] : []));
+  render(<Host filterMode="collections" />);
+  await screen.findByText('Q3_Report');
+
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'q3 report' } });
+
+  await waitFor(() => expect(api.searchNodes).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText('Q3_Report')).toBeTruthy();
+});

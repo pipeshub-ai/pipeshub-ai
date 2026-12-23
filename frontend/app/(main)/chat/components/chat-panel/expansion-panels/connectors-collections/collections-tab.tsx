@@ -337,7 +337,11 @@ export function CollectionsTab({
         : { origins: filterMode === 'connectors' ? 'CONNECTOR' : filterMode === 'collections' ? 'COLLECTION' : undefined },
     [restricted, collections, filterMode]
   );
-  const listedRootIds = useMemo(() => new Set(collections.map((c) => c.id)), [collections]);
+  // Only the rows on screen: the server also finds names the match here misses ("q3 report" finds "Q3_Report").
+  const listedRootIds = useMemo(
+    () => new Set((filterMode === 'collections' ? flatKbItems : groupedCollections.flatMap(([, items]) => items)).map((c) => c.id)),
+    [filterMode, flatKbItems, groupedCollections]
+  );
   const matchingRootCount =
     filterMode === 'collections' ? flatKbItems.length : groupedCollections.reduce((n, [, items]) => n + items.length, 0);
   const emptyText = filterMode === 'connectors' ? t('chat.noConnectorsFound') : t('message.noCollections');

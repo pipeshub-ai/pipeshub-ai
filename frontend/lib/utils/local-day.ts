@@ -26,7 +26,8 @@ export function startOfPickedDay(day: string): number {
 export function addLocalDays(time: number | Date, days: number): number {
   const date = new Date(startOfLocalDay(time));
   date.setDate(date.getDate() + days);
-  return date.getTime();
+  // Where the clocks go forward at midnight a day starts at 01:00, which the day before or after must not inherit.
+  return startOfLocalDay(date);
 }
 
 /** Local calendar days from `earlier`'s day to `later`'s: 0 on the same day, 1 when `earlier` was yesterday. */

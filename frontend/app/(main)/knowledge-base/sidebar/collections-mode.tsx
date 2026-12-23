@@ -253,7 +253,7 @@ export function CollectionsMode({
   // data exists). Once trees are populated, subsequent loads (e.g. auto-expand)
   // should not blank out the sidebar.
   const hasAnyData = filteredSharedTree.length > 0 || filteredPrivateTree.length > 0;
-  if (isLoading && !hasAnyData) {
+  if (isLoading && !hasAnyData && !loadFailed) {
     return <SidebarListShimmerRows count={6} />;
   }
 
@@ -274,7 +274,9 @@ export function CollectionsMode({
 
   return (
     <>
-      {loadFailed && !isLoading && onRetryLoad ? <SidebarLoadError onRetry={onRetryLoad} /> : null}
+      {/* It stays while the list is read again, so keyboard focus stays on its button if that fails too. */}
+      {loadFailed && onRetryLoad ? <SidebarLoadError onRetry={() => !isLoading && onRetryLoad()} /> : null}
+      {loadFailed && isLoading && !hasAnyData ? <SidebarListShimmerRows count={6} /> : null}
 
       {/* Shared section */}
       <CollectionTreeSection

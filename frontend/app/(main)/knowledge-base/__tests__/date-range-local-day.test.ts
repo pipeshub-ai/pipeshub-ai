@@ -19,6 +19,8 @@ describe.each([
   // zone, 16 December, then a day the clocks change on (where they do), each as [start, end)
   ['America/Los_Angeles', '2026-12-16T08:00Z', '2026-12-17T08:00Z', '2026-03-08', '2026-03-08T08:00Z', '2026-03-09T07:00Z'],
   ['America/Los_Angeles', '2026-12-16T08:00Z', '2026-12-17T08:00Z', '2026-11-01', '2026-11-01T07:00Z', '2026-11-02T08:00Z'],
+  // The clocks go forward at midnight: the day starts at 01:00.
+  ['America/Santiago', '2026-12-16T03:00Z', '2026-12-17T03:00Z', '2026-09-06', '2026-09-06T04:00Z', '2026-09-07T03:00Z'],
   ['Asia/Tokyo', '2026-12-15T15:00Z', '2026-12-16T15:00Z', '2026-03-08', '2026-03-07T15:00Z', '2026-03-08T15:00Z'],
   ['UTC', '2026-12-16T00:00Z', '2026-12-17T00:00Z', '2026-03-08', '2026-03-08T00:00Z', '2026-03-09T00:00Z'],
 ])('date filter in %s (%s)', (zone, start, end, changeDay, changeStart, changeEnd) => {

@@ -2258,9 +2258,13 @@ describe('Knowledge base sidebar — the collections list cannot be read', () =>
     );
     expect(sidebar.queryByText('No private files or folders have been added yet')).toBeNull();
 
-    // A second failure keeps saying it.
-    fireEvent.click(sidebar.getByRole('button', { name: /Try again/ }));
-    expect(await sidebar.findByRole('alert')).toBeTruthy();
+    // A second failure keeps saying it, with the keyboard still on the button.
+    const retry = sidebar.getByRole('button', { name: /Try again/ });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(useKnowledgeBaseStore.getState().isLoadingFlatCollections).toBe(false));
+    expect(sidebar.getByRole('alert')).toBeTruthy();
+    expect(document.activeElement).toBe(sidebar.getByRole('button', { name: /Try again/ }));
 
     withCollections();
     fireEvent.click(sidebar.getByRole('button', { name: /Try again/ }));
