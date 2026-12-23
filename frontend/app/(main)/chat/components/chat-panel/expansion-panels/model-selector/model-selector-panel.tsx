@@ -574,7 +574,7 @@ function ModelItem({ model, isSelected, onSelect, multi = false, disabled = fals
         <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 0 }}>
           <Flex align="center" gap="2" wrap="wrap">
             <ModelLogo provider={model.provider} />
-            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+            <Text size="2" weight="medium" truncate title={name} style={{ color: 'var(--text-primary)', minWidth: 0 }}>
               {name}
             </Text>
             {providerName && (

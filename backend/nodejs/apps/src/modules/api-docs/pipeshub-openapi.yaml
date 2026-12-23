@@ -25915,6 +25915,7 @@ components:
           example: "gpt-5.6-luna"
         modelFriendlyName:
           type: string
+          maxLength: 100
           description: |
             Display name for the model. Only allowed when `model` is a single name
             (not comma-separated).
@@ -89041,6 +89042,7 @@ paths:
                         minLength: 1
                       modelFriendlyName:
                         type: string
+                        maxLength: 100
                       isMultimodal:
                         type: boolean
                       isReasoning:
