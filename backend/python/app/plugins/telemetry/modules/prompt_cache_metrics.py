@@ -16,12 +16,16 @@
 
 These families stay on the install: the pusher leaves every series named with ``backend.LOCAL_ONLY_PREFIXES`` out of the
 telemetry it sends. Labels are routes (the usage source before ``:``), model and provider names and closed enums,
-never an id. Conversation ids and people are held only as salted digests. A conversation's digest is dropped a day
-after its last call. A person matches for five minutes after their call started; how long their digest is held past
-that depends on the store, since a sample can reach the matcher up to five minutes late:
+never an id. Conversation ids and people are held only as salted digests. A person matches for five minutes after
+their call started. How long a digest is held is set by the store, and in process by activity, not by a clock:
 - Redis: a pair expires ten minutes after its last write (``RedisSharedPrefixMatcher``).
-- In process: a start is pruned once ten minutes old, but only when the next sender arrives, so an idle process holds
-  it until then; never past the process (``SharedPrefixMatcher``).
+- In process, people (``SharedPrefixMatcher``): a start becomes stale ten minutes after it (a sample can reach the
+  matcher up to five minutes late). Each new sender drops the stale starts of its own pair, and whole pairs at the
+  front of the map (least recently sent) until it reaches one that still holds a fresh start, so a stale start in
+  another pair stays until that pair is sent again or reaches the front.
+- In process, conversations (``ConversationGaps``): a digest becomes stale a day after its last call and is dropped
+  when the next gap is recorded, so an idle process keeps it longer.
+Both in-process maps are bounded in size, and nothing in them outlives the process.
 """
 
 from __future__ import annotations
@@ -195,8 +199,9 @@ def _drop_older(entries: OrderedDict[str, float], now: float, keep_s: float) -> 
 
 
 class ConversationGaps:
-    """When each (conversation, route) last started a call, under a salted digest, for a day at most; only the gap
-    between two starts leaves, as an observation.
+    """When each (conversation, route) last started a call, under a salted digest; only the gap between two starts
+    leaves, as an observation. An entry a day old is dropped by the next recorded gap, so an idle process keeps it
+    longer.
 
     shortcut: per process; a conversation evicted (``max_conversations``), or served by another worker, starts again
     with no gap, which undercounts gaps under heavy load. Upgrade to a shared store if the long-gap share matters."""
