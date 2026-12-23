@@ -30,6 +30,7 @@ const sessionErasureSchema = new Schema<SessionErasureDocument>(
     lastErrorType: { type: String, default: null },
     holder: { type: String, default: null },
     leaseExpiresAt: { type: Number, default: null },
+    runTextErased: { type: Boolean, default: undefined },
   },
   {
     collection: 'agentSessionErasures',

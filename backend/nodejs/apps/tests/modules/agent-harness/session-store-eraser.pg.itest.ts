@@ -14,6 +14,9 @@ import { PgSessionRunLookup } from '../../../src/libs/repositories/agent-harness
 import { PgSessionStoreEraser } from '../../../src/libs/repositories/agent-harness/session-store-eraser/pg';
 import type { EnvelopeCipher } from '../../../src/modules/agent-harness/application/envelope-cipher';
 import type { RunKeyDigest } from '../../../src/modules/agent-harness/domain/run-key-digest';
+import { PgErasureJobStore } from '../../../src/libs/repositories/agent-harness/session-erasure/pg';
+import { PgExecutionStore } from '../../../src/libs/repositories/agent-harness/execution/pg';
+import { expectErasedRun, namedRun } from './support/named-run';
 import { PgStack, boundStore, hexOrg, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg } from './support/harness-pg';
 
 /** Nothing here can be opened: the eraser must still find what the envelopes point at. */
@@ -195,6 +198,60 @@ for (const bin of pgBins()) {
       const [kept] = await sql<{ doc: Record<string, unknown> }>(`SELECT doc FROM harness.session_events WHERE org_id = $1`, [other]);
       expect(kept!.doc).to.have.property('sealed');
       expect(await sql(`SELECT 1 FROM harness.command_receipts WHERE org_id = $1`, [other])).to.have.length(1);
+    });
+
+    it('the names and paths a person chose leave the runs, in batches; another session and another org keep theirs', async () => {
+      const [org, other] = [hexOrg(), hexOrg()];
+      const runs = 120;
+      const add = (orgId: string, sessionId: string, runId: string) =>
+        sql(`INSERT INTO harness.runs (org_id, run_id, doc, region) VALUES ($1, $2, $3, 'r')`, [orgId, runId, JSON.stringify(namedRun(orgId, sessionId, runId))]);
+      for (let i = 0; i < runs; i += 1) await add(org, 'S', `run-${i}`);
+      await add(org, 'Q', 'run-q');
+      await add(other, 'S', 'run-0');
+      const stored = () => sql<{ org_id: string; run_id: string; triggered: boolean; doc: Record<string, unknown> }>(`SELECT org_id, run_id, triggered, doc FROM harness.runs ORDER BY org_id, run_id`);
+
+      expect(await eraser().tombstoneJournal(org, 'S', [])).to.include({ runInputs: runs, runKeys: 0 });
+      const once = await stored();
+      const erased = once.filter((row) => row.org_id === org && row.run_id !== 'run-q');
+      expect(erased).to.have.length(runs);
+      for (const row of erased) {
+        expectErasedRun(row.doc);
+        expect(row.triggered, 'still a run of its schedule').to.equal(true);
+      }
+      for (const row of once.filter((r) => !erased.includes(r))) {
+        expect(row.doc).to.deep.equal(namedRun(row.org_id, row.run_id === 'run-q' ? 'Q' : 'S', row.run_id));
+      }
+
+      expect(await eraser().tombstoneJournal(org, 'S', [])).to.include({ runInputs: 0, runKeys: 0 });
+      expect(await stored()).to.deep.equal(once);
+    });
+
+    it('an erased run is not claimed again and its pin is still read', async () => {
+      const org = hexOrg();
+      await sql(`INSERT INTO harness.runs (org_id, run_id, doc, region) VALUES ($1, 'run-1', $2, 'r')`, [org, JSON.stringify({ ...namedRun(org, 'S', 'run-1'), absoluteDeadlineAt: Date.now() + 3_600_000 })]);
+      await eraser().eraseRunText(org, 'S');
+      const runs = boundStore(new PgExecutionStore());
+      expect((await runs.readClaimSubject(org, 'run-1'))?.pinned?.spec.budgets).to.be.an('object');
+      const claim = { orgId: org, runId: 'run-1', workerId: 'w', attemptId: 'a', leaseDurationMs: 1_000 };
+      let refused = '';
+      await runs.claim(claim).catch((error: Error) => {
+        refused = error.message;
+      });
+      expect(refused).to.equal('Run is not claimable');
+      expect((await sql<{ status: string }>(`SELECT doc->>'status' AS status FROM harness.runs WHERE org_id = $1`, [org]))[0]!.status).to.equal('completed');
+    });
+
+    it('an erasure completed earlier is listed until its runs are cleared, as the jobs role; a pending one never', async () => {
+      const [org, other] = [hexOrg(), hexOrg()].sort() as [string, string];
+      const job = (orgId: string, sessionId: string, status: string) =>
+        sql(`INSERT INTO harness.session_erasures (org_id, session_id, doc, region) VALUES ($1, $2, $3, 'r')`, [orgId, sessionId, JSON.stringify({ orgId, sessionId, status })]);
+      await job(org, 'S', 'completed');
+      await job(org, 'T', 'pending');
+      await job(other, 'S', 'completed');
+      const jobs = new PgErasureJobStore();
+      expect(await jobs.keepingRunText(null, 10)).to.deep.equal({ sessions: [{ orgId: org, sessionId: 'S' }, { orgId: other, sessionId: 'S' }], next: null });
+      await inOrg(org, () => jobs.runTextErased(org, 'S'));
+      expect(await jobs.keepingRunText(null, 10)).to.deep.equal({ sessions: [{ orgId: other, sessionId: 'S' }], next: null });
     });
 
     describe('T5 retention across orgs', () => {

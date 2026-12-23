@@ -18,6 +18,7 @@ import {
   PAYLOAD_GC_GRACE_MS,
   RECEIPT_TTL_MS,
   RETENTION_SWEEP_BATCH,
+  RUN_TEXT_PAGES,
   RETENTION_SWEEP_INTERVAL_MS,
   RETENTION_SWEEP_LEASE_MS,
   RETENTION_SWEEP_LEASE_NAME,
@@ -42,8 +43,11 @@ import {
   ArtifactEraser,
   AttachmentCarriers,
   AttachmentEraser,
+  ErasedSession,
+  ErasuresKeepingRunText,
   SessionErasureQueue,
   SessionRunLookup,
+  SessionStoreEraser,
   UnsentAttachments,
 } from '../ports/session-erasure';
 import { ATTACHMENT_ERASE_PAGE } from '../domain/session-erasure';
@@ -83,6 +87,8 @@ export interface RetentionSweepReport {
   expiredSnapshots: number;
   /** Spend records the cost eraser's sweep moved (`CostEraser.sweep`; none without one). */
   costLedger: number;
+  /** Sessions erased before `eraseRunText` existed whose runs were cleared now. */
+  erasedRunText: number;
 }
 
 /** OWD-12: the stored engine sandbox snapshots, each org's TTL, and how a stored object is deleted. */
@@ -123,6 +129,11 @@ export interface RetentionSweeperDependencies<Tx> {
   snapshots?: SnapshotExpiry | null;
   /** What a lost commit left of the month's spend records; absent: none are kept. */
   costLedger?: Pick<CostEraser, 'sweep'> | null;
+  /** Absent: the runs of sessions erased earlier are left as they are. */
+  erasedRunText?: {
+    erasures: ErasuresKeepingRunText;
+    stores: Pick<SessionStoreEraser, 'eraseRunText'>;
+  } | null;
   /** Absent: no chat attachments to collect (no query service composed). */
   unsentAttachments?: {
     uploads: UnsentAttachments;
@@ -155,6 +166,12 @@ export class RetentionSweeper<Tx> {
   private running = false;
   /** Where the lost-enqueue pass continues; per process, so a restart rescans once. */
   private requeueAfter: ErasureRequestCursor | null = null;
+  /** Where the pass over earlier erasures continues; `done` until a restart walks them once more. */
+  private runTextPass:
+    { after: ErasedSession | null; failed: boolean } | 'done' = {
+    after: null,
+    failed: false,
+  };
   /** When this process next asks for waiting uploads; a restart asks at once. */
   private unsentAttachmentsDueAt = 0;
   private readonly logger: HarnessLogger;
@@ -240,6 +257,9 @@ export class RetentionSweeper<Tx> {
           'cost_ledger',
           () => this.deps.costLedger?.sweep(now) ?? Promise.resolve(0),
         ),
+        erasedRunText: await this.part('erased_run_text', () =>
+          this.eraseKeptRunText(),
+        ),
       };
       if (Object.values(report).some((count) => count > 0)) {
         this.logger.info(
@@ -277,6 +297,53 @@ export class RetentionSweeper<Tx> {
       );
       return 0;
     }
+  }
+
+  /**
+   * The runs of sessions erased before the `journal` step called
+   * `eraseRunText`, a bounded part of the erasure records per tick. Each is
+   * marked once cleared, so a later walk only reads past it; one that failed
+   * is met again by the next walk, and holds back none of the others.
+   */
+  private async eraseKeptRunText(): Promise<number> {
+    const kept = this.deps.erasedRunText;
+    if (!kept) return 0;
+    let erased = 0;
+    for (let page = 0; page < RUN_TEXT_PAGES; page += 1) {
+      const pass = this.runTextPass;
+      if (pass === 'done' || erased >= RETENTION_SWEEP_BATCH) break;
+      const { sessions, next } = await kept.erasures.keepingRunText(
+        pass.after,
+        RETENTION_SWEEP_BATCH,
+      );
+      let failed = pass.failed;
+      for (const { orgId, sessionId } of sessions) {
+        try {
+          await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
+            await kept.stores.eraseRunText(orgId, sessionId);
+            await kept.erasures.runTextErased(orgId, sessionId);
+          });
+          erased += 1;
+        } catch (error) {
+          failed = true;
+          this.logger.warn(
+            'retention.erased_run_text_failed',
+            harnessLogMeta('retention.erased_run_text_failed', {
+              orgId,
+              sessionId,
+              errorType: errorType(error),
+            }),
+          );
+        }
+      }
+      if (next !== null) {
+        this.runTextPass = { after: next, failed };
+        continue;
+      }
+      this.runTextPass = failed ? { after: null, failed: false } : 'done';
+      break;
+    }
+    return erased;
   }
 
   /**

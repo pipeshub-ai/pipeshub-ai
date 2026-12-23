@@ -7,10 +7,11 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { getCurrentOrgId } from '../../../src/libs/context/orgContext';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { InMemoryErasureJobStore } from '../../../src/modules/agent-harness/adapters/in-memory-session-erasure';
-import { RetentionSweeper } from '../../../src/modules/agent-harness/application/retention-sweeper';
+import { RetentionSweeper, RetentionSweeperDependencies } from '../../../src/modules/agent-harness/application/retention-sweeper';
 import { InMemoryConversations } from '../../../src/modules/agent-harness/adapters/in-memory-conversations';
 import {
   DAY_MS,
@@ -59,6 +60,7 @@ function sweeperOn(options: {
   failPayloads?: boolean;
   leader?: boolean;
   release?: (name: string, holder: string) => Promise<void>;
+  erasedRunText?: RetentionSweeperDependencies<unknown>['erasedRunText'];
 }) {
   const now = 100 * DAY_MS;
   const calls: Calls = { payloads: [], receipts: [], admissions: [], drafts: [] };
@@ -115,6 +117,7 @@ function sweeperOn(options: {
       },
     },
     transaction: (work) => work(undefined),
+    erasedRunText: options.erasedRunText ?? null,
     lease: {
       tryAcquire: () => Promise.resolve(options.leader ?? true),
       release: options.release ?? (() => Promise.resolve()),
@@ -191,6 +194,49 @@ describe('T5 retention sweeper (RTN-2, GC)', () => {
     expect(await fixture.jobs.find('org-1', 's-expired')).to.include({ reason: 'retention', by: null });
     expect(await fixture.jobs.find('org-1', 's-live')).to.equal(null);
     expect((await fixture.sweeper.tick())?.requeued).to.equal(0);
+  });
+
+  it('clears the runs of sessions erased before, once each, and tries one that failed again on the next walk', async () => {
+    const all = Array.from({ length: 450 }, (_, i) => ({ orgId: i % 2 === 0 ? 'org-1' : 'org-2', sessionId: `s-${String(i)}` }));
+    const done = new Set<string>();
+    const cleared: string[] = [];
+    const reads: number[] = [];
+    let broken = true;
+    const { sweeper } = sweeperOn({
+      erasedRunText: {
+        erasures: {
+          keepingRunText: async (after, limit) => {
+            const from = after === null ? 0 : all.findIndex((s) => s.sessionId === after.sessionId) + 1;
+            const page = all.slice(from, from + limit);
+            reads.push(page.length);
+            return {
+              sessions: page.filter((s) => !done.has(s.sessionId)),
+              next: page.length < limit ? null : page.at(-1)!,
+            };
+          },
+          runTextErased: async (_orgId, sessionId) => void done.add(sessionId),
+        },
+        stores: {
+          eraseRunText: async (orgId, sessionId) => {
+            expect(getCurrentOrgId()).to.equal(orgId);
+            if (broken && sessionId === 's-3') throw new Error('down');
+            cleared.push(sessionId);
+            return { runInputs: 0 };
+          },
+        },
+      },
+    });
+    const counts: number[] = [];
+    // 199, then two pages (200 reaches the batch), then the rest; the walk had a failure, so it starts over.
+    for (let tick = 0; tick < 3; tick += 1) counts.push((await sweeper.tick())!.erasedRunText);
+    expect(counts.reduce((a, b) => a + b, 0)).to.equal(449);
+    broken = false;
+    for (let tick = 0; tick < 3; tick += 1) await sweeper.tick();
+    expect(cleared).to.have.length(450);
+    expect(new Set(cleared).size).to.equal(450);
+    const settled = reads.length;
+    expect((await sweeper.tick())!.erasedRunText).to.equal(0);
+    expect(reads.length, 'a finished walk reads no more').to.equal(settled);
   });
 
   it('a failing part does not hold back the others', async () => {

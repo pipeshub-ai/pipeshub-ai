@@ -39,6 +39,9 @@ import { ControlRun } from '../../../src/modules/agent-harness/domain/execution'
 import { sessionAppend } from '../../../src/modules/agent-harness/domain/session-participants';
 import { LeaderLease } from '../../../src/modules/agent-harness/ports/leader-lease';
 import { without } from './support/without';
+import { erasedPin } from '../../../src/modules/agent-harness/domain/erased-run';
+import { canonicalJson } from '../../../src/modules/agent-harness/contracts/canonical-json';
+import { expectErasedPin, namedPin } from './support/named-run';
 
 /** Erasure in these tests runs over no conversation document (E7B's guard reads 'absent'). */
 const NO_CONVERSATION = { state: () => Promise.resolve('absent' as const) };
@@ -320,6 +323,7 @@ function stepDeps(runs: FakeRun[]) {
       erasePayloads: () => Promise.resolve({ payloads: 4 }),
       tombstoneJournal: () =>
         Promise.resolve({ events: 5, v1Events: 0, receipts: 1, admissionReceipts: 1, runInputs: 1 }),
+      eraseRunText: () => Promise.reject(new Error('not used')),
     },
     conversations: { erase: () => Promise.resolve({ citations: 1, messages: 2, sessions: 1, attachments: 0, attachmentBlobs: 0 }) },
     journal: {
@@ -569,6 +573,39 @@ describe('E7 session erasure: the steps', () => {
       error = caught;
     }
     expect(error).to.be.instanceOf(ErasureOwnershipLostError);
+  });
+});
+
+describe('E7: what an erased run keeps of its pin', () => {
+  const stored = canonicalJson(namedPin());
+
+  it('drops every name and path, and keeps a spec its readers after the run still read', () => {
+    expectErasedPin(erasedPin(stored)!);
+  });
+
+  it('erasing it again changes nothing', () => {
+    const once = erasedPin(stored)!;
+    expect(erasedPin(once)).to.equal(once);
+  });
+
+  it('a field no reader is listed for goes, in the spec and in its extension', () => {
+    const pin = namedPin();
+    const spec = pin.spec as unknown as { extensions: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+    spec['later'] = SENTINEL;
+    spec.extensions['x.pipeshub']!['later'] = SENTINEL;
+    spec.extensions['x.other'] = { later: SENTINEL };
+    expect(erasedPin(canonicalJson(pin))).to.not.include(SENTINEL);
+  });
+
+  it('keeps an older spec without an executor or an extension as it was', () => {
+    const { executor: _executor, gates: _gates, extensions: _extensions, ...spec } = namedPin().spec;
+    const old = canonicalJson({ ...namedPin(), spec: { ...spec, schemaVersion: 2 } });
+    expect(erasedPin(old)).to.equal(old);
+  });
+
+  it('text that is no pin is not kept', () => {
+    expect(erasedPin(SENTINEL)).to.equal(null);
+    expect(erasedPin(JSON.stringify({ note: SENTINEL }))).to.equal(null);
   });
 });
 
