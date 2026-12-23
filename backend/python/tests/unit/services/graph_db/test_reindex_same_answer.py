@@ -114,3 +114,32 @@ class TestRecord:
     async def test_a_caller_with_access_is_told_the_origin_is_unknown(self, store: str) -> None:
         answer = await _reindex_record(store, ODD_ORIGIN, opens=True)
         assert (answer["code"], answer["reason"]) == (400, "Unsupported record origin: ELSEWHERE")
+
+
+class TestFailedRead:
+    """A read that fails during the access check is an error, not the answer for a missing item."""
+
+    @pytest.mark.parametrize("record", [SYNCED, UPLOADED, ODD_ORIGIN, CODE], ids=["synced", "uploaded", "odd origin", "code"])
+    async def test_the_record_routes_user_read_is_asked_to_raise(self, store: str, record: dict) -> None:
+        assert (await _reindex_with_failing_read(store, record, "get_user_by_user_id"))["code"] == 500
+
+    async def test_the_collection_read_is_asked_to_raise(self, store: str) -> None:
+        assert (await _reindex_with_failing_read(store, UPLOADED, "_get_kb_context_for_record"))["code"] == 500
+
+    @pytest.mark.parametrize("group", [GROUP, GROUP_WITHOUT_CONNECTOR], ids=["group", "without connector"])
+    async def test_the_group_routes_user_read_is_asked_to_raise(self, store: str, group: dict) -> None:
+        assert (await _reindex_with_failing_read(store, group, "get_user_by_user_id", is_group=True))["code"] == 500
+
+
+async def _reindex_with_failing_read(store: str, item: dict, read: str, *, is_group: bool = False) -> dict:
+    """``read`` fails as the stores do: None, unless the caller asks it to raise."""
+    async def failing(*_a: object, raise_on_error: bool = False, **_k: object) -> None:
+        if raise_on_error:
+            raise ConnectionError("store down")
+
+    provider = _provider(store, item)
+    setattr(provider, read, failing)
+    with org_context.bind(org_context.OrgContext(ORG, "user-1", "user", "jwt", "req-1")):
+        if is_group:
+            return await provider.reindex_record_group_records("item", 0, "user-1", ORG)
+        return await provider.reindex_single_record("item", "user-1", ORG, MagicMock())

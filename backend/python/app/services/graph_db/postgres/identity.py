@@ -1239,7 +1239,8 @@ class IdentityMixin(PgBase):
             WHERE org_id = $1 AND coll = 'apps' AND id = $2 AND doc->>'type' = $4 RETURNING doc""", [org, kb_id, _j(clean), _KB], transaction, write=True)
         return _arango(_doc(rows[0]["doc"]), "apps") if rows else None
 
-    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None = None) -> dict | None:
+    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None = None, *,
+                                         raise_on_error: bool = False) -> dict | None:  # noqa: ARG002 - a failed read always raises here
         rows = await self._id_rows("""/* pipeshub:graph.get_kb_context_for_record */ SELECT kb.id, kb.doc->>'name' AS name, kb.doc->>'orgId' AS org FROM graph.edges b
             JOIN graph.nodes kb ON kb.org_id = b.org_id AND kb.coll = 'apps' AND kb.id = b.to_id AND kb.doc->>'type' = $3
             WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = $2 ORDER BY kb.id LIMIT 1""", [current_org_id(), record_id, _KB], transaction)

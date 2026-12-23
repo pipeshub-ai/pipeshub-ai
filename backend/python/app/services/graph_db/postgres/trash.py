@@ -534,7 +534,7 @@ class TrashMixin(PgBase):
             self.logger.debug(f"📋 Record details - Origin: {origin}, Connector: {connector_name}, ConnectorId: {connector_id}")
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, org_id=org_id)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
                 return refusal
 
@@ -547,7 +547,7 @@ class TrashMixin(PgBase):
             # Check permissions based on origin type
             if origin == OriginTypes.UPLOAD.value:
                 # KB record - check KB permissions
-                kb_context = await self._get_kb_context_for_record(record_id)
+                kb_context = await self._get_kb_context_for_record(record_id, raise_on_error=True)
                 if not kb_context:
                     return {
                         "success": False,
@@ -747,7 +747,7 @@ class TrashMixin(PgBase):
             connector_name = record_group.get("connectorName", "")
 
             # Get user
-            user = await self.get_user_by_user_id(user_id, org_id=org_id)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             user_key = (user or {}).get("_key") or (user or {}).get("id")
             if not user_key:
                 return refusal
