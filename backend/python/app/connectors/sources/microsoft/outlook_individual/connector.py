@@ -148,6 +148,7 @@ from app.models.entities import (
     SourcePerson,
 )
 from app.models.permission import Permission
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.microsoft.microsoft import (
     GraphMode,
     MSGraphClientWithDelegatedAuth,
@@ -1675,7 +1676,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # Skip DB lookup if existing_record is provided (reindex case)
             if existing_record is None:
                 existing_record = await self._get_existing_record(org_id, message_id)
-            is_new = existing_record is None
+            # A mail back from Deleted Items is as it was. Taken as new, it is written, which takes it out of our trash.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
