@@ -477,3 +477,22 @@ class TestOverHttp:
         user = {**USER, "isOAuth": True, "oauthScopes": ["semantic:write"]}
         client = self._client(user, request.app.container)
         assert client.get("/api/v1/records/r-1/read").status_code == 403
+
+
+def test_the_spec_documents_both_answers_of_a_record_without_content() -> None:
+    """Node maps the service's 500 to 502. The spec names the 502 of a failed store read on both record routes, and
+    keeps the 200 `No record found` of an indexed record with no stored content: clients, the MCP tool among them,
+    key on that literal."""
+    from pathlib import Path
+
+    import yaml
+
+    spec = yaml.safe_load(
+        (Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text()
+    )
+    content = spec["paths"]["/connectors/record/{recordId}/content"]["get"]["responses"]
+    assert "No record found" in content["200"]["description"]
+    assert "502" in content
+    schema = spec["components"]["schemas"]["GetRecordContentResponseSchema"]["description"]
+    assert "No record found" in schema and "502" in schema
+    assert "502" in spec["paths"]["/connectors/record/{recordId}/blocks/{blockIndex}"]["get"]["responses"]
