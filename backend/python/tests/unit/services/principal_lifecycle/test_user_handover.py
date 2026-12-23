@@ -148,7 +148,7 @@ async def test_a_team_passed_on_twice_comes_back_whoever_is_restored_first() -> 
     g.docs["users"]["uk"]["isActive"] = False
 
     async def record(items: list[dict]) -> None:
-        await record_handover(kv, ORG, "admin1", heir_user_id="admin2", heir_key="jk", items=items)
+        await record_handover(g, kv, ORG, "admin1", heir_user_id="admin2", heir_key="jk", items=items)
 
     await transfer_user_ownership(g, ORG, user_key="hk", user_id="admin1", heir_user_id="admin2", record=record)
     g.docs["users"]["hk"]["isActive"] = False

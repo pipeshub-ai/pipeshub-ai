@@ -435,7 +435,7 @@ async def a_removed_owners_team_gets_the_heir_until_a_restore(graph: Any, org_id
         return ((await graph.get_edge(keys[name], users, team, teams, permission, raise_on_error=True)) or {}).get("role")
 
     async def record(items: list[dict]) -> None:
-        await record_handover(kv, org_id, f"uid-{keys['gone']}", heir_user_id=f"uid-{keys['heir']}", heir_key=keys["heir"], items=items)
+        await record_handover(graph, kv, org_id, f"uid-{keys['gone']}", heir_user_id=f"uid-{keys['heir']}", heir_key=keys["heir"], items=items)
 
     with bind(OrgContext(org_id, None, "job", "job:test", "t")):
         await graph.batch_upsert_nodes([{
