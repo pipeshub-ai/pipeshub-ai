@@ -2996,20 +2996,43 @@ export class UserController {
     for (const restored of restoredUsers) {
       auditUserChange('user.restore', restored._id, 'invite');
     }
-    // What the delete handed to the heir comes back; the connectors service does the same for the graph on userAdded.
-    const returned = new Map<string, Partial<UserAddedEvent>>();
-    for (const removed of deletedUsers) {
-      if (!restoredUsers.some((u) => u._id === removed._id)) continue;
-      const returnedCollections = await giveBackProjects(
-        orgId,
-        removed._id,
-        removed.purge,
-      );
-      if (returnedCollections.length > 0 && removed.purge?.heirUserId)
-        returned.set(removed._id, {
-          heirUserId: removed.purge.heirUserId,
-          returnedCollections,
+    // What the delete handed to the heir comes back, and the connectors service does the same for the graph on
+    // userAdded. No later invite sends that event again, so nothing that can fail stands between the two, and one
+    // person's failure keeps nobody else from theirs; the first one is thrown once everything else is done.
+    let failed: Error | undefined;
+    for (const { _id: userId, email } of restoredUsers) {
+      const removed = deletedUsers.find((u) => u._id === userId);
+      let returned: Partial<UserAddedEvent> = {};
+      try {
+        const returnedCollections = removed
+          ? await giveBackProjects(orgId, userId, removed.purge)
+          : [];
+        if (returnedCollections.length > 0 && removed?.purge?.heirUserId)
+          returned = {
+            heirUserId: removed.purge.heirUserId,
+            returnedCollections,
+          };
+      } catch (error) {
+        failed ??= error instanceof Error ? error : new Error(String(error));
+      }
+      if (!userId || !email) continue;
+      try {
+        await this.eventService.start();
+        await this.eventService.publishEvent({
+          eventType: EventType.NewUserEvent,
+          timestamp: Date.now(),
+          payload: {
+            orgId,
+            userId,
+            email,
+            syncAction: SyncAction.Immediate,
+            restored: removed !== undefined,
+            ...returned,
+          },
         });
+      } catch (error) {
+        failed ??= error instanceof Error ? error : new Error(String(error));
+      }
     }
 
     for (let i = 0; i < existingUsers.length; ++i) {
@@ -3143,21 +3166,6 @@ export class UserController {
           'User ID missing while inviting restored user. Please ensure user restoration was successful.',
         );
       }
-      const event: Event = {
-        eventType: EventType.NewUserEvent,
-        timestamp: Date.now(),
-        payload: {
-          orgId: orgId,
-          userId: userId,
-          email,
-          syncAction: SyncAction.Immediate,
-          restored: deletedUsers.some((u) => u._id === userId),
-          ...returned.get(userId),
-        },
-      };
-      await this.eventService.start();
-      await this.eventService.publishEvent(event);
-
       const statusCode = await this.sendInviteMail(
         email,
         userId,
@@ -3174,6 +3182,8 @@ export class UserController {
         emitPlatformEvent('user.invited', { orgId, userId });
       }
     }
+
+    if (failed) throw failed;
 
     return {
       invited: newUsers.length,

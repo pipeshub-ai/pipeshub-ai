@@ -353,6 +353,35 @@ async def test_what_the_heir_keeps_is_not_open_to_the_restored_person(named: boo
     assert not _member(g, "uk", "kb-private") and _role(g, "uk", "kb-private") is None
 
 
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("kept_by", ["the heir", "a third person"])
+async def test_a_membership_an_earlier_hand_over_left_the_removed_person_goes_with_what_does_not_come_back(named: bool, kept_by: str) -> None:
+    g, kv = _world(), FakeKv({})
+    await _delete(g, kv)
+    for kb in ("kb-1", "kb-private"):
+        g.link("userAppRelation", "users", "uk", "apps", kb)
+    if not named:
+        for item in kv.keys[KEY]["items"]:  # type: ignore[index]
+            item.pop("name", None)
+    g.docs["apps"]["kb-private"].update({"name": "Mine now"} if kept_by == "the heir" else {"createdBy": "u2"})
+    record = dict(kv.keys[KEY])  # type: ignore[call-overload]
+    for _ in range(2):  # delivered again: what the first delivery gave back stays the person's
+        await _back(g, kv)
+        assert not _member(g, "uk", "kb-private") and _role(g, "uk", "kb-private") is None
+        assert (g.docs["apps"]["kb-1"]["createdBy"], _role(g, "uk", "kb-1"), _member(g, "uk")) == ("u1", "OWNER", True)
+        kv.keys[KEY] = record
+
+
+async def test_a_membership_of_another_organizations_recorded_collection_is_left_alone() -> None:
+    g, kv = _world(), FakeKv({})
+    await _delete(g, kv)
+    g.put("apps", "kb-elsewhere", orgId="org-2", type="KB", createdBy="other", name="X")
+    g.link("userAppRelation", "users", "uk", "apps", "kb-elsewhere")
+    kv.keys[KEY]["items"].append({"c": "apps", "id": "kb-elsewhere", "at": 3, "name": "X", "set": {}})  # type: ignore[index]
+    await _back(g, kv)
+    assert _member(g, "uk", "kb-elsewhere")
+
+
 async def test_a_second_round_trip_takes_a_membership_the_first_one_left() -> None:
     g, kv = _world(), FakeKv({})
     g.link("userAppRelation", "users", "hk", "apps", "kb-1")
@@ -385,12 +414,39 @@ async def test_a_project_collection_made_while_the_heir_owned_the_project_comes_
         await _delete(g, kv)
     _with_project(g, creator)
     returned = {"kb-p": role}
-    for came in (7 if recorded else 1, 1):  # the event is delivered twice; the record is gone by then
+    for came in (7 if recorded else 1, 0):  # the event is delivered twice
         assert await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned=returned) == came
         assert (_role(g, "hk", "kb-p"), _member(g, "hk", "kb-p")) == (role, False)
         assert (_role(g, "uk", "kb-p"), _member(g, "uk", "kb-p")) == ("OWNER", True)
         assert _role(g, "ek", "kb-p") == "WRITER" and _member(g, "ek", "kb-p") is (creator == "editor")
         assert g.docs["apps"]["kb-p"]["createdBy"] == ("u1" if creator == "admin1" else "editor")
+
+
+@pytest.mark.parametrize("event", ["names the wrong heir", "is old: a third person holds it", "is repeated"])
+async def test_an_event_gives_no_collection_the_heir_does_not_hold(event: str) -> None:
+    g, kv = _with_project(_world(), "admin1"), FakeKv({})
+    heir = "admin1"
+    if event == "names the wrong heir":
+        heir = "u2"
+    elif event == "is old: a third person holds it":
+        g.docs["apps"]["kb-p"]["createdBy"] = "u2"
+        del g.edges[("permission", "users", "hk", "apps", "kb-p")]
+        g.link("permission", "users", "u2k", "apps", "kb-p", role="OWNER")
+        g.link("userAppRelation", "users", "uk", "apps", "kb-p")  # left by an earlier version
+    else:
+        await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id=heir, returned={"kb-p": None})
+    kb, before = dict(g.docs["apps"]["kb-p"]), dict(g.edges)
+    if event.startswith("is old"):
+        del before[("userAppRelation", "users", "uk", "apps", "kb-p")]
+    assert await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id=heir, returned={"kb-p": "WRITER"}) == 0
+    assert g.edges == before and g.docs["apps"]["kb-p"] == kb
+
+
+async def test_a_project_member_without_a_role_gets_the_projects_role_with_the_give_back() -> None:
+    g, kv = _with_project(_world(), "admin1"), FakeKv({})
+    del g.edges[("permission", "users", "hk", "apps", "kb-p")]
+    await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned={"kb-p": "READER"})
+    assert _role(g, "hk", "kb-p") == "READER" and not _member(g, "hk", "kb-p")
 
 
 async def test_the_recorded_collection_of_a_returned_project_comes_back_whatever_it_is_called_now() -> None:
@@ -404,8 +460,8 @@ async def test_the_recorded_collection_of_a_returned_project_comes_back_whatever
     assert not _member(g, "hk", "kb-private") and _role(g, "hk", "kb-private") is None
 
 
-@pytest.mark.parametrize(("before", "after"), [("OWNER", "READER"), ("WRITER", "WRITER"), (None, None)])
-async def test_an_ownership_left_over_on_a_recorded_project_collection_is_not_put_back(before: str | None, after: str | None) -> None:
+@pytest.mark.parametrize(("before", "after"), [("OWNER", "READER"), ("WRITER", "WRITER"), (None, "READER")])
+async def test_an_ownership_left_over_on_a_recorded_project_collection_becomes_the_projects_role(before: str | None, after: str | None) -> None:
     g, kv = _world(), FakeKv({})
     g.docs["apps"]["kb-1"]["isHidden"] = True
     if before:
