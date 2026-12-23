@@ -1237,6 +1237,12 @@ KV_MATRIX = [
     ("query", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, False),
     ("kv", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", False, False),
     ("indexing", "/services/janitor/conversationRecordRedaction/state", False, False),
+    # a chat upload's marker (platform_0026): query writes it, connectors' janitor settles it; query writes no other janitor key
+    *[(r, "/services/janitor/chatCancelledUploads/uploads/o1/m1", True, True) for r in ("query", "connectors")],
+    *[(r, "/services/janitor/chatCancelledUploads/uploads/o1/m1", False, False) for r in ("indexing", "kv")],
+    *[("query", k, True, False) for k in ("/services/janitor/chatCancelledUploads/state", "/services/janitor/chatCancelledUploads/uploads",
+                                          "/services/janitor/chatCancelledUploads/uploadsx/o1/m1",
+                                          "/services/janitor/orgPurge/requested/o1", "/services/janitor/orgPurge/results/o1")],
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -1652,6 +1658,29 @@ def test_platform_0024_downgrades_to_the_matrix_of_platform_0023_and_upgrades_ag
     with _as(cluster, name, "query") as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             c.execute(UPSERT, (fence,))
+
+
+def test_platform_0026_downgrades_to_the_matrix_of_platform_0024_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    marker = "/services/janitor/chatCancelledUploads/uploads/o1/m2"                # not seeded: the upload creates it
+    assert run_migrate(url, "downgrade", "platform_0025", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (marker,))
+    with _as(cluster, name, "query") as c:                                      # platform_0024's leases are kept
+        c.execute(UPSERT, ("/services/keyFence/live/5f5342e2/query-h-1",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:                                      # an upload's own steps: create, compare-and-set, delete
+        assert c.execute(UPSERT, (marker,)).fetchone() is not None
+        assert c.execute("UPDATE platform.kv_entries SET value = 'w2' WHERE key = %s AND value = 'w' RETURNING true",
+                         (marker,)).fetchone() is not None
+        assert c.execute("DELETE FROM platform.kv_entries WHERE key = %s RETURNING true", (marker,)).fetchone() is not None
+        c.rollback()
 
 
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):

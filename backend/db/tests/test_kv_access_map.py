@@ -125,6 +125,20 @@ READS = {
     },
 }
 
+# Every key query may write, in the notation of READS. Each revision that changes the matrix replaces the whole function, so one built
+# on an older definition would drop a grant without a conflict: a new grant is added here too, and none leaves unnoticed.
+_MCP = "re:^/services/mcp/(?!accessPolicy/)"
+_QUERY_LEASE = "re:^/services/keyFence/live/[^/]+/query-"
+_PROBE |= {_MCP: "/services/mcp/credentials/i1/u1", _QUERY_LEASE: "/services/keyFence/live/5f5342e2/query-h-1"}
+QUERY_WRITES = (
+    "/services/toolset-instances", "/services/toolsets/*", "/services/oauths/toolsets/*", "/services/toolset-user-instances/*",
+    "/services/toolset-personal-owners/*", "/services/toolset-tool-rules/*", "/services/api-toolsets/*", _MCP,
+    "/services/agents/*", "/services/aiModelApiModes", "/services/scopeFields/*", "/services/vectordb/*", "state:*",
+    "/services/sandbox/alerts/*", "/services/aiEndpointCaps", "/services/agentHarness/credentials/*",
+    "/services/agentHarness/credentialKeys", "/services/controlPlane/credentials/*", _QUERY_LEASE,
+    "/services/janitor/chatCancelledUploads/uploads/*",
+)
+
 _CONN = "connector configuration, credentials and leases: the connectors service and query's agent tools"
 _TOOLS = "toolsets, API toolsets, MCP servers and their credentials: query's agents and the connectors service's admin routes"
 _ADMIN = "the Node API's own settings"
@@ -445,6 +459,7 @@ def matrix(cluster):
                 return a.execute(f"SELECT {MATRIX}(%s, %s)", (key, write)).fetchone()[0]
             finally:
                 a.execute("RESET ROLE")
+        may.source = a.execute("SELECT prosrc FROM pg_proc WHERE oid = %s::regprocedure", (f"{MATRIX}(text,boolean)",)).fetchone()[0]
         yield may
     with cluster.admin() as a:
         a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
@@ -494,3 +509,28 @@ def test_the_symbol_unit_kind_backfill_can_read_and_write_its_marker_and_positio
         assert matrix("indexing", key) and matrix("indexing", key, write=True), key
         assert matrix("query", key), key
         assert not matrix("kv", key), key           # the configuration-only services never read it
+
+
+def _named_keys(source: str) -> set[str]:
+    """A key for every key, prefix and pattern the matrix's SQL names, for any role."""
+    return {k.removeprefix("^").replace("[^/]+", "x") for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_")}
+
+
+@pytest.mark.postgres
+def test_query_writes_exactly_the_listed_keys(matrix):
+    probe = {e: (e[:-1] + "x" if e.endswith("*") else _PROBE.get(e, e)) for e in QUERY_WRITES}
+    assert [e for e, k in probe.items() if not matrix("query", k, write=True)] == [], "grants the matrix lost"
+    named = _named_keys(matrix.source) | set(_reachable("query")) | {e.rstrip("*") for e in QUERY_WRITES if not e.startswith("re:")}
+    wrong = [(k, got) for k in sorted(named | {k + "x" for k in named} | {k.rstrip("/") + "x" for k in named})
+             if (got := matrix("query", k, write=True)) != any(_entry_matches(e, k) for e in QUERY_WRITES)]
+    assert wrong == [], f"the matrix and QUERY_WRITES disagree on (key, matrix grants): {wrong}"
+
+
+@pytest.mark.postgres
+def test_query_can_write_the_chat_upload_marker_where_the_code_puts_it(matrix):
+    """An upload whose marker is refused is refused itself, so the prefix in the code and the one in the matrix must stay the same."""
+    source = (PYTHON / "app/services/chat_attachments/cancelled.py").read_text(encoding="utf-8")
+    task = re.search(r'^TASK_NAME = "(\w+)"', source, re.M).group(1)
+    prefix = re.search(r'^MARKER_PREFIX = f"([^"]+)"', source, re.M).group(1).replace("{TASK_NAME}", task)
+    for role in ("query", "connectors"):                                        # connectors' janitor task settles the marker
+        assert matrix(role, prefix + "o1/m1") and matrix(role, prefix + "o1/m1", write=True), role
