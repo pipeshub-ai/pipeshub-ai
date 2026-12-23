@@ -281,7 +281,7 @@ describe('Picker tree — a selection this session did not pick from the tree', 
     useChatStore.setState({
       collectionMetaCache: { alpha: { name: 'GS-Alpha', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
     });
-    render(<Host initial={{ apps: [], kb: [], records: ['restored-2'] }} />);
+    render(<Host initial={{ apps: [], kb: [], records: ['restored-3'] }} />);
     await screen.findByText('GS-Alpha');
     await waitFor(() => expect(checkbox('GS-Alpha').getAttribute('aria-checked')).toBe('mixed'));
 
