@@ -33,7 +33,11 @@ from gitlab import Gitlab
 from gitlab.exceptions import GitlabError
 
 from app.config.constants.http_status_code import HttpStatusCode
-from app.sources.client.gitlab.gitlab import GitLabReadTimeout, GitLabResponse, read_rate_limit_headers
+from app.sources.client.gitlab.gitlab import (
+    GitLabReadTimeout,
+    GitLabResponse,
+    read_rate_limit_headers,
+)
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
