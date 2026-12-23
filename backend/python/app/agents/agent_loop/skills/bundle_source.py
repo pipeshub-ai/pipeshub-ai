@@ -105,7 +105,9 @@ def keep_bundle(cache: OrderedDict[str, Mapping[str, bytes]], digest: str | None
 async def check_document(store: GraphSkillStore, org_id: str, doc: Mapping[str, Any], trust: SkillCheck) -> str | None:
     """The digest a pin of this stored document names (None: no valid content to pin), once ``trust`` admits it. One
     document is judged and named, so an edit in between cannot swap what was checked. Only an imported skill's files
-    are read. ``SkillUntrusted``; ``SkillResourcesUnavailable`` when an imported skill's files cannot be read."""
+    are read, and only when ``trust`` cannot decide by the digest: it is made of the sha256 the document records for
+    each file, and every read of a file is refused when its bytes do not match that. ``SkillUntrusted``;
+    ``SkillResourcesUnavailable`` when an imported skill's files cannot be read."""
     from app.harness.supply_chain.skills import IMPORTED, skill_source
 
     content = doc.get("content") or ""
@@ -118,6 +120,8 @@ async def check_document(store: GraphSkillStore, org_id: str, doc: Mapping[str, 
         _logger.warning("skill %r version %r: unreadable file list, no digest to pin", name, doc.get("version"))
         digest = None
     if skill_source({SKILL_ENTRYPOINT: content.encode("utf-8")}) != IMPORTED:
+        return digest
+    if digest is not None and await trust.check_by_digest(org_id, name, digest):
         return digest
     files = CHECKED_BUNDLES.get(digest) if digest is not None else None
     if digest is None or files is None:
@@ -249,6 +253,10 @@ class SkillCheck(Protocol):
 
     async def check(self, org_id: str, name: str, digest: str, files: Mapping[str, bytes]) -> None: ...
 
+    async def check_by_digest(self, org_id: str, name: str, digest: str) -> bool:
+        """``check`` of an imported skill from its digest alone; False when that cannot decide."""
+        ...
+
 
 class FirstPartyOnly:
     """The check without a review store: first-party content passes, an imported skill never does (fail closed)."""
@@ -262,6 +270,9 @@ class FirstPartyOnly:
 
         if skill_source(files) == IMPORTED:
             raise SkillUntrusted(f"Skill {name!r} is not approved for use", code="artefact_unapproved")
+
+    async def check_by_digest(self, org_id: str, name: str, digest: str) -> bool:
+        return False
 
 
 class PinnedSkills:

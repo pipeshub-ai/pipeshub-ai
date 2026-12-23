@@ -462,7 +462,7 @@ async def build_runtime_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
     *, provenance: "Callable[[], SkillProvenance] | None" = None,
     origins: "SkillOrigins | None" = None, own_skills: bool = True,
-    pinned: "Collection[str]" = (), held_back: "set[str] | None" = None,
+    pinned: "Collection[str]" = (), held_back: "dict[str, str] | None" = None,
 ) -> SkillManager | None:
     """Full profile for the agent loop. `None` when this request has no
     graph provider wired — the store hard-depends on `IGraphDBProvider`,
@@ -473,7 +473,8 @@ async def build_runtime_skill_manager(
     FOLLOWUPS1-1). `origins` is told where each skill the store reads came
     from, for the answer's label. `own_skills=False` leaves the person's own
     skills out of a run whose answer others read. An imported skill the trust
-    check refuses is not listed or loaded: its name is added to `held_back`.
+    check does not admit is not listed or loaded: `held_back` gets what a load
+    of its name is told.
     `pinned`: the skills the run reads at their pinned content, which
     `PinnedSkills` checks instead."""
     from app.harness.supply_chain.skills import SkillTrust

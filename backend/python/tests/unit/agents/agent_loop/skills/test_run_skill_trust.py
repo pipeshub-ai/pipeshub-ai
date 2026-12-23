@@ -4,6 +4,8 @@ the durable loop is admitted with, and out of everything the chat loop lists, se
 from __future__ import annotations
 
 import json
+import threading
+from collections import OrderedDict
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -33,12 +35,23 @@ from app.agents.run_definition import (
     pin_skill_content,
     with_offered_skills,
 )
-from app.harness.supply_chain.skills import SkillTrust, with_imported_source
+from app.harness.supply_chain import skills as admission_policy
+from app.harness.supply_chain.skills import (
+    ScannedSkillAdmission,
+    SkillTrust,
+    SkillUntrusted,
+    with_imported_source,
+)
 from harness_core.skills import SkillRef
+from harness_core.supply_chain.trust import (
+    ArtefactKind,
+    ArtefactUntrusted,
+    TrustVerdict,
+)
 from tests.support.bound_org import bind_test_org
 from tests.support.config_service import FakeConfigurationService
 
-from .test_fixskills_offer import COLLEAGUE, ME, ORG, VIEWERS, _md, _world
+from .test_fixskills_offer import COLLEAGUE, ME, ORG, VIEWERS, _disable, _md, _world
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -56,6 +69,7 @@ def _default_admission(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     monkeypatch.setattr(edition_config, "skill_admission", None, raising=False)
     CHECKED_BUNDLES.clear()
+    monkeypatch.setattr(admission_policy, "_SCANS", OrderedDict())
     with_org = bind_test_org(ORG)
     next(with_org)
     yield
@@ -282,3 +296,189 @@ async def test_a_held_back_command_is_refused_with_its_reason() -> None:
     expanded = json.loads((await expand_command(request, "clean-import", ExpandRequest())).body)
     assert expanded["expanded"] == "Fill the form."
     assert expanded["contentDigest"] == await GraphSkillSource(graph).content_digest(ORG, SkillRef("clean-import"))  # type: ignore[arg-type]
+
+
+class TestTheCostOfTheCheck:
+    """The scan depends on a skill's content alone: it is made once per content, off the loop. The verdict is not kept."""
+
+    @pytest.fixture
+    def counted(self, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+        from app.agents.agent_loop.skills import graph_store
+        from app.harness.supply_chain import skills as admission
+
+        seen = SimpleNamespace(scans=[], fetches=[], threads=set())
+        scan, fetch = admission.scan_skill, graph_store.fetch_many
+
+        def counting_scan(files: Any) -> Any:  # noqa: ANN401
+            seen.scans.append(sorted(files))
+            seen.threads.add(threading.current_thread())
+            return scan(files)
+
+        async def counting_fetch(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            seen.fetches.append(args)
+            return await fetch(*args, **kwargs)
+
+        monkeypatch.setattr(admission, "scan_skill", counting_scan)
+        monkeypatch.setattr(graph_store, "fetch_many", counting_fetch)
+        return seen
+
+    async def test_a_second_turn_scans_and_fetches_nothing(self, counted: SimpleNamespace) -> None:
+        graph = await _world()
+        await _write(graph, "clean-import", _imported("clean-import", "Fill it."), resources={"a.md": "a"})
+        await _write(graph, "form-filler", _imported("form-filler", "Fill it."), resources={"s.sh": FLAGGED_LINE})
+        _ = await _chat(graph)
+        assert (len(counted.scans), len(counted.fetches)) == (2, 2)
+
+        CHECKED_BUNDLES.clear()  # nor does it need the files kept in memory
+        shown = {m.name for m in (await _chat(graph)).catalog_snapshot()}
+
+        assert (len(counted.scans), len(counted.fetches)) == (2, 2)
+        assert "clean-import" in shown and "form-filler" not in shown
+
+    async def test_the_scan_runs_off_the_event_loop(self, counted: SimpleNamespace) -> None:
+        graph = await _world()
+        await _write(graph, "clean-import", _imported("clean-import", "Fill it."))
+        _ = await _chat(graph)
+        assert counted.threads and threading.current_thread() not in counted.threads
+
+    async def test_a_changed_file_is_scanned_again(self, counted: SimpleNamespace) -> None:
+        graph = await _world()
+        await _write(graph, "clean-import", _imported("clean-import", "Fill it."), resources={"s.sh": "echo hi"})
+        assert "clean-import" in {m.name for m in (await _chat(graph)).catalog_snapshot()}
+
+        assert await GraphSkillStore(graph, ORG, ME.key).write_resource("clean-import", "s.sh", FLAGGED_LINE)  # type: ignore[arg-type]
+
+        assert "clean-import" not in {m.name for m in (await _chat(graph)).catalog_snapshot()}
+        assert len(counted.scans) == 2
+
+    async def test_a_file_swapped_in_storage_is_never_read_on_the_earlier_scan(
+        self, counted: SimpleNamespace, skill_blobs: Any,  # noqa: ANN401
+    ) -> None:
+        """The document still names the scanned bytes, so the skill is listed; the other bytes are not handed out."""
+        graph = await _world()
+        await _write(graph, "clean-import", _imported("clean-import", "Fill it."), resources={"s.sh": "echo hi"})
+        _ = await _chat(graph)
+        CHECKED_BUNDLES.clear()
+        for key in skill_blobs.documents:
+            skill_blobs.documents[key] = FLAGGED_LINE.encode()
+
+        manager = await _chat(graph)
+
+        with pytest.raises(RegistryError, match="missing or damaged|does not match"):
+            _ = await manager.load_resource("clean-import", "s.sh")
+
+    async def test_a_pin_by_name_and_version_never_answers_for_the_content(self) -> None:
+        """The digest of an older pin names no content, so what was scanned under it is not kept under it."""
+        from harness_core.skills import legacy_skill_pin_digest
+
+        trust = SkillTrust(FakeConfigurationService({}))  # type: ignore[arg-type]
+        pin = legacy_skill_pin_digest("clean-import", "1.0.0")
+        await trust.check(ORG, "clean-import", pin, {"SKILL.md": _imported("clean-import", "Fill it.").encode()})
+        assert not await trust.check_by_digest(ORG, "clean-import", pin)
+        with pytest.raises(SkillUntrusted):
+            await trust.check(ORG, "clean-import", pin, {"SKILL.md": _imported("clean-import").encode()})
+
+    @pytest.mark.parametrize("inherits", [False, True])
+    async def test_another_policy_decides_every_time_on_every_file(
+        self, monkeypatch: pytest.MonkeyPatch, inherits: bool
+    ) -> None:
+        from app import edition_config
+
+        asked: list[set[str]] = []
+
+        class Policy(ScannedSkillAdmission if inherits else object):  # type: ignore[misc]
+            async def verdict(self, *args: Any) -> TrustVerdict:  # noqa: ANN401
+                asked.append(set(args[-1]))
+                if len(asked) > 1:
+                    raise ArtefactUntrusted("artefact_denied", "no", kind=ArtefactKind.SKILL, subject=args[3])
+                return TrustVerdict("reviewed")
+
+        graph = await _world()
+        await _write(graph, "clean-import", _imported("clean-import", "Fill it."), resources={"a.md": "a"})
+        _ = await _chat(graph)  # scanned and known by the default policy
+        monkeypatch.setattr(edition_config, "skill_admission", Policy(), raising=False)
+
+        assert "clean-import" in {m.name for m in (await _chat(graph)).catalog_snapshot()}
+        assert "clean-import" not in {m.name for m in (await _chat(graph)).catalog_snapshot()}
+        assert asked == [{"SKILL.md", "a.md"}] * 2
+
+    async def test_a_disabled_import_is_not_read_and_shows_none_of_its_words(self, counted: SimpleNamespace) -> None:
+        graph = await _world()
+        await _write(graph, "form-filler", _imported("form-filler"), resources={"a.md": "a"})
+        await _disable(graph, "form-filler", by=ME.key)
+        await _disable(graph, "my-notes", by=ME.key)
+
+        manager = await _chat(graph)
+
+        assert (counted.scans, counted.fetches) == ([], [])
+        listed = {m.name: m.description for m in await manager.list_skills()}
+        assert listed["form-filler"] == "" and listed["my-notes"] == "My meeting notes"
+        assert "form-filler" not in {m.name for m in manager.catalog_snapshot()}
+        assert FLAGGED_LINE not in await _load(manager, "form-filler")
+
+
+class TestACheckThatCannotBeMade:
+    """The policy cannot decide now: the skill is in no run, but nobody is told that it was refused."""
+
+    @pytest.fixture
+    def _down(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app import edition_config
+
+        class Down:
+            async def verdict(self, *_args: object) -> TrustVerdict:
+                raise ConnectionError("records unreadable")
+
+        monkeypatch.setattr(edition_config, "skill_admission", Down(), raising=False)
+
+    @pytest.mark.parametrize("scope", [None, [], ["clean-import"]])
+    @pytest.mark.usefixtures("_down")
+    async def test_the_chat_loop_says_so(self, scope: list[str] | None) -> None:
+        graph = await _world()
+        await _write(graph, "clean-import", _imported("clean-import", "Fill it."))
+        context = _context(graph)
+        context.agent_skills, context.agent_assigned_skills = scope, []
+        manager = await build_skill_manager(context, TransportRegistry())
+        assert manager is not None
+
+        assert "clean-import" not in {m.name for m in manager.catalog_snapshot()}
+        answer = await _load(manager, "clean-import")
+        assert "can't be checked right now" in answer
+        assert HELD_BACK not in answer and "Fill it." not in answer
+
+    @pytest.mark.usefixtures("_down")
+    async def test_it_is_not_admitted_and_a_pinned_one_says_so(self) -> None:
+        from app.agents.agent_loop.skills.bundle_source import PinnedSkills
+        from app.agents.agent_loop.skills.pinned_manager import PinnedSkillManager
+
+        graph = await _world()
+        await _write(graph, "clean-import", _imported("clean-import", "Fill it."))
+        assert "clean-import" not in await _admitted(graph)
+
+        digest = await GraphSkillSource(graph).content_digest(ORG, SkillRef("clean-import"))  # type: ignore[arg-type]
+        trust = SkillTrust(FakeConfigurationService({}))  # type: ignore[arg-type]
+        pins = PinnedSkills(graph, ORG, None, viewers=VIEWERS, trust=trust)  # type: ignore[arg-type]
+        with pytest.raises(RegistryError, match="can't be checked right now"):
+            _ = await PinnedSkillManager(MagicMock(), pins, {"clean-import": digest or ""}).activate_skill("clean-import")
+
+    @pytest.mark.usefixtures("_down")
+    async def test_a_command_answers_503(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            _ = await _expand("clean-import", "Fill the form.")
+        assert refused.value.status_code == 503
+        assert "can't be checked right now" in refused.value.detail
+
+
+async def _expand(name: str, body: str) -> Any:  # noqa: ANN401
+    from app.api.routes.skills import ExpandRequest, expand_command
+    from tests.unit.api.routes.test_skills_custom_lifecycle import (
+        _LifecycleGraphProvider,
+        _request,
+    )
+
+    graph = _LifecycleGraphProvider()
+    graph.add_user("member", "member-key")
+    request = _request("member", ORG, graph)
+    request.app.container.config_service.return_value = FakeConfigurationService({})
+    content = _imported(name, body).replace("agent-loop:", "agent-loop:\n    invocation: {user: true}", 1)
+    await _write(graph, name, content, by="member-key")
+    return await expand_command(request, name, ExpandRequest())

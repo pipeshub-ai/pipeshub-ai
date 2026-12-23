@@ -26,7 +26,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Mapping
 
     from app.agent_loop_lib.modules.providers.skills.base import (
         Skill,
@@ -43,13 +43,13 @@ __all__ = ["ScopedSkillManager"]
 
 class ScopedSkillManager:
     def __init__(
-        self, manager: "SkillManager", allowed_names: set[str], *, held_back: "Collection[str]" = (),
+        self, manager: "SkillManager", allowed_names: set[str], *, held_back: "Mapping[str, str] | None" = None,
     ) -> None:
-        """`held_back`: the skills the run could see but for the trust check, which a load by name is told of
+        """`held_back`: the skills the run could see but for the trust check, by name, and what a load is told
         even where admission already left them out of `allowed_names`."""
         self._manager = manager
         self._allowed = set(allowed_names)
-        self._held_back = held_back
+        self._held_back = held_back if held_back is not None else {}
 
     def __getattr__(self, item: str) -> Any:  # noqa: ANN401 - transparent delegation
         return getattr(self._manager, item)
@@ -68,9 +68,7 @@ class ScopedSkillManager:
         if self._visible(name):
             return
         if name in self._held_back:
-            from app.agents.agent_loop.skills.graph_store import held_back_text
-
-            raise RegistryError(held_back_text(name))
+            raise RegistryError(self._held_back[name])
         raise RegistryError(f"Skill {name!r} is not assigned to this agent")
 
     # ---- Tier 1: catalog -----------------------------------------------

@@ -14419,7 +14419,8 @@ components:
         `command_not_found`, `command_argument_missing`,
         `command_argument_invalid`, `command_too_long` or
         `command_not_approved` (the safety check held the skill back), and
-        `names` for the arguments at fault.
+        `names` for the arguments at fault. HTTP 503 means the command can't
+        be expanded or its skill can't be checked right now; send it again.
       required:
         - name
       properties:

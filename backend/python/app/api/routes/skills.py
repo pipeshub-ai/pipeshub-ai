@@ -1068,6 +1068,8 @@ async def expand_command(request: Request, name: str, payload: ExpandRequest) ->
             current_org_id(), SkillRef(name, m.version), SkillTrust(request.app.container.config_service())
         )
     except SkillUntrusted as e:
+        if e.undecided:
+            raise HTTPException(status_code=503, detail=f"/{name} can't be checked right now. Try again shortly.") from e
         raise HTTPException(
             status_code=422,
             detail={

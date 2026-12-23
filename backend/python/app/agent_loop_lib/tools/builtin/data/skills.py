@@ -76,7 +76,7 @@ NO_CODE_EXECUTION_NOTE = (
 
 
 # A `RegistryError` whose words `load_skill` passes on; any other (not found, not assigned) reads as an unknown skill.
-_TOLD_AS_IS = ("is disabled", "is not approved for use", "is no longer available", "can't be read right now", "missing or damaged")
+_TOLD_AS_IS = ("is disabled", "is not approved for use", "can't be checked right now", "is no longer available", "can't be read right now", "missing or damaged")
 
 
 def _load_error(name: str, error: RegistryError) -> str:

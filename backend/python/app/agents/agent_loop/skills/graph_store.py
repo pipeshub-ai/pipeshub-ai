@@ -140,9 +140,9 @@ __all__ = [
     "erase_session_learned_skills",
     "erase_session_skill_candidates",
     "erase_skill_author",
-    "held_back_text",
     "member_teams",
     "move_skills",
+    "unchecked_text",
 ]
 
 logger = logging.getLogger(__name__)
@@ -757,6 +757,11 @@ def held_back_text(name: str) -> str:
     )
 
 
+def unchecked_text(name: str) -> str:
+    """What a load by name is told of a skill the trust check could not decide on."""
+    return f"Skill {name!r} can't be checked right now, so it can't be used; try again shortly"
+
+
 @dataclass(frozen=True, slots=True)
 class SkillVisibility:
     """Which of an org's skills a reader sees: builtins always; a custom skill when one of ``viewers`` owns it,
@@ -825,7 +830,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         run_writes: bool = False,
         trust: SkillCheck | None = None,
         pinned: Collection[str] = (),
-        held_back: set[str] | None = None,
+        held_back: dict[str, str] | None = None,
     ) -> None:
         """`visibility` decides which of the org's skills a read sees (`SkillVisibility`; unstated, the acting
         user's). For a run: `also_visible` names the agent's assigned skills, which its creator chose for everyone
@@ -838,9 +843,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         `own_skills=False` (a run whose answer others read) leaves out the person's own skills, so a read then sees
         the builtins, the `also_visible` skills and those this store created. `account_id` is the person's account
         id, which a skill a run created before runs stamped the graph user key holds as its `createdBy`.
-        `trust` (a run's store): an imported skill it refuses is left out of `list_skills`, its name added to
-        `held_back`, and its content is not handed out; None (the Skills page): its owner still reads it. A `pinned`
-        skill stays listed whatever it became: the run reads the content it was admitted with, checked there.
+        `trust` (a run's store): an imported skill it does not admit is left out of `list_skills`, what a load of it
+        is told is kept by name in `held_back`, and its content is not handed out; None (the Skills page): its owner
+        still reads it. A `pinned` skill stays listed whatever it became: the run reads the content it was admitted with, checked there.
 
         `is_admin` is set only by a caller that has itself checked the acting
         user's organization role (never from a request body). It lets the store
@@ -864,7 +869,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         self._run_writes = run_writes
         self._trust = trust
         self._pinned = frozenset(pinned)
-        self._held_back = held_back if held_back is not None else set()
+        self._held_back = held_back if held_back is not None else {}
         self._allow_builtin_writes = allow_builtin_writes
         # A run's store: every write is that run's model's, stamped with the run's label as it stands then.
         self._provenance = provenance
@@ -1219,34 +1224,43 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if self._trust is None or doc is None:
             return
         from app.agents.agent_loop.skills.bundle_source import check_document
-        from harness_core.skills import SkillBundleUnavailable
+        from app.harness.supply_chain.skills import SkillUntrusted
 
         name = doc["name"]
         try:
             _ = await check_document(self, self._org_id, doc, self._trust)
-        except SkillBundleUnavailable as e:
-            raise RegistryError(held_back_text(name)) from e
+        except SkillUntrusted as e:
+            raise RegistryError(unchecked_text(name) if e.undecided else held_back_text(name)) from e
         except SkillResourcesUnavailable as e:
             # Unread is unchecked: not handed out, but not called refused either.
             raise RegistryError(skill_files_refusal_text(name, e)) from e
 
     async def _trusted(self, docs: list[dict]) -> list[dict]:
-        """``docs`` without those a run may not use. A pinned one stays, but with none of the words it holds now."""
+        """``docs`` without those a run may not use. A pinned one stays, but with none of the words it holds now. So
+        does a disabled import, unchecked: no run loads it, and nothing of it is shown."""
+        from app.harness.supply_chain.skills import IMPORTED, skill_source
+
         gate = asyncio.Semaphore(_TRUST_CHECKS)
 
+        def wordless(doc: dict) -> dict:
+            return {k: v for k, v in doc.items() if k not in _WORDS_SHOWN}
+
         async def usable(doc: dict) -> dict | None:
+            if self._trust is not None and doc.get("status") == SkillStatus.DISABLED.value:
+                imported = skill_source({"SKILL.md": str(doc.get("content") or "").encode("utf-8")}) == IMPORTED
+                return wordless(doc) if imported else doc
             try:
                 async with gate:
                     await self._require_trusted(doc)
             except RegistryError as e:
                 if doc["name"] in self._pinned:
-                    return {k: v for k, v in doc.items() if k not in _WORDS_SHOWN}
+                    return wordless(doc)
                 if isinstance(e.__cause__, SkillResourcesUnavailable):
                     logger.warning("skill %r: its files could not be read for the trust check, not listed", doc["name"])
                 else:
-                    self._held_back.add(doc["name"])
+                    self._held_back[doc["name"]] = str(e)
                 return None
-            self._held_back.discard(doc["name"])
+            _ = self._held_back.pop(doc["name"], None)
             return doc
 
         return [doc for doc in await asyncio.gather(*(usable(doc) for doc in docs)) if doc is not None]

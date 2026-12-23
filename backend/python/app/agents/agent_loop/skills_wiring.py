@@ -208,7 +208,7 @@ async def build_skill_manager(
     from app.modules.agents.chat_extension import get_chat_extension
 
     origins = SkillOrigins()
-    held_back: set[str] = set()
+    held_back: dict[str, str] = {}
     built = await build_runtime_skill_manager(
         context, transport_registry, provenance=provenance, origins=origins,
         own_skills=get_chat_extension().reads_own_skills(context), pinned=pinned, held_back=held_back,
