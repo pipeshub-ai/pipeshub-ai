@@ -53,6 +53,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    release_addresses,
     split_stub_peers,
 )
 from app.utils import error_class
@@ -1313,8 +1314,7 @@ class IdentityMixin(PgBase):
             connector_ids = await connector_ids_of_users(self, stubs)
             for stub in stubs:
                 await self._absorb_user_stub(keep_key, stub, tid)
-            for key, address in released.items():
-                await self.update_node(key, "users", {"email": address}, tid)
+            await release_addresses(self, stub_peers, released, tid)
             await self.batch_upsert_nodes([{"id": keep_key, "userId": user_id, "orgId": org, "email": email, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], "users", tid)
         return {"email": email, "mergedStubKeys": stubs, "connectorIds": connector_ids}
 

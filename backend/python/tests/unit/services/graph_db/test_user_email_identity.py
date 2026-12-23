@@ -55,7 +55,7 @@ class TestClassifyEmailPeer:
         assert graph_user_key({"_key": "b"}) == "b"
 
 
-async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=()):
+async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=(), changed=False):
     provider.get_user_apps = apps if apps is not None else AsyncMock(return_value=[])
     provider.get_user_by_user_id = AsyncMock(return_value=keep)
     provider._list_graph_users_by_email = AsyncMock(return_value=peers)
@@ -64,7 +64,7 @@ async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_
     provider.commit_transaction = AsyncMock()
     provider.rollback_transaction = AsyncMock()
     provider.batch_upsert_nodes = AsyncMock(return_value=True)
-    provider.update_node = AsyncMock(return_value=True)
+    provider.update_node_fields_if_match = AsyncMock(return_value=not changed)
     provider.get_edge = AsyncMock(side_effect=lambda key, *_a, **_k: {"role": "READER"} if key in in_all_team else None)
     return await provider.apply_verified_user_email("aaaaaaaaaaaaaaaaaaaaaaaa", "org-1", "b@x.com")
 
@@ -496,14 +496,30 @@ class TestARemovedAccountIsNoStub:
         async def _run() -> None:
             provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
             keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
-            removed = {"id": "removed-key", "userId": "c" * 24, "isActive": False, **mark}
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "B@x.com", "isActive": False, **mark}
             stub = {"id": "stub-key", "userId": "google-99", "isActive": False}
             result = await _run_apply(provider, keep=keep, peers=[removed, stub], in_all_team=("older",))
             assert result["mergedStubKeys"] == ["stub-key"]
             provider._absorb_graph_user_stub.assert_awaited_once_with("keep-key", "stub-key", "txn")
-            provider.update_node.assert_awaited_once_with(
-                removed["id"], CollectionNames.USERS.value, {"email": f"removed+{'c' * 24}@removed.invalid"}, "txn",
+            # Only while it is still removed and at that address.
+            provider.update_node_fields_if_match.assert_awaited_once_with(
+                removed["id"], CollectionNames.USERS.value, {"email": f"removed+{'c' * 24}@removed.invalid"},
+                {"email": "B@x.com", "isActive": False}, "txn",
             )
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    def test_one_restored_or_moved_meanwhile_keeps_its_address_and_nothing_is_written(self, provider_cls) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
+            with pytest.raises(RuntimeError, match="removed-key changed"):
+                await _run_apply(provider, keep=keep, peers=[removed], changed=True)
+            provider.batch_upsert_nodes.assert_not_called()
+            provider.commit_transaction.assert_not_called()
+            provider.rollback_transaction.assert_awaited_once_with("txn")
 
         asyncio.run(_run())
 

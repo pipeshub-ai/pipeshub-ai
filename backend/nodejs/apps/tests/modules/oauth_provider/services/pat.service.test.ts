@@ -464,13 +464,13 @@ describe('PatService', () => {
     mockOAuthTokenService.revokeAccessTokenById.resolves(true)
     mockOAuthTokenService.revokeAccessTokenByIdForClient.resolves(true)
 
-    for (const reserved of ['owner_removed', 'owner_deactivated']) {
+    for (const reserved of ['owner_removed', 'owner_deactivated', 'owner_\u0000removed\u0000']) {
       await service.revokeToken(orgId, userId, 'tok-1', reserved)
       await service.adminRevokeToken(orgId, userId, 'tok-1', reserved)
     }
 
-    expect(mockOAuthTokenService.revokeAccessTokenById.args.map((a: unknown[]) => a[4])).to.deep.equal(['Revoked by owner', 'Revoked by owner'])
-    expect(mockOAuthTokenService.revokeAccessTokenByIdForClient.args.map((a: unknown[]) => a[3])).to.deep.equal(['Revoked by org admin', 'Revoked by org admin'])
+    expect(mockOAuthTokenService.revokeAccessTokenById.args.map((a: unknown[]) => a[4])).to.deep.equal(Array(3).fill('Revoked by owner'))
+    expect(mockOAuthTokenService.revokeAccessTokenByIdForClient.args.map((a: unknown[]) => a[3])).to.deep.equal(Array(3).fill('Revoked by org admin'))
   })
 
   describe('listAllTokens', () => {

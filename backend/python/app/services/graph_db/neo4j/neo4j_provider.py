@@ -449,6 +449,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    release_addresses,
     split_stub_peers,
 )
 from app.services.graph_db.vector_membership_queries import (
@@ -8364,8 +8365,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         try:
             for stub_key in stub_keys:
                 await self._absorb_graph_user_stub(keep_key, stub_key, txn)
-            for key, address in released.items():
-                await self.update_node(key, CollectionNames.USERS.value, {"email": address}, txn)
+            await release_addresses(self, stub_peers, released, txn)
             await self.batch_upsert_nodes(
                 [
                     {

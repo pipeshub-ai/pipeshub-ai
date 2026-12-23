@@ -153,3 +153,17 @@ async def split_stub_peers(
         else:
             stubs.append(key)
     return stubs, released
+
+
+async def release_addresses(
+    provider: IGraphDBProvider, peers: list[dict], released: dict[str, str], transaction: str | None = None,
+) -> None:
+    """Writes the addresses ``split_stub_peers`` gave out, each only while the account still is as ``peers`` was read: one
+    restored or given another address meanwhile keeps its own, and the caller's transaction fails."""
+    for peer in peers:
+        key = graph_user_key(peer)
+        if key in released and not await provider.update_node_fields_if_match(
+            key, CollectionNames.USERS.value, {"email": released[key]},
+            {field: peer.get(field) for field in ("email", "isActive")}, transaction,
+        ):
+            raise RuntimeError(f"graph user {key} changed while its address was given up")
