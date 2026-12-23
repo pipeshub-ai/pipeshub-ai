@@ -40,6 +40,8 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   const slot = slots[slotId];
   // A hidden compare branch is not a chat of its own: nothing to open or mark unread.
   if (!slot?.convId || turnOfBranchSlot(slotId)) return;
+  // Leaving a temporary chat for another one deletes it: nothing is left to open.
+  if (slot.isTemporaryChat && activeSlotId !== slotId) return;
 
   const inView = isSlotInView(slotId, activeSlotId);
   // A thread an extension shows inside another chat has no page of its own: that chat is its news, and opens at the answer.
