@@ -31,7 +31,7 @@ const appConfig: any = undefined
 type Row = ViewerMessage & Record<string, unknown>
 const settled = (...opens: string[]): Readable => {
   const known = newReadable()
-  for (const id of ['rec-1', 'rec-2']) known.asked.add(`i:${id}`)
+  for (const id of ['rec-1', 'rec-2', 'kb-1']) known.asked.add(`i:${id}`)
   for (const id of opens) known.ids.add(id)
   return known
 }
@@ -131,21 +131,46 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await verdict(DANA, settled(), { sourcesRead: { recordIds: ['live:1'], complete: true }, sourcesGiven: NONE })).to.equal(undefined)
     })
 
-    it('one that names a source is judged by what it names: a citation, a reference, or what its question picked', async () => {
+    it('one that names a source is judged by what it names: a citation or a reference', async () => {
       const read = { sourcesRead: BOTH, sourcesGiven: NONE }
       const open = settled('rec-2')
       expect(await verdict(DANA, open, { ...read, citations: [cite('rec-2')] })).to.equal(undefined)
       expect(await verdict(DANA, open, { ...read, referenceData: [{ name: 'Plan', metadata: { recordId: 'rec-2' } }] })).to.equal(undefined)
       // A reference that names neither a record nor an address says nothing of its source.
       expect(await verdict(DANA, open, { ...read, referenceData: [{ name: 'Plan' }] })).to.deep.equal(LOST)
-      const picked = { ...ask(1), appliedFilters: { kb: [{ id: 'rec-2', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
-      const seen = async (agentChat: boolean) => {
-        const opts = { known: settled('rec-2'), whole: true, agentChat }
-        return ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [picked, answer(2, read)], ownerOf, opts))[1] as { answerHidden?: unknown }).answerHidden
-      }
-      expect(await seen(false)).to.equal(undefined)
-      // The chat's own knowledge is not the asker's pick.
-      expect(await seen(true)).to.deep.equal(LOST)
+    })
+
+    const pick = (id: string) => ({ appliedFilters: { kb: [{ id, name: 'Plans', nodeType: 'kb', mentioned: false }] } })
+
+    for (const [content, question] of [
+      ['Two files: Plan.docx and Notes.docx.', pick('kb-1')],
+      ['Two files: Plan.docx and Notes.docx.', {}],
+      ['There are 2 files.', pick('kb-1')],
+      ['There are 2 files.', {}],
+    ] as const) {
+      it(`"${content}", ${'appliedFilters' in question ? 'a collection picked' : 'nothing picked'}: hidden while one file is in the trash, back once it is restored`, async () => {
+        const row = answer(2, { content, sourcesRead: BOTH, sourcesGiven: NONE })
+        const rows = [{ ...ask(1), ...question }, row]
+        const stored = JSON.stringify(rows)
+        for (const [viewer, agentChat] of [[DANA, false], [DANA, true], [CAROL, false]] as const) {
+          const seen = async (known: Readable) =>
+            (await redactMessagesFor(appConfig, viewerOf(viewer, ORG), rows, ownerOf, { known, whole: true, agentChat }))[1] as Row & { answerHidden?: unknown }
+          const trashed = await seen(settled('kb-1', 'rec-2'))
+          expect(trashed.answerHidden).to.deep.equal(LOST)
+          expect(JSON.stringify(trashed)).to.not.include(content)
+          expect((await seen(settled('kb-1', 'rec-1', 'rec-2'))).content).to.equal(content)
+        }
+        const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+        expect(await told(settled('kb-1', 'rec-2'))).to.deep.equal(['q', ''])
+        expect(await told(settled('kb-1', 'rec-1', 'rec-2'))).to.deep.equal(['q', content])
+        // Nothing stored was changed: only the read decides.
+        expect(JSON.stringify(rows)).to.equal(stored)
+      })
+    }
+
+    it('a single record picked, still open and all its run read: stays', async () => {
+      const rows = [{ ...ask(1), ...pick('rec-1') }, answer(2, { sourcesRead: FROM_1, sourcesGiven: NONE })]
+      expect((await view(DANA, settled('rec-1'), ...rows))[1]).to.not.have.property('answerHidden')
     })
 
     it('a bare failure stays, one that shows its steps does not', async () => {

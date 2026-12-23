@@ -371,11 +371,12 @@ describe("the harness's checks of a person's own answers", () => {
       expect((await check())?.given.recordIds).to.deep.equal(['rec-1'])
     })
 
-    it('an answer that shows no source tells the next one what its run read', async () => {
-      readable = ['rec-1']
-      rows = [ask(1, 'budget?'), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
-      expect(await check()).to.deep.equal({ given: FROM_1 })
-      readable = []
+    it('an answer that shows no source tells the next one what its run read, whatever its question picked', async () => {
+      readable = ['rec-1', 'kb-1']
+      const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
+      rows = [ask(1, 'budget?', picked), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
+      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] } })
+      readable = ['kb-1']
       expect(contents(await history())).to.deep.equal(['budget?', ''])
     })
 
@@ -510,8 +511,10 @@ describe("the harness's checks of a person's own answers", () => {
     it('not one that names no source once a record its run read is lost, nor what repeats it; both show while it is open', async () => {
       const read = { recordIds: ['rec-1'], complete: true }
       const none = { recordIds: [], complete: true }
+      const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
+      readable = ['kb-1']
       rows = [
-        ask(1, 'budget?'),
+        ask(1, 'budget?', picked),
         answer(2, FACT, { sourcesRead: read, sourcesGiven: none }),
         ask(3, 'again'),
         answer(4, `Again: ${FACT}`, { sourcesRead: none, sourcesGiven: read }),
@@ -520,7 +523,7 @@ describe("the harness's checks of a person's own answers", () => {
       ]
       expect(await shown(['run-2', 'run-4', 'run-6'])).to.deep.equal(['run-6'])
       expect([await viewsHidden('run-2'), await viewsHidden('run-4'), await viewsHidden('run-6')]).to.deep.equal([true, true, false])
-      readable = ['rec-1']
+      readable = ['rec-1', 'kb-1']
       expect(await shown(['run-2', 'run-4', 'run-6'])).to.have.length(3)
     })
 

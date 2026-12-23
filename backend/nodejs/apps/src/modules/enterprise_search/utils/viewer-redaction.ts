@@ -1470,13 +1470,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const deps = (named ? namedDeps : turnDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
-    const unshown = unshownOf(m);
-    const byAsker = opts.agentChat === true || readsAsAgent(m);
-    if (
-      unshown.length > 0 &&
-      !messages.some((q, i) => turnOf[i] === t && picksSource(q, byAsker))
-    )
-      ids.push(...unshown.filter((id) => !(clearedWhole(m) && gone.has(id))));
+    for (const id of unshownOf(m))
+      if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
@@ -2625,8 +2620,7 @@ export const sourcesGivenBy = async (
         ...filterLists(filters).flatMap(([, list]) => list.flatMap(refIds)),
       );
     }
-    const byAsker = opts.agentChat === true || readsAsAgent(m);
-    if (mine && !questions.some((q) => picksSource(q, byAsker)))
+    if (mine)
       part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
     if (!namesAllItRead(m)) part.readCut = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
@@ -2746,16 +2740,6 @@ export const broughtByAsker = (
 const namesPlace = (e: RefEntry | null): boolean =>
   (e?.recordId ?? (e && refMeta(e)) ?? '') !== '' || (e?.webUrl ?? '') !== '';
 
-/** Whether a question picked a source: a file, a reference or a filter, of the filters only what its asker named if `named`. */
-const picksSource = (m: ViewerMessage, named: boolean): boolean =>
-  m.messageType === 'user_query' &&
-  (attachedIds(m).length > 0 ||
-    (m.referenceData ?? []).some(namesPlace) ||
-    filterLists(
-      (named ? namedByAsker(m.appliedFilters) : m.appliedFilters) as
-        object | undefined,
-    ).some(([, list]) => list.length > 0));
-
 /** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
 const readsAsAgent = (m: ViewerMessage): boolean =>
   readAsAgentBy(m, new Set()) !== undefined;
@@ -2763,7 +2747,9 @@ const readsAsAgent = (m: ViewerMessage): boolean =>
 /**
  * What a person's own answer that shows no source is judged by: the records its run read. Such an answer says nothing of
  * where its words came from, and may state any of them; one that names a source is judged by what it names, since a
- * search also returns records its answer never uses.
+ * search also returns records its answer never uses. What its question picked names none: a collection still open says
+ * nothing of a record in it that is not. A record a tool only listed counts too: an answer that lists or counts files
+ * can hold its name.
  *
  * - An incomplete list counts for the records it names and for nothing more: that something could not be named is no
  *   sign that anything was lost, and such an answer would else be hidden from the person it was given to for good.
