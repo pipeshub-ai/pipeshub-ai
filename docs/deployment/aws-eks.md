@@ -557,7 +557,9 @@ Expect a line that ends with `169.254.170.23/v1/credentials`. If your role may n
 nothing about Pod Identity: run the same check on an app pod named by its labels instead of `svc/pipeshub-ai`:
 
 ```bash
-POD=$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main -o name | head -n 1)
+# A pod that is shutting down (after a restart) started before the association and has no credentials: skip it.
+POD=$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main \
+  -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | head -n 1)
 kubectl exec -n "$NAMESPACE" "$POD" -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
 ```
 

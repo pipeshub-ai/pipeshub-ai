@@ -341,8 +341,9 @@ Make the new key with `openssl rand -hex 32`. On Compose, run the commands from 
    - Helm: `helm upgrade <release> <chart> --reuse-values --set secretKeyNext=<new key>`, then
      `kubectl rollout status deployment/<release fullname>`. The release fullname is the chart's
      `pipeshub-ai.fullname`: `fullnameOverride` when set; otherwise the release name when it contains the chart name
-     (`nameOverride`, default `pipeshub-ai`), else `<release>-<that name>`; cut to 63 characters. To read it from the
-     cluster: `kubectl get deployment -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name`. With
+     (`nameOverride`, default `pipeshub-ai`), else `<release>-<that name>`; cut to 63 characters, then a trailing `-`
+     dropped. To read it from the cluster:
+     `kubectl get deployment -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name`. With
      `existingSecrets` or `externalSecrets`, add the key `secret-key-next` to the app secret instead (`secretManagement.externalSecrets.remoteRefs.secretKeyNext`).
 2. **Switch.** The new key writes; the old one is still read.
    - Compose: set `SECRET_KEY=<new key>` and `SECRET_KEY_PREVIOUS=<old key>`, empty `SECRET_KEY_NEXT`, then

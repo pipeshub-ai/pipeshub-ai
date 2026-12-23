@@ -11,6 +11,7 @@ metadata:
   name: {{ include "pipeshub-ai.fullname" . }}
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: main
 spec:
   {{- $range := include "pipeshub-ai.replicaRange" . | fromJson }}
   {{- if not $range.set }}

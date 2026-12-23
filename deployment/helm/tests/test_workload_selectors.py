@@ -11,14 +11,18 @@ release). Everything else that picks app pods names the component, so it never r
   pods and no other workload's.
 - WS-4: every NetworkPolicy that selects app pods by the app's labels names `component: main` and matches no other
   workload's pods (the release-wide default deny, which selects by instance only, is exempt).
-- WS-5: no doc or script in the repository runs `kubectl exec` or `kubectl logs` on `deploy/<the app Deployment>`,
-  which can pick a store pod; they use the Service (`svc/...`) instead.
+- WS-5: no doc or script in the repository runs `kubectl exec` or `kubectl logs` on `deploy/<the app Deployment>`
+  (any spelling of the resource, and a command continued over lines counts as one), which can pick a store pod; they
+  use the Service (`svc/...`) instead.
 - WS-6: no doc or script names a chart object in a `kubectl` command as `<release>-pipeshub-ai`: the chart's fullname
   is the release name alone when that contains `pipeshub-ai`, and `fullnameOverride` replaces it, so the command
   would fail with NotFound. They write `<release fullname>`.
-- WS-7: a doc that spells out how the release fullname is made states the whole `pipeshub-ai.fullname` rule:
-  `fullnameOverride`, `nameOverride` and the cut to 63 characters. A partial rule sends `nameOverride` users to a
-  name that does not exist.
+- WS-7: a doc paragraph that spells out how the release fullname is made states the whole `pipeshub-ai.fullname`
+  rule: `fullnameOverride`, `nameOverride`, the cut to 63 characters and the trailing `-` dropped after it. A partial
+  rule sends some users to a name that does not exist.
+- WS-8: the app Deployment carries `app.kubernetes.io/component: main` itself, so the documented lookup
+  `kubectl get deployment -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main` names it, and
+  only it.
 """
 
 import re
@@ -122,6 +126,13 @@ class WorkloadSelectors(unittest.TestCase):
         self.assertTrue(any(d["kind"] == "PodDisruptionBudget" and d["metadata"]["name"] == APP
                             for docs in self.rendered.values() for d in docs))
 
+    def test_ws8_the_documented_lookup_names_the_app_deployment_only(self) -> None:
+        lookup = {"app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": "main"}
+        for name, docs in self.rendered.items():
+            found = [d["metadata"]["name"] for d in docs
+                     if d["kind"] == "Deployment" and selects(lookup, d["metadata"].get("labels", {}))]
+            self.assertEqual(found, [APP], name)
+
     def test_ws4_network_policies_name_the_app_component(self) -> None:
         checked = 0
         for name, docs in self.rendered.items():
@@ -141,7 +152,7 @@ class WorkloadSelectors(unittest.TestCase):
 
 REPO = Path(__file__).resolve().parents[3]
 APP_DEPLOY_EXEC = re.compile(
-    r"kubectl\b[^\n]*\b(?:exec|logs|attach|cp)\b[^\n]*[\s\"'`]deploy(?:ment)?/[\"']?"
+    r"kubectl\b[^\n]*\b(?:exec|logs|attach|cp)\b[^\n]*[\s\"'`]deploy(?:ments?)?/[\"']?"
     r"(?:<release>-pipeshub-ai|<release(?: fullname)?>|pipeshub-ai|\$(?:\{RELEASE\}|RELEASE)|\{self\.env\[.E2E_APP_DEPLOYMENT.\]\})"
     r"(?![\w-])"
 )
@@ -163,33 +174,73 @@ def scanned_lines():
                 yield f"{path.relative_to(REPO)}:{n}", line
 
 
+def join_continued(lines):
+    """(where, line) pairs, with a line continued by a trailing backslash joined to the next of its file: one shell
+    command each, reported at its first line."""
+    held: tuple[str, str] | None = None
+    for where, line in lines:
+        if held is not None and held[0].rsplit(":", 1)[0] == where.rsplit(":", 1)[0]:
+            where, line = held[0], held[1] + " " + line.strip()
+        elif held is not None:
+            yield held
+        held = None
+        if line.rstrip().endswith("\\"):
+            held = (where, line.rstrip()[:-1])
+            continue
+        yield where, line
+    if held is not None:
+        yield held
+
+
+def fullname_paragraphs():
+    """Each paragraph (lines between blank ones) of a scanned Markdown file that explains the release fullname."""
+    paragraphs: dict[str, list[list[str]]] = {}
+    for where, line in scanned_lines():
+        path = where.rsplit(":", 1)[0]
+        # Vendored charts explain their own fullname, not this chart's.
+        if not path.endswith((".md", ".mdx")) or "/vendor/" in path:
+            continue
+        blocks = paragraphs.setdefault(path, [[]])
+        if line.strip() in ("", "#", "```", "```bash", "```sh"):
+            blocks.append([])
+        else:
+            blocks[-1].append(line)
+    for path, blocks in paragraphs.items():
+        for block in blocks:
+            text = "\n".join(block)
+            if re.search(r"\bfullnameOverride\b", text) and re.search(r"\brelease name\b", text):
+                yield path, text
+
+
 class AppDeploymentExec(unittest.TestCase):
     def test_ws5_no_exec_or_logs_on_the_app_deployment(self) -> None:
         hits = [
             f"{where}: {line.strip()}"
-            for where, line in scanned_lines()
+            for where, line in join_continued(scanned_lines())
             if APP_DEPLOY_EXEC.search(line) and "Do not run" not in line
         ]
         self.assertEqual(hits, [], "use svc/<release fullname> instead:\n" + "\n".join(hits))
+
+    def test_ws5_counts_a_continued_command_and_the_plural_resource(self) -> None:
+        continued = list(join_continued([("a.md:1", "kubectl logs \\"), ("a.md:2", "  deploy/pipeshub-ai"), ("a.md:3", "x")]))
+        self.assertEqual(continued, [("a.md:1", "kubectl logs  deploy/pipeshub-ai"), ("a.md:3", "x")])
+        for command in (continued[0][1], "kubectl exec deployments/pipeshub-ai -- env"):
+            self.assertTrue(APP_DEPLOY_EXEC.search(command), command)
+        self.assertFalse(APP_DEPLOY_EXEC.search("kubectl logs svc/pipeshub-ai"))
 
     def test_ws6_kubectl_names_the_release_fullname(self) -> None:
         hits = [f"{where}: {line.strip()}" for where, line in scanned_lines() if FIXED_SUFFIX_NAME.search(line)]
         self.assertEqual(hits, [], "write <release fullname>, not <release>-pipeshub-ai:\n" + "\n".join(hits))
 
-
     def test_ws7_a_spelled_out_fullname_rule_is_the_whole_rule(self) -> None:
-        explained = {}
-        for where, line in scanned_lines():
-            path = where.rsplit(":", 1)[0]
-            if path.endswith((".md", ".mdx")):
-                explained.setdefault(path, []).append(line)
-        hits = []
-        for path, lines in explained.items():
-            text = "\n".join(lines)
-            if "fullnameOverride" in text and re.search(r"release name when it contains", text):
-                missing = [term for term in ("nameOverride", "63") if not re.search(rf"(?<!full){term}", text)]
-                if missing:
-                    hits.append(f"{path}: missing {missing}")
+        terms = {"nameOverride": r"(?<![A-Za-z])nameOverride\b", "63": r"\b63\b", "trailing -": r"trailing [`\"]?-"}
+        hits, seen = [], 0
+        for path, text in fullname_paragraphs():
+            seen += 1
+            missing = [name for name, pattern in terms.items() if not re.search(pattern, text)]
+            if missing:
+                hits.append(f"{path}: missing {missing}")
+        self.assertGreater(seen, 0, "no doc explains the release fullname: the check has nothing to read")
         self.assertEqual(hits, [], "state the whole pipeshub-ai.fullname rule:\n" + "\n".join(hits))
 
 
