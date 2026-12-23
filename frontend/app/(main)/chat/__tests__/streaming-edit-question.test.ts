@@ -41,6 +41,7 @@ const { ChatStreamError } = await import('../stream-error');
 const { StreamError } = await import('@/lib/api/stream-errors');
 const { getThreadMessagePlainText } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
+const { ChatApi } = await import('../api');
 const { toast } = await import('@/lib/store/toast-store');
 const { i18n } = await import('@/lib/i18n');
 
@@ -952,6 +953,29 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     });
     fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
     await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
+    expect(sentBody()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: { internalSearch: false } });
+  });
+
+  it.each([
+    ['a plain regenerate', undefined],
+    ['an edit', { query: 'Edited question' }],
+  ])('%s goes with the switches it was checked with, though the chat is placed while the models load', async (_name, edit) => {
+    const { settings, moveConversationToProject } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent', agentCapabilities: { ...settings.agentCapabilities, internalSearch: true } },
+      scopedAgentCapabilities: { 'project:p1': { internalSearch: false, webSearch: true } },
+      addressProjectId: 'p1',
+    });
+    const models = vi.spyOn(ChatApi, 'fetchOrgLlmCatalog').mockImplementation(async () => {
+      moveConversationToProject('conv-1', null);
+      throw new Error('no list');
+    });
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+
+    await streamRegenerateForSlot(newSlot(), 'a1', undefined, { apps: ['lost'], kb: [] }, edit);
+
+    expect(models).toHaveBeenCalled();
+    // No source is left, so with internal search on it would look in everything.
     expect(sentBody()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: { internalSearch: false } });
   });
 

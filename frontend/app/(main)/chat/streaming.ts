@@ -2446,6 +2446,8 @@ export async function streamRegenerateForSlot(
   if (slot.remoteRunInProgress) return;
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
   const editBoxSlotId = store.activeSlotId ?? slotId;
+  // Read once: the check below and the request go by the same switches, though the wait for the models may change them.
+  const chatCaps = chatSwitches(store, slot);
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
   if (isPlainChat(store, slotId)) {
@@ -2981,7 +2983,6 @@ export async function streamRegenerateForSlot(
       const regenState = useChatStore.getState();
       const regenSlot = regenState.slots[slotId] ?? slot;
       const regenProjectId = projectOfChat(regenState, regenSlot);
-      const regenCaps = chatSwitches(regenState, regenSlot);
       const assistantRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamRegenerate(slot.convId, messageId, regenerateCallbacks, {
         modelKey: resolvedModel.modelKey,
@@ -2992,7 +2993,7 @@ export async function streamRegenerateForSlot(
         // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
         ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
-        ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
+        ...(isUniversalAgent ? { agentCapabilities: chatCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),
         // A regenerate is never a new conversation: the field says which executor it keeps.
         ...chatHarnessField(turnHarnessChoice(useChatStore.getState().slots[slotId], store.settings.queryMode, false)),
