@@ -1,5 +1,5 @@
 import type { FilePutBy } from '../../../modules/enterprise_search/types/conversation.interfaces';
-import type { ChatFileRef, ChatHoldingFiles } from './types';
+import type { ChatFileRef, ChatHoldingFiles, QuestionFiles } from './types';
 
 export type { QuestionFiles } from './types';
 
@@ -244,6 +244,43 @@ export function filesPutByAfterEdit(
     const userId = had.has(recordId) ? noted.get(recordId) : editorId;
     return userId === undefined ? [] : [{ recordId, userId }];
   });
+}
+
+/** A stored question as an edit of it finds it. */
+export type EditedQuestion = RowAuthorship & {
+  seq: number;
+  attachments?: unknown;
+  filesPutBy?: unknown;
+};
+
+/**
+ * What an edit changes beside a question's text. `becomes`: `writerId` wrote the new words, so somebody else's question
+ * in a chat that was handed over is theirs from now on; what it already had keeps who put it there. `filesPutBy`:
+ * undefined when the edit leaves it as it is stored.
+ */
+export function questionAfterEdit(
+  before: EditedQuestion,
+  chat: HandedChat | undefined,
+  files: QuestionFiles | undefined,
+  writerId: string | undefined,
+): { becomes: boolean; filesPutBy?: readonly FilePutBy[] } {
+  const becomes =
+    chat !== undefined &&
+    writerId !== undefined &&
+    handOversOf(chat.handedOver).length > 0 &&
+    (writerOf(before) ?? ownerAt(chat, before.seq)) !== writerId;
+  const had = becomes
+    ? { ...before, filesPutBy: whoPutFiles(before, chat) }
+    : before;
+  if (files === undefined)
+    return { becomes, ...(becomes && { filesPutBy: had.filesPutBy }) };
+  return {
+    becomes,
+    filesPutBy:
+      typeof files.putBy === 'string'
+        ? filesPutByAfterEdit(had, files.attachments, files.putBy)
+        : files.putBy,
+  };
 }
 
 /**

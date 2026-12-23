@@ -554,6 +554,13 @@ export interface QuestionFiles {
   putBy: string | readonly FilePutBy[];
 }
 
+/** Whose words an edit gives a question, and what they ask it with; to put an earlier version back, its own. */
+export interface QuestionWriter {
+  userId: string;
+  appliedFilters?: NewMessage['appliedFilters'];
+  referenceData?: NewMessage['referenceData'];
+}
+
 export interface CitationDto {
   _id: string;
   content: string;
@@ -1518,6 +1525,8 @@ export interface ConversationRepository {
   /**
    * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and its files when given
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
+   * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
+   * they ask it with; its files stay with whoever put them there. Any other question stays whose it is.
    */
   updateUserQueryContent(
     messageId: string,
@@ -1526,6 +1535,7 @@ export interface ConversationRepository {
     content: string,
     files?: QuestionFiles,
     tx?: Tx,
+    writer?: QuestionWriter,
   ): Promise<MessageDto | null>;
   /** Who put each file on a live question there; none for an id that is no live question of that session. */
   whoPutQuestionFiles(

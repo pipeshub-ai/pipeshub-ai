@@ -60,7 +60,7 @@ import { storedCitationMetadata } from './stored-shapes';
 import {
   asOfItsOwner,
   chatsHolding,
-  filesPutByAfterEdit,
+  questionAfterEdit,
   HANDED_OVER,
   keepEarlierOwners,
   whoPutFiles,
@@ -85,6 +85,7 @@ import type {
   NewCitation,
   NewMessage,
   QuestionFiles,
+  QuestionWriter,
   NewSession,
   ContentMatches,
   VisibleSummaryRow,
@@ -3277,6 +3278,7 @@ export class PgConversationRepository
     content: string,
     files?: QuestionFiles,
     tx?: Tx,
+    writer?: QuestionWriter,
   ): Promise<MessageDto | null> {
     const mid = oidOf(messageId);
     const sid = oidOf(sessionId);
@@ -3292,32 +3294,65 @@ export class PgConversationRepository
       // Read and held first, so the revision the write leaves says whether this write changed the text.
       const held = await k.query<{
         content_rev: number | null;
+        seq: number;
         attachments: unknown;
         files_put_by: unknown;
+        sender_id: string | null;
+        author_user_id: string | null;
+        requested_by: string | null;
+        copied: boolean;
+        owner_id: string;
+        handed_over: unknown;
       }>(
-        `/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.attachments, m.harness->'filesPutBy' AS files_put_by FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text FOR UPDATE`,
+        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+            m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
+            s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
+          FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text FOR UPDATE OF m`),
         [k.orgId, mid, sid],
       );
-      const putBy =
-        files &&
-        (typeof files.putBy === 'string'
-          ? filesPutByAfterEdit(
-              {
-                attachments: held.rows[0]?.attachments,
-                filesPutBy: held.rows[0]?.files_put_by,
-              },
-              files.attachments,
-              files.putBy,
+      const before = held.rows[0];
+      if (!before) return null;
+      const { becomes, filesPutBy } = questionAfterEdit(
+        {
+          seq: before.seq,
+          attachments: before.attachments,
+          filesPutBy: before.files_put_by,
+          senderId: before.sender_id,
+          authorUserId: before.author_user_id,
+          requestedBy: before.requested_by,
+          copied: before.copied,
+        },
+        { ownerId: before.owner_id, handedOver: before.handed_over },
+        files,
+        writer?.userId,
+      );
+      const asks =
+        becomes && writer
+          ? storedMessage(
+              stripNul(
+                {
+                  messageType: 'user_query',
+                  appliedFilters: writer.appliedFilters,
+                  referenceData: writer.referenceData,
+                } as NewMessage,
+                'conversation',
+                'message',
+              ),
             )
-          : files.putBy);
+          : null;
       const { rows } = await k.query<
         MessageSqlRow & { content_rev_after: number | null }
       >(
         SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = $4,
             attachments = COALESCE($5::jsonb, m.attachments), updated_at = $6, change_rev = $7,
             harness = CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END,
-            content_rev = CASE WHEN m.content IS DISTINCT FROM $4 THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END
+            content_rev = CASE WHEN m.content IS DISTINCT FROM $4 THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
+            author_user_id = COALESCE($9::text, m.author_user_id),
+            requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
+            sender_id = CASE WHEN $9::text IS NULL THEN m.sender_id END,
+            applied_filters = CASE WHEN $9::text IS NULL THEN m.applied_filters ELSE $10::jsonb END,
+            reference_data = CASE WHEN $9::text IS NULL THEN m.reference_data ELSE $11::jsonb END
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query'
             AND @{LIVE} RETURNING @{M}, m.content_rev AS content_rev_after`),
         [
@@ -3336,15 +3371,18 @@ export class PgConversationRepository
             : null,
           new Date(),
           changeRev,
-          putBy
+          filesPutBy
             ? JSON.stringify(
-                stripNul({ filesPutBy: putBy }, 'conversation', 'message'),
+                stripNul({ filesPutBy }, 'conversation', 'message'),
               )
             : null,
+          asks && writer ? writer.userId : null,
+          asks?.appliedFilters ? JSON.stringify(asks.appliedFilters) : null,
+          asks ? JSON.stringify(asks.referenceData) : null,
         ],
       );
       if (!rows[0]) return null;
-      if (rows[0].content_rev_after !== held.rows[0]?.content_rev)
+      if (rows[0].content_rev_after !== before.content_rev)
         await this.rewritten(k, [{ sessionId: sid, messageId: mid }]);
       return messageDto(rows[0], k.orgId).dto;
     });

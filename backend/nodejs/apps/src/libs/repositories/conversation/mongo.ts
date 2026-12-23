@@ -102,6 +102,7 @@ import type {
   NewCitation,
   NewMessage,
   QuestionFiles,
+  QuestionWriter,
   NewSession,
   OpeningMessageDto,
   ContentMatches,
@@ -2705,6 +2706,7 @@ export class MongoConversationRepository implements ConversationRepository {
     content: string,
     files?: QuestionFiles,
     tx?: Tx,
+    writer?: QuestionWriter,
   ): Promise<MessageDto | null> {
     return inChangeUnit(tx, async (unit) => {
       const text = { changed: false };
@@ -2716,6 +2718,7 @@ export class MongoConversationRepository implements ConversationRepository {
         files,
         unit,
         (changed) => (text.changed = changed),
+        writer,
       );
       if (updated && text.changed) await this.rewritten(orgId, updated, unit);
       return updated && named(updated, orgId, unit);

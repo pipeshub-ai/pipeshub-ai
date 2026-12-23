@@ -46,6 +46,7 @@ import {
   type EditionRowFilter,
   type EditionSessionFilter,
   type ConversationRepository,
+  type QuestionWriter,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
 import { earlierOwnersOf } from '../../../libs/repositories/conversation/chat-files';
@@ -159,6 +160,7 @@ import {
   unlabelledAnswers,
   withoutAbsent,
   type Reader,
+  type ReaderRow,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
 import { apiRecord, apiStoredRecords } from '../utils/internal-record-fields';
@@ -245,6 +247,7 @@ import {
   userFacingChatError,
 } from '../utils/chat-error-messages';
 import {
+  compareAskerOf,
   copyArtifactsForFork,
   copySessionUpToMessage,
   redactMarkedCitationRows,
@@ -3283,6 +3286,21 @@ async function regenerateAnswersInternal(
     let answersReplaced = false;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
+    // The new words are whoever asks now's, with the picks this turn asks with; a question put back is whose it was.
+    const asksNow: QuestionWriter = {
+      userId: String(userId),
+      appliedFilters: (asked ?? shownQuestion)
+        .appliedFilters as QuestionWriter['appliedFilters'],
+    };
+    const askedBefore = (row: TurnRow): QuestionWriter => ({
+      userId:
+        compareAskerOf(
+          row as unknown as ReaderRow,
+          String(existingConversation?.userId),
+        ) ?? String(userId),
+      appliedFilters: row.appliedFilters,
+      referenceData: row.referenceData,
+    });
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
       if (!editedQuery) {
@@ -3306,6 +3324,7 @@ async function regenerateAnswersInternal(
           attachments: editedAttachments,
           putBy: String(userId),
         },
+        asksNow,
       );
       if (!editedRow) {
         throw new InternalServerError('Failed to save the edited question');
@@ -3331,6 +3350,8 @@ async function regenerateAnswersInternal(
             existingConversation._id,
             existingConversation.orgId,
             session,
+            undefined,
+            askedBefore(userQuery),
           );
         } catch (err: unknown) {
           logger.error('Failed to put the original answers back', {
@@ -3354,6 +3375,7 @@ async function regenerateAnswersInternal(
             attachments: shownQuestion.attachments ?? [],
             putBy: filesBeforeEdit,
           },
+          askedBefore(shownQuestion),
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {
@@ -3618,6 +3640,8 @@ async function regenerateAnswersInternal(
               existingConversation._id,
               existingConversation.orgId,
               session,
+              undefined,
+              asksNow,
             );
             if (!answersRow) {
               throw new InternalServerError(

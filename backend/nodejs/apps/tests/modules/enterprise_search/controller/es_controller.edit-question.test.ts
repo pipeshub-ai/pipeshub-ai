@@ -6,6 +6,7 @@ import * as searchUtils from '../../../../src/modules/enterprise_search/utils/ut
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
+import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { turnDeps } from '../helpers/turn-deps'
 import { settle } from './chat-test-harness'
@@ -62,6 +63,8 @@ function editFlow(options: {
   unansweredQuestion?: string
   /** The card's answers sent a second time, after the reply to the first send. */
   answersSentTwice?: boolean | string
+  /** Whose the chat was until it was handed to the one who asks now. */
+  handedOverFrom?: string
 }): Flow {
   return {
     name: 'regenerateAnswers (edited question)',
@@ -135,6 +138,10 @@ function editFlow(options: {
       if (options.unansweredQuestion) {
         store.addMessage(session, { messageType: 'user_query', content: options.unansweredQuestion })
       }
+      if (options.handedOverFrom)
+        sinon.stub(handOvers, 'handedOverChats').resolves(
+          new Map([[String(session._id), { ownerId: String(OWNER), handedOver: [{ from: options.handedOverFrom, seq: session.get('nextSeq') as number }] }]]),
+        )
       store.writes.length = 0
       return {
         params: { conversationId: String(session._id), messageId: String(bot._id) },
@@ -1058,6 +1065,43 @@ describe('es_controller editing the last question', () => {
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
       // The error saved after it must not carry the edited title either.
       expect(writtenTitles()).to.deep.equal([])
+    })
+
+    describe('in a chat that was handed over', () => {
+      const BOB = 'b0b0b0b0b0b0b0b0b0b0b0b0'
+      const lastRow = (run: Awaited<ReturnType<typeof startStream>>, type: string) => {
+        const row = run.messages().filter((m) => m.messageType === type).at(-1)
+        const id = (v: unknown): string | null => (v == null ? null : String(v))
+        return { content: row?.content, author: id(row?.authorUserId), asker: id(row?.requestedBy) }
+      }
+
+      it("stores the new words as those of whoever wrote them, and the earlier owner's file as theirs", async () => {
+        const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], handedOverFrom: BOB })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: 'What changed in v2?', author: String(OWNER), asker: null })
+        expect(lastQuestionPutBy(run)).to.deep.equal([{ recordId: 'rec-a', userId: BOB }])
+        expect(lastRow(run, 'bot_response')).to.deep.equal({ content: 'Two things.', author: null, asker: String(OWNER) })
+      })
+
+      it('leaves a question asked again without new words as it was, and gives the answer to whoever asked', async () => {
+        const run = await start({ handedOverFrom: BOB })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: null, asker: null })
+        expect(lastRow(run, 'bot_response').asker).to.equal(String(OWNER))
+      })
+
+      it('puts a question back as its writer\'s when the new answer cannot be saved', async () => {
+        sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
+        const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
+      })
     })
 
     it('puts the question back and keeps the card rows when the new answer of a card turn cannot be saved', async () => {
