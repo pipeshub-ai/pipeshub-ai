@@ -3859,8 +3859,8 @@ docker_shim() { # dir
     printf '  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n'
     printf '  "info "*) exit 0 ;;\n'
-    # DOCKER_SHIM_VOLUMES (unset: every volume exists) lists the volume names, without the project, that exist.
-    printf '  "volume inspect") [ -z "${DOCKER_SHIM_VOLUMES+x}" ] && exit 0; for v in $DOCKER_SHIM_VOLUMES; do case "$3" in *"_$v") exit 0 ;; esac; done; exit 1 ;;\n'
+    # DOCKER_SHIM_VOLUMES (unset: none, as a new install has) lists the volume names, without the project, that exist.
+    printf '  "volume inspect") for v in ${DOCKER_SHIM_VOLUMES:-}; do case "$3" in *"_$v") exit 0 ;; esac; done; exit 1 ;;\n'
     printf 'esac\n'
     # DOCKER_SHIM_ENV (unset: nothing) names a file that gets the environment of the last `docker compose` call.
     printf '[ -n "${DOCKER_SHIM_ENV:-}" ] && [ "$1" = compose ] && env >"$DOCKER_SHIM_ENV"\n'
