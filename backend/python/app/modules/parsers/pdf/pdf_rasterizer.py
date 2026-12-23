@@ -132,7 +132,7 @@ def _effective_resolution(page, resolution: float) -> float:
 def _page_to_rgb_array(page, resolution: float) -> Tuple[np.ndarray, float]:
     effective = _effective_resolution(page, resolution)
     if effective < resolution:
-        _logger.debug(
+        _logger.info(
             "Page is %.0fx%.0f pt; rendering at %.1f DPI instead of %.1f to stay "
             "within %d pixels",
             float(page.width), float(page.height), effective, resolution,
