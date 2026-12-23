@@ -45,7 +45,7 @@ import pytest
 import pytest_asyncio
 import requests
 from connectors.drupal_wiki.sim_instances import PEOPLE, TOKEN
-from helper.graph_provider_utils import async_poll_until
+from helper.graph_provider_utils import async_poll_until, wait_for_records_indexed
 from helper.pipeshub_users import ensure_pipeshub_user_exists
 from helper.source_credentials import source_unavailable
 from pipeshub_client import (  # type: ignore[import-not-found]
@@ -510,6 +510,12 @@ class DrupalWorld:
 
     async def record_for(self, external_id: str) -> dict[str, Any] | None:
         return next((r for r in await self.records(parents=False) if r["externalRecordId"] == external_id), None)
+
+    async def wait_indexed(self) -> None:
+        """Wait until indexing has finished with every record, however it ended. PipesHub does not reindex a record it is
+        indexing, and indexing reads the wiki as a reindex does."""
+        await wait_for_records_indexed(
+            self.graph, self.connector_id, [r["externalRecordId"] for r in await self.records(parents=False)], interval=1)
 
     async def readable(self, records: list[dict[str, Any]]) -> dict[str, set[str]]:
         """For each probed email, the ids of ``records`` PipesHub's permission query lets them read."""
