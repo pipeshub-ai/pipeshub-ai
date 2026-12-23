@@ -21337,6 +21337,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             self.logger.debug(f"Removed {len(results or [])} permissions from KB {kb_id}")
             return True
         except Exception as e:
+            if transaction:  # the caller owns the transaction: it handles the failure and logs it once
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="remove_kb_permission")
             return False
 
@@ -21515,6 +21517,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }
 
         except Exception as e:
+            if transaction:  # the caller owns the transaction: it handles the failure and logs it once
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_kb_permission")
             return {
                 "success": False,
