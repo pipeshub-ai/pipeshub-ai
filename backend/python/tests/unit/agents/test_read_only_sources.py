@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from app.agents.agent_loop.mcp_access import MCPAccessResolver
 from app.agents.mcp.registry import MCPRegistry
 from app.agents.read_only_sources import (
     READ_ONLY_SOURCES_ENV,
+    SOURCE_WRITE_MCP_TEMPLATES,
     SOURCE_WRITE_TOOLSETS,
     read_only_sources,
 )
@@ -18,6 +20,21 @@ from app.agents.registry.toolset_registry import (
     STANDARD_TOOLSET_MODULES,
     ToolsetRegistry,
 )
+
+APP = Path(__file__).resolve().parents[3] / "app"
+# Box (team and Box Personal alike) and SharePoint: a tool named for one of them can write there.
+READ_ONLY_SYSTEM = re.compile(r"^(box|box_personal|sharepoint)(_|$)")
+
+
+def test_every_box_or_sharepoint_tool_is_hidden() -> None:
+    """A new toolset or MCP server for Box, Box Personal or SharePoint must join the lists READ_ONLY_SOURCES hides."""
+    toolsets = {
+        path.parent.name for path in APP.glob("agents/actions/**/*.py")
+        if READ_ONLY_SYSTEM.match(path.parent.name) and path.stem == path.parent.name
+    }
+    servers = {path.stem for path in (APP / "agents/mcp/servers").glob("*.py") if READ_ONLY_SYSTEM.match(path.stem)}
+    assert toolsets == {"box", "sharepoint"} and toolsets <= SOURCE_WRITE_TOOLSETS.keys()
+    assert servers == {"box"} and servers <= SOURCE_WRITE_MCP_TEMPLATES
 
 
 @pytest.mark.parametrize(("value", "on"), [

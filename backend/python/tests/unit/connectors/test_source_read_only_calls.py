@@ -16,7 +16,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 
 BOX_FILES = sorted(
-    [*ROOT.glob("app/connectors/sources/box/**/*.py"), ROOT / "app/ee/permission_sync/box.py"]
+    [
+        *ROOT.glob("app/connectors/sources/box/**/*.py"),
+        *ROOT.glob("app/connectors/sources/box_personal/**/*.py"),
+        ROOT / "app/ee/permission_sync/box.py",
+    ]
 )
 SHAREPOINT_FILES = sorted(
     [
@@ -78,8 +82,12 @@ WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE", "MERGE"})
 SEND_CALLS = frozenset({"request", "stream", "build_request", "Request", "RequestInformation"})
 # Clients that would send around the read-only guard (app/sources/client/http/read_only.py) if built here.
 UNGUARDED_CLIENTS = frozenset({"httpx.AsyncClient", "httpx.Client", "aiohttp.ClientSession", "requests.Session"})
-# The only things the raw Box client holder may be asked for: building the SDK client, and its read-only guard first.
-RAW_CLIENT_USES = frozenset({"create_client", "read_only"})
+# The only things the raw Box client holder may be asked for: building the SDK client, its read-only guard first, and
+# the stored token it sends (Box Personal), which reach no network.
+RAW_CLIENT_USES = frozenset({"create_client", "read_only", "get_access_token", "set_access_token"})
+# Methods that call a data source read by its name (Box Personal's ``_call("users_get_user_me")``): the name must be a
+# string, or a module constant holding one, that the read list allows; inside them a getattr of that name is the call.
+DISPATCHERS = frozenset({"_call"})
 
 
 def _public_methods(path: Path, class_name: str) -> dict[str, ast.AST]:
@@ -140,6 +148,22 @@ def source_writes(source: str, name: str, client_methods: frozenset[str], allowe
     enums = _method_enum_names(tree)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     found: list[str] = []
+    constants = {
+        target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        for target in node.targets if isinstance(target, ast.Name)
+    }
+
+    def in_dispatcher(node: ast.AST) -> bool:
+        while (node := parents.get(node)) is not None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return node.name in DISPATCHERS
+        return False
+
+    def dispatched_name(arg: ast.AST | None) -> str | None:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            return arg.value
+        return constants.get(arg.id) if isinstance(arg, ast.Name) else None
 
     def hit(node: ast.AST) -> None:
         found.append(f"{name}:{node.lineno}: {ast.unparse(node)[:120]}")
@@ -173,10 +197,15 @@ def source_writes(source: str, name: str, client_methods: frozenset[str], allowe
         elif isinstance(node, ast.Call):
             func = ast.unparse(node.func)
             short = func.rsplit(".", 1)[-1]
+            if short in DISPATCHERS and not isinstance(node.func, ast.Name):
+                name_arg = node.args[0] if node.args else None
+                if dispatched_name(name_arg) not in allowed and not isinstance(name_arg, ast.Attribute):
+                    hit(node)
             if func == "getattr" and len(node.args) >= 2:
                 attr = node.args[1]
                 called = isinstance(parents.get(node), ast.Call) and parents[node].func is node
-                if (not isinstance(attr, ast.Constant) and called) or (isinstance(attr, ast.Constant) and (
+                if (not isinstance(attr, ast.Constant) and called and not in_dispatcher(node)) or (
+                    isinstance(attr, ast.Constant) and (
                     attr.value in HTTP_WRITES | GRAPH_WRITE_SEGMENTS
                     or (attr.value in client_methods and attr.value not in allowed)
                 )):
@@ -217,6 +246,8 @@ def box_sdk_calls(method: ast.AST) -> set[str]:
 class TestTheConnectorsOnlyRead:
     def test_the_scanned_files_exist(self) -> None:
         assert len(BOX_FILES) >= 8 and all(p.is_file() for p in BOX_FILES)
+        # Box Personal reads Box too: its files are held to the same reads.
+        assert ROOT / "app/connectors/sources/box_personal/connector.py" in BOX_FILES
         assert len(SHAREPOINT_FILES) >= 8 and all(p.is_file() for p in SHAREPOINT_FILES)
 
     def test_box_sync_and_permission_sync_call_only_reads(self) -> None:
@@ -326,8 +357,13 @@ class TestPlantedWritesAreCaught:
         "async def f(self, ds):\n    await self._call(ds.files_delete_file_by_id, '1')\n",
         "async def f(ds, name):\n    await getattr(ds, name)('1')\n",
         "def f():\n    return requests.Session()\n",
+        "async def f(self):\n    await self._call('files_delete_file_by_id', '1')\n",
+        "NAME = 'files_delete_file_by_id'\nasync def f(self):\n    await self._call(NAME, '1')\n",
+        "async def f(self, name):\n    await self._call(name, '1')\n",
+        "async def f(self, ds, name):\n    await getattr(ds, name)('1')\n    await self._call('users_get_user_me')\n",
     ], ids=["getattr", "raw client in a variable", "raw shared link", "update sets a shared link",
-            "listed name passed uncalled", "getattr of a name", "a session of its own"])
+            "listed name passed uncalled", "getattr of a name", "a session of its own", "dispatched write",
+            "dispatched write by constant", "dispatched unknown name", "getattr of a name outside the dispatcher"])
     def test_a_box_write_in_the_forms_qa_found(self, source: str) -> None:
         assert source_writes(source, "planted.py", _box_methods(), BOX_READS | BOX_HELPERS)
 

@@ -366,9 +366,12 @@ class StoredTokenAuth(Authentication):
 class BoxRESTClientWithStoredToken(_SessionOwner):
     """Box client for a user's OAuth sign-in whose tokens PipesHub stores and renews (``StoredTokenAuth``)."""
 
-    def __init__(self, access_token: str, pool_size: int = DEFAULT_POOL_SIZE) -> None:
+    def __init__(
+        self, access_token: str, pool_size: int = DEFAULT_POOL_SIZE, read_only: Optional[ReadOnlyGuard] = None,
+    ) -> None:
         self.auth = StoredTokenAuth(access_token)
         self.pool_size = pool_size
+        self.read_only = read_only
         self.box_client = None
 
     async def create_client(self) -> BoxSDKClient:  # type: ignore[valid-type]
@@ -790,12 +793,14 @@ class BoxCCGConfig:
 
 @dataclass
 class BoxStoredTokenConfig:
-    """Configuration for a Box client that sends the OAuth access token PipesHub stores and renews."""
+    """Configuration for a Box client that sends the OAuth access token PipesHub stores and renews. ``read_only``: a
+    guard every request of the client passes (box_network_session), set from its construction."""
     access_token: str
     pool_size: int = DEFAULT_POOL_SIZE
+    read_only: Optional[ReadOnlyGuard] = field(default=None, repr=False, compare=False)
 
     async def create_client(self) -> BoxRESTClientWithStoredToken:
-        return BoxRESTClientWithStoredToken(self.access_token, pool_size=self.pool_size)
+        return BoxRESTClientWithStoredToken(self.access_token, pool_size=self.pool_size, read_only=self.read_only)
 
 
 class BoxClient(IClient):
