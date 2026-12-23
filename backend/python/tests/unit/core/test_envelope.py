@@ -389,16 +389,17 @@ def _late_count(event_type: str = "newRecord") -> float:
     return envelope_metrics.LATE_ACCEPTED._metric.labels(TOPIC, event_type)._value.get()
 
 
-def test_only_the_events_that_index_a_record_may_run_late() -> None:
+def test_only_the_events_that_index_or_enrich_a_record_may_run_late() -> None:
     from app.config.constants.arangodb import EventTypes
+    from app.modules.pipeline.coordinator import STAGE_JOB_EVENT
 
     assert envelope.WAIT_TOLERANT_EVENT_TYPES == {
-        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
+        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value, STAGE_JOB_EVENT,
     }
 
 
-@pytest.mark.parametrize("event_type", ["updateRecord", "reindexRecord"])
-async def test_an_update_or_reindex_event_that_waited_in_the_broker_is_processed_and_a_copy_added_later_is_not(
+@pytest.mark.parametrize("event_type", ["updateRecord", "reindexRecord", "stageJob"])
+async def test_an_update_reindex_or_stage_event_that_waited_in_the_broker_is_processed_and_a_copy_added_later_is_not(
     monkeypatch, event_type: str,
 ) -> None:
     monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")

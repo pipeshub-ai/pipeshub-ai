@@ -13,7 +13,7 @@ logged and (``ORG_CONTEXT_MODE=enforce``) rejected.
 
 Replay: a signature older than ``ENVELOPE_MAX_AGE_SECONDS`` (default 900) is stale (counted and
 logged in shadow mode, rejected in enforce mode). The one exception is a message of ``WAIT_TOLERANT_EVENT_TYPES``
-(the events that index a record: new, update, reindex) whose transport says when the broker took it (``accepted_at``): it is judged by its age at that moment, so the
+(the events that index a record: new, update, reindex; and the stage jobs that enrich it) whose transport says when the broker took it (``accepted_at``): it is judged by its age at that moment, so the
 time it then waited in a backlog is not held against it (:func:`fresh_when_accepted`). Inside that window a consumer given an
 :class:`Inbox` skips an event id it already finished (:func:`open_configured` raises
 ``DuplicateEnvelope``); the id is recorded only after the handler succeeded
@@ -48,14 +48,17 @@ DEFAULT_MAX_AGE_SECONDS = 900  # beyond normal consumer lag plus a retry backoff
 MAX_FUTURE_SKEW_SECONDS = 300
 DEFAULT_ADMITTED_MAX_AGE_SECONDS = 86400  # how long an admission of a delivery counts; re-stamped each time the delivery moves
 # Event types a consumer still runs when the message outlived the signature age only by waiting in the broker
-# (:func:`fresh_when_accepted`). Only an event whose handler reads the record as it is now and does nothing for one
-# that is gone or in the trash belongs here: running such an event late, or twice, changes nothing that running it
-# on time would not. The three below index a record from the content its source holds when they run, never from
-# content the event carries: a newRecord or an unforced reindexRecord of an indexed record is acknowledged, an
+# (:func:`fresh_when_accepted`). Only an event whose handler decides from what is stored when it runs belongs here:
+# running such an event late, or twice, changes nothing that running it on time would not. The three record events do
+# nothing for a record that is gone or in the trash, and index one from the content its source holds when they run,
+# never from content the event carries: a newRecord or an unforced reindexRecord of an indexed record is acknowledged, an
 # updateRecord of a record indexed from the same bytes is skipped, and a forced reindex does again what was asked
-# for. An event whose effect depends on when or in what order it runs (a delete, a purge hop, a membership sync)
-# keeps the plain age check.
-WAIT_TOLERANT_EVENT_TYPES = frozenset({"newRecord", "updateRecord", "reindexRecord"})
+# for. A stageJob (classification, named entities) is decided the same way, by its stored stage state and the record's
+# revision (StageJobHandler): an unforced one that is settled, or whose output is current, runs nothing, one whose
+# records are gone or on a newer revision writes nothing to them, and a forced one runs again as asked. It does not look
+# at the trash, whether it is late, on time or published again by the stage sweep. An event whose effect depends on when
+# or in what order it runs (a delete, a purge hop, a membership sync) keeps the plain age check.
+WAIT_TOLERANT_EVENT_TYPES = frozenset({"newRecord", "updateRecord", "reindexRecord", "stageJob"})
 
 
 _logger = logging.getLogger(__name__)
