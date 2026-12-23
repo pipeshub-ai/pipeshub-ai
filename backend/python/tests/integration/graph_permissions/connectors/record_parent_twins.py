@@ -604,23 +604,25 @@ async def case_spec_twins(writer: Any, reader: Any, org_id: str, shape: str, spe
 REFUSED = object()
 
 
-async def store_source_name(writer: Any, reader: Any, rid: str, name: object) -> dict | object:  # noqa: ANN401
-    """Store ``name`` as the record's ``connectorName`` (None: no name), as another build or older code wrote it: the
-    app's schema check is off. ArangoDB's collection schema refuses a name it does not list (``REFUSED``); a missing
-    name is removed there with ``keepNull`` false."""
+async def store_source_name(writer: Any, reader: Any, rid: str, name: object,  # noqa: ANN401
+                            collection: str = CollectionNames.RECORDS.value) -> dict | object:
+    """Store ``name`` as the node's ``connectorName`` (None: no name), as another build or older code wrote it: the
+    app's schema check is off. ArangoDB's collection schema refuses a name it does not list, or a missing one where the
+    name is required (``REFUSED``); a missing name is removed there with ``keepNull`` false."""
     provider = writer.provider
-    if "arango" in str(getattr(writer, "name", "")).lower() and name is None:
-        await reader.execute_query(
-            "UPDATE {_key: @k} WITH {connectorName: null} IN records OPTIONS {keepNull: false}", bind_vars={"k": rid})
-    else:
-        try:
+    try:
+        if "arango" in str(getattr(writer, "name", "")).lower() and name is None:
+            await reader.execute_query(
+                f"UPDATE {{_key: @k}} WITH {{connectorName: null}} IN {collection} OPTIONS {{keepNull: false}}",
+                bind_vars={"k": rid})
+        else:
             with patch("app.schema.node_validator._enforced", return_value=False):
-                await provider.update_node(rid, CollectionNames.RECORDS.value, {"connectorName": name})
-        except Exception as exc:
-            if "1620" in str(exc):
-                return REFUSED
-            raise
-    return dict(await provider.get_document(rid, CollectionNames.RECORDS.value) or {})
+                await provider.update_node(rid, collection, {"connectorName": name})
+    except Exception as exc:
+        if "1620" in str(exc):
+            return REFUSED
+        raise
+    return dict(await provider.get_document(rid, collection) or {})
 
 
 async def case_write_back_keeps_the_source_name(writer: Any, reader: Any, org_id: str, name: object, via: str) -> None:  # noqa: ANN401
@@ -673,3 +675,24 @@ async def case_a_source_name_that_is_not_the_apps_keeps_no_link(writer: Any, rea
             assert (w.file.weburl in json.dumps(links)) is kept, (shape, name, person, links)
             row = _file_row(await knowledge_hub(reader, w, person)).get("webUrl")
             assert row == (w.file.weburl if kept else page), (shape, name, person, row)
+
+
+async def case_group_write_back_keeps_the_source_name(writer: Any, reader: Any, org_id: str) -> None:  # noqa: ANN401
+    """A record group read from the store and written back (``batch_upsert_record_groups``) leaves a missing source
+    name missing: the write goes through, and the parser's knowledge-base default is not stored."""
+    from app.models.entities import RecordGroup
+
+    w = await build_world(writer, org_id, "sharepoint", "exists", "without")
+    group = await writer.provider.get_record_group_by_external_id(w.connector_id, w.drive)
+    assert group is not None, w.drive
+    doc = await store_source_name(writer, reader, group.id, None, CollectionNames.RECORD_GROUPS.value)
+    if doc is REFUSED or doc.get("connectorName") is not None:
+        # ArangoDB's record group schema requires the name, so a group without one cannot be stored there.
+        assert "arango" in str(getattr(writer, "name", "")).lower(), (writer, doc)
+        return
+    parsed = RecordGroup.from_arango_base_record_group(doc)
+    assert parsed.connector_name.value == "KB", parsed
+    await writer.provider.batch_upsert_record_groups([parsed.model_copy(update={"name": "Ops Drive renamed"})])
+    after = dict(await reader.get_document(group.id, CollectionNames.RECORD_GROUPS.value) or {})
+    assert after.get("groupName") == "Ops Drive renamed", after        # the write happened
+    assert after.get("connectorName") is None, after
