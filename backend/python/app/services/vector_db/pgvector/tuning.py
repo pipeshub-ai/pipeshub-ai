@@ -15,6 +15,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# How long a search leg waits for a pooled connection, apart from its statement budget: a busy process queues for its own pool while the
+# database is idle, and charging that wait to the 150-300 ms budgets sent the leg to its fallback, which needs a connection too.
+POOL_WAIT_MS = 5_000
+
 # name: (default, minimum, maximum). The type is the default's.
 _KNOBS: dict[str, tuple[float, float, float]] = {
     "n_e0": (40_000, 10, 5_000_000),                 # exact-scan ceiling: candidates an exact scan reads inside its budget

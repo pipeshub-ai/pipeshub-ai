@@ -6,8 +6,10 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.public_error import public_error
+from app.models.entities import shown_weburl
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.parsers.code_parser.models import FILLER_KINDS
+from app.utils.error_class import error_text
 
 from .ops import (
     _RECORDS,
@@ -111,7 +113,7 @@ async def read_code_impl(
         ref = SymbolRef.from_block(block)
         ref["connector_id"] = connector_id
         ref["code"] = found
-        if link := line_link(record_doc.get("webUrl"), ref.get("start_line"), ref.get("end_line")):
+        if link := line_link(shown_weburl(record_doc), ref.get("start_line"), ref.get("end_line")):
             ref["web_url"] = link
         ref["_record_id"] = record_id
         return ref
@@ -131,7 +133,7 @@ async def read_code_impl(
     names = await repo_names(graph_provider, org_id, [(record_doc or {}).get("recordGroupId")])
     if names:
         out["repo"] = next(iter(names.values()))
-    if link := line_link(record_doc.get("webUrl"), *(span or (None, None))):
+    if link := line_link(shown_weburl(record_doc or {}), *(span or (None, None))):
         out["web_url"] = link
     out["_record_id"] = record_id
     return out
@@ -217,7 +219,7 @@ async def _load_blob(
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id)
     except Exception as exc:
-        logger.warning("Blob fetch failed for %s: %s", virtual_record_id, exc)
+        logger.warning("Blob fetch failed for %s: %s", virtual_record_id, error_text(exc))
         return {"error": f"Failed to read stored content for {file_path!r}"}
     if not record:
         return {"error": f"No stored content for {file_path!r}"}
