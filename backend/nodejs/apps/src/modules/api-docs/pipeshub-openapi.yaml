@@ -55832,9 +55832,9 @@ paths:
 
         **Request checking**
 
-        This route has no request validator of its own; the query is passed on and
-        checked by the connector service. Query parameters not listed here are
-        ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
+        The query is passed on and checked by the connector service. `kbIds` is
+        refused with `400`: send collection ids in `connectorIds`. Other query
+        parameters not listed here are ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
         (or `page` below 1 or `limit` outside 1-200, or either sent more than once) is answered
         `422`; a refused filter value is answered `400`.
       operationId: getKnowledgeHubRootNodes
@@ -55892,6 +55892,7 @@ paths:
           required: false
           description: |
             Field to sort results by. Omitted → default `updatedAt`.
+            `type` and `origin` list by name where the graph store keeps no such order.
             Any other value is answered `400` ("Invalid sort_by: ...").
           schema:
             type: string
@@ -56027,8 +56028,8 @@ paths:
             Both bounds are optional (you may send just `gte:...` or just
             `lte:...`). Timestamps must be in the range 0 to 9999999999999 and
             `gte` must be less than or equal to `lte` when both are present;
-            a bound that is not a whole number, is out of range, or an inverted
-            range is answered `400`. A value with no `gte:`/`lte:` part is ignored.
+            a bound that is not a whole number, is out of range, an inverted
+            range, or a part without `gte:` or `lte:` is answered `400`.
           schema:
             type: string
           example: gte:1700000000000,lte:1710000000000
@@ -56047,7 +56048,8 @@ paths:
             File-size range filter in bytes. Format: `gte:<bytes>,lte:<bytes>`.
             Both bounds are optional. Values must be non-negative and at most
             1099511627776 (1 TB). `gte` must be less than or equal to `lte`
-            when both are present.
+            when both are present. Anything else, also a part without `gte:`
+            or `lte:`, is answered `400`.
           schema:
             type: string
           example: gte:0,lte:10485760
@@ -56398,9 +56400,9 @@ paths:
 
         **Request checking**
 
-        This route has no request validator of its own; the path values and the query
-        are checked by the connector service. Query parameters not listed here are
-        ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
+        The path values and the query are checked by the connector service. `kbIds`
+        is refused with `400`: send collection ids in `connectorIds`. Other query
+        parameters not listed here are ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
         (or `page` below 1 or `limit` outside 1-200) is answered `422`; other refusals,
         `page` above 50 and an unusable `cursor` included, are `400`.
       operationId: getKnowledgeHubChildNodes
@@ -56479,6 +56481,7 @@ paths:
           required: false
           description: |
             Field to sort results by. Omitted → default `updatedAt`.
+            `type` and `origin` list by name where the graph store keeps no such order.
             Any other value is answered `400` ("Invalid sort_by: ...").
           schema:
             type: string
@@ -56606,6 +56609,7 @@ paths:
             Both bounds are optional (you may send just `gte:...` or just
             `lte:...`). Timestamps must be in the range 0 to 9999999999999 and
             `gte` must be less than or equal to `lte` when both are present.
+            Anything else, also a part without `gte:` or `lte:`, is answered `400`.
           schema:
             type: string
           example: "gte:1700000000000,lte:1710000000000"
@@ -56624,7 +56628,8 @@ paths:
             File-size range filter in bytes. Format: `gte:<bytes>,lte:<bytes>`.
             Both bounds are optional. Values must be non-negative and at most
             1099511627776 (1 TB). `gte` must be less than or equal to `lte`
-            when both are present.
+            when both are present. Anything else, also a part without `gte:`
+            or `lte:`, is answered `400`.
           schema:
             type: string
           example: "gte:0,lte:10485760"

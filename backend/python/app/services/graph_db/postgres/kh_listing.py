@@ -506,6 +506,9 @@ class KhListingMixin(PgBase):
         order = (sort_dir or "").strip().upper()
         if order not in ("ASC", "DESC"):
             raise ValueError(f"Unsupported sort order: {sort_dir!r}. Use 'asc' or 'desc'.")
+        if sort_field in ("nodeType", "origin"):
+            # The API offers both sorts, no index holds either, and one connector's rows share an origin: listed by name.
+            sort_field = "name"
         if sort_field not in kgl.SORTS:
             raise ValueError(f"Unsupported sort field: {sort_field!r}. Allowed: {sorted(kgl.SORTS)}")
         start_id = start_id or app_id

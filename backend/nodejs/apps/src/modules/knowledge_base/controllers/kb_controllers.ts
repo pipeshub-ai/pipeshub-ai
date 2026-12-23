@@ -246,7 +246,6 @@ export const getKnowledgeHubNodes =
         connectorIds: 'connector_ids',
         authorIds: 'author_ids',
         modifierIds: 'modifier_ids',
-        kbIds: 'kb_ids',
         indexingStatus: 'indexing_status',
         createdAt: 'created_at',
         updatedAt: 'updated_at',
