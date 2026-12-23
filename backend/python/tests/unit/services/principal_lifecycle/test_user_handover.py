@@ -342,7 +342,8 @@ async def test_an_item_that_keeps_changing_holds_up_no_other_and_is_reported_onc
         await _back(g, kv)
     assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and KEY in kv.keys
     assert g.docs["apps"]["kb-private"]["createdBy"] == "u1" and g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
-    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    # The store reports each rolled back try too, without naming anything.
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and hasattr(r, "target_user_id")]
     assert [(r.target_user_id, r.items) for r in errors] == [("u1", ["apps/kb-1"])]  # type: ignore[attr-defined]
     assert "Secret name" not in caplog.text
 
