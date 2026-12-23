@@ -101,6 +101,34 @@ describe('ST-8: the live timeline places the steering message where the saved on
     ]);
   });
 
+  it('an answer it had numbered before the message keeps its numbers and their sources when the next is numbered', () => {
+    let parts: MessagePart[] = [];
+    const handle = createAGUIEventHandler({ onParts: (next) => (parts = [...next]) }, undefined, { replaceRestartedMessages: true });
+    const send = (data: Record<string, unknown>) => handle({ id: 'x', event: String(data.type), data: { runId: 'r', ...data } });
+    const answer = (messageId: string, raw: string, numbered: string, recordId: string) => {
+      send({ type: 'TEXT_MESSAGE_START', messageId });
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId, delta: raw });
+      send({ type: 'TEXT_MESSAGE_END', messageId });
+      send({
+        type: 'STATE_DELTA',
+        delta: [
+          { op: 'replace', path: '/citations', value: [{ content: 'c', chunkIndex: 1, metadata: { recordId } }] },
+          { op: 'replace', path: '/normalizedAnswer', value: numbered },
+          { op: 'replace', path: '/rawLength', value: raw.length },
+        ],
+      });
+    };
+    send({ type: 'RUN_STARTED' });
+    answer('m1', 'A is one [source](ref3).', 'A is one [1](/record/r1/preview#blockIndex=0).', 'r1');
+    send({ type: 'CUSTOM', name: 'user_input', value: { messageSeq: 1, content: 'and B?' } });
+    answer('m2', 'B is two [source](ref4).', 'B is two [1](/record/r2/preview#blockIndex=0).', 'r2');
+    expect(parts[0]).toMatchObject({
+      content: 'A is one [1](/record/r1/preview#blockIndex=0).',
+      citations: [{ chunkIndex: 1, metadata: { recordId: 'r1' } }],
+      settled: true,
+    });
+  });
+
   it('C-21b: the message shows the files it carried; malformed entries are dropped', () => {
     let parts: MessagePart[] = [];
     const handle = createAGUIEventHandler({ onParts: (next) => (parts = [...next]) });

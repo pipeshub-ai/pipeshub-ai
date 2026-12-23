@@ -92,7 +92,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, earlierReplies, earlierReplyText, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, citedEarlierReplies, earlierReplies, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
@@ -344,6 +344,28 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
       return 'chat.answerHidden.lostReader';
   }
 }
+
+/** An answer the run gave before its last one, its chips scoped to it: the last answer holds the same numbers. */
+const EarlierAnswer = React.memo(function EarlierAnswer({
+  cited,
+  citationCallbacks,
+  rowKey,
+}: {
+  cited: CitedAnswer | undefined;
+  citationCallbacks?: CitationCallbacks;
+  rowKey: string | null;
+}) {
+  const callbacks = useMemo<CitationCallbacks | undefined>(() => {
+    const onPreview = citationCallbacks?.onPreview;
+    return onPreview ? { ...citationCallbacks, onPreview: (citation) => onPreview(citation, cited?.citationMaps) } : citationCallbacks;
+  }, [citationCallbacks, cited?.citationMaps]);
+  if (!cited) return null;
+  return (
+    <CitationMessageRowKeyContext.Provider value={rowKey}>
+      <AnswerContent content={cited.text} citationMaps={cited.citationMaps} citationCallbacks={callbacks} />
+    </CitationMessageRowKeyContext.Provider>
+  );
+});
 
 export const ChatResponse = React.memo(function ChatResponse({
   question,
@@ -919,7 +941,17 @@ export const ChatResponse = React.memo(function ChatResponse({
     [effectiveParts, isStreaming],
   );
   const hasVisibleActivity = visibleActivityParts.length > 0;
-  const earlier = useMemo(() => earlierReplies(effectiveParts ?? []), [effectiveParts]);
+  // Kept while its parts are the same ones: the parts change with every flush of the answer being written.
+  const earlierRef = useRef<MessagePart[]>([]);
+  const earlier = useMemo(() => {
+    const next = earlierReplies(effectiveParts ?? []);
+    const last = earlierRef.current;
+    if (next.length !== last.length || next.some((part, index) => part !== last[index])) earlierRef.current = next;
+    return earlierRef.current;
+  }, [effectiveParts]);
+  // While the next answer streams, the streamed citations are that answer's: the row's own are the saved ones.
+  const earlierMaps = isStreaming ? citationMaps : effectiveCitationMaps;
+  const earlierCited = useMemo(() => citedEarlierReplies(earlier, earlierMaps), [earlier, earlierMaps]);
   // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
   const isJob = useIsJobPart();
   const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
@@ -1459,11 +1491,11 @@ export const ChatResponse = React.memo(function ChatResponse({
                   part.type === 'user_input' ? (
                     <SteeringMessage key={`input-${part.messageSeq ?? index}`} part={part} />
                   ) : (
-                    <AnswerContent
+                    <EarlierAnswer
                       key={`reply-${index}`}
-                      content={earlierReplyText(part)}
-                      citationMaps={effectiveCitationMaps}
-                      citationCallbacks={wrappedCallbacks}
+                      cited={earlierCited.get(index)}
+                      citationCallbacks={citationCallbacks}
+                      rowKey={citationMessageRowKey ? `${citationMessageRowKey}::reply-${index}` : null}
                     />
                   ),
                 )}

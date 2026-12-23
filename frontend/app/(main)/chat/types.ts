@@ -1680,6 +1680,8 @@ export interface MessagePart {
   writeBy?: string;
   finishBy?: string;
   content?: string;
+  /** Set by this client on an answer the run gave before it took a message: the sources its numbers name, live. */
+  citations?: SSEChunkCitation[];
   /** `user_input`: the message's number in its run. */
   messageSeq?: number;
   /** `user_input`: `false` when the run ended without taking it. */

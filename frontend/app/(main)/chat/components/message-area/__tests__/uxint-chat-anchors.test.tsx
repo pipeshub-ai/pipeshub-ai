@@ -24,6 +24,7 @@ vi.mock('@/lib/api', async () => ({
 }));
 
 import { ChatResponse } from '../chat-response';
+import { buildCitationMapsFromStreaming } from '../response-tabs/citations';
 import { useChatStore } from '@/chat/store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
@@ -265,6 +266,67 @@ describe('UXINT-5: waiting states', () => {
     expect(at[0]).toBeGreaterThan(-1);
     expect(text.split('The essay.')).toHaveLength(2);
     expect(text).not.toContain('Confidence: High');
+  });
+
+  describe('UXW-4c: an earlier answer shows its citations as the last one does', () => {
+    const source = (n: number, name = `Doc ${n}`) => ({
+      content: name,
+      chunkIndex: n,
+      citationType: 'vectordb|document',
+      metadata: { recordId: `r${n}`, recordName: name, connector: 'DRIVE', recordType: 'FILE', webUrl: `https://drive.test/${n}` },
+    }) as unknown as NonNullable<MessagePart['citations']>[number];
+    const asked: MessagePart = { type: 'user_input', content: 'and B?', messageSeq: 1, runId: RUN };
+    const chips = (within: Element) => [...within.querySelectorAll('.citation-pill')].map((chip) => chip.getAttribute('aria-label'));
+
+    it('saved: with the numbers and sources of the message', () => {
+      slot();
+      renderAnswer({
+        answer: 'B is two [2](/record/r2/preview#blockIndex=0).',
+        citationMaps: buildCitationMapsFromStreaming([source(1), source(2)]),
+        persistedParts: [
+          { type: 'text', content: 'A is one [1](/record/r1/preview#blockIndex=0), or [x](https://a.test/x).', runId: RUN },
+          asked,
+          { type: 'text', content: 'B is two [2](/record/r2/preview#blockIndex=0).', isFinal: true, runId: RUN },
+        ],
+      });
+      const earlier = screen.getByTestId('earlier-replies');
+      expect(chips(earlier)).toEqual(['Citation 1: Doc 1']);
+      expect(earlier.querySelector('a[href^="/record/"]')).toBeNull();
+      expect(chips(document.body)).toEqual(['Citation 1: Doc 1', 'Citation 2: Doc 2']);
+    });
+
+    it('live: with its own sources, while the next answer numbers its own from 1', () => {
+      slot({ isStreaming: true });
+      renderAnswer({
+        isStreaming: true,
+        streamingContent: 'B is two [1](/record/r2/preview#blockIndex=0) so far.',
+        streamingCitationMaps: buildCitationMapsFromStreaming([source(1, 'Doc B')]),
+        streamingParts: [
+          { type: 'text', content: 'A is one [1](/record/r1/preview#blockIndex=0).', citations: [source(1, 'Doc A')], settled: true, runId: RUN },
+          asked,
+          { type: 'text', content: 'B is two [source](ref4) so far.', runId: RUN },
+        ],
+      });
+      expect(chips(screen.getByTestId('earlier-replies'))).toEqual(['Citation 1: Doc A']);
+    });
+
+    it('with no sources known, no marker is left in the words, nor the next answer’s source put on them', () => {
+      slot({ isStreaming: true });
+      renderAnswer({
+        isStreaming: true,
+        streamingContent: 'B is two.',
+        streamingCitationMaps: buildCitationMapsFromStreaming([source(1, 'Doc B')]),
+        streamingParts: [
+          { type: 'text', content: 'A is one [source](ref3), and [1](/record/r1/preview#blockIndex=0) [the plan](ref4).', settled: true, runId: RUN },
+          asked,
+          { type: 'text', content: 'B is two.', runId: RUN },
+        ],
+      });
+      const earlier = screen.getByTestId('earlier-replies');
+      expect(chips(earlier)).toEqual([]);
+      expect(earlier.textContent).toContain('the plan');
+      expect(earlier.textContent).not.toMatch(/ref\d|source|\[/);
+    });
   });
 
   it('UXW-5: a new run on the slot drops the old run’s waiting state and queued messages', () => {

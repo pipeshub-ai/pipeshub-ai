@@ -27,10 +27,11 @@ import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { markdownUrlTransform } from '@/lib/utils/image-url-policy';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type SSEPlanStep, type StatusMessage } from '../../types';
 import { stripAnswerMarkers } from '../../utils/parse-download-markers';
-import type { CitationMaps, CitationCallbacks } from './response-tabs/citations';
+import { buildCitationMapsFromStreaming, type CitationMaps, type CitationCallbacks } from './response-tabs/citations';
 import { createMarkdownComponents } from './answer-content';
 import { McpUnavailableNotices, mcpHeldTools, mcpUnusedGroups } from './mcp-unavailable-notices';
 import { jobClock } from '@/lib/harness-jobs/jobs';
+import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
 import { processMarkdownContent } from '../../utils/process-markdown-content';
 import {
   extractToolsetLabel,
@@ -192,8 +193,26 @@ export function earlierReplies(parts: MessagePart[]): MessagePart[] {
 }
 
 /** An earlier answer's own words, without what the server adds for itself. */
-export function earlierReplyText(part: MessagePart): string {
+function earlierReplyText(part: MessagePart): string {
   return stripAnswerMarkers(part.content ?? '').replace(CONFIDENCE_TRAILER_RE, '');
+}
+
+/**
+ * The answers among `earlierReplies`, by their place in it, with the chips the last answer gets. A saved answer's
+ * numbers are the message's (`maps`); a live one brings the sources it was numbered with, as each answer of a run is
+ * numbered on its own while it streams. A page two answers link without a stored citation is one source.
+ */
+export function citedEarlierReplies(replies: MessagePart[], maps: CitationMaps): Map<number, CitedAnswer> {
+  const cited = new Map<number, CitedAnswer>();
+  let shared = maps;
+  replies.forEach((part, index) => {
+    if (part.type !== 'text') return;
+    const own = part.citations ? buildCitationMapsFromStreaming(part.citations) : null;
+    const reply = citedAnswer(earlierReplyText(part), own ?? shared);
+    if (!own) shared = reply.citationMaps;
+    cited.set(index, reply);
+  });
+  return cited;
 }
 
 /**
