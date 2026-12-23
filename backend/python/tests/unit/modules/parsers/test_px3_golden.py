@@ -6,7 +6,8 @@ stable. Every entry is the sha256 of the canonical dump (block ids renamed by fi
 uuid4 ids differ per run), the block and group counts, the metadata (``document_count``,
 structural-fallback ``parser``/``template_dialect``) or the error class and code. Re-recorded once when
 top-level JSON and YAML values stopped taking the record's name as their section (and a top-level array
-its table name): a copy with the same bytes shares those blocks' points. Only those hashes moved.
+its table name): a copy with the same bytes shares those blocks' points. Only those hashes moved. And once more
+when an HTML ``<title>`` block took heading level 0 (above every h1): only ``html/page`` moved.
 
 The hash-seed matrix runs the generator in a fresh interpreter per ``PYTHONHASHSEED`` (0, 1 and
 random): the JSON walk builds a ``set`` (``json_parser.py``), so an order that leaks into output would

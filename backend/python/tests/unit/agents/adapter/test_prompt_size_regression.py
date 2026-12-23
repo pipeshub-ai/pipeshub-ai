@@ -124,6 +124,8 @@ _MID_CHAR_CEILINGS: dict[str, int] = {
     "kb_plus_service_tools": 14_600,
     "run_code_no_web":       9_200,
     "composed_agents":      14_900,
+    # 8,732 on main, plus 25 for the "Today (UTC): <date>" line a request that gives no time gets, plus this
+    # branch's disagreeing-sources section (see above).
     "service_only":          9_500,
     "lazy_with_pinned":     16_000,
     "kb_with_full_record":  16_000,

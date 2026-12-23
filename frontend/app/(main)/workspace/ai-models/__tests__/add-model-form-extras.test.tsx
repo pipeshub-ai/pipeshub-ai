@@ -201,6 +201,28 @@ describe('AddModelFormExtras', () => {
     expect(lastProps()).toMatchObject({ modelType: 'llm' });
   });
 
+  it("is shown after the model's capabilities, not inside the connection settings", () => {
+    const withCapability = {
+      ...PROVIDER,
+      fields: {
+        text_generation: [
+          ...PROVIDER.fields.text_generation,
+          { name: 'trustRemoteCode', displayName: 'Trust remote code', fieldType: 'BOOLEAN', required: false },
+        ],
+      },
+    } as unknown as AIModelProvider;
+    renderDialog({ provider: withCapability });
+    const extra = screen.getByRole('button', { name: 'Set extra field' });
+    const capability = screen.getByRole('switch', { name: 'Trust remote code' });
+    expect(capability.compareDocumentPosition(extra) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const endpoint = screen.getByPlaceholderText('Endpoint');
+    let settingsCard = endpoint.parentElement;
+    while (settingsCard && !settingsCard.contains(capability)) {
+      expect(settingsCard.contains(extra)).toBe(false);
+      settingsCard = settingsCard.parentElement;
+    }
+  });
+
   it('is not shown on edit, and an edit sends nothing extra', async () => {
     api.updateProvider.mockResolvedValue({});
     renderDialog({ mode: 'edit', editModel: EDIT_MODEL });

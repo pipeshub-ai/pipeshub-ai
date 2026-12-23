@@ -73,6 +73,14 @@ def block_contexts(
     by_block: dict[int, str] = {}
     by_group: dict[int, str] = {}
     for block in blocks:
+        heading = _heading(block)
+        if heading is not None:
+            # The block opens a section: the peers and deeper sections before it close first, so its own context is
+            # only its surviving ancestors (a parser that merges "# Safety" with its paragraph must not file it under
+            # the "# Dosing" section above).
+            level = heading[0] if heading[0] is not None else (stack[-1][0] if stack else 1)
+            while stack and stack[-1][0] >= level:
+                stack.pop()
         cited = getattr(getattr(block, "citation_metadata", None), "section_title", None)
         path = [cited.strip()] if isinstance(cited, str) and cited.strip() else [text for _, text in stack]
         parts = [title] if title else []
@@ -101,12 +109,8 @@ def block_contexts(
         index = getattr(block, "index", None)
         if index is not None and parts:
             by_block[index] = SEPARATOR.join(parts)
-        heading = _heading(block)
         if heading is not None:
-            level, text = heading
-            # A heading whose parser kept no level is taken as a sibling of the one before it.
-            level = level if level is not None else (stack[-1][0] if stack else 1)
-            while stack and stack[-1][0] >= level:
-                stack.pop()
-            stack.append((level, text))
+            # A heading whose parser kept no level is taken as a sibling of the one before it (its level was settled
+            # above, before the stack lost that sibling).
+            stack.append((level, heading[1]))
     return by_block, by_group
