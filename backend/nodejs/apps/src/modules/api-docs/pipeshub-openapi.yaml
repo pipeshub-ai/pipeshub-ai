@@ -35526,6 +35526,10 @@ paths:
         is returned to it without `message`, `redirectLink`, `dedupeKey` and the `payload` fields that name the
         chat, and without `title` where that is the chat's own title. The routes that mark
         one read or unread, or archive or unarchive it, answer with it in the same form.
+
+        A token with a knowledge limit gets, of the notifications about a connector or collection and those of
+        indexing, only the ones about a connector or collection that its limit names as a whole. The other
+        notification routes treat the rest as not found for it.
       operationId: listInAppNotifications
       security:
         - bearerAuth: []
@@ -35633,7 +35637,8 @@ paths:
         Returns per-status notification counts for the authenticated user within the
         30-day retention window. Counts are always global — independent of the `status`
         filter used on the list endpoint. The query string is not read. For an OAuth token or personal
-        access token without `conversation:read`, chat notifications are not counted.
+        access token without `conversation:read`, chat notifications are not counted. For a token with a
+        knowledge limit, neither are notifications about a source outside it.
       operationId: getNotificationStats
       security:
         - bearerAuth: []

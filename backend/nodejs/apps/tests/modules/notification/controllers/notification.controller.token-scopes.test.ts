@@ -83,3 +83,54 @@ describe('notification controller: the token-scope filter on every query', () =>
     });
   }
 });
+
+// A token with a knowledge limit gets, of the notices about a connector or collection, only those of the ones it names.
+describe('notification controller: a token\'s knowledge limit on every query', () => {
+  afterEach(() => sinon.restore());
+
+  const limit = { apps: ['c-in'], recordGroups: ['g'], records: [] };
+  const all = { isOAuth: true, oauthScopes: ['conversation:read'] };
+  const cases: [string, Record<string, unknown>, string[] | undefined][] = [
+    ['a personal access token with a limit', { ...all, knowledgeLimit: limit }, ['c-in']],
+    ['a connected app with a limit', { ...all, oauthAppKnowledgeLimit: limit }, ['c-in']],
+    ['a limit that names no source whole', { ...all, knowledgeLimit: { ...limit, apps: [] } }, []],
+    ['a limit that cannot be read', { ...all, knowledgeLimit: 'c-in' }, []],
+    ['a token without a limit', { ...all, knowledgeLimit: null }, undefined],
+    ['a browser session', {}, undefined],
+  ];
+
+  for (const [name, token, sources] of cases) {
+    it(name, async () => {
+      const query = { sort: sinon.stub().returnsThis(), limit: sinon.stub().returnsThis(), lean: sinon.stub().resolves([]) };
+      const find = sinon.stub(Notifications, 'find').returns(query as never);
+      const count = sinon.stub(Notifications, 'countDocuments').resolves(0 as never);
+      const many = sinon.stub(Notifications, 'updateMany').resolves({ modifiedCount: 0 } as never);
+      const one = sinon.stub(Notifications, 'findOneAndUpdate').returns({ lean: sinon.stub().resolves(null) } as never);
+      const res = { status: sinon.stub().returnsThis(), json: sinon.stub() };
+      const req = { user: { ...ids(), ...token }, query: {}, params: { id: new mongoose.Types.ObjectId().toString() } };
+      const next = sinon.stub();
+      const handlers = [listNotifications(), getNotificationStats, markAllRead, ...Object.values(perId)];
+      for (const handler of handlers) await (handler as (...a: unknown[]) => Promise<void>)(req, res, next);
+      expect(next.called, String(next.firstCall?.args[0])).to.equal(false);
+      const filters = [find, count, many, one].flatMap((s) => s.getCalls().map((c) => c.args[0] as { $and: unknown[] }));
+      expect(filters).to.have.length(5 + Object.keys(perId).length);
+      for (const { $and } of filters) {
+        expect($and.slice(1)).to.deep.equal(
+          sources
+            ? [
+                {
+                  $or: [
+                    { 'payload.connectorId': { $in: sources } },
+                    {
+                      type: { $not: /^(CONNECTOR_|collection\.)/ },
+                      originService: { $nin: ['Connector Service', 'Indexing Service'] },
+                    },
+                  ],
+                },
+              ]
+            : [],
+        );
+      }
+    });
+  }
+});

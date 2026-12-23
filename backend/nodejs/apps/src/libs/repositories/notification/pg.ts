@@ -104,9 +104,16 @@ function toRow(r: Row): NotificationRow {
  */
 const LIVE = `n.org_id = $1 AND n.assigned_to = $2 AND NOT n.is_deleted AND n.created_at >= $3
   AND (n.visible_at IS NULL OR n.visible_at <= $4::timestamptz)`;
-/** `LIVE`, without chat notices where the scope hides them. */
-const liveFor = (scope: NotificationScope): string =>
-  scope.hideChatNotices ? `${LIVE} AND n.type NOT LIKE 'chat.%'` : LIVE;
+/** `LIVE`, without the notices the scope hides. The ids it names are added to `values`, the statement's parameters. */
+const liveFor = (scope: NotificationScope, values: unknown[]): string => {
+  const chats = scope.hideChatNotices ? ` AND n.type NOT LIKE 'chat.%'` : '';
+  const sources = scope.onlySources
+    ? ` AND (n.payload->>'connectorId' = ANY($${String(values.push([...scope.onlySources]))}::text[])
+    OR NOT (starts_with(n.type, 'CONNECTOR_') OR starts_with(n.type, 'collection.')
+      OR COALESCE(n.origin_service IN ('Connector Service', 'Indexing Service'), false)))`
+    : '';
+  return `${LIVE}${chats}${sources}`;
+};
 
 export class PgNotificationRepository
   implements NotificationRepository, Importable
@@ -285,7 +292,7 @@ export class PgNotificationRepository
              ORDER BY n.created_at DESC, n.id DESC LIMIT @{LIMIT}`,
           {
             COLS,
-            LIVE: liveFor(scope),
+            LIVE: liveFor(scope, p.values),
             STATUS: status,
             AFTER: after,
             LIMIT: p.add(query.limit + 1),
@@ -304,6 +311,7 @@ export class PgNotificationRepository
     if (!user) return { unread: 0, read: 0, archived: 0 };
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, scope.orgId);
+      const values: unknown[] = [k.orgId, user, retentionCutoff(), new Date()];
       const { rows } = await k.query<{
         unread: string;
         read: string;
@@ -313,9 +321,9 @@ export class PgNotificationRepository
           `/* pipeshub:platform.notification_counts */ SELECT count(*) FILTER (WHERE n.status = 'unread') AS unread,
              count(*) FILTER (WHERE n.status = 'read') AS read, count(*) FILTER (WHERE n.status = 'archived') AS archived
              FROM platform.notifications n WHERE @{LIVE}`,
-          { LIVE: liveFor(scope) },
+          { LIVE: liveFor(scope, values) },
         ),
-        [k.orgId, user, retentionCutoff(), new Date()],
+        values,
       );
       const c = rows[0];
       return {
@@ -331,13 +339,14 @@ export class PgNotificationRepository
     if (!user) return 0;
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, scope.orgId);
+      const values: unknown[] = [k.orgId, user, retentionCutoff(), new Date()];
       const r = await k.query(
         fill(
           `/* pipeshub:platform.notification_mark_all_read */ UPDATE platform.notifications n SET status = 'read', updated_at = $4
              WHERE @{LIVE} AND n.status = 'unread'`,
-          { LIVE: liveFor(scope) },
+          { LIVE: liveFor(scope, values) },
         ),
-        [k.orgId, user, retentionCutoff(), new Date()],
+        values,
       );
       return r.rowCount ?? 0;
     });
@@ -422,7 +431,7 @@ export class PgNotificationRepository
         fill(
           `/* pipeshub:platform.notification_change */ UPDATE platform.notifications n SET @{SET}, updated_at = $4
              WHERE @{LIVE} AND n.id = $5 AND @{GUARD} RETURNING @{COLS}`,
-          { SET: set, LIVE: liveFor(scope), GUARD: guard, COLS },
+          { SET: set, LIVE: liveFor(scope, values), GUARD: guard, COLS },
         ),
         values,
       );
