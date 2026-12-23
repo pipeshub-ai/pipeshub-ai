@@ -668,6 +668,16 @@ class TestListUserKnowledgeBases:
         assert result["success"] is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("sort_by", ["name", "createdAtTimestamp", "updatedAtTimestamp", "userRole"])
+    async def test_every_documented_sort_field_reaches_the_graph(self, service, sort_by: str) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
+
+        await service.list_user_knowledge_bases("user1", "org1", sort_by=sort_by)
+
+        assert service.graph_provider.list_user_knowledge_bases.await_args.kwargs["sort_by"] == sort_by
+
+    @pytest.mark.asyncio
     async def test_applied_filters_populated(self, service):
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
         service.graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
