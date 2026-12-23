@@ -13,6 +13,12 @@ an editor changed where editors may change it): a tool it selects that the admin
 does every tool of a toolset now bound to another instance, since that instance runs with another account.
 Removing the agent's credentials drops the mark.
 
+It also covers only the credentials the agent held then: each bound instance's ``credentialVersion``
+(``credentials``), a stamp every route that sets an agent's credential writes with it and a token refresh keeps.
+The gate compares it with the record the run's client was built from, so a credential set while a confirmation
+was being given or retired is never covered by it, whatever order the two writes land in. A credential an org
+admin set (``setByAdmin``, written with it) needs no match: the admin chose that account.
+
 The mark is one config key per agent, ``/services/agent-tool-confirmations/{orgId}/{agentKey}``, so the admin
 list of agents waiting reads the org's confirmations in one listing. A read that fails raises: an outage is
 never read as confirmed.
@@ -21,7 +27,8 @@ never read as confirmed.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+import uuid
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -32,6 +39,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CONFIRMATIONS_PREFIX = "/services/agent-tool-confirmations"
+CREDENTIAL_VERSION = "credentialVersion"
+
+
+class CredentialAccount(NamedTuple):
+    """What a stored credential record says about the account behind it, for the gate."""
+
+    version: str
+    set_by_admin: bool
+
+
+def new_credential_version() -> str:
+    return uuid.uuid4().hex
+
+
+def credential_account(record: object) -> CredentialAccount:
+    """A record saved before credentials carried a version reads as ``""``, as a confirmation of it recorded."""
+    if not isinstance(record, dict):
+        return CredentialAccount("", False)
+    return CredentialAccount(str(record.get(CREDENTIAL_VERSION) or ""), record.get("setByAdmin") is True)
 
 
 class ConfirmationNotSavedError(RuntimeError):
@@ -123,16 +149,45 @@ def covers(confirmation: dict[str, Any] | None, toolsets: object) -> bool:
     )
 
 
+def admits_credential(
+    confirmation: dict[str, Any] | None, instance_id: str | None, account: CredentialAccount | None,
+) -> bool:
+    """Whether ``confirmation`` covers the credential a client for ``instance_id`` was built with (``account``):
+    one an admin set, or the version it recorded for that instance. No account or instance: not covered."""
+    if confirmation is None or account is None or not instance_id:
+        return False
+    if account.set_by_admin:
+        return True
+    versions = confirmation.get("credentials")
+    return isinstance(versions, dict) and versions.get(instance_id) == account.version
+
+
+async def credential_versions(
+    config_service: ConfigurationService, org_id: str, agent_key: str, toolsets: object,
+) -> dict[str, str]:
+    """The current credential version of each instance ``toolsets`` bind, for the agent (``""``: none set, or one
+    set before credentials carried a version). A failed read raises."""
+    from app.harness.credentials.legacy_records import legacy_records
+
+    records = legacy_records(config_service)
+    versions: dict[str, str] = {}
+    for instance_id in sorted({i for ids in selected_instances(toolsets).values() for i in ids if i}):
+        record = await records.load("toolset", org_id, instance_id, agent_key, raise_on_error=True)
+        versions[instance_id] = credential_account(record).version
+    return versions
+
+
 async def confirm(
     config_service: ConfigurationService, org_id: str, agent_key: str, user_id: str, *,
     toolsets: object, reason: str,
 ) -> dict[str, Any]:
-    """Record that an admin (``user_id``) confirmed the tools ``toolsets`` select, replacing any earlier
-    confirmation; raises when the store does not keep it. ``reason`` (``confirm``, ``tool_edit``) goes on the log
-    line only."""
+    """Record that an admin (``user_id``) confirmed the tools ``toolsets`` select, with the credentials the agent
+    holds on their instances now, replacing any earlier confirmation; raises when the store does not keep it or a
+    credential cannot be read. ``reason`` (``confirm``, ``tool_edit``) goes on the log line only."""
     record = {
         "confirmedBy": user_id, "confirmedAt": get_epoch_timestamp_in_ms(), "tools": selected_tools(toolsets),
         "instances": selected_instances(toolsets),
+        "credentials": await credential_versions(config_service, org_id, agent_key, toolsets),
     }
     # The key is secret-bearing, so set_config may create it but never replace it: a second confirmation would
     # fail and leave the first one's tools in force.

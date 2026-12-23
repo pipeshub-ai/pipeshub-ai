@@ -75,6 +75,7 @@ if TYPE_CHECKING:
 
     from app.agent_loop_lib.tools.base import Tool
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_tool_confirmation import CredentialAccount
     from app.web.models import CallerContext
     from app.web.services import WebFetchService
 
@@ -359,11 +360,13 @@ def shares_credential(context: "AgentContext") -> bool:
 class PeopleListGate:
     """Which `people=enumerate` tools a run on a shared credential may be offered: only those the agent's tool
     list names and an org admin confirmed (`agent_tool_confirmation`: a confirmation covers the tools selected
-    when it was given, on the toolset instances bound then). The confirmation is read once per load, and only when such a tool is named; a read that
-    fails raises, so the toolset fails to load rather than offer them."""
+    when it was given, on the toolset instances bound then, with the credentials they held then). The
+    confirmation is read once per load, and only when such a tool is named; a read that fails raises, so the
+    toolset fails to load rather than offer them."""
 
     def __init__(self, context: "AgentContext") -> None:
         self._context = context
+        self._confirmation: dict[str, Any] | None = None
         self._confirmed: dict[str, frozenset[str]] | None = None
 
     async def _confirmed_tools(self) -> dict[str, frozenset[str]]:
@@ -374,12 +377,18 @@ class PeopleListGate:
             )
 
             context = self._context
-            self._confirmed = confirmed_tools(await read_confirmation(
+            self._confirmation = await read_confirmation(
                 context.config_service, context.org_id, str(context.credential_owner or ""),
-            ), context.agent_toolsets)
+            )
+            self._confirmed = confirmed_tools(self._confirmation, context.agent_toolsets)
         return self._confirmed
 
-    async def hold(self, ts_name: str, tools: list["Tool"], selected: set[str] | None) -> list["Tool"]:
+    async def hold(
+        self, ts_name: str, tools: list["Tool"], selected: set[str] | None, *,
+        instance_id: str | None = None, account: "CredentialAccount | None" = None,
+    ) -> list["Tool"]:
+        """``account``: the credential the toolset's client on ``instance_id`` was built with, which a
+        confirmation must cover (None: unknown, so not covered)."""
         listing = [t for t in tools if TAG_PEOPLE_ENUMERATE in t.tags]
         if not listing or not shares_credential(self._context):
             return tools
@@ -387,11 +396,15 @@ class PeopleListGate:
         if selected is None:
             held, reason = {t.name for t in listing}, "not_selected"
         else:
+            from app.agents.agent_tool_confirmation import admits_credential
+
             confirmed = await self._confirmed_tools()
             covered = {
                 tool for name, names in confirmed.items() if configured_name_matches(ts_name, name) for tool in names
             }
             held, reason = {t.name for t in listing if _short_name(t) not in covered}, "not_confirmed"
+            if len(held) < len(listing) and not admits_credential(self._confirmation, instance_id, account):
+                held, reason = {t.name for t in listing}, "credential_not_confirmed"
         if not held:
             return tools
         log_event(
@@ -632,11 +645,16 @@ class PipesHubToolLoader:
             if stale:
                 log_event(logger, "toolset.tools_missing", level=logging.WARNING, toolset=ts_name, missing=len(stale))
         gate = people_lists or PeopleListGate(context)
-        tools = await gate.hold(ts_name, tools, selected)
-        if retired:
-            kept = {t.name for t in await gate.hold(ts_name, [t for t, _ in retired], selected)}
-            retired = [(t, successor) for t, successor in retired if t.name in kept]
         bound_instance = binding.get("instanceId") if binding is not None else None
+        account = instance_creator.credential_account(str(bound_instance) if bound_instance else None)
+        tools = await gate.hold(ts_name, tools, selected, instance_id=bound_instance, account=account)
+        if retired:
+            kept = {
+                t.name for t in await gate.hold(
+                    ts_name, [t for t, _ in retired], selected, instance_id=bound_instance, account=account,
+                )
+            }
+            retired = [(t, successor) for t, successor in retired if t.name in kept]
         if bound_instance:
             from app.harness.write_identity.ports import write_identity_port
 

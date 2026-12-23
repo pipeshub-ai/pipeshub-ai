@@ -111,18 +111,22 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RecordingFactory]:
 
 def _config(
     *, confirmed: bool = False, confirmed_tools: list[str] = PICKED, confirmed_instance: str = w.JIRA,
+    credential_version: str = "v-1", confirmed_version: str = "v-1", set_by_admin: bool = False,
 ) -> FakeConfigurationService:
     """The durable world's config, with each owner's stored Jira credential: the agent's, and the asker's own.
-    ``confirmed_tools``: the Jira tools the agent selected when an admin confirmed it, on ``confirmed_instance``."""
+    ``confirmed_tools``: the Jira tools the agent selected when an admin confirmed it, on ``confirmed_instance``,
+    whose credential was then ``confirmed_version``; the agent's credential is now ``credential_version``."""
     config = w.Services().config
     config.answer("/services/toolsets/", lambda key: {
         "isAuthenticated": True,
         "auth": {"token": AGENT_TOKEN if key.endswith(f"/{w.AGENT}") else ASKER_TOKEN},
+        "credentialVersion": credential_version,
+        "setByAdmin": set_by_admin,
     })
     if confirmed:
         config.put(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}", {
             "confirmedBy": "admin-1", "confirmedAt": 1, "tools": {"jira": sorted(confirmed_tools)},
-            "instances": {"jira": [confirmed_instance]},
+            "instances": {"jira": [confirmed_instance]}, "credentials": {confirmed_instance: confirmed_version},
         })
     return config
 
@@ -226,6 +230,42 @@ class TestAServiceAccountAgent:
 
         assert LIST_USERS not in offered
         assert {SEARCH_ISSUES, SEARCH_USERS} <= offered
+
+    async def test_a_confirmation_given_over_another_credential_covers_none_of_its_listing_tools(
+        self, factory: _RecordingFactory, assembly: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Someone who is not an admin set the credential after the admin confirmed, and the run reads the
+        confirmation before it is retired (or its retirement failed): the run's client holds an account no admin
+        reviewed, so its listing tool stays held."""
+        config = _config(confirmed=True, confirmed_version="v-1", credential_version="v-2")
+        with caplog.at_level(logging.INFO):
+            offered = await _offered(assembly, _agent(service=True), config)
+
+        assert LIST_USERS not in offered
+        assert {SEARCH_ISSUES, SEARCH_USERS} <= offered
+        assert set(factory.tokens) == {AGENT_TOKEN}
+        line = logged_line(caplog.records, logging.INFO, "toolset.people_lists_held")
+        assert getattr(line, "reason", None) == "credential_not_confirmed"
+
+    async def test_a_credential_an_admin_set_after_the_confirmation_is_covered(
+        self, factory: _RecordingFactory, assembly: str,
+    ) -> None:
+        config = _config(confirmed=True, confirmed_version="v-1", credential_version="v-2", set_by_admin=True)
+        offered = await _offered(assembly, _agent(service=True), config)
+
+        assert {SEARCH_ISSUES, SEARCH_USERS, LIST_USERS} <= offered
+
+    async def test_a_confirmation_that_names_no_credential_covers_none(
+        self, factory: _RecordingFactory, assembly: str,
+    ) -> None:
+        config = _config(confirmed=True)
+        stored = await config.get_config(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}")
+        config.put(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}", {
+            k: v for k, v in stored.items() if k != "credentials"
+        })
+        offered = await _offered(assembly, _agent(service=True), config)
+
+        assert LIST_USERS not in offered
 
 
 async def test_an_enumerate_tool_is_never_offered_by_default(factory: _RecordingFactory) -> None:

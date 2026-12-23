@@ -215,6 +215,100 @@ class TestACredentialChangeRetiresTheConfirmation:
 STORED_TOOLS = [{"name": "jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}]}]
 
 
+class TestAConfirmationCoversOnlyTheCredentialItWasGivenOver:
+    """Retiring a confirmation and writing a credential are two writes with no transaction, so the route cannot
+    stop a run from reading a confirmation recorded before the new credential. The record's version, written with
+    the credential, is what the gate compares: a confirmation names the version each instance held."""
+
+    async def test_every_save_records_a_new_credential_version(self) -> None:
+        config = _config()
+        await _save_credential("admin", config)
+        (first,) = _stored(config)
+        await _save_credential("admin", config)
+        (second,) = _stored(config)
+
+        assert first["credentialVersion"] and second["credentialVersion"]
+        assert first["credentialVersion"] != second["credentialVersion"]
+
+    async def test_a_confirmation_records_the_credential_each_bound_instance_holds(self) -> None:
+        config = _config()
+        await _save_credential("admin", config)
+        (record,) = _stored(config)
+        await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+
+        confirmation = await _confirmations().read_confirmation(config, ORG, AGENT)
+        assert confirmation["credentials"] == {INSTANCE: record["credentialVersion"]}
+
+    async def test_a_confirmation_read_before_the_second_retirement_does_not_cover_the_new_credential(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An admin confirmed over the old credential; an editor's credential is written and a run reads the
+        confirmation before the route retires it again."""
+        monkeypatch.setattr(edition_config, "agent_credentials_admin_only", False)
+        config = _config()
+        await _save_credential("editor", config)
+        save = toolsets._save_auth_record  # pyright: ignore[reportPrivateUsage]
+        seen: list[Any] = []
+
+        async def confirm_then_save(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+            saved = await save(*args, **kwargs)
+            seen.append(await _confirmations().read_confirmation(config, ORG, AGENT))
+            return saved
+
+        with patch.object(toolsets, "_save_auth_record", new=confirm_then_save):
+            await _save_credential("editor", config)
+
+        (record,) = _stored(config)
+        assert seen[0] is not None
+        account = _confirmations().credential_account(record)
+        assert not _confirmations().admits_credential(seen[0], INSTANCE, account)
+
+    async def test_a_second_retirement_that_fails_leaves_a_confirmation_that_covers_nothing_new(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The route answers 503 with the new credential stored and the old confirmation still there: no run can
+        use that confirmation for the new credential."""
+        monkeypatch.setattr(edition_config, "agent_credentials_admin_only", False)
+        config = _config()
+        await _save_credential("editor", config)
+        await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+        save = toolsets._save_auth_record  # pyright: ignore[reportPrivateUsage]
+        original_delete = config.delete_config
+
+        async def save_then_fail_deletes(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            saved = await save(*args, **kwargs)
+            config.delete_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
+            return saved
+
+        # The first retirement must not drop the mark, as if an admin confirmed again right after it.
+        config.delete_config = AsyncMock(return_value=True)  # type: ignore[method-assign]
+        with patch.object(toolsets, "_save_auth_record", new=save_then_fail_deletes), \
+             pytest.raises(HTTPException) as caught:
+            await _save_credential("editor", config)
+        config.delete_config = original_delete  # type: ignore[method-assign]
+
+        assert caught.value.status_code == 503
+        confirmation = await _confirmations().read_confirmation(config, ORG, AGENT)
+        (record,) = _stored(config)
+        assert confirmation is not None
+        assert not _confirmations().admits_credential(
+            confirmation, INSTANCE, _confirmations().credential_account(record),
+        )
+
+    async def test_the_credential_a_confirmation_was_given_over_is_covered(self) -> None:
+        config = _config()
+        await _save_credential("admin", config)
+        await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+        (record,) = _stored(config)
+        stamped = {**record, "setByAdmin": False}
+
+        confirmation = await _confirmations().read_confirmation(config, ORG, AGENT)
+        assert _confirmations().admits_credential(confirmation, INSTANCE, _confirmations().credential_account(stamped))
+        assert not _confirmations().admits_credential(confirmation, "inst-2", _confirmations().credential_account(stamped))
+        assert not _confirmations().admits_credential(confirmation, INSTANCE, None)
+
+
 class TestChangingAServiceAgentsTools:
     def test_a_save_that_sends_the_tools_unchanged_changes_nothing(self) -> None:
         body = {"toolsets": [{"name": "Jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues", "fullName": "x"}]}]}

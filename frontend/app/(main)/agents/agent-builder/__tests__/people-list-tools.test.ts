@@ -7,6 +7,7 @@ import { apiClient } from '@/lib/api';
 import { handleFlowCanvasDrop } from '../components/canvas-drop-handler';
 import { buildToolsetDragPayload, toolsetDropSelection } from '../sidebar-toolset-utils';
 import type { FlowNodeData } from '../types';
+import agentToolsetsListResponse from './fixtures/agent-toolsets-list-response.json';
 
 vi.mock('@/lib/api', () => ({
   apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
@@ -81,26 +82,14 @@ describe('tools that list people', () => {
   });
 
   it("keeps the tags of an agent's toolset list response through to the sidebar", async () => {
-    // As GET /api/v1/toolsets/agents/{agentKey} answers: each tool row from `_tool_row`, tags as key/value objects.
-    vi.mocked(apiClient.get).mockResolvedValueOnce({
-      data: {
-        toolsets: [
-          {
-            toolsetType: 'slack',
-            instanceId: 'inst-1',
-            isConfigured: true,
-            isAuthenticated: true,
-            tools: [
-              { name: 'send_message', fullName: 'slack.send_message', description: '', tags: [{ key: 'effect', value: 'write' }] },
-              { name: 'get_users_list', fullName: 'slack.get_users_list', description: '', tags: [{ key: 'people', value: 'enumerate' }] },
-            ],
-          },
-        ],
-        pagination: { page: 1, limit: 20, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
-      },
-    });
+    // The answer of GET /api/v1/toolsets/agents/{agentKey} as the route builds it for the real Slack toolset:
+    // test_toolsets_list_tags.py checks this fixture against the route.
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: agentToolsetsListResponse });
     const { toolsets } = await ToolsetsApi.getAgentToolsets('agent-1', {});
-    expect(toolsets[0].tools.map((t) => t.people)).toEqual([undefined, 'enumerate']);
+    expect(toolsets[0].tools.map((t) => [t.name, t.people])).toEqual([
+      ['send_message', undefined],
+      ['get_users_list', 'enumerate'],
+    ]);
     expect(toolsetDropSelection(toolsets[0], true)).toEqual(['send_message']);
   });
 

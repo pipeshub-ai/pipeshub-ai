@@ -3131,6 +3131,7 @@ async def handle_toolset_oauth_callback(
             if is_agent_flow:
                 updated_auth["agentKey"] = agent_key_from_state
                 updated_auth["setByAdmin"] = setter_is_admin
+                updated_auth[agent_tool_confirmation.CREDENTIAL_VERSION] = agent_tool_confirmation.new_credential_version()
             else:
                 updated_auth["updatedBy"] = user_id
             return updated_auth
@@ -3866,9 +3867,10 @@ async def retire_tool_confirmation(config_service: ConfigurationService, agent_k
     """A service account agent's toolset credential is about to change: unless an org admin sets the new one,
     its tool confirmation goes, since the admin confirmed what the old account could list. Removing a credential
     always retires it. Run before the change, so a mark that cannot be dropped (503) leaves the credential as it
-    was rather than keeping a confirmation over a different account; a route that sets a credential runs it again
-    once the credential is written, since an admin's confirmation can land between the two and would otherwise
-    cover an account no admin reviewed."""
+    was. A route that sets a credential runs it again once the credential is written, so a confirmation recorded
+    between the two does not leave the agent off the admin's waiting list. Neither run is what keeps such a
+    confirmation from covering the new account: the record's new ``credentialVersion`` does, which the gate checks
+    against the record the run uses."""
     if by_admin:
         return
     try:
@@ -4130,6 +4132,7 @@ async def authenticate_agent_toolset(
         "updatedAt": now,
         "agentKey": agent_key,
         "setByAdmin": setter_is_admin,
+        agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
     }
 
     try:
@@ -4187,6 +4190,7 @@ async def update_agent_toolset_credentials(
         return {
             **existing_auth, "auth": new_auth, "updatedAt": get_epoch_timestamp_in_ms(), "agentKey": agent_key,
             "setByAdmin": setter_is_admin,
+            agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
         }
 
     try:
