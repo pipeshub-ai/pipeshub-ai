@@ -337,6 +337,27 @@ async def test_a_marker_that_cannot_be_recorded_never_fails_the_write_and_refuse
         ("markers", ("records",), "bypass"), ("intents", ORG, (Intent("N", "records", "r3"),)), ("write", "r3")]
 
 
+async def test_a_write_beside_a_marker_retry_still_in_flight_waits_for_that_marker(monkeypatch: pytest.MonkeyPatch, events: list) -> None:
+    sink, _ = armed(monkeypatch, events)
+    await Store(events).read("r0")
+    sink.markers_fail = ConnectionError("down")
+    await RUNTIME.observe("arangodb", ["records"], ddl=False)  # kept, not recorded
+    sink.markers_fail, sink.release = None, asyncio.Event()
+    retry = asyncio.create_task(RUNTIME._flush())               # takes the kept marker and waits on the capture store
+    await sink.entered.wait()
+    write = asyncio.create_task(Store(events).write("r1", ORG))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    sink.fail = ConnectionError("down")
+    sink.release.set()
+    assert await retry is False
+    with pytest.raises(GraphCaptureUnavailable, match="earlier write"):  # not let through while the marker is still unrecorded
+        await write
+    assert ("write", "r1") not in events
+    sink.fail, sink.release = None, None
+    assert await Store(events).write("r2", ORG) == "r2"
+
+
 async def test_a_statement_whose_outcome_is_unknown_holds_its_call_for_the_write_timeout(
     monkeypatch: pytest.MonkeyPatch, events: list,
 ) -> None:
@@ -411,8 +432,11 @@ class _Result:
         return MagicMock(counters=MagicMock(contains_updates=False))
 
 
+@pytest.mark.parametrize("statement", ["CREATE (n)", "INSERT (n)"])  # INSERT: CREATE's synonym since Neo4j 5.18
 @pytest.mark.parametrize("failure", ["run", "data", "consume"])
-async def test_a_neo4j_result_that_cannot_be_read_counts_as_a_possible_write(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+async def test_a_neo4j_result_that_cannot_be_read_counts_as_a_possible_write(
+    monkeypatch: pytest.MonkeyPatch, failure: str, statement: str,
+) -> None:
     seen: list[bool] = []
 
     async def observer(store: str, collections: list[str], *, ddl: bool, unsure: bool = False) -> None:
@@ -431,10 +455,24 @@ async def test_a_neo4j_result_that_cannot_be_read_counts_as_a_possible_write(mon
     client.logger = MagicMock()
     if failure in ("run", "data"):
         with pytest.raises(TimeoutError):  # the statement's own error, not the observer's
-            await client._run_and_read(Runner(), "CREATE (n)", {}, plain=False)
+            await client._run_and_read(Runner(), statement, {}, plain=False)
     else:  # a summary nobody asked for does not fail the call, but its outcome is still unknown
-        assert await client._run_and_read(Runner(), "CREATE (n)", {}, plain=False) == [{"n": 1}]
+        assert await client._run_and_read(Runner(), statement, {}, plain=False) == [{"n": 1}]
     assert seen == [True]
+
+
+class Target(Store):
+    captures_writes = False  # like the PostgreSQL provider: shares wrapped methods, never captures
+
+
+@pytest.mark.parametrize("switch", ["unreadable", "refused"])
+async def test_a_class_that_never_captures_is_not_refused_by_a_switch(monkeypatch: pytest.MonkeyPatch, events: list, switch: str) -> None:
+    source = Source(ConnectionError("down")) if switch == "unreadable" else Source(Control(1, "armed"))
+    RUNTIME.reset(source, Sink(events), t_write=T_WRITE)  # armed with an incomplete registry: refused
+    assert await Target(events).write("r1", ORG) == "r1"
+    with pytest.raises(GraphCaptureUnavailable):
+        await Store(events).write("r2", ORG)
+    assert events == [("write", "r1")]
 
 
 # ---- the wrapper ----------------------------------------------------------------------------------------------------

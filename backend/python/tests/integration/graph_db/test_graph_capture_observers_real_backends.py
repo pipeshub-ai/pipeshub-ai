@@ -105,8 +105,10 @@ async def test_neo4j_reports_a_statement_that_failed_as_a_possible_write(neo4j: 
     with pytest.raises(Neo4jError):
         await neo4j.execute_query("UNWIND [1, 0] AS x CREATE (:CaptureProbe {v: 1 / x})")
     with pytest.raises(Neo4jError):
+        await neo4j.execute_query("UNWIND [1, 0] AS x INSERT (:CaptureProbe {v: 1 / x})")  # CREATE's synonym since 5.18
+    with pytest.raises(Neo4jError):
         await neo4j.execute_query("UNWIND [1, 0] AS x RETURN 1 / x AS v")
-    assert seen == [("neo4j", ("*",), False, "unsure")]  # a failed read is not a write
+    assert seen == [("neo4j", ("*",), False, "unsure")] * 2  # a failed read is not a write
 
 
 async def test_arango_reports_a_writing_query_that_failed_as_a_possible_write(arango: ArangoHTTPClient, seen: list[tuple]) -> None:

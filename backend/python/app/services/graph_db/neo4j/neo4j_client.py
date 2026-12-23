@@ -95,10 +95,11 @@ TRANSACTION_TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOut"
 # What a statement waiting on another transaction's lock gets when its own transaction times out
 # meanwhile. It also follows an operator's TERMINATE or a shutdown, which a bounded retry survives.
 LOCK_CLIENT_STOPPED = "Neo.ClientError.Transaction.LockClientStopped"
+# A statement that can change data (a procedure CALL may; INSERT is CREATE's synonym since Neo4j 5.18); a failed one of these may still
+# have written.
+_MAY_WRITE = re.compile(r"\b(?:CREATE|INSERT|MERGE|SET|DELETE|REMOVE|DROP|CALL|FOREACH|LOAD\s+CSV)\b", re.IGNORECASE)
 # CALL { ... } IN TRANSACTIONS commits batch by batch, so a later batch's
 # conflict leaves the earlier ones written: such a statement is not sent again.
-# A statement that can change data (a procedure CALL may); a failed one of these may still have written.
-_MAY_WRITE = re.compile(r"\b(?:CREATE|MERGE|SET|DELETE|REMOVE|DROP|CALL|FOREACH|LOAD\s+CSV)\b", re.IGNORECASE)
 COMMITS_IN_BATCHES = re.compile(r"\}\s*IN\s+(?:\S+\s+)?(?:CONCURRENT\s+)?TRANSACTIONS\b", re.IGNORECASE)
 
 _T = TypeVar("_T")

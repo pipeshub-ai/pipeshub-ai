@@ -66,18 +66,25 @@ class Ledger:
             ticket.pending = False
             if outcome == "unknown":
                 ticket.held_until = max(ticket.held_until, self.clock() + self.t_write)
+            if ticket.txn is None and ticket.held_until <= self.clock():
+                self._tickets.discard(ticket)  # dropped now, not at the next floor read, so the set holds only live tickets
 
     def end_transaction(self, txn: str, outcome: Outcome) -> None:
         with self._lock:
+            now = self.clock()
             for ticket in self._tickets:
                 if ticket.txn == txn:
                     ticket.txn = None
                     if outcome == "unknown":
-                        ticket.held_until = max(ticket.held_until, self.clock() + self.t_write)
+                        ticket.held_until = max(ticket.held_until, now + self.t_write)
+            self._prune(now)
+
+    def _prune(self, now: float) -> None:
+        self._tickets = {t for t in self._tickets if t.pending or t.txn is not None or t.held_until > now}
 
     def floor(self) -> int:
         """The lowest position a write of this process may still change: its lowest live ticket, else ``next_seen``."""
         with self._lock:
             now = self.clock()
-            self._tickets = {t for t in self._tickets if t.pending or t.txn is not None or t.held_until > now}
+            self._prune(now)
             return min((t.low for t in self._tickets), default=self.next_seen)
