@@ -1251,7 +1251,7 @@
     "deleteAgent": "刪除代理",
     "deleteAgentConfirm": "要刪除此代理嗎？",
     "deleteAgentDescription": "名稱為",
-    "deleteAgentWarning": "的代理將從 Pipeshub 永久移除。使用此代理的對話可能無法如預期運作。",
+    "deleteAgentWarning": "的代理將從 PipesHub 永久移除。與它的所有對話也會一併刪除，包括其他人的對話。",
     "failedToDeleteAgent": "無法刪除代理",
     "rename": "重新命名",
     "archive": "封存",

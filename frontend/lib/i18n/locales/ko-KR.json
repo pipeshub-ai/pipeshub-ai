@@ -1251,7 +1251,7 @@
     "deleteAgent": "에이전트 삭제",
     "deleteAgentConfirm": "이 에이전트를 삭제하시겠습니까?",
     "deleteAgentDescription": "다음 이름의 에이전트",
-    "deleteAgentWarning": "가 Pipeshub에서 영구적으로 제거됩니다. 이 에이전트를 사용하는 채팅이 정상적으로 작동하지 않을 수 있습니다.",
+    "deleteAgentWarning": "가 PipesHub에서 영구적으로 제거됩니다. 다른 사람의 채팅을 포함하여 이 에이전트와의 모든 채팅도 삭제됩니다.",
     "failedToDeleteAgent": "에이전트를 삭제할 수 없습니다",
     "rename": "이름 변경",
     "archive": "보관",

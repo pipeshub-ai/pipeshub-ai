@@ -1251,7 +1251,7 @@
     "deleteAgent": "删除智能体",
     "deleteAgentConfirm": "删除此智能体？",
     "deleteAgentDescription": "名为",
-    "deleteAgentWarning": "的智能体将从 Pipeshub 中永久删除。使用它的聊天可能无法正常工作。",
+    "deleteAgentWarning": "的智能体将从 PipesHub 中永久删除。与它的所有聊天也会被删除，包括其他人的聊天。",
     "failedToDeleteAgent": "无法删除智能体",
     "rename": "重命名",
     "archive": "归档",

@@ -1272,7 +1272,7 @@
     "deleteAgent": "Elimina agente",
     "deleteAgentConfirm": "Eliminare questo agente?",
     "deleteAgentDescription": "L'agente denominato",
-    "deleteAgentWarning": "verrà rimosso definitivamente da Pipeshub. Le chat che lo usano potrebbero non funzionare più come previsto.",
+    "deleteAgentWarning": "verrà rimosso definitivamente da PipesHub. Verranno eliminate anche tutte le chat con esso, comprese quelle di altre persone.",
     "failedToDeleteAgent": "Impossibile eliminare l'agente",
     "rename": "Rinomina",
     "archive": "Archivia",

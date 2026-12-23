@@ -1254,7 +1254,7 @@
     "deleteAgent": "Delete agent",
     "deleteAgentConfirm": "Delete this agent?",
     "deleteAgentDescription": "The agent named",
-    "deleteAgentWarning": "will be permanently removed from Pipeshub. Chats that use it may no longer work as expected.",
+    "deleteAgentWarning": "will be permanently removed from PipesHub. All chats with it are deleted too, including those of other people.",
     "failedToDeleteAgent": "Could not delete agent",
     "rename": "Rename",
     "archive": "Archive",
