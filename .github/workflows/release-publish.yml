@@ -112,6 +112,18 @@ jobs:
             exit 1
           fi
 
+      # The chart runs its appVersion when no image tag is given, so a release that leaves it behind installs an older one.
+      - name: The Helm chart runs this release
+        if: (github.event_name == 'push' || inputs.promote) && !contains(steps.v.outputs.version, '-')
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! grep -qxF "appVersion: \"${VERSION}\"" deployment/helm/pipeshub-ai/Chart.yaml; then
+            echo "::error::appVersion in deployment/helm/pipeshub-ai/Chart.yaml is not \"${VERSION}\", so the Helm chart would install another release. Run the release-prepare workflow for ${VERSION} on the branch you tag and merge its pull request. Then release again: delete a tag that failed here on both sides first (git push --delete origin v${VERSION} && git tag -d v${VERSION}) and tag the corrected commit."
+            exit 1
+          fi
+
   # ---------------------------------------------------------------------------
   build:
     name: Build ${{ matrix.variant }}

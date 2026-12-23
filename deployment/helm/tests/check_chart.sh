@@ -341,7 +341,7 @@ if [[ -f "$OUT/eks.yaml" ]]; then
   expect eks 'replicaSet=rs0' present
   expect eks 'value: "redis"' present 'name: MESSAGE_BROKER'
   expect eks 'value: "redis"' present 'name: KV_STORE_TYPE'
-  expect eks 'pipeshubai/pipeshub-sandbox:0.8.0' present
+  expect eks "pipeshubai/pipeshub-sandbox:$(sed -n 's/^appVersion: *"\(.*\)"/\1/p' Chart.yaml)" present
   expect eks 'force-sigv4.js' absent
   # The image drops root itself with setpriv, which fails once capabilities are dropped.
   # eks runs the sandbox broker (no docker-proxy in the app pod), so check the app Deployment itself.

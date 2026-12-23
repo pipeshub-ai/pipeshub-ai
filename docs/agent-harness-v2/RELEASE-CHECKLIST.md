@@ -53,8 +53,7 @@ its check passes on the release commit.
      --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
      --certificate-oidc-issuer https://token.actions.githubusercontent.com` succeeds, and `image-digests.txt` is on
      the GitHub release.
-  3. After the first signed release: set `IMAGE_VERIFY_DEFAULT="require"` in `deployment/docker-compose/install.sh`
-     and bump the chart's `appVersion`.
+  3. After the first signed release: set `IMAGE_VERIFY_DEFAULT="require"` in `deployment/docker-compose/install.sh`.
   4. Approve the `offline-bundle` jobs too. Check: each architecture's `pipeshub-offline-<version>-<arch>.manifest`,
      its `.sigstore.json`, its parts and `sigstore-trusted-root.json` are on the GitHub release, and the job's "Check
      the bundle as install.sh will" step passed (ADR-SEC-06 D2).

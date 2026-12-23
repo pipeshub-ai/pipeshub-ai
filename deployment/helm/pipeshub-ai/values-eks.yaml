@@ -11,7 +11,8 @@
 
 image:
   repository: pipeshubai/pipeshub-ai
-  tag: "0.10.0-slim"
+  # Empty runs the slim image of the chart's appVersion, as in values.yaml.
+  tag: ""
   pullPolicy: IfNotPresent
 
 s3SignatureV4Preload: false
@@ -115,7 +116,8 @@ config:
   # Empty follows `hardened`: broker (the DinD sidecar below then runs in the
   # sandbox-broker pod, not the app pods), else docker as this preset ran before.
   sandboxMode: ""
-  sandboxDockerImage: "pipeshubai/pipeshub-sandbox:0.8.0"
+  # Empty: pipeshubai/pipeshub-sandbox at the chart's appVersion.
+  sandboxDockerImage: ""
   sandboxAllowNetwork: false
   sandboxEgressNetwork: pipeshub_sandbox_egress
 

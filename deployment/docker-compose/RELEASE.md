@@ -12,19 +12,23 @@ bottleneck was never the code, it was the verification.
 
 ## Cutting a release
 
-First record the migration heads the release ships, on the commit you tag
-(`main`, or the release branch for a hotfix), in a pull request merged before
-you tag (`backend/db/README.md`, Released heads). The **Release — prepare**
+First record the migration heads the release ships, and set the release the
+Helm chart installs (`appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml`),
+on the commit you tag (`main`, or the release branch for a hotfix), in a pull
+request merged before you tag (`backend/db/README.md`, Released heads). The **Release — prepare**
 workflow does it: run it from the Actions tab on that branch with the version
-(`0.7.1`). It opens the pull request, or says the file is already current and
-you can tag. A pull request it opens starts no checks on its own; close and
+(`0.7.1`). It opens the pull request, or says both files are already current and
+you can tag. Tag soon after the merge: until the release is published, the chart
+on that branch names an image that does not exist yet. A pull request it opens starts no checks on its own; close and
 reopen it to run them. By hand, it is:
 
 ```bash
 cd backend && python -m db.released_heads v0.7.1   # rewrites backend/db/released_heads.json
+# and set appVersion: "0.7.1" in deployment/helm/pipeshub-ai/Chart.yaml
 ```
 
-A pre-release or a hotfix needs no change only when its migration heads are the
+A pre-release leaves `appVersion` on the last stable release. A pre-release or a
+hotfix needs no change to `released_heads.json` only when its migration heads are the
 ones the file already records (`python -m db.released_heads --check` exits 0); one
 that adds a migration runs the writer above first. Then tag the commit that holds it:
 
@@ -39,7 +43,7 @@ nothing unless every one passed.
 
 | Stage | What happens | What it proves |
 |-------|--------------|----------------|
-| Resolve | The tag is parsed as semver, and the epochs in `backend/db/released_heads.json` must equal the tree's migration heads (on a tag push, a manual run with **promote**, or a manual run of a pre-release version) | A typo cannot publish `pipeshubai/pipeshub-ai:oops`; a release cannot ship without recording its migration heads |
+| Resolve | The tag is parsed as semver, and the epochs in `backend/db/released_heads.json` must equal the tree's migration heads (on a tag push, a manual run with **promote**, or a manual run of a pre-release version). For a stable release that publishes, the Helm chart's `appVersion` must be the version | A typo cannot publish `pipeshubai/pipeshub-ai:oops`; a release cannot ship without recording its migration heads, or with a Helm chart that installs an older release |
 | Build | Both variants built for amd64 and arm64, pushed under a **candidate** tag, with the licence public keys from the repository variable `PIPESHUB_LICENSE_PUBLIC_KEYS` (PEM blocks, several while a key is rotated) written in by `backend/nodejs/apps/docker/pin-license-keys.js` | The image builds reproducibly from the tag, and trusts only PipesHub's licence keys. Without the variable, a build fails once the licence is enforced (`LICENSE_ENFORCED` in `license-policy.ts`); until then it builds as before, reading the key from its environment, and warns in the build log |
 | Verify | First-run install, then upgrade from the previous release — both variants, on amd64 and arm64 | A user can install it, and an existing user can move to it, on either architecture |
 | Security | The harness security gate on the tag's commit (below) | No known security regression, leaked canary or denylisted dependency ships |
@@ -167,6 +171,7 @@ What to do instead depends on the failure:
 | The run failed at | Do this |
 |-------------------|---------|
 | Resolve: `released_heads.json does not hold the migration heads` | Run **Release — prepare** for the version, merge its pull request, delete the failed tag on both sides and tag the merge commit (or tag the next patch version) |
+| Resolve: `appVersion ... is not` the version | As above: run the prepare workflow for the version, merge its pull request, delete the failed tag and tag the merge commit |
 | A runner that shut down, a registry or network timeout, before **Publish release tags** | **Re-run failed jobs** on the run. Nothing was published, so a re-run is safe |
 | **Publish release tags**, partway | A tag push publishes with promote, which overwrites: **Re-run failed jobs**, unless a newer release has published since (a re-run would move `:latest` and `:slim` back to this one): then fix forward with the next patch version. A manual run of a prerelease without promote stops at the partial set it left: delete those tags on Docker Hub and re-run it, or run it again with **promote** from the release tag (**Use workflow from**: `v<version>`), not a branch, since only a run from a tag signs the images |
 | Verify, Security, Scan | A real problem in the release: fix forward and tag again, as above |
