@@ -407,6 +407,8 @@ export interface MessageLabelRow {
   labelHistory?: unknown[];
   requestedBy?: string;
   authorUserId?: string;
+  /** Who sent a collaborator's turn the harness wrote. */
+  senderId?: string;
   runId?: string;
   respondingAgentKey?: string;
   sharedFrom?: unknown;

@@ -5,8 +5,9 @@
  * comes. With no connection, the rows go to `unitChangeRows` instead; with one (an itest), they go to the store.
  * A test that stubs `insertMany` itself still wins, and `sinon.restore()` puts this back.
  *
- * In the same way a read of message rows asks whether their chats were handed over (`handedOverChats`): with no
- * connection none was, unless the test stubs that read.
+ * In the same way a read of message rows asks whether their chats were handed over (`handedOverChats`), and whose a
+ * failed run or card is that names no one (`turnWriters`): with no connection none was handed over and each is its
+ * owner's, unless the test stubs those reads.
  */
 import mongoose from 'mongoose';
 import * as handOvers from '../../src/libs/repositories/conversation/hand-overs/mongo';
@@ -34,3 +35,7 @@ OutboxEvent.insertMany = ((docs: unknown, ...rest: unknown[]) => {
 const handedOverChats = handOvers.handedOverChats;
 (handOvers as { handedOverChats: typeof handedOverChats }).handedOverChats = (...args) =>
   connected() ? handedOverChats(...args) : Promise.resolve(new Map());
+
+const turnWriters = handOvers.turnWriters;
+(handOvers as { turnWriters: typeof turnWriters }).turnWriters = (...args) =>
+  connected() ? turnWriters(...args) : Promise.resolve(new Map());

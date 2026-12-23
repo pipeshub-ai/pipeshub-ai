@@ -3,7 +3,6 @@ import {
   getConversationRepository,
   type HarnessSessionRow,
   type NewMessage,
-  type RunStateChange,
 } from '../../conversation';
 import type { Tx } from '../../uow';
 import type {
@@ -15,7 +14,6 @@ import type {
 import {
   buildAIFailureResponseMessage,
   buildAIResponseMessage,
-  buildSessionError,
   buildUserQueryMessage,
   classifiedFailureChange,
   REGENERATE_TAIL_MESSAGES,
@@ -36,7 +34,14 @@ import type {
 import { isAnswerRow } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
-import { runFailureFields, withHostFields } from './mongo';
+import {
+  askerFields,
+  failed,
+  runFailedOn,
+  runFailureFields,
+  senderFields,
+  withHostFields,
+} from './mongo';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 
 type DurableRun = Pick<
@@ -205,16 +210,16 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         tx,
         accounted,
         [
-          withHostFields(
-            run,
-            buildAIFailureResponseMessage(
+          withHostFields(run, {
+            ...buildAIFailureResponseMessage(
               transcript.message,
               transcript.parts as IMessagePart[] | undefined,
               runFailureFields(run.runId, transcript),
             ),
-          ),
+            ...askerFields(run),
+          }),
         ],
-        failed(transcript.message, transcript.code),
+        failed(run, transcript.message, transcript.code),
       );
       return true;
     }
@@ -228,6 +233,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         ],
         createdAt: new Date(),
         updatedAt: new Date(),
+        ...askerFields(run),
       } as unknown as IMessage),
     );
     return this.saveAnswer(
@@ -283,9 +289,9 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       Object.assign(answer, {
         runId: run.runId,
         // The answer is the collaborator's turn too: history read for anyone else stubs it.
-        ...(run.sessionRole === 'collaborator'
-          ? { senderId: run.actorId }
-          : {}),
+        ...(answer.messageType === 'error'
+          ? askerFields(run)
+          : senderFields(run)),
         ...(label !== undefined ? { label } : {}),
         // Its run was given what earlier turns' tools returned: shown to its asker alone.
         ...(run.earlierResults === true ? { earlierResults: true } : {}),
@@ -306,11 +312,8 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         ...(modelInfo !== undefined ? { modelInfo } : {}),
         lastActivityAt: Date.now(),
         status: change.status,
-        ...(change.failReason !== undefined
-          ? { failReason: change.failReason }
-          : {}),
-        ...(change.appendError !== undefined
-          ? { appendError: change.appendError }
+        ...(change.status === CONVERSATION_STATUS.FAILED
+          ? runFailedOn(run, change.failReason, change.appendError)
           : {}),
       },
     );
@@ -344,11 +347,3 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     );
   }
 }
-
-/** What marking a conversation failed sets on it (markConversationFailed). */
-const failed = (reason: string, code: string): RunStateChange => ({
-  status: CONVERSATION_STATUS.FAILED,
-  failReason: reason,
-  lastActivityAt: Date.now(),
-  appendError: buildSessionError(reason, code),
-});

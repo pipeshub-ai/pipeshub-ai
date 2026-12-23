@@ -712,7 +712,7 @@ describe('project.controller', () => {
     it("drops owner-only fields from other members' conversations", async () => {
       stubNoTeamMemberships()
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
-      const ownerOnly = { conversationErrors: [{ message: 'x', stack: 'at y' }], failReason: 'f', compactedSummary: 's' }
+      const ownerOnly = { conversationErrors: [{ message: 'f', stack: 'at y', requestedBy: VALID_OID }], failReason: 'f', compactedSummary: 's' }
       sinon.stub(ChatSession, 'find').returns(makeFindChain([
         { _id: 'mine', userId: VALID_OID, ...ownerOnly },
         { _id: 'theirs', userId: VALID_OID2, title: 't', ...ownerOnly },

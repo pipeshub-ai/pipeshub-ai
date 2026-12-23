@@ -1,8 +1,12 @@
-/** Rows read on MongoDB, naming whose they are where their chat was handed over. */
+/** Rows read on MongoDB, naming whose they are where they don't say it themselves. */
 import { asOfItsOwner } from '../chat-files';
-import { handedOverChats } from './mongo';
+import { handedOverChats, turnWriters } from './mongo';
+import { asItsWriters, asksItsTurn } from './turn-writer';
 
-/** `rows` as `asOfItsOwner` names them, each read with its `sessionId` and `seq`. */
+/**
+ * `rows` as their turn (`asksItsTurn`) and `asOfItsOwner` name them, each read with its `sessionId`, `seq` and
+ * `messageType` and the names it stores.
+ */
 export async function withTheirOwners<T extends object>(
   rows: readonly T[],
   orgId: unknown,
@@ -14,9 +18,17 @@ export async function withTheirOwners<T extends object>(
   const chatOf = (row: T): string =>
     String((row as { sessionId?: unknown }).sessionId);
   const chats = await handedOverChats(rows.map(chatOf), orgId, opts.session);
-  return chats.size === 0
-    ? [...rows]
-    : rows.map((row) =>
-        asOfItsOwner(row, chats.get(chatOf(row)), opts.withSender),
-      );
+  const writers = await turnWriters(
+    rows.filter(asksItsTurn) as Array<{ sessionId: unknown; seq: number }>,
+    orgId,
+    chats,
+    opts.session,
+  );
+  return rows.map((row) =>
+    asOfItsOwner(
+      asItsWriters(row, writers.get(row), opts.withSender),
+      chats.get(chatOf(row)),
+      opts.withSender,
+    ),
+  );
 }

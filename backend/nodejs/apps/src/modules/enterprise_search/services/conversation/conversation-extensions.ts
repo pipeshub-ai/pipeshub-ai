@@ -1,5 +1,6 @@
 import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
+import { ownersFailures } from '../../../../libs/repositories/conversation/chat-files';
 import type { SessionRoleLookup } from '../../../agent-harness/ports/session-roles';
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
@@ -443,8 +444,9 @@ const withoutPeople = <T extends object>(
 /**
  * A chat's own copy of why its runs failed, as one viewer may see it. Only the owner's own runs copy their reason onto
  * the chat (`failReason`, `conversationErrors`: `failsOnConversation`, and the harness's writer alike), so those go to
- * the owner alone; whose run failed (`failedRunBy`) goes to that person alone. Anyone else reads a failed run as its
- * error row tells them, which says only that it failed. With no viewer named, as stored.
+ * the owner alone, and only what names them (`ownersFailures`); whose run failed (`failedRunBy`) goes to that person
+ * alone. Anyone else reads a failed run as its error row tells them, which says only that it failed. With no viewer
+ * named, as stored.
  */
 export const ownersRunFailures = <T extends object>(
   conversation: T,
@@ -462,23 +464,21 @@ export const ownersRunFailures = <T extends object>(
   const owner = idText(fields.userId) ?? idText(fields.initiator);
   const ownsChat = owner !== undefined && owner === viewerId;
   const ranIt = idText(fields.failedRunBy) === viewerId;
-  const hidesReason =
-    !ownsChat && ('failReason' in fields || 'conversationErrors' in fields);
   const hidesAsker = !ranIt && 'failedRunBy' in fields;
+  const saysWhy = 'failReason' in fields || 'conversationErrors' in fields;
+  if (!hidesAsker && !saysWhy) return conversation;
   const errors = fields.conversationErrors;
-  const namesAskers = !hidesReason && Array.isArray(errors);
-  if (!hidesReason && !hidesAsker && !namesAskers) return conversation;
-  // A copy without them, the rest in the order it has.
+  const theirs = ownersFailures(
+    ownsChat ? viewerId : undefined,
+    Array.isArray(errors) ? (errors as object[]) : [],
+    fields.failReason,
+  );
+  // A copy without the others', the rest in the order it has.
   const shown: Record<string, unknown> = { ...fields };
-  if (hidesReason) {
-    delete shown['failReason'];
-    delete shown['conversationErrors'];
-  }
+  if (theirs.failReason === undefined) delete shown['failReason'];
+  if (!ownsChat) delete shown['conversationErrors'];
+  else if (Array.isArray(errors)) shown['conversationErrors'] = theirs.errors;
   if (hidesAsker) delete shown['failedRunBy'];
-  if (namesAskers)
-    shown['conversationErrors'] = errors.map((entry: object) =>
-      withoutPeople(entry, ['requestedBy'], viewerId),
-    );
   return shown as T;
 };
 

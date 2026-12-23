@@ -79,7 +79,7 @@ export function stripHandOvers<T extends object>(session: T): T {
 
 /**
  * Why runs failed, as a chat that was handed over keeps it for its owner: the errors of their own runs, and the reason
- * while the newest error is theirs. Any other error stays on its message.
+ * while the newest error is theirs and says the same. Any other error stays on its message.
  */
 export function ownersFailures<E extends object, R>(
   ownerId: unknown,
@@ -90,9 +90,13 @@ export function ownersFailures<E extends object, R>(
     const by = (entry as { requestedBy?: unknown } | undefined)?.requestedBy;
     return by != null && ownerId != null && idText(by) === idText(ownerId);
   };
+  const newest = errors.at(-1);
   return {
     errors: errors.filter(theirs),
-    failReason: theirs(errors.at(-1)) ? failReason : undefined,
+    failReason:
+      theirs(newest) && (newest as { message?: unknown }).message === failReason
+        ? failReason
+        : undefined,
   };
 }
 

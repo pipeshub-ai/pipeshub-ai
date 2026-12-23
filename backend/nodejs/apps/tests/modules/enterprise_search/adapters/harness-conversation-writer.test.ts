@@ -227,6 +227,33 @@ describe('HarnessConversationWriter', () => {
       expect(rows()[0]).to.deep.include({ messageType: 'error', content: 'It kept failing.' });
     });
 
+    it('a failed run and a question card say who asked: a collaborator as their sender, the owner as who asked', async () => {
+      const failure = { kind: 'failure', code: 'quarantined', message: 'It kept failing.' } as const;
+      const card = { kind: 'answer', completion: { answer: 'Ten.', citations: [] }, questions: [{ toolData: { questions: [] } }] } as never;
+      const classified = {
+        kind: 'answer',
+        completion: { answer: 'Model error.', answerMatchType: 'Error', errorCode: 'model_failed', citations: [] },
+        questions: [],
+      } as never;
+      const theirs = { ...run, actorId: COLLABORATOR, sessionRole: 'collaborator' } as HarnessRun;
+      for (const [who, names] of [
+        [theirs, { senderId: COLLABORATOR }],
+        [run, { requestedBy: run.actorId }],
+      ] as const) {
+        for (const [transcript, type] of [[failure, 'error'], [card, 'tool_call'], [classified, 'error']] as const) {
+          const { rows } = session(stored);
+          await new HarnessConversationWriter().saveRunTranscript(who, transcript, {} as never);
+          const row = rows()[0]!;
+          expect(row.messageType).to.equal(type);
+          const said = Object.fromEntries(
+            ['senderId', 'requestedBy', 'authorUserId'].flatMap((name) => (row[name] == null ? [] : [[name, String(row[name])]])),
+          );
+          expect(said, type).to.deep.equal(names);
+          sinon.restore();
+        }
+      }
+    });
+
     it('an answer classified as a failure records it as a failed run does, the reason the owner’s only', async () => {
       const failing = { answer: 'Model error.', answerMatchType: 'Error', errorCode: 'model_failed', citations: [] };
       const owner = session(stored);

@@ -28,9 +28,10 @@ describe('a failed answer records a fixed reason on its session, never the model
       expect(change.appendError?.message).to.equal(CUT_OFF_FAIL_REASON);
       expect(JSON.stringify(change)).not.to.contain('Falcon');
       const ownerView = ownersRunFailures(
-        { userId: 'owner', failReason: change.failReason, conversationErrors: [change.appendError] },
+        { userId: 'owner', failReason: change.failReason, conversationErrors: [{ ...change.appendError, requestedBy: 'owner' }] },
         'owner',
       );
+      expect(ownerView.failReason).to.equal(CUT_OFF_FAIL_REASON);
       expect(JSON.stringify(ownerView)).not.to.contain('Falcon');
       // The row keeps the partial answer (shown under the notice) and is the only place it lives: hidden per record.
       const row = buildAIResponseMessage({ data: cutOff(code), statusCode: 200 } as never);

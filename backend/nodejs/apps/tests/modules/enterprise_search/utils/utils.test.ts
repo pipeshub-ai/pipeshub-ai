@@ -1534,6 +1534,7 @@ describe('Enterprise Search Utils', () => {
         sharedWith: [{ userId: VALID_OID2, accessLevel: 'read' }],
         status: 'Failed',
         failReason: reason,
+        conversationErrors: [{ message: reason, requestedBy: VALID_OID }],
         createdAt: new Date(),
       }
       const pagination = {

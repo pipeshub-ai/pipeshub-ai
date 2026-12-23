@@ -567,20 +567,18 @@ const named = async (
     await withTheirOwners([row], orgId, { session: sessionOf(tx ?? undefined) })
   )[0] ?? row;
 
-/** The label fields, and the sender beside them: with it a row of a chat that was handed over says whose it is. */
-const LABEL_READ_FIELDS = [...MESSAGE_LABEL_FIELDS, 'senderId'].join(' ');
+/** The fields a label is read with: every name a row may store is one of them. */
+const LABEL_READ_FIELDS = MESSAGE_LABEL_FIELDS.join(' ');
 
-/** Rows read with `LABEL_READ_FIELDS`, as `asOfItsOwner` names them, without the sender. */
+/** Rows read with `LABEL_READ_FIELDS`, as `withTheirOwners` names them. */
 const labelRows = async (
   read: readonly object[],
   orgId: string,
 ): Promise<MessageLabelRow[]> =>
-  (
-    await withTheirOwners(
-      read.map((row) => toPlain<MessageLabelRow & { senderId?: string }>(row)),
-      orgId,
-    )
-  ).map(({ senderId: _senderId, ...row }) => row);
+  withTheirOwners(
+    read.map((row) => toPlain<MessageLabelRow>(row)),
+    orgId,
+  );
 
 const toRow = (dto: MessageDto): MessageRow => ({ dto });
 

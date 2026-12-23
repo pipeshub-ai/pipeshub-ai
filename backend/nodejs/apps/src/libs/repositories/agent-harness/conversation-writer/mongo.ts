@@ -46,6 +46,23 @@ import { isAnswerRow } from './answer-rows';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 import { pinsHistory } from '../../../../modules/agent-harness/domain/admission';
 
+/** Who a row of a run is, when that is a collaborator: they are its sender. A row with no sender is the owner's. */
+export const senderFields = (
+  run: Pick<HarnessRun, 'actorId' | 'sessionRole'>,
+): { senderId?: string } =>
+  run.sessionRole === 'collaborator' ? { senderId: run.actorId } : {};
+
+/**
+ * Whose a failed run or a question card is, which its run's own turn does not say as an answer's does: every one names
+ * who asked the run, the owner too.
+ */
+export const askerFields = (
+  run: Pick<HarnessRun, 'actorId' | 'sessionRole'>,
+): { senderId?: string; requestedBy?: string } =>
+  run.sessionRole === 'collaborator'
+    ? senderFields(run)
+    : { requestedBy: run.actorId };
+
 /** `message` with the fields its run's host stores on it (`hostRowFields`); unchanged for any other run. */
 export const withHostFields = <M extends object>(
   run: HarnessRun,
@@ -216,14 +233,14 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         run,
         txHandle,
         [
-          withHostFields(
-            run,
-            buildAIFailureResponseMessage(
+          withHostFields(run, {
+            ...buildAIFailureResponseMessage(
               transcript.message,
               transcript.parts as IMessagePart[] | undefined,
               runFailureFields(run.runId, transcript),
             ),
-          ),
+            ...askerFields(run),
+          }),
         ],
         failed(run, transcript.message, transcript.code),
       );
@@ -238,6 +255,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         ],
         createdAt: new Date(),
         updatedAt: new Date(),
+        ...askerFields(run),
       } as unknown as IMessage),
     );
     return this.saveAnswer(
@@ -375,9 +393,9 @@ const answerOf = (
     Object.assign(answer, {
       runId: run.runId,
       // The answer is the collaborator's turn too: history read for anyone else stubs it.
-      ...(run.sessionRole === 'collaborator'
-        ? { senderId: new Types.ObjectId(run.actorId) }
-        : {}),
+      ...(answer.messageType === 'error'
+        ? askerFields(run)
+        : senderFields(run)),
       ...(label !== undefined ? { label } : {}),
       // Its run was given what earlier turns' tools returned: shown to its asker alone.
       ...(run.earlierResults === true ? { earlierResults: true } : {}),
@@ -397,7 +415,7 @@ const answerOf = (
  * which names who asked it and is kept with the session's newest. Why a run failed can quote what it read, so a
  * collaborator's reason stays on its error message, whose reader check decides who sees it.
  */
-const runFailedOn = (
+export const runFailedOn = (
   run: HarnessRun,
   reason: string | null | undefined,
   error: NewSessionError | undefined,
@@ -415,7 +433,7 @@ const runFailedOn = (
 };
 
 /** What marking a conversation failed sets on it (markConversationFailed). */
-const failed = (
+export const failed = (
   run: HarnessRun,
   reason: string,
   code: string,
