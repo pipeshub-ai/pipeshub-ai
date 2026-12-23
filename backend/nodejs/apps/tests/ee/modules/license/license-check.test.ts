@@ -1092,6 +1092,43 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
+    describe('with no key installed, follows licence time, not the system clock', () => {
+      /** A restart: a process that has saved no mark, whose running clock moves as the wall clock given does. */
+      const restart = () => {
+        restoreRunningClock();
+        restoreRunningClock = useRunningClockForTesting((wall) =>
+          wall.getTime(),
+        );
+      };
+
+      it('a clock set back after the grace ended does not bring it back, restarted or not', async () => {
+        await enforcedAt(NOW);
+        const ended = at(GRACE_END, DAY_MS);
+        expect(await enforcedAt(ended)).to.deep.include({ allowed: false });
+        expect(await enforcedAt(at(NOW, DAY_MS))).to.deep.include({
+          allowed: false,
+        });
+        restart();
+        expect(await enforcedAt(at(NOW, DAY_MS))).to.deep.include({
+          allowed: false,
+        });
+      });
+
+      it('a first start with the clock read far ahead gets 21 days of running time, not a grace until then', async () => {
+        const ahead = new Date('2099-01-01T00:00:00.000Z');
+        await enforcedAt(ahead);
+        expect((await upgrade()).upgradedAt).to.equal(ahead.toISOString());
+        // The clock is put right and the process restarted: licence time counts on from the mark it saved.
+        restart();
+        expect(await enforcedAt(at(NOW, DAY_MS))).to.deep.include({
+          allowed: true,
+        });
+        expect(
+          await enforcedAt(at(NOW, (UPGRADE_GRACE_DAYS + 2) * DAY_MS)),
+        ).to.deep.include({ allowed: false });
+      });
+    });
+
     it('when on, gives no grace to an install the connectors report as unaffected', async () => {
       await reportAffected(false);
       expect(await enforcedAt(NOW)).to.deep.equal({

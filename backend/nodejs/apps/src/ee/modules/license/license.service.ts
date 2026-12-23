@@ -533,9 +533,12 @@ export function publishPermissionSync(
     const clock = now();
     const { files, valid } = await loadLicenses(store, clock);
     let at = await licenseNow(store, clock);
-    // Only once a key is installed: an install that never had one writes nothing. When another replica saved a
-    // later mark first, this check decides from that mark, never from its own older time.
-    if (files.length > 0 && !(await saveMark(store, at, clock)))
+    // Only once a key is installed or the licence is enforced: until then an install that never had a key writes
+    // nothing. Enforced, the upgrade grace is counted in licence time too, so it needs the mark: without one, a
+    // first start with the clock read far ahead would date the grace there, and a clock set back would bring an
+    // ended grace back. When another replica saved a later mark first, this check decides from that mark, never
+    // from its own older time.
+    if ((files.length > 0 || enforced) && !(await saveMark(store, at, clock)))
       at = await licenseNow(store, clock);
     const upgrade = enforced ? await upgradeRecord(store, at) : null;
     const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
