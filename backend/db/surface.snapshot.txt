@@ -1056,7 +1056,7 @@ column migration.capture_cursor.upto_txid type=bigint notnull=true identity= gen
 column migration.capture_heartbeat.armed_at type=timestamp with time zone notnull=false identity= generated= default=-
 column migration.capture_heartbeat.build type=text notnull=true identity= generated= default=-
 column migration.capture_heartbeat.epoch type=integer notnull=true identity= generated= default=-
-column migration.capture_heartbeat.floor_seq type=bigint notnull=false identity= generated= default=-
+column migration.capture_heartbeat.floor_seq type=bigint notnull=true identity= generated= default=-
 column migration.capture_heartbeat.host type=text notnull=true identity= generated= default=-
 column migration.capture_heartbeat.owner_role type=name notnull=true identity= generated= default=CURRENT_USER
 column migration.capture_heartbeat.pid type=integer notnull=true identity= generated= default=-
@@ -1922,6 +1922,7 @@ constraint migration.capture_control capture_control_state_check c def=4b5f2fb7a
 constraint migration.capture_cursor capture_cursor_pkey p def=0ea1567d5690b3ff7b1be0cd8bf29f43
 constraint migration.capture_cursor capture_cursor_upto_seq_check c def=f23cc596a3dda0c454bf47528f0553c4
 constraint migration.capture_cursor capture_cursor_upto_txid_check c def=ab5d042d1aee41850bca334b7ec50a37
+constraint migration.capture_heartbeat capture_heartbeat_floor_seq_check c def=be3136995ad4b95ea432f1f7c88b96f2
 constraint migration.capture_heartbeat capture_heartbeat_pkey p def=63c91a3c3052b2df0e87d387da32f919
 constraint migration.capture_marker capture_marker_coll_check c def=b2a26bf3dfc206960400285b0e6d023b
 constraint migration.capture_marker capture_marker_pkey p def=152ea1d893407ab553be765463baa525

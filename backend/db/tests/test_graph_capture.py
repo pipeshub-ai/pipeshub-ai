@@ -12,7 +12,7 @@ ORG = "a" * 24
 OTHER = "b" * 24      # used only to show that a write for another org is refused
 INTENT = "INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', %s) RETURNING seq, txid"
 MARKER = "INSERT INTO migration.capture_marker (epoch, pod, coll, reason) VALUES (1, 'p1', 'records', 'org_unresolved') RETURNING seq"
-BEAT = ("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, seen_at) VALUES (%s, 'svc', 'b1', 'h', 1, 0, now()) "
+BEAT = ("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, floor_seq, seen_at) VALUES (%s, 'svc', 'b1', 'h', 1, 0, 1, now()) "
         "ON CONFLICT (owner_role, pod) DO UPDATE SET seen_at = now(), epoch = excluded.epoch")
 XMIN = "pg_snapshot_xmin(pg_current_snapshot())::text::bigint"
 # The copy's read: after a (txid, seq) cursor, and only transactions below the snapshot's xmin, which have all finished.
@@ -166,8 +166,8 @@ def test_a_heartbeat_row_is_written_only_by_its_own_role_at_the_database_clock(r
         assert c.execute("UPDATE migration.capture_heartbeat SET epoch = 9 WHERE pod = 'p1'").rowcount == 0
         assert c.execute("DELETE FROM migration.capture_heartbeat WHERE pod = 'p1'").rowcount == 0
         with pytest.raises(psycopg.errors.InsufficientPrivilege):          # nor write a row in another role's name
-            c.execute("INSERT INTO migration.capture_heartbeat (pod, owner_role, service, build, host, pid, epoch, seen_at) "
-                      "VALUES ('p2', 'pipeshub_connectors', 's', 'b', 'h', 1, 0, now())")
+            c.execute("INSERT INTO migration.capture_heartbeat (pod, owner_role, service, build, host, pid, epoch, floor_seq, seen_at) "
+                      "VALUES ('p2', 'pipeshub_connectors', 's', 'b', 'h', 1, 0, 1, now())")
         # a pod name another role holds does not block this role: the key is (role, pod), and the other row is untouched
         c.execute(BEAT, ("p1",))
         c.execute(BEAT, ("p2",))
@@ -229,6 +229,22 @@ def test_a_seq_cursor_with_the_same_xmin_bound_skips_a_lower_seq_that_commits_la
     cluster, name = rdb
     r1, r2, _, seen = interleave(cluster, name, True, read_by_seq)
     assert r2 in seen and r1 not in seen
+
+
+def test_a_heartbeat_always_reports_a_floor(rdb):
+    """The feed holds at the lowest floor of the live writers; a row with no floor would be left out of min() and let it pass an
+    unsettled write."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_service(c)
+        with pytest.raises(psycopg.errors.NotNullViolation):
+            c.execute("INSERT INTO migration.capture_heartbeat (pod, service, build, host, pid, epoch, seen_at) "
+                      "VALUES ('p1', 'svc', 'b1', 'h', 1, 0, now())")
+        c.execute(BEAT, ("p1",))
+        with pytest.raises(psycopg.errors.NotNullViolation):
+            c.execute("UPDATE migration.capture_heartbeat SET floor_seq = NULL, seen_at = now() WHERE pod = 'p1'")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            c.execute("UPDATE migration.capture_heartbeat SET floor_seq = -1, seen_at = now() WHERE pod = 'p1'")
 
 
 def test_capture_starts_off_and_only_the_migrate_role_switches_it(rdb):
