@@ -49,8 +49,9 @@ MIN_PLANNED = 1000          # far fewer means the harvest broke, not that the co
 ORG = "0" * 24
 OPS = (" = ANY ", " <> ", " <= ", " >= ", " = ", " < ", " > ", " @> ", " <@ ", " && ", " ~~* ", " ~~ ", " !~~ ", " % ", " ?| ", " ?& ",
        " ? ", " @@ ", " IS NOT NULL", " IS NULL")
-NODE_STRING = re.compile(r"""(['"])(/\*\s*pipeshub:(?:(?!\1)[^\\\n]|\\.)*)\1""")
-JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+NODE_STRING = re.compile(r"""(['"])(/\*\s*pipeshub:(?:(?!\1)[^\\\n\r]|\\(?:\r\n|[\s\S]))*)\1""")
+JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0",
+              "\n": "", "\r": "", "\r\n": "", "\u2028": "", "\u2029": ""}      # an escaped line break continues the line
 QUOTED = re.compile(r"'(?:[^']|'')*'")
 ARRAY = re.compile(r"ARRAY\[((?:'(?:[^']|'')*'::(\w+)(?:, )?)+)\]")
 LIKE_OPS = {"~~", "~~*", "!~~"}                      # only a trigram or pattern_ops index serves LIKE
@@ -80,12 +81,16 @@ def statements() -> dict[str, list[str]]:
 
 
 def js_string(body: str) -> str:
-    """The value of a quoted JavaScript string from its source text: the named escapes (``\\n``, ``\\t``, ...), ``\\xHH``,
-    ``\\uHHHH`` and ``\\u{H...}`` decode; any other escaped character stands for itself."""
+    """The value of a quoted JavaScript string from its source text, by the EscapeSequence and LineContinuation rules of
+    ECMA-262 (StringLiteral): the single-character escapes, ``\\0``, ``\\xHH``, ``\\uHHHH`` (a surrogate pair joins into one
+    character, as ``\\u{H...}`` writes it) and ``\\u{H...}`` decode, an escaped line break is dropped, and any other escaped
+    character stands for itself. Legacy octal escapes are left out: TypeScript refuses them."""
     def one(m: re.Match) -> str:
         code = m["x"] or m["u"] or m["braced"]
         return chr(int(code, 16)) if code else JS_ESCAPES.get(m["char"], m["char"])
-    return re.sub(r"\\(?:x(?P<x>[0-9a-fA-F]{2})|u(?P<u>[0-9a-fA-F]{4})|u\{(?P<braced>[0-9a-fA-F]+)\}|(?P<char>.))", one, body)
+    decoded = re.sub(r"\\(?:x(?P<x>[0-9a-fA-F]{2})|u(?P<u>[0-9a-fA-F]{4})|u\{(?P<braced>[0-9a-fA-F]+)\}|(?P<char>\r\n|[\s\S]))",
+                     one, body)
+    return decoded.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
 
 
 def norm(expr: str) -> str:
@@ -345,9 +350,20 @@ def test_every_text_of_a_tag_and_quoted_node_statements_are_planned() -> None:
     assert found["conversation.message_chat"][0].startswith("/* pipeshub:conversation.message_chat */ SELECT m.session_id")
 
 
-def test_a_quoted_node_string_keeps_its_line_breaks() -> None:
-    assert js_string(r"SELECT 1\nFROM graph.nodes n\tWHERE n.id = \'x\'") == "SELECT 1\nFROM graph.nodes n\tWHERE n.id = 'x'"
-    assert js_string(r"SELECT\x20*\u0020FROM\u{20}graph.nodes") == "SELECT * FROM graph.nodes"
+# Each value is what Node 24 gives for the same literal.
+JS_CASES = {
+    r"SELECT 1\nFROM graph.nodes n\tWHERE n.id = \'x\'": "SELECT 1\nFROM graph.nodes n\tWHERE n.id = 'x'",
+    r"SELECT\x20*\u0020FROM\u{20}graph.nodes": "SELECT * FROM graph.nodes",
+    r"'\uD83D\uDE00' = '\u{1F600}'": "'\U0001F600' = '\U0001F600'",
+    r"a\\b \$ \v\0\b\f\r": "a\\b $ \v\0\b\f\r",
+    "SELECT 1 \\\nFROM x \\\r\nWHERE y": "SELECT 1 FROM x WHERE y",
+    r"lone \uD83D": "lone \ud83d",
+}
+
+
+@pytest.mark.parametrize("source", JS_CASES)
+def test_a_quoted_node_string_decodes_as_javascript_does(source: str) -> None:
+    assert js_string(source) == JS_CASES[source]
 
 
 def test_each_text_of_a_listed_tag_is_held_to_the_list() -> None:
