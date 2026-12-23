@@ -5412,6 +5412,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/purge_bucket_test.sh` deployment
 - `deployment/helm/tests/test_app_drain.py` deployment
 - `deployment/helm/tests/test_app_probes.py` deployment
+- `deployment/helm/tests/test_app_rollout.py` deployment
 - `deployment/helm/tests/test_arango_memory.py` deployment
 - `deployment/helm/tests/test_broker_defaults.py` deployment
 - `deployment/helm/tests/test_check_values_refs.py` deployment
@@ -5442,6 +5443,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_qdrant_seccomp_oci.py` deployment
 - `deployment/helm/tests/test_qdrant_vector_storage.py` deployment
 - `deployment/helm/tests/test_replica_range.py` deployment
+- `deployment/helm/tests/test_rollout_availability.py` deployment
+- `deployment/helm/tests/test_rollout_gap.py` deployment
 - `deployment/helm/tests/test_secret_key_ring.py` deployment
 - `deployment/helm/tests/test_security_profile.py` deployment
 - `deployment/helm/tests/test_store_auth.py` deployment

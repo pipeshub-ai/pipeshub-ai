@@ -1418,6 +1418,82 @@ a value that is not a whole number of pods, a minimum below one and a minimum ab
 {{- end -}}
 {{- end -}}
 
+{{/*
+"true" when the app pod mounts a disk of its own that only one node can attach at a time: a ReadWriteOnce data volume (persistence on, no
+ReadWriteMany), or the DinD sidecar's existingClaim while the sidecar runs in the app pod (not broker or off; the chart cannot read that
+claim's access mode, so any claim counts), or a persistentVolumeClaim in volumes or extraVolumes (same: any claim counts).
+A replacement pod on another node then waits for the disk the old pod holds.
+*/}}
+{{- define "pipeshub-ai.appHoldsADisk" -}}
+{{- $dindClaim := and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) .Values.sandbox.dind.storage.existingClaim -}}
+{{- $extraClaim := false -}}
+{{- range $list := list .Values.volumes .Values.extraVolumes -}}
+{{- if kindIs "slice" $list -}}
+{{- range $list -}}
+{{- if and (kindIs "map" .) (hasKey . "persistentVolumeClaim") -}}{{- $extraClaim = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if or $dindClaim $extraClaim (and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list)))) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The app Deployment's rolling-update settings, as JSON: {maxSurge, maxUnavailable, surgeRaised, unavailableZeroed, givenSurge,
+givenUnavailable}. A rollout never removes an app pod before its replacement is Ready: maxUnavailable is always 0, and maxSurge is
+at least 1 (0, "0", "0%" and an empty value become 1). With maxSurge 0 and maxUnavailable 1 the only Ready pod of a one-pod app is
+deleted first, and the site answers 503 until the new pod has started (about 3 minutes). The cost is room for one more app pod
+while a rollout runs. surgeRaised and unavailableZeroed say which value was replaced, so NOTES.txt names only that one.
+
+Except when the app pod mounts a disk of its own (pipeshub-ai.appHoldsADisk): a surge pod on another node cannot attach the disk
+while the old pod holds it, so it would wait forever and the rollout would never finish. And except when a release of at most one
+app pod keeps a data volume (persistence on, even ReadWriteMany): that is how a single pod keeps local blob storage, which the app
+allows only while one pod serves (PIPESHUB_APP_MAX_REPLICAS); a forced surge would have two pods serve the same files at once.
+The values are then used as given (empty ones take the defaults 1 and 0); maxSurge 0 with maxUnavailable 1 releases the disk (or
+the files) first, at the cost of the app being down until the new pod is Ready.
+A value is zero when it is a number or a percentage of only zeros, signed or not (0, 0.0, -0.0, "+0", "00%", empty): Helm can load
+0.0 as the text "0.0" and -0.0 as "-0", and Kubernetes reads "+0" and "+0%" as zero.
+*/}}
+{{- define "pipeshub-ai.appRollout" -}}
+{{- $given := .Values.rollingUpdate | default dict -}}
+{{- $surge := ternary $given.maxSurge 1 (hasKey $given "maxSurge") -}}
+{{- $surgeIsZero := or (kindIs "invalid" $surge) (regexMatch "^[-+]?0*(\\.0*)?%?$" (toString $surge)) -}}
+{{- $unavailable := ternary $given.maxUnavailable 0 (hasKey $given "maxUnavailable") -}}
+{{- $unavailableText := toString $unavailable -}}
+{{- $unavailableIsZero := or (eq $unavailableText "<nil>") (regexMatch "^[-+]?0*(\\.0*)?%?$" $unavailableText) -}}
+{{- $onePodKeepsFiles := and .Values.persistence.enabled (le (include "pipeshub-ai.maxReplicas" . | int) 1) -}}
+{{- $holdsADisk := or (include "pipeshub-ai.appHoldsADisk" .) $onePodKeepsFiles -}}
+{{- $out := dict "givenSurge" (ternary "empty" (toString $surge) (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) "givenUnavailable" $unavailableText -}}
+{{- if $holdsADisk -}}
+{{- $_ := set $out "maxSurge" (ternary 1 $surge (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) -}}
+{{- $_ := set $out "maxUnavailable" (ternary 0 $unavailable (or (kindIs "invalid" $unavailable) (eq $unavailableText ""))) -}}
+{{- $_ := set $out "surgeRaised" false -}}
+{{- $_ := set $out "unavailableZeroed" false -}}
+{{- else -}}
+{{- $_ := set $out "maxSurge" (ternary 1 $surge $surgeIsZero) -}}
+{{- $_ := set $out "maxUnavailable" 0 -}}
+{{- $_ := set $out "surgeRaised" $surgeIsZero -}}
+{{- $_ := set $out "unavailableZeroed" (not $unavailableIsZero) -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
+{{/*
+Most app pods that can run at once, a rollout included: maxReplicas plus the surge pods the Deployment may add (a percentage
+of maxReplicas, rounded up as Kubernetes does). PIPESHUB_APP_MAX_PODS tells the connectors service so: while an old pod
+still runs a sync, the new pod's start-up sweep must not take that sync for one a crash left behind.
+*/}}
+{{- define "pipeshub-ai.appMaxPods" -}}
+{{- $max := include "pipeshub-ai.maxReplicas" . | int -}}
+{{- $surge := toString (include "pipeshub-ai.appRollout" . | fromJson).maxSurge | trimPrefix "+" -}}
+{{- $extra := 1 -}}
+{{- if regexMatch "^[0-9]+$" $surge -}}
+{{- $extra = atoi $surge -}}
+{{- else if regexMatch "^[0-9]+%$" $surge -}}
+{{- $extra = div (add (mul (atoi (trimSuffix "%" $surge)) $max) 99) 100 -}}
+{{- end -}}
+{{- add $max $extra -}}
+{{- end -}}
+
 {{/* Fewest app pods this release runs: replicaRange.min when set, otherwise replicaCount. */}}
 {{- define "pipeshub-ai.minReplicas" -}}
 {{- include "pipeshub-ai.replicaRange" . | fromJson | dig "min" 0 | int -}}
@@ -2218,6 +2294,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # storage above one (each pod would keep its own files).
             - name: PIPESHUB_APP_MAX_REPLICAS
               value: {{ include "pipeshub-ai.maxReplicas" . | quote }}
+            - name: PIPESHUB_APP_MAX_PODS
+              value: {{ include "pipeshub-ai.appMaxPods" . | quote }}
             - name: NODEJS_PORT
               value: {{ .Values.config.backendPort | quote }}
             - name: NODE_ENV
