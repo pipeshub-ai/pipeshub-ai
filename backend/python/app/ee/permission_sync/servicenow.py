@@ -584,10 +584,10 @@ class ServiceNowPermissionsMixin:
         query = None
         if last_sync_time:
             since = self._delta_since(last_sync_time)
-            self.logger.info(f"Delta sync: fetching {entity_type} updated after {since}")
+            self.logger.debug(f"Delta sync: fetching {entity_type} updated after {since}")
             query = f"{ServiceNowFields.SYS_UPDATED_ON}>{since}"
         else:
-            self.logger.info(f"Full sync: fetching all {entity_type}")
+            self.logger.debug(f"Full sync: fetching all {entity_type}")
 
         total_synced = 0
         latest_update_time = None

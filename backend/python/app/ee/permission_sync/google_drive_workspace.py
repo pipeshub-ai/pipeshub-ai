@@ -519,7 +519,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     raise
                 answer = False
             if await self._owner_view(owner_source, file_id) != before:
-                self.logger.info(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
+                self.logger.debug(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
                 return None, email
         except Exception as e:
             self.logger.warning(f"Could not check how far a share with {domain} reaches with file {file_id}: {error_text(e)}")

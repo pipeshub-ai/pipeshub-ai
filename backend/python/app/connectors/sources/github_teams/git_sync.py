@@ -1793,7 +1793,8 @@ class GitSync:
         self._own = (self._own[0] + result.disk_bytes, self._own[1] + result.disk_files)
         failure = result.failure
         shown = "none" if failure is None else f"{failure.kind}:{failure.detail}" if failure.detail else failure.kind
-        logger.info("github.git_sync.read_fetch failure=%s blobs=%d", shown, len(shas))
+        # One line a batch: a fetch that worked is DEBUG, one that failed says why these reads went to REST.
+        logger.log(logging.DEBUG if failure is None else logging.INFO, "github.git_sync.read_fetch failure=%s blobs=%d", shown, len(shas))
         if failure is None:
             self._read_backoff.pop(key, None)
         elif failure.kind in _HOST_FAILURES:

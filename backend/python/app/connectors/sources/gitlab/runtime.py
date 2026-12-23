@@ -787,5 +787,5 @@ class RuntimeHelper:
             if done:
                 break
 
-        self.logger.info("%s: complete, total=%s", progress_label, len(items))
+        self.logger.debug("%s: complete, total=%s", progress_label, len(items))
         return GitLabResponse(success=True, data=items)

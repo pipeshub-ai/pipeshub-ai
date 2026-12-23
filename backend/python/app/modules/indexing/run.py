@@ -1676,7 +1676,7 @@ class IndexingPipeline:
                 )
 
         if not safe_virtual_record_ids:
-            self.logger.info(
+            self.logger.debug(
                 "No virtual record IDs are eligible for bulk deletion after safety checks"
             )
             return
@@ -1712,12 +1712,12 @@ class IndexingPipeline:
 
         safe_virtual_record_ids = confirmed_virtual_record_ids
         if not safe_virtual_record_ids:
-            self.logger.info(
+            self.logger.debug(
                 "No virtual record IDs survived the deletion confirmation pass"
             )
             return
 
-        self.logger.info(
+        self.logger.debug(
             f"Proceeding with bulk deletion for {len(safe_virtual_record_ids)} safe virtual record IDs"
         )
 

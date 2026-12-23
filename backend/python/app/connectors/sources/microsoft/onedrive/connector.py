@@ -1650,7 +1650,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         permission_state.update(update)
         self._items_without_known_inheritance.pop(drive_id, None)
         if update["mode"] == PERMISSION_MODE_INHERITANCE:
-            self.logger.info(f"✅ OneDrive {drive_id}: items now inherit their folder's access")
+            self.logger.debug(f"✅ OneDrive {drive_id}: items now inherit their folder's access")
 
     async def _save_items_without_known_inheritance(self, drive_id: str) -> None:
         """Queue the items written without knowing whether they inherit, to be read again.

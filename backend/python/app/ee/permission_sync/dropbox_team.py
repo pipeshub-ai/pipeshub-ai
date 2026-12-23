@@ -367,7 +367,7 @@ class DropboxPermissionsMixin:
                 self.logger.debug("Fetching more groups...")
                 groups_response = await self.data_source.team_groups_list_continue(groups_response.data.cursor)
 
-            self.logger.info(f"Found {len(all_groups_list)} total groups. Now processing members.")
+            self.logger.debug(f"Found {len(all_groups_list)} total groups. Now processing members.")
 
             # --- 2. Define permission mapping (similar to record_groups) ---
             # Dropbox group members are either 'owner' or 'member'
@@ -394,9 +394,9 @@ class DropboxPermissionsMixin:
 
             # --- 4. Send the ENTIRE batch to the processor ONCE (outside the loop) ---
             if user_groups_batch:
-                self.logger.info(f"Submitting {len(user_groups_batch)} user groups to the processor...")
+                self.logger.debug(f"Submitting {len(user_groups_batch)} user groups to the processor...")
                 await self.data_entities_processor.on_new_user_groups(user_groups_batch)
-                self.logger.info("Successfully submitted batch to on_new_user_groups.")
+                self.logger.debug("Successfully submitted batch to on_new_user_groups.")
             else:
                 self.logger.info("No user groups found or processed.")
 
