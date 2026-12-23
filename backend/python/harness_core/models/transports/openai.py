@@ -795,7 +795,7 @@ class OpenAITransport(LLMTransport):
             return None
         try:
             return json.dumps(kwargs, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return None
 
     async def _raw_response_events(self, kwargs: dict[str, Any]) -> AsyncIterator[Any]:

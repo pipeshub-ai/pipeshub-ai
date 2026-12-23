@@ -1,5 +1,5 @@
 """The record parse and the cheaper grep-output parse give what the
-stdlib versions they replaced gave, on ordinary and adversarial input."""
+stdlib versions they replaced gave, on ordinary and unusual input."""
 
 import json
 import os

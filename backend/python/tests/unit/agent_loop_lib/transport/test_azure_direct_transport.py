@@ -801,6 +801,10 @@ class TestPreEncodedBody:
         assert t._encoded_body({"t": float("nan")}) is None
         assert t._encoded_body({"input": "lone \ud800"}) is None
         assert t._encoded_body({"input": object()}) is None
+        deep: list = []
+        for _ in range(100_000):
+            deep = [deep]
+        assert t._encoded_body({"input": deep}) is None, "too deep to encode: the SDK path takes it"
         # Lists of escaped strings followed by wide numbers round-trip exactly.
         mixed = {"input": ["\x01" * n for n in range(64)] + [-(2**63), 2**64 - 1, 1.7976931348623157e308] * 64}
         assert json.loads(t._encoded_body(mixed)) == mixed
