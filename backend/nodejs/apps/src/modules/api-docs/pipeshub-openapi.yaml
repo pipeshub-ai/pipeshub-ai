@@ -62701,6 +62701,8 @@ paths:
           description: |
             The access check for the sources sent could not answer, or the caller's MCP tools could not be
             listed for a save of `tools`; nothing was saved. Try again.
+            Also when `visibility: private` was saved but the organization's access to the project's files
+            could not be removed; send `visibility: private` again.
           content:
             application/json:
               schema:

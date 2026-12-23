@@ -12,7 +12,9 @@ import {
   BadGatewayError,
   BadRequestError,
   ForbiddenError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { BaseError, withCause } from '../../../libs/errors/base.error';
 import {
   markClientSafe,
   serverFailureMessage,
@@ -354,6 +356,28 @@ export const updateProject =
           }
         }
         throw error;
+      }
+      // Again now that it is stored, also when it was private before: another
+      // save may have given the grant back since it was taken above.
+      if (patch.visibility === 'private') {
+        try {
+          await ProjectKnowledgeBaseService.revokeOrgVisibility(
+            appConfig,
+            headers,
+            project,
+          );
+        } catch (error) {
+          // A refusal (a token without `kb:delete`) says itself what is missing.
+          if (error instanceof BaseError && error.statusCode < 500) throw error;
+          throw withCause(
+            markClientSafe(
+              new ServiceUnavailableError(
+                'The project was set to private, but its files may still be open to your organization. Set it to private again.',
+              ),
+            ),
+            error,
+          );
+        }
       }
       const role = ProjectService.computeRole(
         project,
