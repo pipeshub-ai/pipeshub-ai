@@ -91,6 +91,51 @@ async def test_a_connector_that_keeps_changing_costs_no_round_until_the_moves_ru
     assert MAX_MOVES >= 2
 
 
+async def test_a_scope_read_that_fails_leaves_the_document_stale_until_a_read_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both reads of a round fail and fall back to the same legacy part: that agreement says nothing of the record's scope, so the
+    document ends on the stale marker, counted stale (its root stays pending), and the next stamp after the graph recovers writes it."""
+    from app.modules.record_index import access as access_module
+
+    env, index, records = await env_and_records()
+    target = RecordIndexScope(env.graph, index)
+    want = await target._project(ORG, records)
+    real = access_module.ScopeProjector.project
+
+    async def unreadable(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("graph down")
+
+    monkeypatch.setattr(access_module.ScopeProjector, "project", unreadable)
+    failed = await target.stamp(ORG, APP, records, no_guard)
+    assert failed.stale > 0 and failed.written + failed.stale == len(records)
+    stale = [r for r in records if ScopeFields.from_payload(index.docs[(ORG, r)]) == ScopeFields.stale()]
+    assert len(stale) == failed.stale
+
+    monkeypatch.setattr(access_module.ScopeProjector, "project", real)
+    recovered = await target.stamp(ORG, APP, stale, no_guard)
+    assert recovered.written == len(stale) and recovered.stale == 0
+    assert all(ScopeFields.from_payload(index.docs[(ORG, r)]) == ScopeFields.from_payload(want[r]) for r in stale)
+
+
+async def test_a_job_that_lost_the_connector_leaves_the_stale_marker_to_its_successor() -> None:
+    """The moves ran out, and by the time the job would mark what is left the guard says the connector is no longer its: the
+    unfenced marker is not written over what a successor stamped."""
+    env, index, records = await env_and_records()
+    before = dict(index.docs[(ORG, records[0])])
+    calls = {"n": 0}
+
+    async def begin() -> Any:
+        async def guard() -> None:
+            calls["n"] += 1
+            if calls["n"] <= MAX_MOVES + 1:
+                raise Moved
+            raise PermissionError("lease lost")
+        return guard
+
+    with pytest.raises(PermissionError):
+        await RecordIndexScope(env.graph, index).stamp(ORG, APP, records[:1], begin, moved=Moved)
+    assert index.docs[(ORG, records[0])] == before
+
+
 async def test_a_stale_marker_that_does_not_land_raises() -> None:
     env, index, records = await env_and_records()
     real = index.write_scope

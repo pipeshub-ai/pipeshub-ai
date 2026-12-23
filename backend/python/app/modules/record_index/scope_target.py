@@ -18,6 +18,8 @@ that does not land raises `RecordIndexScopeIncomplete`: the caller's root stays 
 
 from __future__ import annotations
 
+import contextlib
+
 import logging
 import time
 from dataclasses import dataclass
@@ -100,10 +102,12 @@ class RecordIndexScope:
         count = StampCount()
         todo = sorted(await self._index.read_scope(org_id, ids))      # only records that have a document
         rounds = moves = 0
+        undecided: set[str] = set()
         while todo and rounds < self._rounds:
             guard = await begin()
             fence = self._now()
-            want = await self._project(org_id, todo)
+            undecided.clear()
+            want = await self._project(org_id, todo, undecided=undecided)
             try:
                 await guard()
             except moved:
@@ -115,15 +119,20 @@ class RecordIndexScope:
             rounds += 1
             if not outcome.completed:
                 continue
-            again = await self._project(org_id, todo)
+            again = await self._project(org_id, todo, undecided=undecided)
             stored = await self._index.read_scope(org_id, todo)
-            # right when the stored part is what a read of the graph after the write says, whoever wrote it
-            done = [r for r in todo if r in stored and holds(stored[r], want[r]) and holds(again[r], want[r])]
+            # right when the stored part is what a read of the graph after the write says, whoever wrote it; a record whose access could
+            # not be read is never right: two failed reads agree on a legacy part that says nothing of its scope
+            done = [r for r in todo if r in stored and r not in undecided and holds(stored[r], want[r]) and holds(again[r], want[r])]
             for r in done:
                 count.written += 1
                 count.legacy += want[r].get(SCOPE_STAMP_FIELD) == Stamp.LEGACY.value
             todo = sorted(set(todo) - set(done) - (set(todo) - set(stored)))      # a document deleted meanwhile has nothing left to stamp
         if todo:
+            # The marker is written without a fence: only while this job still holds the connector, so a successor's stamp is not undone.
+            guard = await begin()
+            with contextlib.suppress(*(moved if isinstance(moved, tuple) else (moved,))):
+                await guard()
             await self.mark_stale(org_id, todo)
             count.stale += len(todo)
             logger.warning("record_index.scope_stale", extra={"connector_id": connector_id, "count": len(todo)})
@@ -147,13 +156,20 @@ class RecordIndexScope:
                     return True
         return False
 
-    async def _project(self, org_id: str, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+    async def _project(self, org_id: str, ids: Sequence[str], *, undecided: set[str] | None = None) -> dict[str, dict[str, Any]]:
         """The scope part of each record from one read of the graph. A record the graph no longer serves (deleted, another organisation) or
-        cannot place gets the stale marker: its document waits for the delete path or the next pass, and admits nothing meanwhile."""
+        cannot place gets the stale marker: its document waits for the delete path or the next pass, and admits nothing meanwhile. So does
+        a record whose access could not be read (``undecided`` collects those ids), not the legacy part ``resolve_access`` falls back to."""
         docs = await self._graph.get_records_by_record_ids(list(ids), org_id, raise_on_error=True)
         access = await resolve_access(self._graph, org_id, docs or [])
         marker = STALE_SCOPE.to_payload()
-        return {r: {k: v for k, v in access.payloads[r].items() if k in SCOPE_PART_KEYS} if r in access.payloads else dict(marker) for r in ids}
+        unread = set(access.undecided) & set(ids)
+        if undecided is not None:
+            undecided |= unread
+        return {
+            r: {k: v for k, v in access.payloads[r].items() if k in SCOPE_PART_KEYS} if r in access.payloads and r not in unread else dict(marker)
+            for r in ids
+        }
 
     async def mark_stale(self, org_id: str, ids: Sequence[str]) -> None:
         """The stale marker on these documents whatever fence they carry, read back; `RecordIndexScopeIncomplete` when one did not take it."""
