@@ -54931,7 +54931,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused, or the indexing queue refused the request. Nothing
+            was started; try again.
           content:
             application/json:
               schema:

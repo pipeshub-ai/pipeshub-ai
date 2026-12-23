@@ -80,6 +80,9 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // backend/python/app/api/routes/chatbot.py (_begin_upload_marker) — the 503
   // when a chat upload cannot record that it started: action_failed("upload these files").
   "We couldn't upload these files. Please try again; if it keeps failing, contact your admin.",
+  // backend/python/app/connectors/api/router.py (reindex_single_record) — the
+  // 503 when the queue refuses the request: action_failed("start reindexing this file").
+  "We couldn't start reindexing this file. Please try again; if it keeps failing, contact your admin.",
   // backend/python/app/connectors/core/registry/connector_registry.py
   // (_CAP_CHECK_FAILED) — the 503 when a personal connector is not added
   // because the per-source limit could not be checked.
