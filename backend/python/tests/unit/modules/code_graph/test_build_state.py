@@ -198,6 +198,24 @@ class TestLifecycle:
         assert point["edgeBuildLeaseToken"] is None
 
     @pytest.mark.asyncio
+    async def test_a_build_that_found_nothing_new_records_its_check_but_keeps_the_watermark(self) -> None:
+        """A status read compares the last push with this check: without it, the push stayed newer than the kept watermark and
+        every read asked for another build that again found nothing."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 100)
+        start = await store.begin(ORG, CONN, REPO, "lease-1")
+        assert await store.settle_built(ORG, REPO, lease_token="lease-1", start=start,
+                                        started_at_ms=500, advance_watermark=True, full=True)
+        await store.mark_requested(ORG, CONN, REPO, 600)
+        start = await store.begin(ORG, CONN, REPO, "lease-2")
+
+        assert await store.settle_built(ORG, REPO, lease_token="lease-2", start=start,
+                                        started_at_ms=700, advance_watermark=False, full=False)
+        state = await store.read(ORG, REPO)
+        assert state is not None and (state.last_build, state.last_check, state.pending) == (500, 700, False)
+
+    @pytest.mark.asyncio
     async def test_a_request_landing_mid_settle_is_kept(self) -> None:
         """The read-then-write window in settle: a plain upsert cleared this request (O-6)."""
         points = FakeSyncPoints()

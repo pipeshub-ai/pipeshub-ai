@@ -522,7 +522,9 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
         if not repos:
             return "no_code", None  # no readable code file: nothing for a graph to be built from
         state = await BuildStateStore(graph).read(org_id, repos[0].group_id)
-        return graph_status(state).value, (state.last_build if state else None)
+        # A build that found nothing new keeps the watermark (last_build) but has still seen the code pushed before it began.
+        seen = max((t for t in (state.last_build, state.last_check) if t is not None), default=None) if state else None
+        return graph_status(state).value, seen
     except Exception as exc:
         log_failure(logger, "local_repo.graph_status_unreadable", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
         return "unknown", None
