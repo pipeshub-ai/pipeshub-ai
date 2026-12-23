@@ -133,7 +133,7 @@ function TeamsPageContent() {
       const result = await TeamsApi.listTeams(params);
       if (isStale()) return;
       setTeams(result.teams, result.totalCount);
-      shownView.current = view;
+      shownView.current = result.teams.length > 0 ? view : null;
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load teams');

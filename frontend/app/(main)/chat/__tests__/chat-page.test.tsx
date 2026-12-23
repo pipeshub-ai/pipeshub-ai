@@ -1392,6 +1392,18 @@ describe('Chat page — opening a conversation', () => {
       expect(newChat).toHaveBeenCalled();
     });
 
+    it('one refused is asked for again when the chat is opened again', async () => {
+      fetchConversation.mockRejectedValueOnce(httpFailure(403)).mockResolvedValue(conversationDetail());
+      const view = renderPage('conversationId=conv-1');
+      await screen.findByText("This chat isn't available");
+      searchParams = new URLSearchParams('');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('What do you want to explore today?')).toBeTruthy();
+      searchParams = new URLSearchParams('conversationId=conv-1');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    });
+
     it('one refused after the chat was read keeps what is on screen', async () => {
       fetchConversation.mockResolvedValueOnce(conversationDetail()).mockRejectedValue(httpFailure(404));
       renderPage('conversationId=conv-1');

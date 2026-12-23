@@ -831,7 +831,7 @@ function KnowledgeBasePageContent() {
       const answered = interpretExtraListing({ data, bag: pickExtras(currentAllRecordsFilter.extra, extraKeysRef.current) });
       if (answered?.action === 'restart') toast.info(answered.message);
       setAllRecordsTableData(data);
-      shownAllRecordsRef.current = listing;
+      shownAllRecordsRef.current = data.items?.length ? listing : '';
       setAllRecordsAnswered({ filter: currentAllRecordsFilter, searchQuery: currentAllRecordsSearchQuery });
       settlePreparing(preparingKey(true, nodeType, nodeId), data.preparing, () => void fetchAllRecordsTableDataRef.current?.(nodeType, nodeId, page, true, fetchGeneration));
       // An app's tree lives in the app children cache, which this does not fill.
@@ -1100,7 +1100,7 @@ function KnowledgeBasePageContent() {
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
         setTableData(data);
-        shownTableRef.current = listing;
+        shownTableRef.current = data.items?.length ? listing : '';
         // Asked again quietly while the source is being prepared, a row is still being indexed or a moved row is still named
         // (no event says when it ends).
         if (key) settlePreparing(key, data.preparing || data !== answer || Date.now() < uploadedUntilRef.current || hasIndexingInFlight(data.items), () => {
@@ -1338,7 +1338,7 @@ function KnowledgeBasePageContent() {
       const data = named ? withCollectionsInFront(found, named.items) : found;
 
       setTableData(data);
-      shownTableRef.current = view;
+      shownTableRef.current = data.items?.length ? view : '';
       setSelectedNode(null);
       if (data.pagination) {
         setCollectionsPagination(

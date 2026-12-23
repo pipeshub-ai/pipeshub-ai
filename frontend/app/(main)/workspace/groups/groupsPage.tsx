@@ -115,7 +115,7 @@ function GroupsPageContent() {
       });
       if (isStale()) return;
       setGroups(result.groups, result.totalCount);
-      shownView.current = view;
+      shownView.current = result.groups.length > 0 ? view : null;
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load groups');

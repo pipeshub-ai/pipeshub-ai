@@ -273,7 +273,7 @@ function UsersPageContent() {
         return;
       }
       setUsers(result.users, result.totalCount);
-      shownView.current = view;
+      shownView.current = result.users.length > 0 ? view : null;
 
       // Restore profile panel when navigating directly to ?panel=profile&userId=xxx
       const pendingId = pendingProfileUserIdRef.current;

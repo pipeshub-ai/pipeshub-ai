@@ -167,5 +167,12 @@ describe('Groups page — a list that cannot be loaded', () => {
     await act(async () => requestFor(undefined).resolve({ groups: [], totalCount: 0 }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText(/You've not created any groups yet/)).toBeTruthy();
+
+    // Nothing is on screen to keep, so reading it again and failing is said, with Try again.
+    await act(async () => useGroupsStore.getState().setSearchQuery('x'));
+    await act(async () => requestFor('x').reject(new Error('down')));
+    await act(async () => useGroupsStore.getState().setSearchQuery(''));
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 });

@@ -763,6 +763,8 @@ function ChatContent() {
         });
         if (store.activeSlotId !== existing.slotId) {
           debugLog.flush('chat-switch', { from: store.activeSlotId, to: existing.slotId, convId: conversationId });
+          // Access may have come back since the server refused it: opening it again asks again.
+          if (store.slots[existing.slotId]?.loadRefused) store.updateSlot(existing.slotId, { isInitialized: false });
           store.setActiveSlot(existing.slotId);
         }
 
