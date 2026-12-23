@@ -166,6 +166,13 @@ async def test_collections_of_projects_that_were_not_looked_at_are_named() -> No
         assert (result["collections_checked"], result["project_collections_not_checked"]) == (3, left)
 
 
+def _runs_on(g: FakeGraph, monkeypatch: pytest.MonkeyPatch) -> None:
+    g.disconnect = AsyncMock()  # type: ignore[attr-defined]
+    container = MagicMock()
+    container.graph_provider = AsyncMock(return_value=g)
+    monkeypatch.setattr(indexing.IndexingAppContainer, "init", MagicMock(return_value=container))
+
+
 @pytest.mark.parametrize(("known", "hidden", "code", "says"), [
     (True, False, 0, ""), (False, False, 2, "the organization does not exist"), (True, True, 3, "NOT CHECKED: 1 "),
 ])
@@ -176,13 +183,39 @@ async def test_the_exit_code_tells_nothing_found_from_not_looked(
     if known:
         g.put("organizations", ORG)
     g.put("apps", "kb-1", orgId=ORG, type="KB", isHidden=hidden, createdBy="u1")
-    g.disconnect = AsyncMock()  # type: ignore[attr-defined]
-    container = MagicMock()
-    container.graph_provider = AsyncMock(return_value=g)
-    monkeypatch.setattr(indexing.IndexingAppContainer, "init", MagicMock(return_value=container))
+    _runs_on(g, monkeypatch)
     assert await leftover_memberships._main(["--org", ORG]) == code
     out, err = capsys.readouterr()
     assert says in err and bool(err) is bool(says) and bool(out) is known
+
+
+@pytest.mark.parametrize(("limit", "code"), [("1", 3), ("2", 0)])
+async def test_a_run_that_its_limit_stopped_does_not_end_as_a_finished_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], limit: str, code: int,
+) -> None:
+    g = _world()
+    g.put("organizations", ORG)
+    g.put("apps", "kb-2", orgId=ORG, type="KB", createdBy="u1")
+    _runs_on(g, monkeypatch)
+    assert await leftover_memberships._main(["--org", ORG, "--limit", limit]) == code
+    out, err = capsys.readouterr()
+    assert json.loads(out)["finished"] is (code == 0) and err.startswith("NOT FINISHED") is (code == 3)
+
+
+@pytest.mark.parametrize(("at", "owner", "why"), [(10, "u1", None), (5, "u1", "changed_since_the_file"), (10, "nobody", "project_owner_not_found")])
+async def test_a_listed_project_that_was_refused_does_not_end_as_a_settled_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, at: int, owner: str, why: str | None,
+) -> None:
+    g = _project_world()
+    g.put("organizations", ORG)
+    _runs_on(g, monkeypatch)
+    file = tmp_path / "projects.json"
+    file.write_text(json.dumps({"org": ORG, "at": at, "projects": [{"collection": "kb-1", "owner": owner, "members": []}]}))
+    assert await leftover_memberships._main(["--org", ORG, "--projects", str(file)]) == (3 if why else 0)
+    out, err = capsys.readouterr()
+    result = json.loads(out)
+    assert result["project_collections_refused"] == (["kb-1"] if why else []) and err.startswith("REFUSED: 1 ") is bool(why)
+    assert [u["why"] for u in result["unclear"]] == ([why] if why else [])
 
 
 def _project_world(creator: str = "admin1") -> FakeGraph:

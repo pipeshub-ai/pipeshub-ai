@@ -19,9 +19,10 @@ of the project.
 Each change is checked again inside the transaction that writes it, so a run can be repeated. Nothing starts this
 command by itself. A run stops after ``--limit`` changes; go on with the printed ``after``. A dry run goes on only past
 a whole collection: give it a limit above the most memberships one collection has. Output is one JSON object with ids
-and counts. Exit code 2 when it failed, also for an unknown organization; 3 when it did not check some collections of
-projects (``project_collections_not_checked``: they are not in the file, or there was no file), so nothing found there
-says nothing.
+and counts. Exit code 2 when it failed, also for an unknown organization; 3 when it did not look at everything, so
+nothing found says nothing about the rest: some collections of projects are not in the file, or there was no file
+(``project_collections_not_checked``; one whose project was deleted stays there), some in the file were refused
+(``project_collections_refused``, with the reason under ``unclear``), or it stopped at the limit (``finished``).
 """
 
 from __future__ import annotations
@@ -207,6 +208,7 @@ async def remove_leftover_memberships(
     handed: list[dict[str, Any]] = []
     checked = 0
     not_checked: list[str] = []
+    refused: list[str] = []
     settled: set[str] = set()  # collections whose project members have their roles
     kept: Counter[str] = Counter()
     removed = 0
@@ -214,8 +216,8 @@ async def remove_leftover_memberships(
     def report(*, finished: bool) -> dict[str, Any]:
         return {
             "org": org_id, "applied": apply, "found": found, "removed": removed, "kept": dict(kept), "unclear": unclear,
-            "collections_checked": checked, "project_collections_not_checked": not_checked, "given_to_project_owner": handed, "after": after,
-            "finished": finished,
+            "collections_checked": checked, "project_collections_not_checked": not_checked,
+            "project_collections_refused": refused, "given_to_project_owner": handed, "after": after, "finished": finished,
         }
 
     async def remove(kb: dict[str, Any], user_key: str) -> str | None:
@@ -291,6 +293,8 @@ async def remove_leftover_memberships(
                 not_checked.append(kb_id)
             elif hidden and projects:
                 kbs[kb_id] = await give_to_project_owner(kbs[kb_id], projects[kb_id])
+                if kb_id not in settled:
+                    refused.append(kb_id)
             for holder in sorted(set(members.get(kb_id, []))):
                 user_key = holder.partition("/")[2]
                 reason = await kept_because(graph, org_id, kbs[kb_id], user_key, project_checked=kb_id in settled)
@@ -372,13 +376,18 @@ async def _main(argv: list[str]) -> int:
                 graph, args.org, apply=args.apply, limit=args.limit, after=args.after, projects=projects,
             )
         sys.stdout.write(json.dumps(result) + "\n")
-        if left := len(result["project_collections_not_checked"]):
-            sys.stderr.write(
-                f"NOT CHECKED: {left} collection(s) of projects. Run project-collections.js for this organization, "
+        left = []
+        if count := len(result["project_collections_not_checked"]):
+            left.append(
+                f"NOT CHECKED: {count} collection(s) of projects. Run project-collections.js for this organization, "
                 "and this command again with --projects.\n",
             )
-            return EXIT_NOT_ALL_CHECKED
-        return 0
+        if count := len(result["project_collections_refused"]):
+            left.append(f"REFUSED: {count} collection(s) of projects in the file. The reasons are under \"unclear\".\n")
+        if not result["finished"]:
+            left.append("NOT FINISHED: stopped at the limit. Go on with --after and the printed \"after\", or a larger --limit.\n")
+        sys.stderr.write("".join(left))
+        return EXIT_NOT_ALL_CHECKED if left else 0
     except Exception as exc:
         logger.exception("leftover_memberships.failed")
         sys.stderr.write(json.dumps({"error": type(exc).__name__}) + "\n")

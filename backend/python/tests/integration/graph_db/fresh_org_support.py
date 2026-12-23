@@ -519,6 +519,7 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(
                 assert (await edge_of("gone", permission) or {}).get("role") == "OWNER"
 
             await as_it_should_be()
+            assert await edge_of("gone", membership), "the owner's membership does not depend on how often the event came"
             member = {"READER": "viewer", "WRITER": "editor"}.get(role_before or "")
             listed = read_projects(org_id, json.dumps({"org": org_id, "at": get_epoch_timestamp_in_ms() + 1000, "projects": [{
                 "collection": kb, "owner": uid["gone"], "members": [{"type": "user", "id": uid["heir"], "role": member}] if member else [],

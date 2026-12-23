@@ -3013,7 +3013,15 @@ export class UserController {
             returnedCollections,
           };
       } catch (error) {
-        failed ??= error instanceof Error ? error : new Error(String(error));
+        const failure =
+          error instanceof Error ? error : new Error(String(error));
+        this.logger.error('Projects not given back to the restored user', {
+          userId,
+          heirUserId: removed?.purge?.heirUserId,
+          projectIds: removed?.purge?.handedOverProjects,
+          error: failure.name,
+        });
+        failed ??= failure;
       }
       if (!userId || !email) continue;
       try {
@@ -3031,7 +3039,18 @@ export class UserController {
           },
         });
       } catch (error) {
-        failed ??= error instanceof Error ? error : new Error(String(error));
+        const failure =
+          error instanceof Error ? error : new Error(String(error));
+        this.logger.error(
+          'Restored user not announced; what was handed over is not given back',
+          {
+            userId,
+            heirUserId: removed?.purge?.heirUserId,
+            projectIds: removed?.purge?.handedOverProjects,
+            error: failure.name,
+          },
+        );
+        failed ??= failure;
       }
     }
 

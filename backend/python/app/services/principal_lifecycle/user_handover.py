@@ -191,14 +191,15 @@ def _left_alone(doc: dict[str, Any], item: dict[str, Any]) -> bool:
 
 
 async def _leave_to_its_owner(graph: Any, org_id: str, user_id: str, user_key: str, key: str) -> None:  # noqa: ANN401
-    """A collection that does not come back: the restored user, unless they created it (an earlier delivery gave it
-    back), is no member of it. A hand-over by an earlier version left them one."""
+    """A collection that does not come back: the restored user, unless they created or own it (an earlier delivery
+    gave it back), is no member of it. A hand-over by an earlier version left them one."""
 
     async def write(tx_store: Any) -> None:  # noqa: ANN401
         if not await tx_store.lock_app_if_unchanged(key, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value}):
             return
         kb = await graph.get_document(key, _APPS, tx_store.txn, raise_on_error=True) or {}
-        if kb.get("createdBy") not in (user_id, user_key):
+        own = await graph.get_edge(user_key, _USERS, key, _APPS, _PERMISSION, tx_store.txn, raise_on_error=True) or {}
+        if kb.get("createdBy") not in (user_id, user_key) and own.get("role") != "OWNER":
             await drop_membership(graph, user_key, key, tx_store.txn)
 
     await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)

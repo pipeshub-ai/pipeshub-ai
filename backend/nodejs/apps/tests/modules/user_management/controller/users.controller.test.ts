@@ -4205,6 +4205,9 @@ describe('UserController', () => {
     describe('two people restored at once', () => {
       const heir = '65a0000000000000000000b1';
       const back = (project: string) => ({ heirUserId: heir, returnedCollections: [{ id: `kb-${project}`, heirRole: null }] });
+      // Ids only: no address and no message, which could hold one.
+      const logged = () =>
+        mockLogger.error.getCalls().map((call: sinon.SinonSpyCall) => call.args[1]).filter((fields: any) => fields && 'projectIds' in fields);
       const payloads = () =>
         Object.fromEntries(
           mockEventService.publishEvent.getCalls().map((call: sinon.SinonSpyCall) => [call.args[0].payload.userId, call.args[0].payload]),
@@ -4258,6 +4261,7 @@ describe('UserController', () => {
         expect(payloads().one).to.not.have.property('returnedCollections');
         expect(payloads().two).to.deep.include({ restored: true, ...back('two') });
         expect(next.firstCall.args[0].message).to.equal('store down');
+        expect(logged()).to.deep.equal([{ userId: 'one', heirUserId: heir, projectIds: ['one'], error: 'Error' }]);
       });
 
       it('one event that cannot be stored keeps nobody else back, and is reported', async () => {
@@ -4268,6 +4272,7 @@ describe('UserController', () => {
 
         expect(payloads().two).to.deep.include({ restored: true, ...back('two') });
         expect(next.firstCall.args[0].message).to.equal('outbox down');
+        expect(logged()).to.deep.equal([{ userId: 'one', heirUserId: heir, projectIds: ['one'], error: 'Error' }]);
       });
     });
 
