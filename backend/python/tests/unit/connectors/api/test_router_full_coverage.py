@@ -1096,7 +1096,6 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)  # not creator
-        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()
@@ -1137,7 +1136,6 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)  # not creator
-        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()
@@ -1177,7 +1175,6 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)
-        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()
@@ -1215,7 +1212,6 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)
-        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()

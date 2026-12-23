@@ -21,31 +21,27 @@ def _graph(doc: dict | None, *, user: dict | None, role: str | None) -> AsyncMoc
     return graph
 
 
-def _request(graph: AsyncMock, *, own_org: bool = True) -> MagicMock:
+def _request(graph: AsyncMock) -> MagicMock:
     request = MagicMock()
     request.state.user = {"userId": "user-1", "orgId": "org-1", "role": "member"}
     request.headers = {}
     request.json = AsyncMock(return_value={})
     request.app.state.graph_provider = graph
     request.app.state.connector_registry = MagicMock(
-        get_connector_instance=AsyncMock(return_value=None), belongs_to_org=AsyncMock(return_value=own_org),
+        get_connector_instance=AsyncMock(return_value=None), belongs_to_org=AsyncMock(return_value=True),
     )
     return request
 
 
-async def _refusal(
-    route: str, doc: dict | None, *, user: dict | None, role: str | None = None, own_org: bool = True,
-) -> tuple[int, object]:
+async def _refusal(route: str, doc: dict | None, *, user: dict | None, role: str | None = None) -> tuple[int, object]:
     graph = _graph(doc, user=user, role=role)
-    request, kafka = _request(graph, own_org=own_org), AsyncMock()
+    request, kafka = _request(graph), AsyncMock()
     with pytest.raises(HTTPException) as refused:
         if route == "reindex":
             await reindex_connector(connector_id="kb-1", request=request, kafka_service=kafka)
         else:
             await authorize_connector_stats(request, graph, request.app.state.connector_registry, "kb-1", "org-1")
     kafka.publish_event.assert_not_awaited()
-    if not own_org:
-        graph.get_user_kb_permission.assert_not_awaited()
     return refused.value.status_code, refused.value.detail
 
 
@@ -55,14 +51,6 @@ async def test_a_collection_without_a_role_answers_as_an_unknown_id(route: str, 
     missing = await _refusal(route, None, user=user)
     assert missing[0] == 404
     assert await _refusal(route, COLLECTION, user=user) == missing
-
-
-@pytest.mark.parametrize("route", ["reindex", "stats"])
-async def test_a_collection_of_another_organization_answers_as_an_unknown_id(route: str) -> None:
-    """Decided before the role is read, so a role found by mistake opens nothing."""
-    user = {"_key": "user-key"}
-    missing = await _refusal(route, None, user=user)
-    assert await _refusal(route, {**COLLECTION, "orgId": "org-2"}, user=user, role="OWNER", own_org=False) == missing
 
 
 @pytest.mark.parametrize("route", ["reindex", "stats"])

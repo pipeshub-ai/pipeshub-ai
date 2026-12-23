@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException, Request
 import app.edition_config  # noqa: F401 - the routers load cleanly only after this
 from app.api.connection_limit import (
     CANNOT_ADD_SOURCE_MESSAGE,
+    page_inside_connection,
     refuse_any_connection_limit,
 )
 from app.api.middlewares.auth import AuthTokenType
@@ -415,3 +416,13 @@ async def test_a_limited_token_creates_no_collection(limit: dict[str, list[str]]
     assert (refused.status_code, refused.json()) == (403, {"detail": CANNOT_ADD_SOURCE_MESSAGE})
     collections.create_knowledge_base.assert_not_awaited()
     assert (await create(None))[0].status_code == 418
+
+
+async def test_a_row_that_moves_between_two_reads_is_listed_once() -> None:
+    async def read(*, page: int, limit: int) -> dict[str, Any]:
+        return {"connectors": [{"_key": "c-1"}] if page < 3 else [], "pagination": {"page": page, "limit": limit, "hasNext": page < 3}}
+
+    # "gone" is never seen, so the listing is read to its end.
+    request = _request({**LIMIT, "apps": ["c-1", "gone"]})
+    result = await page_inside_connection(request, read, key="connectors", page=1, limit=10)  # type: ignore[arg-type]
+    assert (result["connectors"], result["pagination"]["totalCount"]) == ([{"_key": "c-1"}], 1)
