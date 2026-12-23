@@ -27,6 +27,12 @@ from tests.support.edition import (  # noqa: F401 - fixtures
     default_chat_hooks,
     org_wide_service_account_agents,
 )
+from tests.support.edition_defaults import (
+    NEW_SERVICE_AGENT,
+    SERVICE_AGENTS_ARE_BOUND,
+    add_service_agent_accounts,
+    service_agent_caller,  # noqa: F401 - a fixture, used by name
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -359,7 +365,9 @@ def test_a_plain_save_does_not_turn_a_service_agent_back(client: TestClient, gra
     assert (graph.nodes[AGENTS][agent]["isServiceAccount"], graph.nodes[AGENTS][agent]["serviceAccountUserId"]) == (True, "u-svc")
 
 
-@pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
+@pytest.mark.usefixtures(
+    "org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy", "service_agent_caller",
+)
 @pytest.mark.parametrize("sends_sources", [True, False])
 def test_an_agent_whose_limit_was_removed_meanwhile_is_not_turned_into_a_service_agent(
     client: TestClient, graph: InMemoryGraph, sends_sources: bool,
@@ -367,7 +375,8 @@ def test_an_agent_whose_limit_was_removed_meanwhile_is_not_turned_into_a_service
     # With the limit gone, the second save adds its folders and records anew: alice can open them.
     graph.let_open("alice", *STORED["records"], *STORED["recordGroups"])
     agent = _agent(graph, "plain", "drive-team", STORED)
-    body: dict[str, Any] = {"isServiceAccount": True}
+    add_service_agent_accounts(graph)
+    body: dict[str, Any] = dict(NEW_SERVICE_AGENT)
     if sends_sources:
         body["knowledge"] = [{"connectorId": "drive-team", "filters": STORED}]
     _meanwhile(graph, lambda: _store_limit(graph, agent, "drive-team", {}))
@@ -396,7 +405,8 @@ def test_a_save_under_way_does_not_widen_an_agent_that_lost_its_account_meanwhil
     assert _knowledge(graph, agent) == {"drive-team": {"records": ["f1"]}}
 
 
-@pytest.mark.parametrize("account", [None, "u-svc2"], ids=["removed", "another"])
+# Where a service agent keeps an account, a save that removes it is refused before this.
+@pytest.mark.parametrize("account", ["u-svc2"] if SERVICE_AGENTS_ARE_BOUND else ["u-svc2", None])
 def test_the_account_is_not_changed_when_the_sources_were_meanwhile(
     client: TestClient, graph: InMemoryGraph, account: str | None,
 ) -> None:

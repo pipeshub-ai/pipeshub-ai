@@ -15,9 +15,16 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.modules.agents.service.agent_service import AgentService, AgentWriteHooks
-from app.modules.agents.service.errors import AgentChangedError
+from app.modules.agents.service.errors import (
+    AgentChangedError,
+    InvalidRequestError,
+)
 from app.modules.agents.service.models import AgentActor, AgentPatch
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.edition_defaults import (
+    REMOVED_SERVICE_ACCOUNT_ANSWER,
+    SERVICE_AGENTS_ARE_BOUND,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -38,6 +45,9 @@ class Agent:
     def __init__(self, graph: IGraphDBProvider, org: str, run: str) -> None:
         self.graph, self.org = graph, org
         self.owner, self.key, self.source = f"owner-{run}", f"agent-{run}", f"source-{run}"
+        self.account, self.other_account = f"svc-{run}", f"svc2-{run}"
+        # What a save may change the agent's account to: no account, or only another one where a service agent keeps one.
+        self.next_account = self.other_account if SERVICE_AGENTS_ARE_BOUND else None
         self.saved = 0
 
     async def seed(self, *, service: bool, account: str | None = None, source: bool = True) -> None:
@@ -46,7 +56,9 @@ class Agent:
             [{"_key": self.org, "accountType": "individual", "isActive": True, "name": "overlap"}], ORGS)
         await self.graph.batch_upsert_nodes(
             [{"_key": self.owner, "userId": f"uid-{self.owner}", "orgId": self.org, "email": f"{self.owner}@example.com",
-              "isActive": True}], USERS)
+              "isActive": True},
+             *({"_key": key, "userId": key, "orgId": self.org, "email": f"{key}@service.example.com", "kind": "service",
+                "isActive": True} for key in (self.account, self.other_account))], USERS)
         await self.graph.batch_upsert_nodes(
             [{"_key": self.key, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p", "models": [],
               "isServiceAccount": service, "serviceAccountUserId": account, "createdBy": self.owner, "createdAtTimestamp": now, "updatedAtTimestamp": now,
@@ -81,7 +93,7 @@ class Agent:
 
     async def remove(self) -> None:
         nodes = [e["_to"].split("/", 1)[1] for e in await self.graph.get_edges_from_node(f"{AGENTS}/{self.key}", HAS_KNOWLEDGE)]
-        for keys, collection in ((nodes, KNOWLEDGE), ([self.key], AGENTS), ([self.owner], USERS), ([self.org], ORGS)):
+        for keys, collection in ((nodes, KNOWLEDGE), ([self.key], AGENTS), ([self.owner, self.account, self.other_account], USERS), ([self.org], ORGS)):
             if keys:
                 await self.graph.delete_nodes_and_edges(keys, collection)
 
@@ -157,21 +169,24 @@ async def check_a_save_does_not_widen_an_agent_that_lost_its_account_meanwhile(a
     assert await agent.limits() == [LIMITED]
 
 
-async def check_the_account_is_not_removed_when_a_source_was_added_meanwhile(agent: Agent) -> None:
-    await agent.seed(service=True, account="svc", source=False)
+async def check_the_account_is_not_changed_when_a_source_was_added_meanwhile(agent: Agent) -> None:
+    await agent.seed(service=True, account=agent.account, source=False)
     with _before_the_sources_are_written(agent.graph, lambda: agent.store_source({})), pytest.raises(AgentChangedError):
-        await agent.update({"serviceAccountUserId": None})
+        await agent.update({"serviceAccountUserId": agent.next_account})
     stored = await agent.graph.get_document(agent.key, AGENTS)
     assert stored
-    assert stored["serviceAccountUserId"] == "svc"
+    assert stored["serviceAccountUserId"] == agent.account
 
 
-async def check_the_account_is_removed_from_an_unchanged_agent(agent: Agent) -> None:
-    await agent.seed(service=True, account="svc", source=False)
-    await agent.update({"serviceAccountUserId": None})
+async def check_the_account_of_an_unchanged_agent_is_changed(agent: Agent) -> None:
+    await agent.seed(service=True, account=agent.account, source=False)
+    if SERVICE_AGENTS_ARE_BOUND:
+        with pytest.raises(InvalidRequestError, match=REMOVED_SERVICE_ACCOUNT_ANSWER):
+            await agent.update({"serviceAccountUserId": None})
+    await agent.update({"serviceAccountUserId": agent.next_account})
     stored = await agent.graph.get_document(agent.key, AGENTS)
     assert stored
-    assert stored.get("serviceAccountUserId") is None
+    assert stored.get("serviceAccountUserId") == agent.next_account
 
 
 async def check_a_conversion_shares_the_agent_only_when_it_is_saved(agent: Agent) -> None:
@@ -181,12 +196,15 @@ async def check_a_conversion_shares_the_agent_only_when_it_is_saved(agent: Agent
         found = await agent.graph.get_agent(agent.key, agent.org, raise_on_error=True)
         assert found
         return bool(found.get("isServiceAccount")), bool(found.get("shareWithOrg"))
+    conversion: dict[str, Any] = {"isServiceAccount": True}
+    if SERVICE_AGENTS_ARE_BOUND:
+        conversion |= {"serviceAccountUserId": agent.account, "shareWithOrg": True}
     with _before_the_sources_are_written(agent.graph, lambda: agent.store_source({})), pytest.raises(AgentChangedError):
-        await agent.update({"isServiceAccount": True})
+        await agent.update(conversion)
     assert await stored() == (False, False)
 
     await agent.update({"knowledge": []})
-    await agent.update({"isServiceAccount": True})
+    await agent.update(conversion)
     assert await stored() == (True, True)
 
 

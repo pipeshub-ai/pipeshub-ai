@@ -33,8 +33,11 @@ from tests.support.edition import (  # noqa: F401 - fixtures
     default_chat_hooks,
     org_wide_service_account_agents,
 )
+from tests.support.edition_defaults import golden_records_of_this_build
 
 GOLDEN = Path(__file__).parent / "golden" / "agent_create_update.json"
+# The records this build answers otherwise, if there are any.
+OWN_GOLDEN = golden_records_of_this_build(GOLDEN)
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 Setup = Callable[[InMemoryGraph], None]
 # The MCP servers the scenarios attach; an agent may only attach servers that exist.
@@ -285,8 +288,12 @@ def _run(scenario: tuple[str, Setup, str, str, str | None, Any]) -> dict[str, An
     return json.loads(json.dumps(norm(copy.deepcopy(record)), sort_keys=True, default=str))
 
 
+def _read(path: Path | None) -> dict[str, Any]:
+    return json.loads(path.read_text()) if path and path.exists() else {}
+
+
 def _load() -> dict[str, Any]:
-    return json.loads(GOLDEN.read_text()) if GOLDEN.exists() else {}
+    return {**_read(GOLDEN), **_read(OWN_GOLDEN)}
 
 
 @pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
@@ -294,9 +301,10 @@ def _load() -> dict[str, Any]:
 def test_route_behaviour_is_unchanged(scenario) -> None:
     actual = _run(scenario)
     if os.environ.get("REGEN_AGENT_GOLDEN"):
-        golden = _load()
+        path = OWN_GOLDEN if OWN_GOLDEN and scenario[0] in _read(OWN_GOLDEN) else GOLDEN
+        golden = _read(path)
         golden[scenario[0]] = actual
-        GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=True) + "\n")
+        path.write_text(json.dumps(golden, indent=1, sort_keys=True) + "\n")
         return
     assert scenario[0] in _load(), "golden record missing; regenerate deliberately"
     assert actual == _load()[scenario[0]]
