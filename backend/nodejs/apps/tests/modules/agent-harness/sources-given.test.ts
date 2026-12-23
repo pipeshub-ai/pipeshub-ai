@@ -5,6 +5,7 @@ import {
   MAX_READ_GIVEN,
   MAX_SOURCES_GIVEN,
   parseSourcesGiven,
+  type SourcesGiven,
   sourcesGivenToOthers,
   sourcesGivenToRun,
   withPicksClosed,
@@ -32,7 +33,7 @@ describe('the sources of the earlier answers an answer was given', () => {
   });
 
   it('a list cut only by older answers given as text says so while every part does, and is stored with it', () => {
-    const older = { recordIds: ['a'], readCut: true, olderText: true, complete: true } as const;
+    const older: SourcesGiven = { recordIds: ['a'], readCut: true, olderText: true, complete: true };
     const whole = { recordIds: ['b'], complete: true };
     const both = joinSourcesGiven([older, whole, { recordIds: ['c'], readCut: true, allNamed: true, complete: true }]);
     expect(both).to.deep.equal({ recordIds: ['a', 'b', 'c'], readCut: true, olderText: true, complete: true });

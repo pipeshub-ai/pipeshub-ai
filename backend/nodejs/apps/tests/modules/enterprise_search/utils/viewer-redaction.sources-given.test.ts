@@ -786,7 +786,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       }],
     ] as const) {
       const old = (seq: number, over: Record<string, unknown> = {}): Row[] =>
-        [{ ...absent, ...ask(seq) }, { ...absent, ...answer(seq + 1, { ...OLD, ...over }) }]
+        [{ ...absent, ...ask(seq) }, { ...absent, ...answer(seq + 1, { ...OLD, ...over }) }] as unknown as Row[]
 
       it(`shows to a reader who can open its sources, turn after turn, and to nobody else (${store})`, async () => {
         const one = await followed(old(1), 2)
