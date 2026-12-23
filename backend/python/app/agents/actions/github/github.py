@@ -1571,7 +1571,7 @@ class GitHub:
             per_page = min(50, max(1, per_page))
             page = page if page is not None else 1
             page = max(1, page)
-            logger.info("github.search_repositories called with args: %s", {"query": query, "per_page": per_page, "page": page})
+            logger.info("github.search_repositories called: query of %d characters, per_page=%s, page=%s", len(query), per_page, page)
             response = await self._call(
                 self.client.search_repositories,
                 query=query, per_page=per_page, page=page

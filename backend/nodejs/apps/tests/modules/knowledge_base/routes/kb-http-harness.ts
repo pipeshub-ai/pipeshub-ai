@@ -138,6 +138,14 @@ export const startKbHarness = async (): Promise<KbHarness> => {
 
   const kv = new FakeKeyValueStore()
   kv.values.set(ENDPOINTS_KEY, JSON.stringify({ storage: { endpoint: backend.url } }))
+  // Adding files needs a chosen embedding model.
+  const cm = loadConfigurationManagerConfig()
+  kv.values.set(
+    configPaths.aiModels,
+    EncryptionService.getInstance(cm.algorithm, cm.secretKey).encrypt(
+      JSON.stringify({ embedding: [{ provider: 'default' }] }),
+    ),
+  )
 
   const tokens = new AuthTokenService(JWT_SECRET, SCOPED_JWT_SECRET)
   const oauthGrants = new Map<string, { userId: string; orgId: string; scope: string }>()
@@ -368,6 +376,7 @@ export const KB_ROUTES: KbRoute[] = [
   { method: 'POST', pattern: '/record/:recordId/restore', path: `/record/${RECORD_ID}/restore`, scope: 'kb:delete', forwards: `POST /api/v1/kb/record/${RECORD_ID}/restore`, reply: { status: 200, body: { success: true, message: 'Restored 1 item(s).', restoredRecords: [{ recordId: RECORD_ID }] } } },
   { method: 'POST', pattern: '/records/restore', path: '/records/restore', json: { recordIds: [RECORD_ID] }, scope: 'kb:delete', forwards: 'POST /api/v1/kb/records/restore', reply: { status: 200, body: { success: true, restoredCount: 1, failedCount: 0, results: [] } } },
   { method: 'GET', pattern: '/stream/record/:recordId', path: `/stream/record/${RECORD_ID}`, scope: 'kb:read', forwards: `GET /api/v1/stream/record/${RECORD_ID}`, reply: { status: 200, raw: 'file bytes' } },
+  { method: 'GET', pattern: '/record/:recordId/download-link', path: `/record/${RECORD_ID}/download-link`, scope: 'kb:read', forwards: `GET /api/v1/stream/record/${RECORD_ID}/download-link`, reply: { status: 200, body: { url: null } } },
   { method: 'POST', pattern: '/reindex/record/:recordId', path: `/reindex/record/${RECORD_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/records/${RECORD_ID}/reindex`, reply: { status: 200, body: { success: true } } },
   { method: 'POST', pattern: '/reindex/record-group/:recordGroupId', path: `/reindex/record-group/${RECORD_GROUP_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/record-groups/${RECORD_GROUP_ID}/reindex`, reply: { status: 200, body: { success: true } } },
   { method: 'GET', pattern: '/limits', path: '/limits', scope: 'kb:read' },
@@ -389,6 +398,12 @@ export const KB_ROUTES: KbRoute[] = [
   { method: 'GET', pattern: '/:kbId/trash', path: `/${KB_ID}/trash`, scope: 'kb:delete', forwards: `GET /api/v1/kb/${KB_ID}/trash`, reply: { status: 200, body: { success: true, items: [], pagination: { page: 1, limit: 25, totalCount: 0, totalPages: 0 }, retention: { minAgeMs: 1209600000 } } } },
   { method: 'PUT', pattern: '/:kbId/record/:recordId/move', path: `/${KB_ID}/record/${RECORD_ID}/move`, json: { newParentId: FOLDER_ID }, scope: 'kb:write', forwards: `PUT /api/v1/kb/${KB_ID}/record/${RECORD_ID}/move`, reply: { status: 200, body: { success: true } } },
 ]
+
+/**
+ * Routes with no sign-in: the token in the link they are reached by is their authority, as a bucket's signed URL is
+ * (kb.routes.download-link.http.test.ts).
+ */
+export const KB_LINK_ROUTES = ['GET /record/:recordId/download']
 
 export const callRoute = (h: KbHarness, route: KbRoute, token?: string, headers?: Record<string, string>): Promise<ApiResponse> =>
   call(h, route.method, route.path, { token, json: route.json, form: route.form?.(), headers })

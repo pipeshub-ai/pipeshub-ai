@@ -87,6 +87,8 @@ class FakeKernel {
       }
       return { rows: [this.returned(text, row)], rowCount: 1 }
     }
+    // Each write's change row, in its unit.
+    if (/pipeshub:platform\.outbox_append/.test(text)) return { rows: [], rowCount: 1 }
     throw new Error(`unexpected statement: ${text.slice(0, 80)}`)
   }
 

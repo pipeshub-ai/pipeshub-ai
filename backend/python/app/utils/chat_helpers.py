@@ -76,6 +76,7 @@ from app.services.vector_db.collection_registry import CollectionRegistry  # noq
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.jinja_templates import compiled_template, one_line
 from app.utils.logger import create_logger
@@ -1687,6 +1688,8 @@ async def resolve_frontend_url(
         )
         if isinstance(endpoints_config, dict):
             return endpoints_config.get("frontend", {}).get("publicEndpoint")
+    except SecretUnavailable:
+        raise
     except Exception:
         pass
     return None
@@ -3406,6 +3409,8 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         )
         if isinstance(endpoints_config, dict):
             frontend_url = endpoints_config.get("frontend", {}).get("publicEndpoint")
+    except SecretUnavailable:
+        raise
     except Exception as e:
         logger.warning(f"Failed to fetch frontend URL from config service: {str(e)}")
 
@@ -4148,21 +4153,17 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             # An .xlsm's rows are cited as an .xlsx's are, a .docm's text as a .docx's.
             cited_as = file_types.blocks_like(extension)
 
+            # A passage with no real place (a record summary, a sheet's table, a row without its number) names none:
+            # a default row 1 would open a row that does not hold the cited text.
+            row_number = data.get("row_number") if isinstance(data, dict) else None
             block_num = meta.get("blockNum")
-            if block_num is None:
+            if block_num is None and block:
                 if cited_as == "xlsx" or cited_as == "tsv":
-                    # Guard against non-dict data
-                    if isinstance(data, dict):
-                        block_num = [data.get("row_number", 1)]
-                    else:
-                        block_num = [1]
+                    block_num = [row_number] if row_number is not None else None
                 elif cited_as == "csv":
-                    if isinstance(data, dict):
-                        block_num = [data.get("row_number", 1)-1]
-                    else:
-                        block_num = [0]
+                    block_num = [row_number - 1] if row_number is not None else None
                 else:
-                    block_num = [block.get("index", 0) + 1] if block else None
+                    block_num = [block.get("index", 0) + 1]
 
             preview_renderable = meta.get("previewRenderable")
             if preview_renderable is None:
@@ -4235,16 +4236,17 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
+            slide_number = (citation_metadata or {}).get("slide_number") or meta.get("slideNumber")
+            if slide_number:
+                enhanced_metadata["slideNumber"] = slide_number
             if cited_as == "xlsx" or meta.get("sheetName"):
                 if isinstance(data, dict):
                     enhanced_metadata["sheetName"] = data.get("sheet_name", "")
                 else:
                     enhanced_metadata["sheetName"] = meta.get("sheetName", "")
-            if cited_as == "xlsx" or meta.get("sheetNum"):
-                if isinstance(data, dict):
-                    enhanced_metadata["sheetNum"] = data.get("sheet_number", 1)
-                else:
-                    enhanced_metadata["sheetNum"] = meta.get("sheetNum", 1)
+            sheet_num = data.get("sheet_number") if isinstance(data, dict) else meta.get("sheetNum")
+            if sheet_num:
+                enhanced_metadata["sheetNum"] = sheet_num
             return enhanced_metadata
         except Exception as e:
             raise e

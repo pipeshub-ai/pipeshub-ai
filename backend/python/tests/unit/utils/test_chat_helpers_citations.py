@@ -419,7 +419,7 @@ class TestEnhancedMetadataMissingFields:
         assert csv["blockNum"] == [3]
         string_row = get_enhanced_metadata({"id": "r1"}, {"index": 0, "type": "table_row", "data": "raw"},
                                            {"extension": "tsv", "sheetName": "S"})
-        assert string_row["blockNum"] == [1] and string_row["blockText"] == "raw"
+        assert string_row["blockNum"] is None and string_row["blockText"] == "raw"
         assert string_row["sheetName"] == "S"
 
     def test_bounding_boxes_are_kept_only_when_complete(self) -> None:

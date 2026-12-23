@@ -1410,7 +1410,7 @@ class TestSearchWithFilters:
             "vr-open": "rec-open", "vr-restricted": "rec-restricted",
         }
         mock_graph_provider.get_user_by_user_id.return_value = {"id": "user-key", "email": "u@test.com"}
-        mock_graph_provider.get_records_by_record_ids.side_effect = lambda ids, _org: [
+        mock_graph_provider.get_records_by_record_ids.side_effect = lambda ids, _org, **_: [
             {
                 "_key": rid, "virtualRecordId": rid.replace("rec", "vr"), "origin": "CONNECTOR",
                 "recordName": rid, "webUrl": f"https://example.com/{rid}", "mimeType": "text/html",

@@ -131,6 +131,9 @@ function isInsideToastRegion(node: EventTarget | null | undefined): boolean {
 }
 
 /** Above main app chrome; nested Radix modals (e.g. confirm) should use z-index > PANEL. */
+/** Open panels, newest last. */
+const openPanels: object[] = [];
+
 const Z_BACKDROP = 9200;
 const Z_PANEL = 9201;
 
@@ -246,11 +249,25 @@ export function WorkspaceRightPanel({
     [requestBodyRefresh, bodyRefreshNonce]
   );
 
+  // Its own effect: the key listener below re-subscribes on every new callback, which would reorder the stack.
+  const panelId = useRef({});
+  useEffect(() => {
+    if (!open) return;
+    const me = panelId.current;
+    openPanels.push(me);
+    return () => {
+      openPanels.splice(openPanels.indexOf(me), 1);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       // A menu or dialog open on top handles its own Escape (Radix marks it handled).
-      if (e.key === 'Escape' && !e.defaultPrevented && !closeBlocked) onOpenChange(false);
+      if (e.key !== 'Escape' || e.defaultPrevented || openPanels[openPanels.length - 1] !== panelId.current) return;
+      if (closeBlocked) return;
+      e.preventDefault();
+      onOpenChange(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

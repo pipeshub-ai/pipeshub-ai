@@ -16,12 +16,13 @@ import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.core.org_context import for_org
 from app.core.org_jobs import for_each_org
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import BuildStateStore, PendingBuild, is_due
-from app.telemetry.modules import code_graph_metrics
 from app.utils.env_config import env_seconds
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -87,7 +88,7 @@ async def reconcile_once(
     await for_each_org(graph_provider, "code_edge_reconcile", read_org, log)
     due = [b for b in owed if is_due(b.state, now_ms)]
     started = await _start_due(event_service, log, due, limit)
-    code_graph_metrics.record_reconcile_sweep(len(due), len(owed) - len(due), started)
+    platform_events.emit("code_graph.builds.reconciled", due=len(due), waiting=len(owed) - len(due), started=started)
     return started
 
 
@@ -176,6 +177,6 @@ async def reconcile_forever(
             await reconcile_once(graph_provider, event_service, log)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.exception("Code edge build reconcile sweep failed")
+        except Exception as e:
+            log_failure(log, "code_edge_reconcile.sweep_failed", e, include_error_text=False)
         await asyncio.sleep(interval_s * (1 + random.uniform(0, _JITTER_FRACTION)))

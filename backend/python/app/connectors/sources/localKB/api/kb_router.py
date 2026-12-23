@@ -34,6 +34,7 @@ from app.connectors.sources.localKB.api.models import (
     CreatePermissionsResponse,
     DeleteRecordResponse,
     ErrorResponse,
+    KnowledgeBaseDeletedResponse,
     KnowledgeBaseResponse,
     ListKnowledgeBaseResponse,
     ListPermissionsResponse,
@@ -429,7 +430,7 @@ async def update_knowledge_base(
 
 @kb_router.delete(
     "/{kb_id}",
-    response_model=SuccessResponse,
+    response_model=KnowledgeBaseDeletedResponse,
     responses={
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse}
@@ -483,7 +484,12 @@ async def delete_knowledge_base(
             except Exception as e:
                 logger.error(f"❌ Failed to publish deletion events: {str(e)}")
 
-        return SuccessResponse(message="Knowledge base deleted successfully")
+        return KnowledgeBaseDeletedResponse(
+            message="Knowledge base deleted successfully",
+            notifyUsers=result.get("notifyUsers") or [],
+            notifyTeams=result.get("notifyTeams") or [],
+            name=result.get("name"),
+        )
 
     except HTTPException as he:
         raise he

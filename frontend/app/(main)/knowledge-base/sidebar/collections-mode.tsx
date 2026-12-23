@@ -63,6 +63,7 @@ function AddButton({ onClick }: AddButtonProps) {
 
   return (
     <Box
+      data-tour="kb-add"
       onClick={onClick}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
@@ -155,7 +156,7 @@ function CollectionTreeSection({
       {/* Tree items or empty state */}
       {nodes.length > 0 ? (
         <Box ref={treeRef} className="no-scrollbar" style={{ overflow: 'hidden', ...treeIndentStyle }}>
-          <Flex direction="column" gap="0">
+          <Flex data-tour={sectionType === 'private' ? 'kb-private' : undefined} direction="column" gap="0">
             {nodes.map((node) => (
               <FolderTreeItem
                 key={node.id}

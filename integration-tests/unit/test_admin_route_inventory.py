@@ -27,6 +27,7 @@ from __future__ import annotations
 import ast
 import re
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ from helper.admin_route_table import (
     PYTHON_ADMIN_ROUTES,
     PYTHON_BEHIND_NODE_ADMIN,
     PYTHON_CONDITIONAL_ADMIN,
+    SWITCHED_OFF,
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
     PYTHON_LIVE_ACCESS_ONLY,
     NODE_REFUSAL_MESSAGE,
@@ -139,9 +141,15 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     path must have one.
     """
     discovered = {(r.method, r.path): r for r in discover_admin_routes()}
+    # A route this tree does not serve can write nothing, but its row must say why a stack refuses it (SWITCHED_OFF).
+    unserved = [
+        row.id for row in NODE_ADMIN_ROUTES
+        if row.key not in discovered and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
+    ]
+    assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid"
+        if row.admin == "invalid" and row.key in discovered
         and "ValidationMiddleware.validate" not in discovered[row.key].after_admin
     ]
     assert not unguarded, (
@@ -159,6 +167,90 @@ def _write(tmp_path: Path, name: str, body: str) -> Path:
     path = tmp_path / name
     path.write_text(textwrap.dedent(body), encoding="utf-8")
     return path
+
+
+def test_the_python_route_reader_parses_only_files_with_a_route_decorator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "api").mkdir()
+    _write(tmp_path, "api/routes.py", """
+        @router.get("/items")
+        async def list_items(): ...
+
+        class Views:
+            @  app.api.post( "/items/{item_id}" )
+            def create(self): ...
+    """)
+    _write(tmp_path, "api/helpers.py", """
+        def read(config):
+            return config.get("key")
+    """)
+    # A file whose only route puts its path on the line after the opening parenthesis, as most handlers here do.
+    _write(tmp_path, "api/split.py", """
+        @router.delete(
+            "/items/{item_id}",
+            dependencies=[Depends(auth)],
+        )
+        async def delete_item(): ...
+    """)
+    parsed: list[str] = []
+    real_parse = ast.parse
+
+    def spy(source: str, *args: object, **kwargs: object) -> ast.AST:
+        parsed.append(source)
+        return real_parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", spy)
+    routes = discover_python_routes(tmp_path)
+    assert not any("def read(config)" in source for source in parsed), "a file with no route decorator was parsed"
+    assert len(parsed) == 2
+    parsed.clear()
+    # The prefilter skips a file without parsing it; it must not change the answer.
+    assert routes == discover_python_routes(tmp_path, prefilter=False) == {
+        "api/routes.py::list_items": "GET /items",
+        "api/routes.py::create": "POST /items/{item_id}",
+        "api/split.py::delete_item": "DELETE /items/{item_id}",
+    }
+    assert len(parsed) == 3
+
+
+@pytest.mark.parametrize("source, route", [
+    ("@(\n    router.get(\"/items\")\n)\nasync def handler(): ...\n", "GET /items"),
+    ("@router. get(\"/items\")\nasync def handler(): ...\n", "GET /items"),
+    ("@router \\\n    .post(\"/items\")\ndef handler(): ...\n", "POST /items"),
+    ("@staticmethod\n@router.put(\n    \"/items/{item_id}\",\n)\nasync def handler(): ...\n", "PUT /items/{item_id}"),
+    ("@router.delete(\n    # a comment\n    \"/items\"\n)\ndef handler(): ...\n", "DELETE /items"),
+    ("@(router.get)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(router.  # a comment\n    get)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(router.get  # a comment\n)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("if True:\n\f    @router.get(\"/items\")\n    def handler(): ...\n", "GET /items"),
+    ("@router.\uff47\uff45\uff54(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(\n\"\"\"\ndef x\n\"\"\".join(['a']).get)('/a')\ndef handler(): pass\n", "GET /a"),
+], ids=["parenthesised over lines", "space after the dot", "line continuation", "second of two", "comment inside",
+        "parenthesised callee", "comment after the dot", "comment before the call", "form feed indent",
+        "fullwidth method name", "def-like line inside a string"])
+def test_the_prefilter_keeps_every_decorator_form_the_reader_accepts(tmp_path: Path, source: str, route: str) -> None:
+    # One file per form, with no other decorator in it to make the file pass the prefilter by accident.
+    (tmp_path / "routes.py").write_text(source)
+    assert discover_python_routes(tmp_path) == discover_python_routes(tmp_path, prefilter=False) == {"routes.py::handler": route}
+
+
+def test_the_prefilter_skips_a_file_whose_decorators_call_no_http_method(tmp_path: Path) -> None:
+    from helper import admin_routes
+
+    assert not admin_routes._may_declare_route('@staticmethod\ndef read(config):\n    return config.get("key")\n')
+    assert not admin_routes._may_declare_route('def read(config):\n    return config.get("key")\n')
+
+
+def test_the_prefilter_reads_a_file_once_however_many_decorator_lines_lead_nowhere() -> None:
+    from helper import admin_routes
+
+    # Lines that look like decorators (inside a string) with no def after them: a scan that restarts at each one is
+    # quadratic, about 5 s here; one pass takes milliseconds.
+    text = 'DOC = """\n' + "@entry\n" * 8000 + '"""\n'
+    started = time.monotonic()
+    assert not admin_routes._may_declare_route(text)
+    assert time.monotonic() - started < 1.0
 
 
 def test_the_python_reader_follows_only_this_module_s_functions(tmp_path: Path) -> None:
@@ -274,6 +366,41 @@ def test_a_router_mounted_outside_app_ts_is_found(tmp_path: Path) -> None:
         "createMainRouter": {"/api/v1/main"},
         "createFeatureRouter": {"/api/v1/feature"},
     }
+
+
+def test_a_factory_handed_to_serve_with_replaces_the_routes_module_s_own(tmp_path: Path) -> None:
+    (tmp_path / "settings").mkdir()
+    (tmp_path / "extra").mkdir()
+    _write(tmp_path, "settings/routes.ts", """
+        export const SETTINGS_MOUNT = '/api/v1/settings';
+        export function createSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
+          return router;
+        }
+        let factory = createSettingsRouter;
+        export function serveSettingsWith(next) { factory = next; }
+    """)
+    _write(tmp_path, "settings/index.ts", """
+        import { SETTINGS_MOUNT } from './routes';
+        export function register(ctx) { ctx.useRouter(SETTINGS_MOUNT, router); }
+    """)
+    _write(tmp_path, "extra/routes.ts", """
+        export function createExtraSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, recordChange, handler);
+          return router;
+        }
+    """)
+    _write(tmp_path, "extra/index.ts", """
+        import { serveSettingsWith } from '../settings/routes';
+        import { createExtraSettingsRouter } from './routes';
+        export function register() { serveSettingsWith(createExtraSettingsRouter); }
+    """)
+    routes = discover_admin_routes(tmp_path)
+    assert [(r.method, r.path, r.source.endswith("extra/routes.ts"), r.after_admin) for r in routes] == [
+        ("PUT", "/api/v1/settings/value", True, ("recordChange",)),
+    ]
 
 
 def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path) -> None:

@@ -17,7 +17,7 @@ import {
   CONVERSATION_COLLECTIONS,
   CONVERSATION_MODEL_NAMES,
   PASS_THROUGH_HELPERS,
-  SEAM,
+  inSeam,
   WRITE_BATCHER,
   WRITERS_OUTSIDE_THE_SEAM,
 } from '../libs/repositories/support/conversation-stores';
@@ -60,7 +60,7 @@ export const callerOf = (stack: string): string | null => {
 };
 
 export const mayWrite = (module: string): boolean =>
-  module.startsWith(SEAM) || WRITERS_OUTSIDE_THE_SEAM[module] !== undefined;
+  inSeam(module) || WRITERS_OUTSIDE_THE_SEAM[module] !== undefined;
 
 /** Checks one conversation write; throws (and records) when its module may not write conversations. */
 export const checkConversationWrite = (operation: string, stack = captureStack()): void => {
@@ -73,6 +73,12 @@ export const checkConversationWrite = (operation: string, stack = captureStack()
 
 /** The violations recorded so far, removed: for the guard's own tests, whose bypasses are deliberate. */
 export const takeViolations = (): string[] => violations.splice(0);
+
+/** Fails, leaving them recorded for the run, when violations are pending: a test that takes them must not hide others. */
+export const assertNoPendingViolations = (): void => {
+  if (violations.length > 0)
+    throw new Error(`Conversation writes past ConversationRepository recorded before this suite:\n  ${[...new Set(violations)].join('\n  ')}`);
+};
 
 const captureStack = (): string => {
   const limit = Error.stackTraceLimit;
@@ -101,11 +107,20 @@ type Fn = (this: unknown, ...args: unknown[]) => unknown;
 const wrap = (owner: object, name: string, applies: (self: unknown, args: unknown[]) => string | null): void => {
   const original = (owner as Record<string, unknown>)[name];
   if (typeof original !== 'function') return;
-  (owner as Record<string, unknown>)[name] = function guarded(this: unknown, ...args: unknown[]): unknown {
+  const guarded = function guarded(this: unknown, ...args: unknown[]): unknown {
     const operation = applies(this, args);
     if (operation !== null) checkConversationWrite(operation);
     return (original as Fn).apply(this, args);
   };
+  // A bound write runs later, when the module that bound it is off the stack: it is judged where it is bound.
+  Object.defineProperty(guarded, 'bind', {
+    value(this: Fn, self: unknown, ...bound: unknown[]): Fn {
+      const operation = applies(self, bound);
+      if (operation !== null) checkConversationWrite(operation);
+      return Function.prototype.bind.call(this, self, ...bound) as Fn;
+    },
+  });
+  (owner as Record<string, unknown>)[name] = guarded;
 };
 
 const modelNameOf = (self: unknown): string | undefined => (self as { modelName?: string } | undefined)?.modelName;
@@ -118,6 +133,7 @@ const collectionNameOf = (self: unknown): string => {
 // Model statics, inherited by every model.
 for (const name of [
   'create',
+  'insertOne',
   'insertMany',
   'updateOne',
   'updateMany',
@@ -136,7 +152,8 @@ for (const name of [
 }
 wrap(mongoose.Model, 'aggregate', (self, args) => (writesConversations(args[0]) ? `${String(modelNameOf(self))}.aggregate into a conversation collection` : null));
 // Documents.
-for (const name of ['save', 'deleteOne', 'updateOne', 'replaceOne']) {
+// `$save` keeps the original `save` (what `insertOne` calls), so it is wrapped on its own.
+for (const name of ['save', '$save', 'deleteOne', 'updateOne', 'replaceOne']) {
   wrap(mongoose.Model.prototype, name, (self) => {
     const model = modelNameOf((self as { constructor?: unknown }).constructor);
     return MODELS.has(model ?? '') ? `${String(model)} document.${name}` : null;
@@ -149,7 +166,8 @@ for (const name of ['updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'delet
     return MODELS.has(model ?? '') ? `${String(model)} query.${name}` : null;
   });
 }
-const COLLECTION_WRITES = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'bulkWrite', 'drop', 'rename'];
+// The bulk-operation builders are judged where they are made: their `execute` sends without any of these.
+const COLLECTION_WRITES = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'bulkWrite', 'initializeOrderedBulkOp', 'initializeUnorderedBulkOp', 'drop', 'rename'];
 const guardCollections = (prototype: object, layer: string): void => {
   for (const name of COLLECTION_WRITES) {
     wrap(prototype, name, (self, args) =>
