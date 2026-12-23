@@ -33,6 +33,7 @@ from app.harness.citations import CitationJournal, citations_event
 from app.harness.engines.inputs import run_input_source
 from app.harness.engines.presenter import PipesHubEngineRunPresenter
 from app.harness.labels import (
+    ANSWER_EVENT,
     ANSWER_SOURCES,
     HISTORY_LABELLED_EVENT,
     INHERITED_LABEL_KEY,
@@ -65,6 +66,7 @@ from harness_core.interactions.ports import RunBinding
 from harness_core.journal.types import InputArtifactRef
 from harness_core.kernel.core.messages import AssistantMessage
 from harness_core.kernel.core.types import ToolCall, ToolResult
+from harness_core.kernel.durable.ports import RunEnding
 from harness_core.kernel.hooks.events import HookEvent
 from harness_core.kernel.hooks.middleware.context import (
     ToolCallContext,
@@ -94,6 +96,7 @@ from harness_core.tools.tags import (
 )
 from harness_core.workspace.forks import session_scope
 from harness_core.workspace.memory import InMemoryBinaryObjectStore
+from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.harness.assembly import world as w
 from tests.unit.harness.engines.test_source_ledger import (
     DIGEST,
@@ -926,6 +929,52 @@ async def test_an_answer_that_ran_code_lists_all_that_reached_it_and_nothing_whe
 
     await turn.sub_agent("coding_agent", "mcp_atlassian_search", "run_code")
     assert turn.presenter._answer_sources() is None
+
+
+async def _answers(turn: _Turn) -> bool:
+    """The run ends with an answer; whether all that reached it is listed right before it."""
+    if not turn.turns:
+        # What the first response of an attempt journals.
+        turn.add(turn.presenter.response(AssistantMessage(content="42")))
+    turn.ledger.apply(turn.stream.events)
+    context = make_context(protocol="agui", run_id=turn.run_id)
+    context.tool_state = turn.state
+    presenter = PipesHubPresenter(context, ToolRegistry(), lists_sources=True)
+    presenter.use_context(lambda: turn.ledger.label_for(turn.run_id).complete)
+    ended = await presenter.finalize(RunEnding(
+        outcome="answered", texts=("42",), events=tuple(e for e in turn.stream.events if e.run_id == turn.run_id),
+    ))
+    turn.add(ended)
+    at = [e.type for e in ended].index(ANSWER_EVENT)
+    return at > 0 and ANSWER_SOURCES in str(ended[at - 1].data)
+
+
+@pytest.mark.parametrize("reader", [None, "agent-1"], ids=["one-s-own-agent", "a-service-agent"])
+async def test_every_answer_after_one_that_ran_code_lists_what_reached_it_until_one_read_what_no_list_names(reader: str | None) -> None:
+    state = {"service_agent": True, "knowledge_user_id": reader} if reader else {}
+    turn = _Turn(run_id="run-0", **state)
+    await turn.sub_agent(*SEARCHED, reads=["rec-1"])
+    await turn.sub_agent("coding_agent", "run_code")
+    assert await _answers(turn)
+    # Plain answers: each one's own work is known and nothing, the turns before it are not.
+    for n in range(1, 4):
+        turn = _Turn(stream=turn.stream, run_id=f"run-{n}", **state)
+        assert await _answers(turn), n
+        assert turn.every() == frozenset({"rec-1"})
+    # The one in the middle asked a connector: no list names what it brought, for it and for all that follow.
+    turn = _Turn(stream=turn.stream, run_id="run-4", **state)
+    await turn.sub_agent("coding_agent", "jira__search_issues", reads=["rec-1"])
+    assert not await _answers(turn)
+    for n in (5, 6):
+        turn = _Turn(stream=turn.stream, run_id=f"run-{n}", **state)
+        assert not await _answers(turn), n
+
+
+async def test_a_chat_whose_answers_all_say_what_they_used_lists_nothing_beside_them() -> None:
+    turn = _Turn(run_id="run-0")
+    assert not await _answers(turn)
+    turn = _Turn(stream=turn.stream, run_id="run-1")
+    assert not await _answers(turn)
 
 
 def _page(url: str | None, **more: object) -> str:

@@ -801,6 +801,7 @@ class PipesHubRuntimeAssembler:
                 lambda: sessions.named_records(run.run_id),
                 lambda: sessions.every_source(run.run_id, accounted=adds_no_content, reads_file=reads_chat_file),
             )
+            built.presenter.use_context(lambda: sessions.label_for(run.run_id).complete)
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned
 
