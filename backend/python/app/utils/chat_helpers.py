@@ -6555,16 +6555,27 @@ def _address_link_ids(record: dict[str, Any]) -> list[str]:
     return [str(row.get("record_id") or "") for direction, _ in _ADDRESS_LINK_SECTIONS for row in links.get(direction) or []]
 
 
-_LOCATION_ID = re.compile(r"\((?:App ID|Record Group ID|Record ID): ([^()\s]+)\)")
+_LOCATION_LINE = re.compile(r"^Location: ", re.MULTILINE)
+_LOCATION_ID = re.compile(r"\((App ID|Record Group ID|Record ID): ([^()\s]+)\)")
+_OWN_APP_LINE = re.compile(r"^Connector ID: (\S+)$", re.MULTILINE)
 
 
 def _location_ids(record: dict[str, Any]) -> list[str]:
-    """The folders, groups and apps a record's ``Location:`` line names, except the record's own app.
+    """The folders, groups and apps the ``Location:`` line of a record's header names, except the record's own app.
 
+    Read from the header as it is printed: a related record has only that, not the fields it was made from. A record
+    still held as its graph document has no header yet, so its ``location`` is read. From the line to the end of the
+    header, since a folder's name can hold a line break.
     The line is checked for the asker only, so whoever reads the answer is judged by what it names. This is the one
     place that says so: if the line stops naming folders, return nothing here."""
+    header = str(record.get("context_metadata") or f"Location: {record.get('location') or ''}")
+    line = _LOCATION_LINE.search(header)
+    if line is None:
+        return []
     own_app = record.get("connector_id") or record.get("connectorId")
-    return [i for i in _LOCATION_ID.findall(str(record.get("location") or "")) if i != own_app]
+    if not own_app and (said := _OWN_APP_LINE.search(header)):
+        own_app = said.group(1)
+    return [i for kind, i in _LOCATION_ID.findall(header, line.end()) if kind != "App ID" or i != own_app]
 
 
 def _own_text_ids(record: dict[str, Any]) -> list[str]:
@@ -6579,10 +6590,12 @@ def _own_text_ids(record: dict[str, Any]) -> list[str]:
 
 def note_search_neighbours(
     state: dict[str, Any] | None, units: Iterable[dict[str, Any]], records: Mapping[str, Any],
+    *, hinted: Iterable[dict[str, Any]] = (),
 ) -> None:
     """The other records a rendered search result names beside its hits (``build_message_content_array``): the record a
     hit depends on, related and linked records, a table's linked tables, what the headers name (``_own_text_ids``).
-    The answer is judged by them too."""
+    The answer is judged by them too. ``hinted`` are the entries of the keyword hint, which prints a record's header
+    and nothing else beside it."""
     ids: list[str] = []
     seen: set[str] = set()
     for unit in units:
@@ -6601,6 +6614,10 @@ def note_search_neighbours(
                 if isinstance(rel, dict):
                     ids.extend([str(rel.get("record_id") or ""), *_own_text_ids(rel)])
             ids.extend(_address_link_ids(record))
+            ids.extend(_own_text_ids(record))
+    for entry in hinted:
+        record = records.get(entry.get("virtual_record_id") or "")
+        if isinstance(record, dict):
             ids.extend(_own_text_ids(record))
     note_named(state, records=[i for i in dict.fromkeys(ids) if i])
 

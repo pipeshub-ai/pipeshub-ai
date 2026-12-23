@@ -98,13 +98,33 @@ _LOCATION = (
 @pytest.mark.parametrize("read_by_id", [False, True])
 def test_the_folders_and_groups_a_location_line_names_are_among_what_was_read(read_by_id: bool) -> None:
     """The record's own app is left out: whoever may open the record sees it."""
-    record = {"id": "r-hit", "connector_id": "app-1", "location": _LOCATION}
+    record = {"id": "r-hit", "connector_id": "app-1", "context_metadata": f"Record ID: r-hit\nLocation: {_LOCATION}"}
     state: dict[str, Any] = {}
     if read_by_id:
         note_read_neighbours(state, record)
     else:
         note_search_neighbours(state, [{"virtual_record_id": "v1"}], {"v1": record})
     assert sources_read_of_state(state)["recordIds"] == ["app-2", "g-1", "r-dir"]
+
+
+def test_the_location_line_of_a_related_record_is_read_from_its_header() -> None:
+    """A related record holds only its header, so its own app is the one the header says."""
+    def header(folder: str) -> str:
+        return (
+            f"Record ID: r-x\nConnector ID: app-1\n"
+            f"Location: Drive (App ID: app-1) -> A name\nof two lines (Record Group ID: g-{folder}) -> F (Record ID: r-{folder})"
+        )
+
+    record = {"id": "r-hit", "context_metadata": "Record ID: r-hit",
+              "node_relations": [{"record_id": "r-child", "context_metadata": header("child-dir")}]}
+    unit = {"virtual_record_id": "v1", "parent_node_relation": {
+        "record_id": "r-parent", "context_metadata": header("parent-dir"),
+    }}
+    state: dict[str, Any] = {}
+    note_search_neighbours(state, [unit], {"v1": record})
+    assert sources_read_of_state(state)["recordIds"] == [
+        "g-child-dir", "g-parent-dir", "r-child", "r-child-dir", "r-parent", "r-parent-dir",
+    ]
 
 
 def test_the_products_a_deal_names_are_among_what_was_read() -> None:

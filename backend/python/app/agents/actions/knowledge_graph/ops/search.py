@@ -1557,7 +1557,7 @@ async def _execute_search(
 
         _note_provenance(state, final_results, shown_records, raw_pattern_records)
         remember_shown_results(state, [*final_results, *pm_shown], shown_records)
-        note_search_neighbours(state, final_results, shown_records)
+        note_search_neighbours(state, final_results, shown_records, hinted=pm_shown)
         if targeted:
             remember_shown(state, final_results)
         text = (
