@@ -5046,7 +5046,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     continue  # Folder already exists, skip
 
                 # Fetch folder from Box and create it
-                self.logger.info(f"📁 Parent folder {folder_id} not found in DB, fetching and creating...")
+                self.logger.debug(f"📁 Parent folder {folder_id} not found in DB, fetching and creating...")
                 folder_response = await ds.folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
 
                 if not folder_response.success:
@@ -5078,7 +5078,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 if update_obj:
                     # Create folder record immediately (not batched)
                     await self.data_entities_processor.on_new_records([(update_obj.record, update_obj.new_permissions)])
-                    self.logger.info(f"✅ Created parent folder {folder_id} in database")
+                    self.logger.debug(f"✅ Created parent folder {folder_id} in database")
 
             except Exception as e:
                 self.logger.error(f"Error ensuring parent folder {folder_id} exists: {e}", exc_info=True)
@@ -5217,7 +5217,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
                         # Process batch if it gets too large
                         if len(batch_records) >= self.batch_size:
-                            self.logger.info(f"Processing batch of {len(batch_records)} records")
+                            self.logger.debug(f"Processing batch of {len(batch_records)} records")
                             await self.data_entities_processor.on_new_records(batch_records)
                             batch_records.clear()
                             await asyncio.sleep(0.1)
@@ -5259,7 +5259,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
                 if existing_record and existing_record.mime_type != MimeTypes.FOLDER.value:
                     await self.data_entities_processor.on_record_deleted(record_id=existing_record.id)
-                    self.logger.info(f"🗑️ Removed {existing_record.record_name} (Box {external_id}), deleted or moved to trash in Box")
+                    self.logger.debug(f"🗑️ Removed {existing_record.record_name} (Box {external_id}), deleted or moved to trash in Box")
                     continue
                 if existing_record:
                     root_ids = [existing_record.id]
@@ -5282,7 +5282,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     )
                     self._read_complete = False
                     continue
-                self.logger.info(f"🗑️ Removed Box folder {external_id} and its contents, deleted or moved to trash in Box")
+                self.logger.debug(f"🗑️ Removed Box folder {external_id} and its contents, deleted or moved to trash in Box")
             except Exception as e:
                 self.logger.error(f"❌ Failed to remove deleted Box item {external_id}: {e}", exc_info=True)
                 self._mark_read_incomplete(e)

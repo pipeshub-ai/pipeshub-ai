@@ -3945,7 +3945,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     )
                 continue
 
-            self.logger.info(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
+            self.logger.debug(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
             # An issue read again may have a new level, which Jira copies onto its sub-tasks and
             # which decides whether its stories stay filed under it. A full read reaches every
             # child itself. Only the issue that is not itself a sub-task names its children.
@@ -4699,7 +4699,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             issues_count = sum(1 for r, _, _ in batch if isinstance(r, TicketRecord))
             files_count = sum(1 for r, _, _ in batch if isinstance(r, FileRecord))
-            self.logger.info(
+            self.logger.debug(
                 f"📦 Batch {batch_number}: {issues_count} issues, "
                 f"{files_count} attachments ({new_count} new, "
                 f"{len(changed_records)} updated, {edge_rebuild_count} edge-rebuild)"
@@ -6130,7 +6130,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         attachment_images_not_inlined(raw_comment_html, comment_inlined, attachments_by_id),
                     )
                     if fallback is not None:
-                        self.logger.info(
+                        self.logger.debug(
                             "Jira issue %s: rendered comment %s lost text to an unknown-macro "
                             "placeholder; indexing the raw comment instead",
                             issue_key or issue_id, comment_id,

@@ -1514,7 +1514,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     total_files += 1
 
                     if len(batch_records) >= self.batch_size:
-                        self.logger.info(f"💾 Processing batch of {len(batch_records)} shared with me records")
+                        self.logger.debug(f"💾 Processing batch of {len(batch_records)} shared with me records")
                         await self.data_entities_processor.on_new_records(batch_records)
                         batch_records = []
                         await asyncio.sleep(0)

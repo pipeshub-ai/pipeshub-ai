@@ -769,7 +769,7 @@ class RuntimeHelper:
             if signal is not None:
                 self._note_window(signal.remaining, signal.reset_in)
             if items:
-                self.logger.info("%s: fetched %s so far", progress_label, len(items))
+                self.logger.debug("%s: fetched %s so far", progress_label, len(items))
             status = getattr(err, "response_code", None)
             limited = err is not None and (
                 status == _TOO_MANY

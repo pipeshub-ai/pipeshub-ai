@@ -617,7 +617,7 @@ class OutlookFolderInventoryMixin:
             # Gone already, or moved into another synced folder, whose delta moved the record.
             if stored is None or stored.external_record_group_id not in (None, folder_id):
                 continue
-            self.logger.info(f"Deleting mail {message_id} and its attachments, removed from folder {folder_id}")
+            self.logger.debug(f"Deleting mail {message_id} and its attachments, removed from folder {folder_id}")
             await self.data_entities_processor.delete_record_by_external_id(self.connector_id, message_id)
 
     def _received_window_ms(self) -> tuple[int | None, int | None]:
@@ -652,7 +652,7 @@ class OutlookFolderInventoryMixin:
                 in_window = created is not None and (start is None or created >= start) and (end is None or created < end)
                 if (record.parent_external_record_id is None and record.external_record_id not in seen_ids
                         and (in_window or (start is None and end is None))):
-                    self.logger.info(f"Deleting mail {record.external_record_id}: no longer in folder {folder_id}")
+                    self.logger.debug(f"Deleting mail {record.external_record_id}: no longer in folder {folder_id}")
                     await self.data_entities_processor.delete_record_by_external_id(
                         self.connector_id, record.external_record_id
                     )

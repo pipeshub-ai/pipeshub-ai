@@ -3559,7 +3559,7 @@ async def delete_record(
                             logger=logger,
                             description=f"publish {event_data['eventType']} event for record {deleted_id}",
                         )
-                        logger.info(f"✅ Published {event_data['eventType']} event for record {deleted_id}")
+                        logger.debug(f"✅ Published {event_data['eventType']} event for record {deleted_id}")
                     except Exception as e:
                         logger.error(
                             f"❌ Giving up publishing deletion event for record {deleted_id} "

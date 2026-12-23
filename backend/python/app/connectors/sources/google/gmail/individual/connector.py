@@ -1222,7 +1222,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                             status, done = await drive_data_source.execute(
                                 downloader.next_chunk
                             )
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {int(status.progress() * 100)}%."
                             )
 
@@ -1260,7 +1260,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                                 downloader.next_chunk
                             )
                             progress = int(status.progress() * 100)
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {progress}%."
                             )
 

@@ -345,7 +345,7 @@ class OneDrivePermissionsMixin:
                         record=existing_child_record,
                         permissions=converted_permissions
                     )
-                    self.logger.info(f"Updated permissions for child item {child.id}")
+                    self.logger.debug(f"Updated permissions for child item {child.id}")
 
                 # If this child is also a folder, recurse
                 if child.folder is not None:
@@ -670,14 +670,14 @@ class OneDrivePermissionsMixin:
             result = await self.msgraph_client.get_groups_delta_response(url)
             groups = result.get('groups', [])
 
-            self.logger.info(f"Fetched delta page with {len(groups)} group changes")
+            self.logger.debug(f"Fetched delta page with {len(groups)} group changes")
 
             unapplied: list[str] = []
             failed_deletes: list[str] = []
             for group in groups:
                 # Handle group DELETION
                 if hasattr(group, 'additional_data') and group.additional_data and '@removed' in group.additional_data:
-                    self.logger.info(f"[DELTA] REMOVE Group: {group.id}")
+                    self.logger.debug(f"[DELTA] REMOVE Group: {group.id}")
                     success = await self.handle_delete_group(group.id)
                     if not success:
                         self.logger.error(f"Error handling group delete for {group.id}")
@@ -686,7 +686,7 @@ class OneDrivePermissionsMixin:
                     continue
 
                 # Handle ADD/UPDATE
-                self.logger.info(f"[DELTA] ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
+                self.logger.debug(f"[DELTA] ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
                 saved = await self.handle_group_create(group)
                 if saved is False:
                     self.logger.error(f"Error handling group create for {group.id}")
@@ -701,7 +701,7 @@ class OneDrivePermissionsMixin:
                 member_changes = (group.additional_data or {}).get('members@delta', [])
 
                 if member_changes:
-                    self.logger.info(f"    -> [DELTA] Processing {len(member_changes)} member changes for group: {group.id}")
+                    self.logger.debug(f"    -> [DELTA] Processing {len(member_changes)} member changes for group: {group.id}")
 
                 for member_change in member_changes:
                     if not await self._process_member_change(group.id, member_change) and group.id not in unapplied:

@@ -572,7 +572,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     if not page_token:
                         break
 
-                    self.logger.info(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
+                    self.logger.debug(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
 
                 except Exception as e:
                     self.logger.error(f"Error fetching groups page: {e}", exc_info=True)
@@ -609,7 +609,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             if state != "gone":
                 kept.append(group)
                 continue
-            self.logger.info(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
+            self.logger.debug(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
         # A kept group was not rewritten this run, so the full sync's unlink would otherwise drop its members.
         self.data_entities_processor.note_kept_user_groups(self.connector_id, kept)
@@ -1292,7 +1292,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 continue
             try:
                 if not await self._user_can_open(record, by_email[email], sources, trashed_opens=True):
-                    self.logger.info(f"Removing a grant on {record.record_name}: its holder can no longer open it")
+                    self.logger.debug(f"Removing a grant on {record.record_name}: its holder can no longer open it")
                     await self.data_entities_processor.delete_permission_from_record(
                         record_id=record.id, user_email=holder.email, connector_id=record.connector_id
                     )
@@ -1344,7 +1344,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 asked += secrets.SystemRandom().sample(pool, min(max(AUDIENCE_PROBES - len(asked) + (only is not None), 0), len(pool)))
             found = [await answer(e) for e in asked]
             if any(answers[e] is False for e in asked if e in own):
-                self.logger.info(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
+                self.logger.debug(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
                 try:
                     await self.data_entities_processor.delete_group_permission_from_record(
                         record.id, group_id, record.connector_id

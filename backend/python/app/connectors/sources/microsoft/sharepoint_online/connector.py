@@ -1366,7 +1366,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self.logger.warning(f"⚠️ Invalid site ID format, skipping: '{site.id}' ({site.display_name or site.name})")
                 continue
             if not self._pass_site_ids_filters(site.id):
-                self.logger.info(f"⏭️ Skipping excluded site: '{site.display_name or site.name}' (ID: {site.id})")
+                self.logger.debug(f"⏭️ Skipping excluded site: '{site.display_name or site.name}' (ID: {site.id})")
                 self._filtered_out_site_ids.add(site.id)
                 self._filtered_out_sites.append(site)
                 continue
@@ -3636,7 +3636,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 lambda p=record.external_record_id: pages.by_base_site_page_id(p).get()
             )
             if gone:
-                self.logger.info(f"🗑️ Page {record.record_name} is gone at the source; removing it")
+                self.logger.debug(f"🗑️ Page {record.record_name} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_deleted(record_id=record.id)
             elif source_page is None or self._page_in_scope(source_page, site_url):
                 self.data_entities_processor.note_kept_records(self.connector_id, [record.id])

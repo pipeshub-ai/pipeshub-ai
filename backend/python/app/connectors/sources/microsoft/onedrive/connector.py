@@ -1731,7 +1731,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     failed_users.append((user.email, onedrive_status))
                     if onedrive_status is OneDriveUserStatus.LOCKED:
                         self._unsynced_drive_owners.add(user.source_user_id)
-                    self.logger.info(
+                    self.logger.debug(
                         "Skipping user %s: OneDrive status is %s",
                         user.email,
                         onedrive_status.value,

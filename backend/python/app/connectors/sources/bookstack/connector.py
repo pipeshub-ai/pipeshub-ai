@@ -551,7 +551,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             if _answered(response):
                 details.append(response.data)
             elif _gone(response):
-                self.logger.info(f"User ID {user_id} is no longer in BookStack")
+                self.logger.debug(f"User ID {user_id} is no longer in BookStack")
             else:
                 outcome = _combined(outcome, read_failure(response))
                 self.logger.error(f"Failed to get details for user ID {user_id}: {getattr(response, 'error', response)}")
@@ -1000,7 +1000,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                     kept.add(external_id)
                     continue
                 if item is not None and self._book_in_scope(int(raw) if kind == "book" else item.get("book_id")):
-                    self.logger.info(f"{external_id} was missed by the listing but is still in BookStack; writing it again")
+                    self.logger.debug(f"{external_id} was missed by the listing but is still in BookStack; writing it again")
                     access = await self._access(kind, item)
                     if access is None:
                         self._kept_unnoted_access = True
@@ -1019,7 +1019,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 self.logger.warning(f"Keeping {external_id} while something under it is kept; it is tried again next sync")
                 done = False
                 continue
-            self.logger.info(f"{external_id} is no longer in BookStack or in the sync's scope; removing it")
+            self.logger.debug(f"{external_id} is no longer in BookStack or in the sync's scope; removing it")
             # The processor reports a failed removal as False, not as an exception, and also says False for a
             # group already gone: a chapter goes with its book, which may come first in this loop.
             if await self.data_entities_processor.on_record_group_deleted(external_id, self.connector_id):
@@ -1056,7 +1056,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             if (page is None or not self._page_passes_filters(page, book_ids, book_ids_operator, date_filters)
                     or _page_parent(page) in groups):
                 continue
-            self.logger.info(f"Page {raw} moved out of {record.external_record_group_id}; writing it under its new parent")
+            self.logger.debug(f"Page {raw} moved out of {record.external_record_group_id}; writing it under its new parent")
             prepared = await self._page_record(page)
             if prepared is None:
                 self._kept_unnoted_access = True
@@ -1328,7 +1328,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 all_done = False
                 continue
             if page is not None and self._page_passes_filters(page, book_ids, book_ids_operator, date_filters):
-                self.logger.info(f"Page {page_id} was missed by the listing but is still in BookStack; writing it again")
+                self.logger.debug(f"Page {page_id} was missed by the listing but is still in BookStack; writing it again")
                 prepared = await self._page_record(page)
                 if prepared is None:
                     self._kept_unnoted_access = True

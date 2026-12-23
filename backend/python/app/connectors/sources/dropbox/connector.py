@@ -1524,7 +1524,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 return
 
             entries = result.data.entries
-            self.logger.info(f"[{sync_log_name}] Got {len(entries)} entries. Has_more: {result.data.has_more}")
+            self.logger.debug(f"[{sync_log_name}] Got {len(entries)} entries. Has_more: {result.data.has_more}")
             page_problems = len(self._health.problems)
             updates = []
             async for _record, _permissions, record_update in self._process_dropbox_items_generator(
@@ -2114,6 +2114,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             has_more = True
             latest_cursor_to_save = cursor
+            events_read = 0
 
             while has_more:
                 try:
@@ -2129,7 +2130,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         break
 
                     events = response.data.events
-                    self.logger.info(f"Processing {len(events)} team folder events.")
+                    self.logger.debug(f"Processing {len(events)} team folder events.")
+                    events_read += len(events)
 
                     for event in events:
                         try:
@@ -2146,6 +2148,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     log_unexpected(self.logger, f"Error in record group sync loop: {type(e).__name__}", e)
                     has_more = False
 
+            self.logger.info("Read the team folder changes", extra={"events": events_read})
             if latest_cursor_to_save:
                 await self.dropbox_cursor_sync_point.update_sync_point(
                     sync_point_key,
@@ -2344,7 +2347,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     )
                 except ApiError as e:
                     # That member cannot open it (moved out of their view, access removed): ask the next.
-                    self.logger.info(f"Member {team_member_id} could not open record {record.id}: {type(e).__name__}")
+                    self.logger.debug(f"Member {team_member_id} could not open record {record.id}: {type(e).__name__}")
                     last_error = e
                     continue
                 raise_for_stream_fetch(

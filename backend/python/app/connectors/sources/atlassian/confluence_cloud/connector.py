@@ -1465,7 +1465,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 if app_users:
                     await self._save_app_users(app_users)
                     total_synced += len(app_users)
-                    self.logger.info(f"Synced {len(app_users)} users (batch starting at {start})")
+                    self.logger.debug(f"Synced {len(app_users)} users (batch starting at {start})")
 
                 # Cloud's /search/user has no next link and its totalSize is the page size, and a
                 # page can come back short before the end, so only an empty page ends the list.
@@ -1741,7 +1741,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             )
                         
                         linked_count += 1
-                        self.logger.info(f"Linked platform user {email} via Jira (accountId={account_id})")
+                        self.logger.debug(f"Linked platform user {email} via Jira (accountId={account_id})")
                 
                 except Exception as save_err:
                     self.logger.error(f"Failed to save batch of linked users: {save_err}")
@@ -1918,7 +1918,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # Save batch to database
                 if record_groups_with_permissions:
                     await self.data_entities_processor.on_new_record_groups(record_groups_with_permissions)
-                    self.logger.info(f"Synced batch of {len(record_groups_with_permissions)} spaces")
+                    self.logger.debug(f"Synced batch of {len(record_groups_with_permissions)} spaces")
 
                 # Extract next cursor from _links.next
                 next_url = response_data.get("_links", {}).get("next")
@@ -2110,7 +2110,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 if records_with_permissions:
                     await self.data_entities_processor.on_new_records(records_with_permissions)
                     saved.update(str(r.external_record_id) for r, _ in records_with_permissions)
-                    self.logger.info(f"Synced batch of {len(records_with_permissions)} folders")
+                    self.logger.debug(f"Synced batch of {len(records_with_permissions)} folders")
                 await self._save_batch_checkpoint(
                     sync_point_key, items_data, nothing_skipped=listing_complete, field="last_sync_time",
                     current=last_sync_time,
@@ -2648,7 +2648,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # Save batch to database
                 if records_with_permissions:
                     await save_synced_records(self.data_entities_processor, records_with_permissions)
-                    self.logger.info(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments)")
+                    self.logger.debug(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments)")
                     await self._drop_legacy_comment_records(self._saved_as_blocks(r for r, *_ in records_with_permissions))
                 if not within_ids:
                     await self._save_batch_checkpoint(
@@ -3511,7 +3511,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 for child in owned:
                     await self.data_entities_processor.on_record_deleted(child.id)
                 if owned:
-                    self.logger.info(f"Removed {len(owned)} comment records of page {page_id}: its blocks hold them")
+                    self.logger.debug(f"Removed {len(owned)} comment records of page {page_id}: its blocks hold them")
             except Exception as e:
                 # shortcut: not retried; the page is blocks now, so these stay until the page is deleted.
                 self.logger.warning(f"Could not remove the old comment records of page {page_id}: {e}")
@@ -6153,7 +6153,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         non_updated_records.append(record)
                 except GoneAtSource:
                     # Re-indexing it would only fail; the next sync's removal scan deletes it.
-                    self.logger.info(f"Not re-indexing {record.external_record_id}: it is gone from Confluence")
+                    self.logger.debug(f"Not re-indexing {record.external_record_id}: it is gone from Confluence")
                     continue
                 except Exception as e:
                     self.logger.error(f"Error checking record {record.id} at source: {e}")
@@ -7009,7 +7009,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             
             if is_page_or_blogpost and has_html_mime:
                 self._now_blocks[record.external_record_id] = record.record_type
-                self.logger.info(
+                self.logger.debug(
                     f"Detected legacy HTML mime type for {record.record_type.value} "
                     f"{record.record_name} ({record.external_record_id}), updating to BLOCKS"
                 )

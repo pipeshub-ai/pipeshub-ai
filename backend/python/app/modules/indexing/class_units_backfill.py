@@ -193,7 +193,7 @@ async def _backfill_pass(
                     await held()
                     progress = {"done": False, "org": org_id, "after": cursor, **asdict(counts)}
                     await config_service.update_config(flag_key, lambda _current, progress=progress: progress)
-                    logger.info("Class units backfill page %d: %s", counts.pages, asdict(counts))
+                    logger.debug("Class units backfill page %d: %s", counts.pages, asdict(counts))
                     await asyncio.sleep(pause_seconds)
         await held()
     except _LeaseLost:

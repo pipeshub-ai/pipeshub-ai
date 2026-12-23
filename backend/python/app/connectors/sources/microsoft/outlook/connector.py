@@ -903,7 +903,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         continue
                     # Azure AD guest users have no mailbox in this tenant; never sync them.
                     if user.user_type == "Guest":
-                        self.logger.info(
+                        self.logger.debug(
                             "Skipping guest user %s (userType=Guest): no mailbox in this tenant",
                             user.mail or user.user_principal_name,
                         )
@@ -1011,7 +1011,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                     if is_deleted:
                         group_id = group.id
-                        self.logger.info(f"Deleting group: {group_id}")
+                        self.logger.debug(f"Deleting group: {group_id}")
                         await self.data_entities_processor.on_user_group_deleted(
                             external_group_id=group_id,
                             connector_id=self.connector_id
@@ -1101,7 +1101,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         for read_id in batch_read:
                             grace.read(read_id)
                         batch_read = []
-                        self.logger.info(f"Processed batch of {len(user_groups_batch)} groups")
+                        self.logger.debug(f"Processed batch of {len(user_groups_batch)} groups")
                         user_groups_batch = []
 
                         # Also sync group mailbox RecordGroups
@@ -1159,7 +1159,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         failed: set[str] = set()  # kept in the inventory, so the next run deletes them again
         if previous.get(OutlookSyncPointKeys.FILTER_FINGERPRINT) == fingerprint:
             for group_id in set(previous.get(OutlookSyncPointKeys.GROUP_IDS) or []) - current_group_ids:
-                self.logger.info("Microsoft 365 group %s is gone; deleting it", group_id)
+                self.logger.debug("Microsoft 365 group %s is gone; deleting it", group_id)
                 if not await self._delete_record_group(group_id):
                     failed.add(group_id)
                     continue
@@ -1713,7 +1713,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     attachment_id = attachment.id
                     kind = unsynced_attachment_kind(attachment)
                     if kind:
-                        self.logger.info(f"Skipping attachment '{attachment.name}' of post {post_id}: {kind} has no file to index")
+                        self.logger.debug(f"Skipping attachment '{attachment.name}' of post {post_id}: {kind} has no file to index")
                         continue
                     existing_record = await self._get_existing_record(org_id, attachment_id)
 
@@ -1862,7 +1862,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
     async def _process_users(self, org_id: str, users: list[AppUser]) -> AsyncGenerator[str, None]:
         """Process users sequentially."""
         for i, user in enumerate(users):
-            self.logger.info(f"Processing user {i+1}/{len(users)}: {user.email}")
+            self.logger.debug(f"Processing user {i+1}/{len(users)}: {user.email}")
             try:
                 grants, denied = await self._user_mailbox_access(user)
                 # Process emails from all folders (includes folder discovery)
@@ -2772,7 +2772,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     messages = filtered_messages
                     filtered_out = original_count - len(messages)
                     if filtered_out > 0:
-                        self.logger.info(
+                        self.logger.debug(
                             f"Client-side date filter applied: {original_count} -> {len(messages)} messages "
                             f"(filtered out {filtered_out} messages received after cutoff)"
                         )
@@ -2963,7 +2963,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         )
         for child in existing:
             if child.external_record_id not in current_attachment_ids:
-                self.logger.info("Attachment %s was removed from mail %s; deleting it", child.external_record_id, message_id)
+                self.logger.debug("Attachment %s was removed from mail %s; deleting it", child.external_record_id, message_id)
                 await self.data_entities_processor.delete_record_by_external_id(
                     self.connector_id, child.external_record_id
                 )
@@ -3109,7 +3109,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     if existing_record.external_revision_id != current_revision:
                         content_changed = True
                         is_updated = True
-                        self.logger.info(f"Attachment {attachment_id} content changed (revision changed)")
+                        self.logger.debug(f"Attachment {attachment_id} content changed (revision changed)")
 
                     current_folder_id = folder_id
                     existing_folder_id = existing_record.external_record_group_id

@@ -314,7 +314,7 @@ class DropboxPermissionsMixin:
                 all_groups_list.extend(groups_response.data.groups)
                 if not groups_response.data.has_more:
                     break
-                self.logger.info("Fetching more groups...")
+                self.logger.debug("Fetching more groups...")
                 groups_response = await self.data_source.team_groups_list_continue(groups_response.data.cursor)
 
             self.logger.info(f"Found {len(all_groups_list)} total groups. Now processing members.")
@@ -409,7 +409,7 @@ class DropboxPermissionsMixin:
                         break
 
                     events = response.data.events
-                    self.logger.info(f"Processing {len(events)} new group-related events.")
+                    self.logger.debug(f"Processing {len(events)} new group-related events.")
 
                     # 4. Process each event individually
                     for event in events:
@@ -472,7 +472,7 @@ class DropboxPermissionsMixin:
                     external_group_id=group_id,
                     connector_id=self.connector_id
                 )
-                self.logger.info(f"Deleted group {group_id}, which an earlier run could not delete")
+                self.logger.debug(f"Deleted group {group_id}, which an earlier run could not delete")
             except Exception as e:
                 log_unexpected(self.logger, f"Deleted group {group_id} still could not be removed, so its members keep "
                     f"its access; will try again next run: {type(e).__name__}", e)
@@ -604,7 +604,7 @@ class DropboxPermissionsMixin:
                 group_info = participant.get_group()
                 group_id = group_info.group_id
                 group_name = group_info.display_name
-                self.logger.info(f"Extracted deleted group: {group_name} ({group_id})")
+                self.logger.debug(f"Extracted deleted group: {group_name} ({group_id})")
                 break
 
         # Validate we have required information
@@ -930,7 +930,7 @@ class DropboxPermissionsMixin:
 
                         # 1. Check for the correct, specific event types
                         if event_type in SHARING_CHANGE_EVENTS:
-                            self.logger.info(f"Processing permission change event: {event_type}")
+                            self.logger.debug(f"Processing permission change event: {event_type}")
 
                             member = self._sharing_event_member(event)
                             if member is None:

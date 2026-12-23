@@ -1131,7 +1131,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     if not page_token:
                         break
 
-                    self.logger.info(f"Fetched {len(users_data)} users (total so far: {len(all_users)})")
+                    self.logger.debug(f"Fetched {len(users_data)} users (total so far: {len(all_users)})")
 
                 except Exception as e:
                     self.logger.error(f"Error fetching users page: {e}", exc_info=True)
@@ -1263,7 +1263,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             ]
             for key in keys:
                 await self.drive_delta_sync_point.delete_sync_point(key)
-            self.logger.info(f"{user.email}: their Drive is read in full this run")
+            self.logger.debug(f"{user.email}: their Drive is read in full this run")
         if read_all:
             # Without a checkpoint a user's read starts over until it completes, so marking it now is enough.
             await self.drive_delta_sync_point.update_sync_point(
@@ -1641,7 +1641,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # A user who can only see a limited-access folder has no content access, and the grant would
                     # pass to its children.
                     if user_email and not (inherited_permissions_disabled and not can_list_children):
-                        self.logger.info(
+                        self.logger.debug(
                             f"Added single user permission for file {resource_id}: {user_email}"
                         )
                         return (
@@ -2176,7 +2176,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if not page_token:
                     break
 
-                self.logger.info(f"Fetched {len(drives_data)} shared drives (total so far: {len(all_drives)})")
+                self.logger.debug(f"Fetched {len(drives_data)} shared drives (total so far: {len(all_drives)})")
 
             except Exception as e:
                 self.logger.error(f"Error fetching shared drives page: {e}", exc_info=True)
@@ -2452,7 +2452,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 await self._handle_record_updates(update)
                 continue
             elif update.is_updated:
-                self.logger.info(f"📝 Record updated: {record.record_name}")
+                self.logger.debug(f"📝 Record updated: {record.record_name}")
                 await self._handle_record_updates(update)
                 continue
             else:
@@ -2465,7 +2465,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                 # Process in batches
                 if batch_count >= self.batch_size:
-                    self.logger.info(
+                    self.logger.debug(
                         f"💾 Processing batch of {len(batch_records)} records from {context_name}"
                     )
                     await self._flush_batch(batch_records)
@@ -3326,7 +3326,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     raise
                 if metadata.get("trashed"):
                     return False
-                self.logger.info(f"Keeping {item.record_name}: {candidate.email} can still open it")
+                self.logger.debug(f"Keeping {item.record_name}: {candidate.email} can still open it")
                 opened_by[item.external_record_id] = candidate.email.lower()
                 return True
             if drive_id in self._drive_members_unread:
@@ -3576,7 +3576,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if members is None:
                 if unknown_is_undecided:
                     raise _RemovalUndecided(f"The members of a group that can open {record.record_name} are unread")
-                self.logger.info(
+                self.logger.debug(
                     f"Keeping {record.record_name}: the members of {group.source_user_group_id}, "
                     "which can open it, could not be read"
                 )
@@ -5026,7 +5026,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     list_params["pageToken"] = current_page_token
 
                 # Fetch files
-                self.logger.info(f"📥 Fetching files page (token: {current_page_token[:20] if current_page_token else 'initial'}...)")
+                self.logger.debug(f"📥 Fetching files page (token: {current_page_token[:20] if current_page_token else 'initial'}...)")
                 files_response = await user_drive_data_source.files_list(**list_params)
 
                 # A shared drive item is synced by sync_shared_drives or sync_shared_with_me;
@@ -5179,7 +5179,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 }
 
                 # Fetch changes
-                self.logger.info(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
+                self.logger.debug(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
                 changes_response = await user_drive_data_source.changes_list(**changes_params)
 
                 changes = changes_response.get("changes", [])
@@ -5278,7 +5278,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if next_page_token:
                     # More pages to fetch
                     current_page_token = next_page_token
-                    self.logger.info(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
+                    self.logger.debug(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
                 elif new_start_page_token:
                     # Sync complete, save the new start token for next sync
                     current_page_token = new_start_page_token
@@ -5455,7 +5455,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if not folder_id or item.get("mimeType") != folder_mime:
                 continue
 
-            self.logger.info(f"Shared folder {item.get('name')}; fetching descendants")
+            self.logger.debug(f"Shared folder {item.get('name')}; fetching descendants")
 
             # drive_scoped=False keeps the walk on the user corpus: corpora=drive needs
             # membership of the shared drive, which is exactly what this path lacks.
@@ -5588,7 +5588,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 seen_page_tokens.add(current_page_token)
                 list_params["pageToken"] = current_page_token
 
-            self.logger.info(
+            self.logger.debug(
                 f"📥 Fetching shared with me page for {user.email} "
                 f"(token: {current_page_token[:20] if current_page_token else 'initial'}...)"
             )
@@ -5731,7 +5731,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                     await self._note_kept_shared_drive(drive_id)
                     try:
-                        self.logger.info(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
+                        self.logger.debug(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
 
                         # Generate sync point key for this specific user-drive pair
                         sync_point_key = generate_record_sync_point_key(
@@ -5744,8 +5744,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
                         page_token = sync_point.get("pageToken") if sync_point else None
 
-                        self.logger.info(f"Sync point key: {sync_point_key}")
-                        self.logger.info(f"Page token: {page_token[:20] if page_token else 'None'}...")
+                        self.logger.debug(f"Sync point key: {sync_point_key}")
+                        self.logger.debug(f"Page token: {page_token[:20] if page_token else 'None'}...")
 
                         batch_records = []
                         batch_count = 0
@@ -5767,7 +5767,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         # If pageToken doesn't exist (full sync)
                         if not page_token:
                             self._sync_ledger.note_full_listing()
-                            self.logger.info(f"🆕 Starting full sync for shared drive '{drive_name}' for user {user.email}")
+                            self.logger.debug(f"🆕 Starting full sync for shared drive '{drive_name}' for user {user.email}")
 
                             # Get start page token for future incremental syncs (with driveId)
                             start_token_response = await user_drive_data_source.changes_get_start_page_token(
@@ -5781,7 +5781,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 self._sync_ledger.note_skipped_drive()
                                 continue
 
-                            self.logger.info(f"📋 Start page token: {start_page_token[:20]}...")
+                            self.logger.debug(f"📋 Start page token: {start_page_token[:20]}...")
 
                             # Fetch all files with pagination using files_list
                             current_page_token = None
@@ -5812,7 +5812,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                         list_params["pageToken"] = current_page_token
 
                                     # Fetch files from shared drive
-                                    self.logger.info(
+                                    self.logger.debug(
                                         f"📥 Fetching files page from drive '{drive_name}' for user {user.email} "
                                         f"(token: {current_page_token[:20] if current_page_token else 'initial'}...)"
                                     )
@@ -5897,7 +5897,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                  FAILED_ITEMS: sorted(drive_failed), DRIVE_RELISTED: False}
                             )
 
-                            self.logger.info(
+                            self.logger.debug(
                                 f"✅ Full sync completed for shared drive '{drive_name}' for user {user.email}. "
                                 f"Processed {total_files} files. Saved page token: {start_page_token[:20]}..."
                             )
@@ -5905,7 +5905,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         # If pageToken exists (incremental sync)
                         else:
                             self._sync_ledger.note_incremental()
-                            self.logger.info(f"🔄 Starting incremental sync for shared drive '{drive_name}' for user {user.email}")
+                            self.logger.debug(f"🔄 Starting incremental sync for shared drive '{drive_name}' for user {user.email}")
 
                             current_page_token = page_token
                             total_changes = 0
@@ -5949,7 +5949,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                     }
 
                                     # Fetch changes
-                                    self.logger.info(
+                                    self.logger.debug(
                                         f"📥 Fetching changes page from drive '{drive_name}' for user {user.email} "
                                         f"(token: {current_page_token[:20]}...)"
                                     )
@@ -6024,14 +6024,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                     if next_page_token:
                                         # More pages to fetch
                                         current_page_token = next_page_token
-                                        self.logger.info(
+                                        self.logger.debug(
                                             f"📄 More pages available for drive '{drive_name}', "
                                             f"continuing with token: {current_page_token[:20]}..."
                                         )
                                     elif new_start_page_token:
                                         # Sync complete, save the new start token for next sync
                                         current_page_token = new_start_page_token
-                                        self.logger.info(
+                                        self.logger.debug(
                                             f"✅ Sync complete for drive '{drive_name}', "
                                             f"new start token: {current_page_token[:20]}..."
                                         )
@@ -6081,7 +6081,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             elif not await self._keep_failed_items(sync_point_key, drive_failed):
                                 pass  # too many to keep by id: the drive is listed in full again
                             elif current_page_token and current_page_token != page_token:
-                                self.logger.info(
+                                self.logger.debug(
                                     f"💾 Updating sync point for drive '{drive_name}' "
                                     f"from {page_token[:20]}... to {current_page_token[:20]}..."
                                 )
@@ -6092,7 +6092,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                      # Counts at the limit were kept until now, so a replay gave up again at once.
                                      **({HELD_REMOVED_CHANGES: []} if drive_held.folder_ids() else {})}
                                 )
-                                self.logger.info(
+                                self.logger.debug(
                                     f"✅ Incremental sync completed for shared drive '{drive_name}' for user {user.email}. "
                                     f"Processed {total_changes} changes."
                                 )
@@ -6101,7 +6101,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                     await self.drive_delta_sync_point.update_sync_point(
                                         sync_point_key, {FAILED_ITEMS: sorted(drive_failed)}
                                     )
-                                self.logger.info(f"Sync point not updated for drive '{drive_name}'")
+                                self.logger.debug(f"Sync point not updated for drive '{drive_name}'")
 
                         synced_drive_ids.add(drive_id)
 

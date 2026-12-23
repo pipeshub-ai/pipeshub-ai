@@ -1313,7 +1313,7 @@ class WebConnector(BaseConnector):
             return sorted(unreached_last_sync)
         missed_again = [r for r in unreached if r.external_record_id in unreached_last_sync]
         for record in missed_again:
-            self.logger.info("Removing %s: no longer reached by two complete crawls in a row", record.weburl)
+            self.logger.debug("Removing %s: no longer reached by two complete crawls in a row", record.weburl)
             await self._remove_record(record, record.weburl or record.external_record_id)
         report.pruned = len(missed_again)
         removed = {r.external_record_id for r in missed_again}

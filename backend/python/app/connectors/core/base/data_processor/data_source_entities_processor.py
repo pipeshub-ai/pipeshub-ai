@@ -1119,7 +1119,7 @@ class DataSourceEntitiesProcessor:
                         old_path, new_path, len(result["failed"]), result["failed"],
                     )
                 else:
-                    self.logger.info(
+                    self.logger.debug(
                         "Blob tree move succeeded: %s -> %s%s",
                         old_path, new_path,
                         " (collision-safe)" if result.get("collision") else "",
@@ -4955,7 +4955,7 @@ class DataSourceEntitiesProcessor:
 
                     if old_record is not None and not is_live_record(old_record):
                         # A move of a record in the trash leaves it where it is.
-                        self.logger.info(
+                        self.logger.debug(
                             "Skipping move of %s: record %s is in the trash", old_external_id, old_record.id
                         )
                         continue
@@ -5291,7 +5291,7 @@ class DataSourceEntitiesProcessor:
 
             reindex_batch = _publishable(records_to_reindex)
             for record in reindex_batch:
-                self.logger.info(
+                self.logger.debug(
                     "Firing updateRecord event for moved record %s (id=%s): content changed",
                     record.record_name,
                     record.id,
@@ -8922,7 +8922,7 @@ class DataSourceEntitiesProcessor:
             if any(seen.has(CollectionNames.RECORD_GROUPS.value, g) for g in group_ids) or any(
                 seen.has(CollectionNames.RECORDS.value, r) or r in keep for r in record_ids
             ):
-                self.logger.info("Full sync delete: record group %s kept, part of it was seen", group_id)
+                self.logger.debug("Full sync delete: record group %s kept, part of it was seen", group_id)
                 continue
             if not await self.on_record_group_deleted(external_id, connector_id):
                 return False

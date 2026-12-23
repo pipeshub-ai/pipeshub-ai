@@ -196,7 +196,7 @@ class BoxPermissionsMixin:
             # 3. Delete
             for group in stale_groups:
                 external_id = group.source_user_group_id
-                self.logger.info(f"Deleting stale group: {group.name} ({external_id})")
+                self.logger.debug(f"Deleting stale group: {group.name} ({external_id})")
 
                 # Use existing delete handler
                 try:

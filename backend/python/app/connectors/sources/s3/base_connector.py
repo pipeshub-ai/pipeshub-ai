@@ -1005,6 +1005,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 return
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self.logger.info("Listed the bucket", extra={"bucket": bucket_name, "records_listed": len(listed), "complete": complete})
         self._sort_listing_problems(bucket_name, scope.list_prefixes)
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
@@ -1243,7 +1244,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     objects_data = response.data or {}
                     # S3 leaves "Contents" out of an empty page, which can still be truncated.
                     objects = objects_data.get("Contents") or []
-                    self.logger.info(
+                    self.logger.debug(
                         f"Processing {len(objects)} objects from bucket {bucket_name}"
                     )
 
@@ -2053,7 +2054,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 except _ObjectGone as gone:
                     # Indexing could only fail to fetch it; the next sync's listing removes the record.
                     if record.mime_type != MimeTypes.FOLDER.value:
-                        self.logger.info(f"Not reindexing record {record.id}: {gone} is no longer in the bucket")
+                        self.logger.debug(f"Not reindexing record {record.id}: {gone} is no longer in the bucket")
                     continue
                 except Exception as e:
                     self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)

@@ -2644,7 +2644,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             record_groups.append((record_group, project_permissions))
 
             if project_permissions:
-                self.logger.info(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
+                self.logger.debug(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
 
         return record_groups, projects
 
@@ -2928,7 +2928,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     )
                 continue
 
-            self.logger.info(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
+            self.logger.debug(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
 
             # An issue read again may have a new level, which Jira copies onto its sub-tasks without
             # moving their `updated`, and which decides whether its stories stay filed under it. A
@@ -3501,7 +3501,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             # Log batch summary
             issues_count = sum(1 for r, _ in batch if isinstance(r, TicketRecord))
             files_count = sum(1 for r, _ in batch if isinstance(r, FileRecord))
-            self.logger.info(
+            self.logger.debug(
                 f"📦 Batch {i + 1}: {issues_count} issues, "
                 f"{files_count} attachments ({new_in_batch} new, {len(batch) - new_in_batch} updated)"
             )
@@ -5308,7 +5308,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     if has_unknown_macro_placeholder(comment_html):
                         fallback = self._markdown_from_raw_wiki(comment.get("body"), comment_body)
                         if fallback is not None:
-                            self.logger.info(
+                            self.logger.debug(
                                 "Jira issue %s: rendered comment %s lost text to an unknown-macro "
                                 "placeholder; indexing the raw comment instead",
                                 resolved_issue_key or issue_id, comment_id,

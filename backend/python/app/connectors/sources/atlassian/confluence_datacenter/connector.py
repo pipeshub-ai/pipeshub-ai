@@ -832,7 +832,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 if app_users:
                     await self.data_entities_processor.on_new_app_users(app_users)
                     total_synced += len(app_users)
-                    self.logger.info(f"Synced {len(app_users)} users (batch starting at {start})")
+                    self.logger.debug(f"Synced {len(app_users)} users (batch starting at {start})")
 
                     # For each user with email, migrate pseudo-group permissions (Confluence-specific)
                     for user in app_users:
@@ -1036,7 +1036,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 if record_groups_with_permissions:
                     await self.data_entities_processor.on_new_record_groups(record_groups_with_permissions)
                     self._saved_space_ids.update(str(g.external_group_id) for g, _ in record_groups_with_permissions)
-                    self.logger.info(f"Synced batch of {len(record_groups_with_permissions)} spaces")
+                    self.logger.debug(f"Synced batch of {len(record_groups_with_permissions)} spaces")
 
                 # The next page starts after the spaces listed (counted before the exclusion filter): ``start`` is
                 # the index of the first item and ``limit`` "may be restricted by fixed system limits".
@@ -1588,7 +1588,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 # Save batch to database
                 if records_with_permissions:
                     await save_synced_records(self.data_entities_processor, records_with_permissions)
-                    self.logger.info(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments + comments)")
+                    self.logger.debug(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments + comments)")
 
                 # Every Data Center release documents only start/limit here, and the limit "may be restricted by
                 # fixed system limits": the next page starts after the items read, whatever offset the link names.

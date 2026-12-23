@@ -1893,7 +1893,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 )
                 async for issues_list, end_cursor, _ in pages:
                     if issues_list:
-                        self.logger.info(f"📋 Fetched {len(issues_list)} issues for team {team_key}")
+                        self.logger.debug(f"📋 Fetched {len(issues_list)} issues for team {team_key}")
 
                     batch_records: list[tuple[Record, list[Permission]]] = []
                     arrived: dict[str, str] = {}
@@ -2177,7 +2177,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     first=first, after=after, filter=attachment_filter if attachment_filter else None),
             ):
                 if attachments_list:
-                    self.logger.info(f"📎 Fetched {len(attachments_list)} attachments")
+                    self.logger.debug(f"📎 Fetched {len(attachments_list)} attachments")
 
                 # Process attachments
                 batch_records: List[Tuple[Record, List[Permission]]] = []
@@ -2235,7 +2235,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                                 )
                                 if related_record:
                                     link_record.linked_record_id = related_record.id
-                                    self.logger.info(f"🔗 Found related record {related_record.id} for attachment URL: {link_record.weburl}")
+                                    self.logger.debug(f"🔗 Found related record {related_record.id} for attachment URL: {link_record.weburl}")
                             except Exception as e:
                                 self.logger.debug(f"⚠️ Could not fetch related record for URL {link_record.weburl}: {e}")
 
@@ -2318,7 +2318,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     first=first, after=after, filter=document_filter if document_filter else None),
             ):
                 if documents_list:
-                    self.logger.info(f"📄 Fetched {len(documents_list)} documents")
+                    self.logger.debug(f"📄 Fetched {len(documents_list)} documents")
 
                 batch_records: List[Tuple[Record, List[Permission]]] = []
 
@@ -2384,7 +2384,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         continue
 
                 if batch_records:
-                    self.logger.info(f"💾 Processing batch of {len(batch_records)} documents")
+                    self.logger.debug(f"💾 Processing batch of {len(batch_records)} documents")
                     await self.data_entities_processor.on_new_records(batch_records)
 
                 await checkpoint.advance(run, end_cursor)
@@ -4410,7 +4410,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     if not issue.get("trashed"):
                         continue
                     if await self._remover.remove(issue.get("id", "")):
-                        self.logger.info(f"🗑️ Removed trashed issue {issue.get('identifier', '')}")
+                        self.logger.debug(f"🗑️ Removed trashed issue {issue.get('identifier', '')}")
                         total_deleted += 1
                 await checkpoint.advance(run, end_cursor)
 

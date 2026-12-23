@@ -36,6 +36,8 @@ from app.connectors.sources.dropbox_individual.connector import (
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 
 
@@ -3176,6 +3178,27 @@ class TestSyncRecordGroupChangesWithCursor:
 
         await connector._sync_record_group_changes_with_cursor([])
         connector._process_record_group_event.assert_called_once()
+
+    async def test_logs_one_summary_for_every_page(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.dropbox.team_folder_changes")
+        caplog.set_level(logging.DEBUG, logger="test.dropbox.team_folder_changes")
+        connector.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={"cursor": "rc1"})
+        pages = [
+            _make_dropbox_response(success=True, data=MagicMock(
+                events=[_make_event("team_folder_create"), _make_event("team_folder_rename")], cursor="rc2", has_more=True
+            )),
+            _make_dropbox_response(success=True, data=MagicMock(
+                events=[_make_event("team_folder_create")], cursor="rc3", has_more=False
+            )),
+        ]
+        connector.data_source.team_log_get_events_continue = AsyncMock(side_effect=pages)
+        connector._process_record_group_event = AsyncMock()
+
+        await connector._sync_record_group_changes_with_cursor([])
+
+        assert connector._process_record_group_event.await_count == 3
+        assert log_record_fields(logged_line(caplog.records, logging.INFO, "Read the team folder changes"))["events"] == 3
+        assert [r.levelno for r in caplog.records if "team folder events" in r.getMessage()] == [logging.DEBUG, logging.DEBUG]
 
     async def test_api_failure(self, connector):
         connector.dropbox_cursor_sync_point.read_sync_point = AsyncMock(

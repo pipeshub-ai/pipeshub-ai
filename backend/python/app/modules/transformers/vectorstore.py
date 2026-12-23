@@ -4995,7 +4995,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 "\n\n".join(parts), sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL TABLE DDL+Summary for embedding: {fqn}"
                             )
 
@@ -5032,7 +5032,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 view_context, sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL VIEW for embedding: {fqn}"
                             )
                         else:

@@ -1961,14 +1961,14 @@ class NextcloudConnector(BaseConnector):
                     if file_id:
                         deleted_file_ids.add(str(file_id))
                         deleted_paths[str(file_id)] = file_path or ""
-                        self.logger.info(f"🗑️  Deletion detected: {file_path} (ID: {file_id})")
+                        self.logger.debug(f"🗑️  Deletion detected: {file_path} (ID: {file_id})")
             elif activity_type in ['file_created', 'file_changed', 'file_renamed', 'file_restored']:
                 for _, file_path in targets:
                     if file_path:
                         modified_paths.add(file_path)
                         if activity_type in ('file_restored', 'file_created'):
                             with_contents.add(file_path)
-                        self.logger.info(f"📝 Modification detected: {file_path} ({activity_type})")
+                        self.logger.debug(f"📝 Modification detected: {file_path} ({activity_type})")
             elif activity_type == 'shared':
                 # Shared with the user, or the share removed: the activity reads the same either
                 # way, so where the file is now (or that it is gone) is asked by its id.
@@ -1992,11 +1992,11 @@ class NextcloudConnector(BaseConnector):
                 modified_paths.add(path)
                 if await self.data_entities_processor.get_record_by_external_id(self.connector_id, file_id) is None:
                     with_contents.add(path)
-                self.logger.info(f"🤝 Share change: {path} (ID: {file_id}) is in the drive")
+                self.logger.debug(f"🤝 Share change: {path} (ID: {file_id}) is in the drive")
             else:
                 deleted_file_ids.add(file_id)
                 deleted_paths[file_id] = file_path
-                self.logger.info(f"🤝 Share change: {file_path} (ID: {file_id}) is no longer in the drive")
+                self.logger.debug(f"🤝 Share change: {file_path} (ID: {file_id}) is no longer in the drive")
 
         # Process deletions
         if deleted_file_ids:
@@ -2110,7 +2110,7 @@ class NextcloudConnector(BaseConnector):
             elif gone:
                 confirmed.add(file_id)
             else:
-                self.logger.info(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
+                self.logger.debug(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
         if confirmed:
             still_owed.update(await self._process_deletions(confirmed))
         remaining = sorted(still_owed)
@@ -2300,7 +2300,7 @@ class NextcloudConnector(BaseConnector):
                     )
 
                     if record and record.mime_type != MimeTypes.FOLDER.value:
-                        self.logger.info(f"Deleting record: {record.record_name} (ID: {file_id})")
+                        self.logger.debug(f"Deleting record: {record.record_name} (ID: {file_id})")
                         await self.data_entities_processor.on_record_deleted(
                             record_id=record.id
                         )
@@ -2329,7 +2329,7 @@ class NextcloudConnector(BaseConnector):
                         )
                         failed[str(file_id)] = f"folder delete failed: {reason}"
                         continue
-                    self.logger.info(f"🗑️ Removed folder {file_id} and everything in it")
+                    self.logger.debug(f"🗑️ Removed folder {file_id} and everything in it")
 
                 except Exception as e:
                     self.logger.error(f"Error deleting record {file_id}: {e}", exc_info=True)
@@ -2616,7 +2616,7 @@ class NextcloudConnector(BaseConnector):
                         await self.data_entities_processor.on_new_records(
                             [(update.record, update.new_permissions or [])],
                         )
-                        self.logger.info(f"📁 [Incremental Sync] Created folder: {folder_path}")
+                        self.logger.debug(f"📁 [Incremental Sync] Created folder: {folder_path}")
 
                 path_to_external_id[entry.get('path', '').rstrip('/')] = entry['file_id']
                 processed_parents.add(folder_path)
@@ -2918,7 +2918,7 @@ class NextcloudConnector(BaseConnector):
                     continue
                 path = await self._current_path(file_record)
                 if path is None:
-                    self.logger.info(f"{record.record_name} is no longer in Nextcloud; not reindexed")
+                    self.logger.debug(f"{record.record_name} is no longer in Nextcloud; not reindexed")
                     failed_count += 1
                     continue
 

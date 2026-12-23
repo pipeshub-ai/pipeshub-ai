@@ -1100,13 +1100,13 @@ class CSVParser:
                 csv_result, line_numbers = await _off_loop_if_many_rows(
                     len(raw_rows), self._rows_to_dicts, raw_rows[skip:], decided["headers"], width, table["start_row"] + skip
                 )
-                logger.info(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
+                logger.debug(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
             else:
                 by_model = tables_for_llm < MAX_TABLES_FOR_LLM
                 if by_model:
                     tables_for_llm += 1
                     detection = await self.detect_headers_with_llm(raw_rows[:MAX_HEADER_DETECTION_ROWS], llm)
-                    logger.info(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
+                    logger.debug(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
                     csv_result, line_numbers = await self.process_table_with_header_info(
                         raw_rows, detection, table["start_row"], llm
                     )
@@ -1120,7 +1120,7 @@ class CSVParser:
                     csv_result, line_numbers = await _off_loop_if_many_rows(
                         len(raw_rows), self._rows_to_dicts, raw_rows[header_rows:], headers, width, table["start_row"] + header_rows
                     )
-                    logger.info(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
+                    logger.debug(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
                 if csv_result:
                     kinds = _column_kinds(raw_rows[header_rows:header_rows + MAX_HEADER_DETECTION_ROWS], width)
                     decided = {
@@ -1189,7 +1189,7 @@ class CSVParser:
                         for j, text in zip(batch, texts):
                             row_texts[j] = text
                 if len(pending) < len(csv_result):
-                    logger.info(
+                    logger.debug(
                         "Table rows: %d kept from the stored version, %d described", len(csv_result) - len(pending), len(pending)
                     )
                 # A row whose text is plain fallback gets no digest: the next update describes it again.

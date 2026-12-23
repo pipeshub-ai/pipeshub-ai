@@ -1366,7 +1366,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     ext_id = rg_item.external_group_id
                     if ext_id and rg_item.id:
                         self.channel_groups_cache[ext_id] = rg_item.id
-                self.logger.info(f"Synced batch of {len(batch)} channels")
+                self.logger.debug(f"Synced batch of {len(batch)} channels")
 
             cursor = data.get("response_metadata", {}).get("next_cursor", "")
             if not cursor:
@@ -3605,7 +3605,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             ):
                 continue
             await processor.on_record_deleted(child.id)
-            self.logger.info(
+            self.logger.debug(
                 f"Deleted {child.record_type.value} record {child.external_record_id}: "
                 f"its message is gone from Slack"
             )

@@ -1776,7 +1776,7 @@ class IndexingPipeline:
                         filter=filter_dict,
                     ))
                 deleted_virtual_record_ids.extend(batch)
-                self.logger.info(f"Deleted embeddings for batch {batch_num}")
+                self.logger.debug(f"Deleted embeddings for batch {batch_num}")
 
             except Exception as e:
                 self.logger.error(f"Failed to delete embeddings for batch {batch_num}: {e}")

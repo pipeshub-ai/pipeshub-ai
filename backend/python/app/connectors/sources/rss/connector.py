@@ -553,7 +553,7 @@ class RSSConnector(BaseConnector):
             # being retried, with a growing batch, by every later entry.
             if len(records_batch) >= self.batch_size:
                 await self.data_entities_processor.on_new_records(records_batch)
-                self.logger.info(f"  📦 Flushed batch of {len(records_batch)} records")
+                self.logger.debug(f"  📦 Flushed batch of {len(records_batch)} records")
                 records_batch = []
 
         # Flush remaining records

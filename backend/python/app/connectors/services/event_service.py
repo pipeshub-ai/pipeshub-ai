@@ -1759,7 +1759,7 @@ class EventService:
                 after_key = last_id
                 continue
 
-            self.logger.info(f"Processing batch of {len(records)} records (after_key: {after_key})")
+            self.logger.debug(f"Processing batch of {len(records)} records (after_key: {after_key})")
 
             # Advance the cursor from the last row of the batch, before doing any
             # work: a record that fails and flips back into the filter must not be
@@ -1957,7 +1957,7 @@ class EventService:
                     records = [r for r in records if r.id in allowed]
                 records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"
                     )
                     await connector.data_entities_processor.reindex_existing_records(

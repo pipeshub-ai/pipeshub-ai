@@ -491,7 +491,7 @@ class UsersSync:
                         self.logger.warning("Group missing ID, skipping")
                         total_groups_skipped += 1
                         continue
-                    self.logger.info(
+                    self.logger.debug(
                         "syncing users for group %s/%s id=%s", i, total, group_id
                     )
                     members_res = await c.runtime.ds_call(
@@ -556,7 +556,7 @@ class UsersSync:
                         self.logger.warning("Project missing ID, skipping")
                         total_projects_skipped += 1
                         continue
-                    self.logger.info(
+                    self.logger.debug(
                         "syncing users for project %s/%s id=%s", i, total, project_id
                     )
                     members_res = await c.runtime.ds_call(
@@ -782,7 +782,7 @@ class UsersSync:
                 and member_id == c._gitlab_user_id
             ):
                 user_email = c.creator_email
-                self.logger.info(
+                self.logger.debug(
                     "Resolved creator AppUser %r via PipesHub identity "
                     "(public_email not set on GitLab profile, gitlab id=%s).",
                     user_email, member_id,

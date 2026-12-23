@@ -1265,7 +1265,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         }
         for i in range(0, len(active_users), self.max_concurrent_batches):
             batch = active_users[i:i + self.max_concurrent_batches]
-            self.logger.info(f"Processing batch {i // self.max_concurrent_batches + 1} with {len(batch)} users")
+            self.logger.debug(f"Processing batch {i // self.max_concurrent_batches + 1} with {len(batch)} users")
             results = await asyncio.gather(
                 *(self._run_sync_with_yield(user.email) for user in batch), return_exceptions=True
             )
@@ -1635,7 +1635,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     if not page_token:
                         break
 
-                    self.logger.info(f"Fetched {len(users_data)} users (total so far: {len(all_users)})")
+                    self.logger.debug(f"Fetched {len(users_data)} users (total so far: {len(all_users)})")
 
                 except Exception as e:
                     self.logger.error(f"Error fetching users page: {e}", exc_info=True)
@@ -1909,7 +1909,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                             status, done = await drive_data_source.execute(
                                 downloader.next_chunk
                             )
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {int(status.progress() * 100)}%."
                             )
 
@@ -1947,7 +1947,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                                 downloader.next_chunk
                             )
                             progress = int(status.progress() * 100)
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {progress}%."
                             )
 

@@ -2065,7 +2065,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         moved = await self._detach_placeholder_children(stub)
                         await self.data_entities_processor.on_record_deleted(stub.id)
                         detached += 1
-                        self.logger.info(
+                        self.logger.debug(
                             "Placeholder sweep: %s is not reachable in Notion; removed the "
                             "stub and moved %d child record(s) to the workspace root",
                             stub.external_record_id, moved,
@@ -2079,7 +2079,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     moved = await self._detach_placeholder_children(stub)
                     await self.data_entities_processor.on_record_deleted(stub.id)
                     detached += 1
-                    self.logger.info(
+                    self.logger.debug(
                         "Placeholder sweep: %s parent database is gone; removed the "
                         "stub and moved %d child record(s) to the workspace root",
                         stub.external_record_id, moved,
@@ -2953,7 +2953,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         workspace_emails.extend(
                             app_user.email for app_user in app_users if app_user.email
                         )
-                        self.logger.info(f"✅ Synced {len(app_users)} users in this batch")
+                        self.logger.debug(f"✅ Synced {len(app_users)} users in this batch")
 
                 if not has_more or not next_cursor:
                     if has_more:
@@ -3213,7 +3213,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
                     # Skip archived/trashed
                     if obj_data.get("archived") or obj_data.get("in_trash"):
-                        self.logger.info(f"Skipping archived {object_type}: {obj_id}")
+                        self.logger.debug(f"Skipping archived {object_type}: {obj_id}")
                         continue
 
                     # Delta sync check: stop at the first record older than the checkpoint minus
@@ -3256,7 +3256,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # Before the rows: a crash after them must still find their tables touched.
                     await self._persist_touched_data_sources()
                     await self._save_content_records(records_with_permissions)
-                    self.logger.info(f"Saved batch of {len(records_with_permissions)} {object_type}(s) and files")
+                    self.logger.debug(f"Saved batch of {len(records_with_permissions)} {object_type}(s) and files")
 
                 # Pagination - only continue if we haven't hit the sync point threshold
                 if should_stop:
@@ -3540,7 +3540,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         for child in children or []:
             if child.record_type == RecordType.FILE and child.external_record_id not in current_ids:
                 await self.data_entities_processor.on_record_deleted(child.id)
-                self.logger.info(
+                self.logger.debug(
                     "Removed file %s: no longer on Notion page %s", child.external_record_id, page_id
                 )
 

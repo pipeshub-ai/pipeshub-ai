@@ -121,7 +121,7 @@ class SlackFullSyncKeepMixin:
                         or self._thread_lost_messages(dt.msg, sp_data or {})
                     )
                     if read_in_full:
-                        self.logger.info(
+                        self.logger.debug(
                             f"[DeferredThread] Processing thread parent ts={ts}, "
                             f"reply_count={dt.msg.get('reply_count')}, channel={dt.ctx.channel_id} (full)"
                         )
@@ -129,7 +129,7 @@ class SlackFullSyncKeepMixin:
                             dt.msg, dt.ctx, dt.rg_id
                         )
                     else:
-                        self.logger.info(
+                        self.logger.debug(
                             f"[DeferredThread] Processing thread parent ts={ts}, "
                             f"reply_count={dt.msg.get('reply_count')}, channel={dt.ctx.channel_id} (incremental)"
                         )

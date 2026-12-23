@@ -349,7 +349,7 @@ async def _backfill_app_page(
             if not owners:
                 # No point holds this record, so there is no stamp to invalidate and nothing to sync. Not a failure.
                 platform_events.emit("vector.maintenance.org_skipped", site="membership_backfill")
-                logger.info(
+                logger.debug(
                     "Vector membership backfill: virtualRecordId=%s connector=%s has no org and no points; nothing to sync",
                     vrid, connector_id,
                 )

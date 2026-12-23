@@ -1294,7 +1294,7 @@ class ExcelParser:
                             visited_ranges.append(
                                 (table["start_row"], full_end_row, table["start_col"], table["end_col"])
                             )
-                            self.logger.info(f"Table added with {len(table['data'])} rows and {len(table['headers'])} columns")
+                            self.logger.debug(f"Table added with {len(table['data'])} rows and {len(table['headers'])} columns")
 
                             if table["start_col"] == 1 and table["end_col"] >= effective_max_col:
                                 row = full_end_row + 1
@@ -1916,14 +1916,14 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         # Process each table
         processed_tables = []
         for table_idx, table in enumerate(tables, 1):
-            self.logger.info(f"Processing table {table_idx}/{len(tables)} in sheet {sheet_name}")
+            self.logger.debug(f"Processing table {table_idx}/{len(tables)} in sheet {sheet_name}")
             # Get table summary (always use LLM)
             table_summary = await self.get_table_summary(table)
 
             # Add current table rows to cumulative count
             table_row_count = len(table["data"])
             cumulative_row_count[0] += table_row_count
-            self.logger.info(f"Table has {table_row_count} rows, cumulative count: {cumulative_row_count[0]}")
+            self.logger.debug(f"Table has {table_row_count} rows, cumulative count: {cumulative_row_count[0]}")
 
             # Check if cumulative count exceeds threshold
             use_llm_for_rows = cumulative_row_count[0] <= threshold
@@ -1931,7 +1931,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             processed_rows = []
 
             if use_llm_for_rows:
-                self.logger.info(f"Using LLM for row processing (under threshold of {threshold})")
+                self.logger.debug(f"Using LLM for row processing (under threshold of {threshold})")
                 # Process rows in batches (INDEXING_TABLE_ROW_BATCH_SIZE, default 50) in parallel using LLM
                 batch_size = table_row_batch_size()
 
@@ -1961,7 +1961,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                 self._output.charge_text(*kept)
                 batches = [pending[i : i + batch_size] for i in range(0, len(pending), batch_size)]
 
-                self.logger.info(f"Processing {len(pending)} rows in {len(batches)} batches of {batch_size}")
+                self.logger.debug(f"Processing {len(pending)} rows in {len(batches)} batches of {batch_size}")
                 table_retry_budget = RetryBudget.for_batches(len(batches))
 
                 # Limit parallel processing to at most 10 concurrent batches
@@ -1995,12 +1995,12 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     # Wait for them: no task is pending, and no call completes, once the error leaves.
                     await asyncio.gather(*[task for _, task in batch_tasks], return_exceptions=True)
                     raise
-                self.logger.info(f"Completed processing {len(batch_tasks)} batches with LLM")
+                self.logger.debug(f"Completed processing {len(batch_tasks)} batches with LLM")
                 for (batch, _), texts in zip(batch_tasks, task_results):
                     for j, text in zip(batch, texts):
                         row_texts[j] = text
                 if len(pending) < len(table_rows):
-                    self.logger.info(
+                    self.logger.debug(
                         "Table rows: %d kept from the stored version, %d described",
                         len(table_rows) - len(pending), len(pending),
                     )
@@ -2021,7 +2021,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                             }
                         )
             else:
-                self.logger.info(f"Using simple format for row processing (exceeded threshold of {threshold})")
+                self.logger.debug(f"Using simple format for row processing (exceeded threshold of {threshold})")
                 note_rows_over_budget(len(table["data"]))
                 # Use simple format for rows (skip LLM)
                 for row in table["data"]:
@@ -2058,7 +2058,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     },
                 }
             )
-            self.logger.info(f"Completed processing table {table_idx} with {len(processed_rows)} rows")
+            self.logger.debug(f"Completed processing table {table_idx} with {len(processed_rows)} rows")
 
         self._output.release_cells(table_cells)
         self._output.release(table_structures)
@@ -2081,7 +2081,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         assert self.workbook is not None, "Workbook must be loaded before calling get_blocks_from_workbook"
         self.logger.info(f"Processing {len(self.workbook.sheetnames)} sheets: {self.workbook.sheetnames}")
         for sheet_idx, sheet_name in enumerate(self.workbook.sheetnames, 1):
-            self.logger.info(f"Processing sheet {sheet_idx}/{len(self.workbook.sheetnames)}: {sheet_name}")
+            self.logger.debug(f"Processing sheet {sheet_idx}/{len(self.workbook.sheetnames)}: {sheet_name}")
             sheet_result = await self.process_sheet_with_summaries(llm, sheet_name, cumulative_row_count)
             if sheet_result is None:
                 continue

@@ -434,7 +434,7 @@ class ServiceNowPermissionsMixin:
             ):
                 self._sync_read_incomplete = True  # kept, not seen: a full sync must not unlink it
                 continue
-            self.logger.info(f"Removing {'role' if is_role else 'group'} {group.source_user_group_id}, deleted or inactive in ServiceNow")
+            self.logger.debug(f"Removing {'role' if is_role else 'group'} {group.source_user_group_id}, deleted or inactive in ServiceNow")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
 
     async def _sync_org_memberships(self, org_groups: list[AppUserGroup]) -> None:

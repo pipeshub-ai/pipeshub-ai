@@ -859,7 +859,7 @@ class ReposSync:
                 folders_walked += n_folders
                 blobs_walked += n_blobs
                 walked_paths.update(path for path, *_ in kept)
-                self.logger.info(
+                self.logger.debug(
                     "Subtree walk %s: %s folder(s), %s file(s) [total %s folder(s), %s file(s)]",
                     repo.full_name, n_folders, n_blobs, folders_walked, blobs_walked,
                 )

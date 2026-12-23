@@ -1293,7 +1293,7 @@ class GitSync:
             async for step in steps:
                 await self._gate(run, watchdog)
                 self.stats.chunks += 1
-                logger.info("github.git_sync.chunk kind=%s reason=%s failure=%s blobs=%d", step.kind.value, step.reason, step.failure, len(step.shas))
+                logger.debug("github.git_sync.chunk kind=%s reason=%s failure=%s blobs=%d", step.kind.value, step.reason, step.failure, len(step.shas))
                 if step.kind is StepKind.DEFERRED:
                     self.stats.deferred += len(step.shas)
                     complete = False

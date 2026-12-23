@@ -1594,7 +1594,7 @@ class ConfluenceCloudPermissionsMixin:
                 continue
             try:
                 await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
-                self.logger.info(f"Removed group {group.name}: Confluence no longer has it")
+                self.logger.debug(f"Removed group {group.name}: Confluence no longer has it")
             except Exception as e:
                 self.logger.warning(f"Could not remove group {group.name}: {e}")
                 self._note_problem(

@@ -1237,7 +1237,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     ext_id = rg_item.external_group_id
                     if ext_id and rg_item.id:
                         self.channel_groups_cache[ext_id] = rg_item.id
-                self.logger.info(f"Synced batch of {len(batch)} channels")
+                self.logger.debug(f"Synced batch of {len(batch)} channels")
 
             cursor = data.get("response_metadata", {}).get("next_cursor", "")
             if not cursor:
