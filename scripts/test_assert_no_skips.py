@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from assert_no_skips import collect, junit_id, main, shard_problems
+from assert_no_skips import collect, junit_id, main, shard_problems, skipped, skipped_occurrences
 
 XML = '<testsuites><testsuite><testcase classname="a.b" name="t1"/><testcase classname="a.b" name="t2"><skipped/></testcase></testsuite></testsuites>'
 
@@ -45,6 +45,13 @@ class AssertNoSkips(unittest.TestCase):
                             '</testcase></testsuite></testsuites>')
         self.assertEqual(main([xfail, skip, "--allow-xfail", "m.twins::"]), 1)
         self.assertEqual(main([xfail, xfail, "--allow-xfail", "m.twins::"]), 0)
+
+    def test_skipped_names_ids_and_the_occurrences_carry_their_type(self) -> None:
+        # security_gate.py looks each id up in a reason map: skipped() stays a list of ids.
+        f = self._report('<testsuites><testsuite><testcase classname="m" name="a"><skipped type="pytest.xfail"/></testcase>'
+                         '<testcase classname="m" name="b"><skipped type="pytest.skip"/></testcase></testsuite></testsuites>')
+        self.assertEqual(skipped([f]), (2, ["m::a", "m::b"]))
+        self.assertEqual(skipped_occurrences([f]), (2, [("m::a", True), ("m::b", False)]))
 
     def test_empty_run_fails(self) -> None:
         self.assertEqual(main([self._report("<testsuites/>")]), 1)

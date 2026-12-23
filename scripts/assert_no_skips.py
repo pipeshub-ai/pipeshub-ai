@@ -24,7 +24,13 @@ from collections import Counter
 from pathlib import Path
 
 
-def skipped(paths: list[str]) -> tuple[int, list[tuple[str, bool]]]:
+def skipped(paths: list[str]) -> tuple[int, list[str]]:
+    """(cases, the id of each skipped occurrence)."""
+    total, occurrences = skipped_occurrences(paths)
+    return total, [case for case, _ in occurrences]
+
+
+def skipped_occurrences(paths: list[str]) -> tuple[int, list[tuple[str, bool]]]:
     """(cases, one (id, xfail) per skipped occurrence). xfail: pytest reported it as an expected failure
     (``<skipped type="pytest.xfail">``), so it ran and failed as its mark declares, unlike a case skipped because its store
     was down. Kept per occurrence: two reports can hold the same id, and an xfail in one never excuses a skip in the other."""
@@ -137,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         suite_failed |= want != ran
     fails = failed(args.reports)
     print("\n".join(fails))
-    total, skips = skipped(args.reports)
+    total, skips = skipped_occurrences(args.reports)
     bad = [s for s, xfail in skips
            if not (xfail and any(a in s for a in args.allow_xfail)) and not any(a in s for a in args.allow)]
     print(f"{total} tests, {len(skips)} skipped, {len(skips) - len(bad)} allow-listed")
