@@ -518,6 +518,14 @@ class TestGetRecordStreamUrl:
 
         assert url == "http://pub:3000/api/v1/knowledgeBase/stream/record/rec-1?version=2"
 
+    @pytest.mark.asyncio
+    async def test_page_link_is_the_app_page_not_the_bearer_only_stream(self) -> None:
+        """A person clicks it, and a click sends no bearer header, which the stream route requires."""
+        bs = _make_blob_storage()
+        bs._get_public_download_base_url = AsyncMock(return_value="http://pub:3000")
+
+        assert await bs.get_record_page_url("rec-1") == "http://pub:3000/record/rec-1"
+
 
 # ============================================================================
 # get_direct_upload_url (lines 2066-2075)

@@ -623,8 +623,8 @@ class ArtifactManager:
             "Get a download URL for any PipesHub record by its record ID. "
             "For uploaded files (chat attachments, KB uploads), returns a short-lived signed "
             "download URL you can embed directly in artifacts. For a file synced by a connector "
-            "(Google Drive, S3, etc.), returns a PipesHub link that downloads the file for "
-            "signed-in users with access to it (not for an image or iframe src), plus "
+            "(Google Drive, S3, etc.), returns a link to the file's page in PipesHub, where "
+            "signed-in users with access to it can download it (not for an image or iframe src), plus "
             "`source_url`, the file's link in its source system, when the record shows one. "
             "Other connector records (tickets, messages, pages) have no file to download: the "
             "answer says so and gives `source_url` when the record shows one. "
@@ -721,28 +721,29 @@ class ArtifactManager:
                     "url_type": "direct_download",
                     "note": "Short-lived signed URL for an uploaded file. Can be embedded directly in artifacts.",
                 })
-        # Someone else's chat file, or a connector record: the signed-in link checks the viewer's access when it
-        # is opened. A connector record also carries its source link, unless the record hides it.
+        # Someone else's chat file, or a connector record: the record's page in the app, which reads it with the
+        # viewer's own sign-in when opened. A connector record also carries its source link, unless the record hides it.
         if record.origin != OriginTypes.UPLOAD and (refusal := await _not_downloadable(record, graph_provider, blob_store)):
             return refusal
         try:
-            stream_url = await blob_store.get_record_stream_url(record_id)
+            page_url = await blob_store.get_record_page_url(record_id)
         except Exception as exc:
-            log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="stream_url", include_error_text=False)
-            return _refused("Failed to generate a download URL", "unavailable", "stream_url_failed", classify_error(exc))
-        remember_download_link(self.chat_state, stream_url, record_id=record_id, file_name=record.record_name)
+            log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="page_url", include_error_text=False)
+            return _refused("Failed to generate a download URL", "unavailable", "page_url_failed", classify_error(exc))
+        remember_download_link(self.chat_state, page_url, record_id=record_id, file_name=record.record_name)
         source_url = None if record.origin == OriginTypes.UPLOAD else await _source_link(record, blob_store)
         return _answered({
             "success": True,
             "record_id": record_id,
-            "download_url": stream_url,
+            "download_url": page_url,
             "file_name": record.record_name,
             "mime_type": record.mime_type,
-            "url_type": "authenticated_link",
+            "url_type": "record_page",
             **({"source_url": source_url} if source_url else {}),
             "note": (
-                "Link opens only for signed-in users with access to this record. "
-                "Do not use it as an image or iframe src inside an artifact; it will not render."
+                "Link to the file's page in PipesHub: it opens for signed-in users with access to this record, "
+                "who download the file from there. Fine as a clickable link; do not use it as an image or iframe "
+                "src inside an artifact, it will not render."
                 + (" source_url opens the file in its source system, for people with access there; "
                    "it is fine as a clickable reference link." if source_url else "")
             ),

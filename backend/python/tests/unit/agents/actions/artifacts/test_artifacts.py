@@ -352,7 +352,7 @@ def _unpack(out: ToolOutput | tuple[bool, str]) -> tuple[bool, str]:
 def _connector_blob(frontend: str | None = "https://app.example") -> MagicMock:
     blob = MagicMock()
     blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
-    blob.get_record_stream_url = AsyncMock(return_value="https://app.example/api/v1/knowledgeBase/stream/record/rec-1")
+    blob.get_record_page_url = AsyncMock(return_value="https://app.example/record/rec-1")
     blob.config_service.get_config = AsyncMock(return_value={"frontend": {"publicEndpoint": frontend}} if frontend else {})
     return blob
 
@@ -520,12 +520,10 @@ class TestGetRecordDownloadUrl:
         assert "was deleted" in json.loads(payload)["error"]
         blob.get_download_url.assert_not_awaited()
 
-    async def test_local_storage_links_to_permission_checked_stream(self) -> None:
+    async def test_local_storage_links_to_the_record_page(self) -> None:
         blob = MagicMock()
         blob.get_download_url = AsyncMock(return_value=None)
-        blob.get_record_stream_url = AsyncMock(
-            return_value="https://app.example/api/v1/knowledgeBase/stream/record/rec-1",
-        )
+        blob.get_record_page_url = AsyncMock(return_value="https://app.example/record/rec-1")
         graph = _record_graph(record=_upload_record(), acl_access=True)
         manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
 
@@ -533,9 +531,9 @@ class TestGetRecordDownloadUrl:
 
         body = json.loads(payload)
         assert success is True
-        assert body["download_url"] == "https://app.example/api/v1/knowledgeBase/stream/record/rec-1"
-        assert body["url_type"] == "authenticated_link"
-        blob.get_record_stream_url.assert_awaited_once_with("rec-1")
+        assert body["download_url"] == "https://app.example/record/rec-1"
+        assert body["url_type"] == "record_page"
+        blob.get_record_page_url.assert_awaited_once_with("rec-1")
 
 
 
@@ -552,16 +550,16 @@ class TestRecordDownloadLinksAreRemembered:
         issued = manager.chat_state[ISSUED_DOWNLOAD_LINKS_KEY]
         assert issued_file(issued, "https://s3.example/signed?X-Amz-Signature=abc") == IssuedFile("rec-1", "salaries.xlsx")
 
-    async def test_stream_link_is_remembered(self) -> None:
+    async def test_record_page_link_is_remembered(self) -> None:
         blob = MagicMock()
         blob.get_download_url = AsyncMock(return_value=None)
-        blob.get_record_stream_url = AsyncMock(return_value="https://app.example/api/v1/knowledgeBase/stream/record/rec-1")
+        blob.get_record_page_url = AsyncMock(return_value="https://app.example/record/rec-1")
         manager, _ = _make_manager(graph_provider=_record_graph(record=_upload_record(), acl_access=True), blob_store=blob)
 
         await manager.get_record_download_url(record_id="rec-1")
 
         issued = manager.chat_state[ISSUED_DOWNLOAD_LINKS_KEY]
-        assert issued_file(issued, "https://app.example/api/v1/knowledgeBase/stream/record/rec-1").record_id == "rec-1"
+        assert issued_file(issued, "https://app.example/record/rec-1").record_id == "rec-1"
 
     async def test_links_from_several_calls_are_all_remembered(self) -> None:
         blob = MagicMock()
@@ -574,7 +572,7 @@ class TestRecordDownloadLinksAreRemembered:
         issued = manager.chat_state[ISSUED_DOWNLOAD_LINKS_KEY]
         assert issued_file(issued, "https://s3.example/a?sig=1") and issued_file(issued, "https://s3.example/b?sig=2")
 
-    async def test_connector_record_remembers_its_stream_link_not_its_source_link(self) -> None:
+    async def test_connector_record_remembers_its_page_link_not_its_source_link(self) -> None:
         """Its source link (a live web page for the web connector) stays readable through fetch_url."""
         graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
         manager, _ = _make_manager(graph_provider=graph, blob_store=_connector_blob())
@@ -582,7 +580,7 @@ class TestRecordDownloadLinksAreRemembered:
         await manager.get_record_download_url(record_id="rec-1")
 
         issued = manager.chat_state[ISSUED_DOWNLOAD_LINKS_KEY]
-        assert issued_file(issued, "https://app.example/api/v1/knowledgeBase/stream/record/rec-1")
+        assert issued_file(issued, "https://app.example/record/rec-1")
         assert not issued_file(issued, "https://drive.example/x")
 
     async def test_connector_record_gives_a_signed_in_link_and_its_source_link(self) -> None:
@@ -594,11 +592,11 @@ class TestRecordDownloadLinksAreRemembered:
 
         body = json.loads(payload)
         assert success is True
-        assert body["url_type"] == "authenticated_link"
-        assert body["download_url"] == "https://app.example/api/v1/knowledgeBase/stream/record/rec-1"
+        assert body["url_type"] == "record_page"
+        assert body["download_url"] == "https://app.example/record/rec-1"
         assert body["source_url"] == "https://drive.example/x"
         assert body["file_name"] == "salaries.xlsx"
-        blob.get_record_stream_url.assert_awaited_once_with("rec-1")
+        blob.get_record_page_url.assert_awaited_once_with("rec-1")
         blob.get_download_url.assert_not_awaited()
 
     async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
@@ -637,7 +635,7 @@ class TestRecordDownloadLinksAreRemembered:
         manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
         out = await manager.get_record_download_url(record_id="rec-1")
         assert isinstance(out, ToolOutput) and out.success is False
-        blob.get_record_stream_url.assert_not_awaited()
+        blob.get_record_page_url.assert_not_awaited()
         assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
         return out
 
@@ -687,16 +685,16 @@ class TestRecordDownloadLinksAreRemembered:
         out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), AsyncMock(side_effect=provider_like))
         assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "connector_check_failed")
 
-    async def test_a_failed_stream_link_is_refused_as_unavailable(self) -> None:
+    async def test_a_failed_page_link_is_refused_as_unavailable(self) -> None:
         blob = _connector_blob()
-        blob.get_record_stream_url = AsyncMock(side_effect=TimeoutError("config down"))
+        blob.get_record_page_url = AsyncMock(side_effect=TimeoutError("config down"))
         graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
         manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
 
         out = await manager.get_record_download_url(record_id="rec-1")
 
         assert isinstance(out, ToolOutput) and out.success is False
-        assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "stream_url_failed")
+        assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "page_url_failed")
 
     async def test_a_missing_record_is_refused_as_not_found(self) -> None:
         manager, _ = _make_manager(graph_provider=_record_graph(record=None))
