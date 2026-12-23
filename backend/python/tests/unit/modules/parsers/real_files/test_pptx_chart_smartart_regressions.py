@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import copy
 import io
 import os
 import tracemalloc
@@ -296,3 +297,72 @@ def test_a_combo_of_many_plot_types_keeps_its_chart_line_short() -> None:
     first = blocks[0].split("\n")[0]
     assert len(first) == 2 * MAX_CHART_LABEL_CHARS and first.endswith("…"), first
     assert all(len(block.split("\n| c")[0]) <= CHART_BLOCK_CHARS for block in blocks)
+
+
+def _crafted_series(name: str, points: int, declared: int | None = None) -> str:
+    pts = "".join(f'<c:pt idx="{i}"><c:v>{i}</c:v></c:pt>' for i in range(points))
+    return (f'<c:ser xmlns:c="{_C}"><c:idx val="9"/><c:order val="9"/><c:tx><c:v>{name}</c:v></c:tx><c:val><c:numRef>'
+            f'<c:f>S!A1</c:f><c:numCache><c:ptCount val="{declared if declared is not None else points}"/>{pts}'
+            f'</c:numCache></c:numRef></c:val></c:ser>')
+
+
+def test_series_with_no_values_are_skipped_and_cost_nothing() -> None:
+    import time
+
+    from app.modules.parsers.pptx.chart_smartart import chart_text
+
+    prs, slide = _deck()
+    chart = _chart(slide)
+    plot = chart._chartSpace.chart.plotArea.xpath("./c:barChart")[0]
+    template = etree.fromstring(_crafted_series("EMPTYqz", 0, declared=2_000))
+    after = plot.xpath("./c:ser")[-1]
+    for _ in range(5_000):
+        after.addnext(copy.deepcopy(template))
+    tracemalloc.start()
+    started = time.perf_counter()
+    blocks = chart_text(chart, 1)
+    elapsed = time.perf_counter() - started
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert blocks == ["Chart (column clustered)\n| Category | Ships qz3d |\n| --- | --- |\n| c0 | 3 |\n| c1 | 4 |"]
+    assert elapsed < 5 and peak < 20_000_000, (elapsed, peak)
+
+
+def test_a_huge_series_by_rows_grid_keeps_every_series_and_cuts_rows_at_the_cell_cap(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    import time
+
+    from app.modules.parsers.pptx import chart_smartart
+    from tests.support.log_capture import assert_not_logged, logged_line
+
+    series, points = 400, 1_000
+    prs, slide = _deck()
+    chart = _chart(slide)
+    plot = chart._chartSpace.chart.plotArea.xpath("./c:barChart")[0]
+    for old in plot.xpath("./c:ser"):
+        plot.remove(old)
+    template = etree.fromstring(_crafted_series("GRID", points))
+    anchor = plot.xpath("./c:grouping")[0]
+    for s in reversed(range(series)):
+        ser = copy.deepcopy(template)
+        ser.find(f"{{{_C}}}tx/{{{_C}}}v").text = f"GRID{s:03d}"
+        anchor.addnext(ser)
+    kept = chart_smartart.MAX_CHART_CELLS // (series + 1)
+    tracemalloc.start()
+    started = time.perf_counter()
+    with caplog.at_level(logging.INFO, logger=chart_smartart.__name__):
+        blocks = chart_smartart.chart_text(chart, 3)
+    elapsed = time.perf_counter() - started
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    headers = [block.split("\n")[1] for block in blocks]
+    assert {f"GRID{s:03d}" for s in range(series)} <= {c[:7] for h in headers for c in h.strip("| ").split(" | ")}
+    first_group = [b for b, h in zip(blocks, headers, strict=True) if "| GRID000" in h]
+    rows = [line for block in first_group for line in block.split("\n")[3:]]
+    assert len(rows) == kept and rows[-1].startswith(f"| {kept} | {kept - 1} |"), rows[-1][:40]
+    line = logged_line(caplog.records, logging.INFO, "pptx.chart_cells_capped")
+    assert (line.slide_number, line.column_count, line.row_count, line.kept_count) == (3, series + 1, points, kept)
+    assert_not_logged(caplog.records, "GRID0")
+    assert elapsed < 30 and peak < 200_000_000, (elapsed, peak)

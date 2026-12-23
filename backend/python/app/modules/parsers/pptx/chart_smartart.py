@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MAX_CHART_ROWS = 2_000
+# Rows past MAX_CHART_CELLS // columns are not built (one counts-only line says so); series are never dropped.
+MAX_CHART_CELLS = 200_000
 # shortcut: a character budget, not tokens. Number-heavy table text runs about 1.5 characters per cl100k token, so a
 # block stays near 400 tokens: inside a 512-token embedding window with room for a context line. A deployment with a
 # smaller window cuts a block into windows again; count tokens here if one ever does.
@@ -57,6 +59,7 @@ _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _DIAGRAM_URI = _DGM[1:-1]
 _NS = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart", "a": _A[1:-1]}
+_VALUE_PATH = f"./{{{_NS['c']}}}val//{{{_NS['c']}}}pt/{{{_NS['c']}}}v"
 _XY_PLOTS = frozenset({"scatterChart", "bubbleChart"})
 # Points a diagram's author types into; the others (doc, pres, parTrans, sibTrans) hold layout, not content.
 _TEXT_POINTS = frozenset({"node", "asst"})
@@ -168,6 +171,12 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
         if not kind_plots:
             continue
         axis_line, header, rows, total = table(chart, kind_plots, date1904=date1904, limit=remaining)
+        if len(rows) < min(total, remaining):
+            logger.info(
+                "pptx.chart_cells_capped",
+                extra={"slide_number": slide_number, "column_count": len(header), "row_count": total,
+                       "kept_count": len(rows)},
+            )
         declared += total
         remaining -= len(rows)
         blocks.extend(_blocks([first, axis_line], header, rows, grouped=table is _category_table))
@@ -229,15 +238,19 @@ def _category_table(
     axes = _axes(chart, plots[0], "c:catAx c:dateAx")
     axis = axes[0] if axes else None
     value_axes = _axes(chart, plots[0], "c:valAx")
+    # A series with no cached value carries no data: skipped, so empty series cost neither columns nor rows.
+    series = [(x, ser, i) for i, (x, ser) in enumerate((x, ser) for x in plots for ser in _xp(x, "./c:ser"))
+              if ser.find(_VALUE_PATH) is not None]
+    limit = min(limit, max(MAX_CHART_CELLS // (len(series) + 1), 1))
     labels, total = _categories(axis, plots[0], date1904=date1904, limit=limit)
-    names, columns = [], []
-    for x in plots:
-        axis_format = next((f for f in map(_axis_format, _axes(chart, x, "c:valAx")) if f), None)
-        for ser in _xp(x, "./c:ser"):
-            names.append(_series_name(ser, len(names)))
-            values, declared = _values(ser, "c:val", x, axis_format, date1904=date1904, limit=limit)
-            columns.append(values)
-            total = max(total, declared)
+    names, columns, formats = [], [], {}
+    for x, ser, index in series:
+        if x not in formats:
+            formats[x] = next((f for f in map(_axis_format, _axes(chart, x, "c:valAx")) if f), None)
+        names.append(_series_name(ser, index))
+        values, declared = _values(ser, "c:val", x, formats[x], date1904=date1904, limit=limit)
+        columns.append(values)
+        total = max(total, declared)
     header = [_axis_title(axis) or ("Category" if labels else "Point"), *names]
     rows = [
         [labels[i] if i < len(labels) else ("" if labels else str(i + 1)), *(column.get(i, "") for column in columns)]
