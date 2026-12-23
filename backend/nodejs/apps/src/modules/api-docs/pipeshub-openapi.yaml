@@ -341,13 +341,13 @@ tags:
   - name: OAuth Configuration
     description: Admin management of OAuth credentials for connector types
   - name: Toolset Registry
-    description: Browse available toolsets and their configuration schemas for agent integrations
+    description: Browse available toolsets and their configuration schemas for agent integrations (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: Toolset Instances
-    description: Create, manage, and configure toolset instances for your organization
+    description: Create, manage, and configure toolset instances for your organization (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: Toolset Configuration
-    description: Configure authentication and settings for toolset instances
+    description: Configure authentication and settings for toolset instances (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: Toolset OAuth
-    description: OAuth 2.0 authorization flow for toolsets requiring user consent
+    description: OAuth 2.0 authorization flow for toolsets requiring user consent (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: MCP Server Catalog
     description: Well-known MCP (Model Context Protocol) servers that instances can be created from
   - name: MCP Server Instances

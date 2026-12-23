@@ -10551,6 +10551,7 @@
         "reason": {
           "noEngine": "Vyžaduje programovací engine. Nejprve nějaký vyberte.",
           "orgOff": "Vaše organizace nezapnula programovací enginy.",
+          "actionsOff": "Akce jsou pro vaši organizaci vypnuté.",
           "hasRepository": "Tento chat už pracuje na {{repo}}. Pro jiný repozitář založte nový chat."
         }
       }

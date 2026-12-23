@@ -134,9 +134,23 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+
+@inject
+async def _require_actions_enabled(
+    config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
+) -> None:
+    """Every toolset route answers 403 while the ``ENABLE_ACTIONS`` platform flag is off, and 503 when the settings
+    cannot be read or reached, as the MCP and API toolset routes do. Agents read toolsets in process, not here."""
+    if not await is_actions_enabled(config_service, on_unreadable="raise"):
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail="Actions are disabled for this organization.")
+
+
 router = APIRouter(
     prefix="/api/v1/toolsets", tags=["toolsets"],
-    dependencies=[Depends(path_log_fields(instance_id="toolset_id", agent_key="agent_id"))],
+    dependencies=[
+        Depends(_require_actions_enabled), Depends(path_log_fields(instance_id="toolset_id", agent_key="agent_id")),
+    ],
 )
 
 # What a token may send when it creates or renames a toolset instance. Everything else the
