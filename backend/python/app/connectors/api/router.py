@@ -638,7 +638,7 @@ async def _stream_artifact_from_storage(
 
         record_version = getattr(record, "version", 1)
         record_versions = getattr(record, "versions", []) or []
-        logger.info(
+        logger.debug(
             "Version-pinned stream: requested_version=%s record_version=%s "
             "versions_count=%d versions=%r",
             version, record_version, len(record_versions), record_versions,
@@ -660,7 +660,7 @@ async def _stream_artifact_from_storage(
                     status_code=HttpStatusCode.NOT_FOUND.value,
                     detail=not_found("This version of the file"),
                 ) from e
-        logger.info(
+        logger.debug(
             "Version-pinned stream: resolved storage_version=%s for registry version=%s",
             storage_version, version,
         )
@@ -675,7 +675,7 @@ async def _stream_artifact_from_storage(
     buffer_url = f"{storage_url}/api/v1/document/internal/{external_id}/buffer"
     if storage_version is not None:
         buffer_url = f"{buffer_url}?version={storage_version}"
-    logger.info("Version-pinned stream: final buffer_url=%s", buffer_url)
+    logger.debug("Version-pinned stream: final buffer_url=%s", buffer_url)
 
     jwt_payload = {
         "orgId": org_id,
@@ -2241,7 +2241,7 @@ async def stream_record_internal(
     and confined to that token's org.
     """
     try:
-        logger.info(f"Stream Record Start: {time.time()}")
+        logger.debug(f"Stream Record Start: {time.time()}")
         org_id = claims.get("orgId")
         if not org_id:
             raise HTTPException(
@@ -2554,7 +2554,7 @@ async def stream_record(
     Stream a record to the client.
     """
     try:
-        logger.info(f"Stream Record Start: {time.time()}")
+        logger.debug(f"Stream Record Start: {time.time()}")
         logger.debug(f"Convert To: {convertTo}")
 
         record, version, org_id, user_id = await _authorize_record_read(

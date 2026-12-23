@@ -4629,7 +4629,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 connector=self.display_name,
             )
         try:
-            self.logger.info(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
+            self.logger.debug(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
 
             if record.record_type in [RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST]:
                 # Check if this is a legacy record with HTML mime type

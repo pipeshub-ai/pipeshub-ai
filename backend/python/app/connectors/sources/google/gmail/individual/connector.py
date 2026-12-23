@@ -1183,7 +1183,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     api_base_url=gmail_api_base_url(),
                 )
                 drive_service = user_drive_client.get_client()
-                self.logger.info("Using user OAuth credentials for Drive access")
+                self.logger.debug("Using user OAuth credentials for Drive access")
             # A personal connection has no service account to fall back on.
             except GoogleAuthError as e:
                 self.logger.error(f"Failed to create Drive client: {e}")
@@ -1249,7 +1249,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False
 
-                    self.logger.info(f"Starting Drive file stream for {drive_file_id}")
+                    self.logger.debug(f"Starting Drive file stream for {drive_file_id}")
 
                     while not done:
                         try:
@@ -1293,7 +1293,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                                 chunk_error, connector=self.display_name
                             ) from chunk_error
 
-                    self.logger.info(
+                    self.logger.debug(
                         f"Drive file stream completed: {chunk_count} chunks, {total_bytes} total bytes"
                     )
 
@@ -1415,7 +1415,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
         if is_drive_file:
             # This is a Drive file, use Drive API directly
-            self.logger.info(f"Detected Drive file ID: {file_id}, using Drive API")
+            self.logger.debug(f"Detected Drive file ID: {file_id}, using Drive API")
             return await self._stream_from_drive(file_id, record, file_name, mime_type, convertTo)
 
         # Get parent message record using parent_external_record_id
@@ -1426,7 +1426,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
             if parent_record:
                 message_id = parent_record.external_record_id
-                self.logger.info(f"Found parent message ID: {message_id} from parent_external_record_id")
+                self.logger.debug(f"Found parent message ID: {message_id} from parent_external_record_id")
 
         if not message_id:
             self.logger.error(f"Parent message ID not found for attachment record {record.id}")
@@ -1480,7 +1480,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     "This attachment has no downloadable content in Gmail.",
                     connector=self.display_name,
                 )
-            self.logger.info(f"Found attachment ID: {actual_attachment_id}")
+            self.logger.debug(f"Found attachment ID: {actual_attachment_id}")
 
         # Try to get the attachment from Gmail
         try:
@@ -1561,7 +1561,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     detail="File ID not found in record"
                 )
 
-            self.logger.info(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
+            self.logger.debug(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
 
             # Check if gmail_data_source is initialized
             if not self.gmail_data_source:

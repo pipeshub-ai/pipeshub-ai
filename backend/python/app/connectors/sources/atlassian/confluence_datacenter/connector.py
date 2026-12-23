@@ -3268,7 +3268,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             StreamingResponse: Streaming response with page/comment HTML or file content
         """
         try:
-            self.logger.info(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
+            self.logger.debug(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
 
             if record.record_type in [RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST]:
                 # Page or blogpost - fetch HTML content based on record type

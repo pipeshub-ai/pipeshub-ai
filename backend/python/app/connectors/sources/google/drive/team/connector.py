@@ -6501,7 +6501,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="File ID not found in record"
                 )
-            self.logger.info(f"Streaming Drive file: {file_id}, convertTo: {convertTo}")
+            self.logger.debug(f"Streaming Drive file: {file_id}, convertTo: {convertTo}")
 
             # If the caller already told us exactly who to impersonate, try that first —
             # no need to search permission holders. resolve_explicit_user raises if a
@@ -6540,7 +6540,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 lambda service: self._get_file_metadata_from_drive(file_id, service),
             )
             if resolved_email:
-                self.logger.info(f"Streaming Drive file {file_id} as {resolved_email}")
+                self.logger.debug(f"Streaming Drive file {file_id} as {resolved_email}")
             if (
                 self.drive_data_source
                 and drive_service is self.drive_data_source.client
@@ -6602,7 +6602,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 )
 
             if wants_pdf:
-                self.logger.info(f"Converting file to PDF: {file_name}")
+                self.logger.debug(f"Converting file to PDF: {file_name}")
                 directory = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
                 try:
                     input_path = safe_conversion_input(directory, resolve_extension(file_metadata) or "bin")

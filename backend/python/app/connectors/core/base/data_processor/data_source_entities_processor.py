@@ -2925,7 +2925,7 @@ class DataSourceEntitiesProcessor:
 
         if edges_to_create:
             await tx_store.batch_create_entity_relations(edges_to_create)
-            self.logger.info(
+            self.logger.debug(
                 f"Created {len(edges_to_create)} entity relation edges for message {message.id}"
             )
 
@@ -3996,7 +3996,7 @@ class DataSourceEntitiesProcessor:
                 record.md5_hash = None
             restored_from_trash = True
             platform_events.emit("record.restored", source=DeleteSource.CONNECTOR.value, count=1)
-            self.logger.info(
+            self.logger.debug(
                 "Restoring %s (%s) from the trash: the source has it again", record.record_name, existing_record.id
             )
 

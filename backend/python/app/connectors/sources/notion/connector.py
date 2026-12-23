@@ -2373,7 +2373,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             StreamingResponse: JSON streaming response with BlocksContainer or comment data
         """
         try:
-            self.logger.info(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
+            self.logger.debug(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
 
             if not self.data_source:
                 raise connector_not_ready(self.display_name)

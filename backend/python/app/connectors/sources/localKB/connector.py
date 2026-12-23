@@ -192,7 +192,7 @@ class KnowledgeBaseConnector(BaseConnector):
                         else:
                             # Local storage: the endpoint serves the file directly
                             # Return None to indicate we need to handle this differently in stream_record
-                            self.logger.info(f"Local storage detected for record {record.id}, will stream with auth")
+                            self.logger.debug(f"Local storage detected for record {record.id}, will stream with auth")
                             return None
                     else:
                         error_text = await response.text()

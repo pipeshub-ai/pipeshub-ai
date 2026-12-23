@@ -1584,7 +1584,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
         if getattr(record, "is_placeholder", False) is True:
             raise not_found_at_source(self.display_name)
         try:
-            self.logger.info(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
+            self.logger.debug(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
 
             if record.record_type == RecordType.WEBPAGE:
                 content = await self._fetch_article_content(

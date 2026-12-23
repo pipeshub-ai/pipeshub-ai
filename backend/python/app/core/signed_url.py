@@ -118,7 +118,7 @@ class SignedUrlHandler:
                 algorithm=self.signed_url_config.algorithm,
             )
 
-            self.logger.info(
+            self.logger.debug(
                 "Created signed URL for record %s with connector %s",
                 record_id,
                 connector,

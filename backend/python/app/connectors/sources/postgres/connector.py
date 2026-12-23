@@ -1644,7 +1644,7 @@ class PostgreSQLConnector(BaseConnector):
                 detail = TableDetail.model_validate(table_info_response.data)
                 columns: list[ColumnInfo] = detail.columns
                 primary_keys = list(detail.primary_keys or [])
-                self.logger.info(f"✅ Retrieved {len(columns)} columns for {schema}.{table}")
+                self.logger.debug(f"✅ Retrieved {len(columns)} columns for {schema}.{table}")
 
                 # These queries only fail on a driver error — a table with no
                 # constraints succeeds with an empty list — so degrading here

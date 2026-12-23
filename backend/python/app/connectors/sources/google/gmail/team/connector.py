@@ -1881,7 +1881,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 delegated_scopes=GMAIL_WORKSPACE_DELEGATED_SCOPES["drive"],
             )
             drive_service = drive_client.get_client()
-            self.logger.info(
+            self.logger.debug(
                 f"Using delegated Drive access as {user_email or 'the admin'} for {drive_file_id}"
             )
 
@@ -1936,7 +1936,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False
 
-                    self.logger.info(f"Starting Drive file stream for {drive_file_id}")
+                    self.logger.debug(f"Starting Drive file stream for {drive_file_id}")
 
                     while not done:
                         try:
@@ -1980,7 +1980,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                                 chunk_error, connector=self.display_name
                             ) from chunk_error
 
-                    self.logger.info(
+                    self.logger.debug(
                         f"Drive file stream completed: {chunk_count} chunks, {total_bytes} total bytes"
                     )
 
@@ -2114,13 +2114,13 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         parsed_drive = parse_drive_attachment_record_id(file_id)
         if parsed_drive is not None:
             _user_id, bare_drive_file_id = parsed_drive
-            self.logger.info(f"Detected Drive file ID: {bare_drive_file_id}, using Drive API")
+            self.logger.debug(f"Detected Drive file ID: {bare_drive_file_id}, using Drive API")
             return await self._stream_from_drive(
                 bare_drive_file_id, record, file_name, mime_type, convertTo, user_email
             )
         # Records written before the scoped id stored the bare Drive file id.
         if "~" not in file_id:
-            self.logger.info(f"Detected legacy Drive file ID: {file_id}, using Drive API")
+            self.logger.debug(f"Detected legacy Drive file ID: {file_id}, using Drive API")
             return await self._stream_from_drive(
                 file_id, record, file_name, mime_type, convertTo, user_email
             )
@@ -2134,7 +2134,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             )
             if parent_record:
                 message_id = parent_record.external_record_id
-                self.logger.info(f"Found parent message ID: {message_id} from parent_external_record_id")
+                self.logger.debug(f"Found parent message ID: {message_id} from parent_external_record_id")
 
         if not message_id:
             self.logger.error(f"Parent message ID not found for attachment record {record.id}")
@@ -2182,7 +2182,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     "This attachment has no downloadable content in Gmail.",
                     connector=self.display_name,
                 )
-            self.logger.info(f"Found attachment ID: {actual_attachment_id}")
+            self.logger.debug(f"Found attachment ID: {actual_attachment_id}")
 
         # Try to get the attachment from Gmail
         try:
@@ -2263,7 +2263,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     detail="File ID not found in record"
                 )
 
-            self.logger.info(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
+            self.logger.debug(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
 
             # If the caller already told us exactly who to impersonate, use that
             # directly — no need to search permission holders. Only fall back to the

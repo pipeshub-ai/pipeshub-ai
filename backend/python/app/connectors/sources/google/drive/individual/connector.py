@@ -1831,7 +1831,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="File ID not found in record",
                 )
-            self.logger.info(f"Streaming Drive file: {file_id}, convertTo: {convertTo}")
+            self.logger.debug(f"Streaming Drive file: {file_id}, convertTo: {convertTo}")
             if not self.google_client or not self.drive_data_source:
                 raise connector_not_ready(self.display_name)
 

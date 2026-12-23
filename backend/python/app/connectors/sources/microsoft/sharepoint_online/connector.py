@@ -4654,7 +4654,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 )
 
             elif record.record_type == RecordType.SHAREPOINT_PAGE:
-                self.logger.info("streaming sharepoint page")
+                self.logger.debug("streaming sharepoint page")
                 site_id = record.external_record_group_id
                 page_id = record.external_record_id
 
