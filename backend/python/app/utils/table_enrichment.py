@@ -54,13 +54,15 @@ from app.modules.parsers.excel.prompt_template import (
 from app.services.model_identity.call_context import peek_call_context
 from app.services.paid_cache.access import cached_model_call, remember_cache
 from app.services.paid_cache.keys import KIND_TABLE_ROWS, KIND_TABLE_SUMMARY
+from app.services.paid_calls.accessors import indexing_table_model, tables_allowed
+from app.services.paid_calls.interface import TablePurpose
+from app.services.paid_calls.table_sites import table_call
 
 # Imported as a module, not by name: ~30 tests patch
 # module-level `from ... import name` here would bind its own reference and silently
 # bypass those patches.
 from app.utils import indexing_helpers
 from app.utils import streaming as _streaming
-from app.utils.aimodels import INDEXING_SDK_RETRIES
 from app.utils.concurrency import (
     MAX_CONCURRENT_ROW_BATCHES,
     MAX_CONCURRENT_TABLES,
@@ -76,7 +78,7 @@ from app.utils.indexing_metrics import (
     note_table_result,
     track_indexing_enrichment,
 )
-from app.utils.llm import LLMNotConfiguredError, get_llm_for_role
+from app.utils.llm import LLMNotConfiguredError
 from app.utils.streaming import invoke_with_structured_output_and_reflection
 from app.utils.table_row_memory import (
     StoredTable,
@@ -414,28 +416,14 @@ async def _call_row_batch(
     keys = row_keys(rows_data)
     guard = run.prompt_guard(list(rows_data)) if run.prompt_guard else nullcontext(list(rows_data))
     with guard as prompt_rows:
-        messages = keyed_row_text_prompt.format_messages(
-            table_summary=run.summary,
-            row_count=len(rows_data),
-            keyed_rows_data=format_rows_with_keys(prompt_rows, keys),
-        )
+        variables = {
+            "table_summary": run.summary,
+            "row_count": len(rows_data),
+            "keyed_rows_data": format_rows_with_keys(prompt_rows, keys),
+            "keys": list(keys),
+        }
         try:
-            parsed = await cached_model_call(
-                KIND_TABLE_ROWS,
-                llm=run.llm,
-                template=keyed_row_text_prompt,
-                rendered=_rendered(messages),
-                params={"flow": _FLOW_ROWS},
-                call=lambda: invoke_with_structured_output_and_reflection(
-                    run.llm, messages, KeyedRowDescriptions, _REFLECTIONS, raise_call_errors=True,
-                    max_output_tokens=row_batch_output_cap(len(rows_data)), raise_truncated=True,
-                    raise_oversized_number=True,
-                ),
-                encode=lambda answer: answer.model_dump(),
-                decode=_strict_decode_keyed(KeyedRowDescriptions),
-                cacheable=lambda answer: _complete(align_by_key(answer.descriptions, keys)),
-                config_service=run.config_service,
-            )
+            parsed = await table_call(run.llm, TablePurpose.TABLE_ROWS, variables, config_service=run.config_service)
         except NonRetryableError:
             _publish_stop()
             raise
@@ -662,14 +650,10 @@ async def indexing_llm_or_none(config_service: Any, logger: Logger) -> Optional[
     A model that is set up but cannot be built still raises, so the record retries, and so does an AI mode that
     cannot be read.
     """
-    from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
-
-    if not await indexing_allows(TABLE_LLM):
+    if not await tables_allowed():
         return None
     try:
-        llm, _ = await get_llm_for_role(
-            config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-        )
+        llm = await indexing_table_model(config_service)
     except LLMNotConfiguredError:
         logger.info("No AI model is set up: tables are indexed with plain row text")
         return None
@@ -740,17 +724,28 @@ async def _first_call(
     known_headers: Optional[list[str]],
 ) -> Optional[TableEnrichment]:
     """Summary, headers and the first batch's descriptions in one call. Raises if the call fails."""
+    return await table_call(llm, TablePurpose.TABLE_FIRST, {
+        "row_count": len(send_batch),
+        "keyed_rows_data": format_rows_with_keys(list(send_batch), keys, numbered=True),
+        "keys": list(keys),
+        "known_headers": None if known_headers is None else list(known_headers),
+    })
+
+
+async def first_site(llm: Any, v: Mapping[str, Any], config_service: Any) -> Optional[TableEnrichment]:  # noqa: ANN401
+    """The site of ``table_first``: run in the pod with a real model, and in core for a remote record."""
+    keys = v["keys"]
     messages = table_enrichment_prompt.format_messages(
-        row_count=len(send_batch),
-        keyed_rows_data=format_rows_with_keys(list(send_batch), keys, numbered=True),
-        header_context=_header_context(known_headers),
+        row_count=v["row_count"],
+        keyed_rows_data=v["keyed_rows_data"],
+        header_context=_header_context(v.get("known_headers")),
     )
     return await cached_model_call(
         KIND_TABLE_SUMMARY,
         llm=llm,
         template=table_enrichment_prompt,
         rendered=_rendered(messages),
-        params={"flow": _FLOW_COMBINED, "count": len(send_batch)},
+        params={"flow": _FLOW_COMBINED, "count": v["row_count"]},
         call=lambda: invoke_with_structured_output_and_reflection(
             llm, messages, TableEnrichment, _REFLECTIONS, raise_call_errors=True,
             max_output_tokens=TABLE_CALL_MAX_OUTPUT_TOKENS, raise_oversized_number=True,
@@ -759,7 +754,12 @@ async def _first_call(
         decode=_strict_decode_keyed(TableEnrichment),
         # Rows the model left out must be asked for again, not replayed from the cache.
         cacheable=lambda enrichment: _complete(align_by_key(enrichment.descriptions, keys)),
+        config_service=config_service,
     )
+
+
+def first_codec() -> tuple[Callable[[Any], Any], Callable[[Any], Any]]:
+    return (lambda answer: answer.model_dump()), _strict_decode_keyed(TableEnrichment)
 
 
 async def _summary_and_headers_call(
@@ -767,17 +767,26 @@ async def _summary_and_headers_call(
 ) -> Optional[TableSummaryHeaders]:
     """Summary and headers alone, for a first call that did not give them. Raises if the call fails."""
     sample = list(send_batch[:SUMMARY_SAMPLE_ROWS])
+    return await table_call(llm, TablePurpose.TABLE_SUMMARY_HEADERS, {
+        "row_count": len(sample),
+        "numbered_rows_data": indexing_helpers.format_rows_with_index(sample),
+        "known_headers": None if known_headers is None else list(known_headers),
+    })
+
+
+async def summary_headers_site(llm: Any, v: Mapping[str, Any], config_service: Any) -> Optional[TableSummaryHeaders]:  # noqa: ANN401
+    """The site of ``table_summary_headers``."""
     messages = table_summary_headers_prompt.format_messages(
-        row_count=len(sample),
-        numbered_rows_data=indexing_helpers.format_rows_with_index(sample),
-        header_context=_header_context(known_headers),
+        row_count=v["row_count"],
+        numbered_rows_data=v["numbered_rows_data"],
+        header_context=_header_context(v.get("known_headers")),
     )
     return await cached_model_call(
         KIND_TABLE_SUMMARY,
         llm=llm,
         template=table_summary_headers_prompt,
         rendered=_rendered(messages),
-        params={"flow": _FLOW_SUMMARY, "count": len(sample)},
+        params={"flow": _FLOW_SUMMARY, "count": v["row_count"]},
         call=lambda: invoke_with_structured_output_and_reflection(
             llm, messages, TableSummaryHeaders, _REFLECTIONS, raise_call_errors=True,
             max_output_tokens=TABLE_CALL_MAX_OUTPUT_TOKENS, raise_oversized_number=True,
@@ -785,7 +794,40 @@ async def _summary_and_headers_call(
         encode=lambda answer: answer.model_dump(),
         decode=TableSummaryHeaders.model_validate,
         cacheable=lambda answer: bool((answer.summary or "").strip()),
+        config_service=config_service,
     )
+
+
+def summary_headers_codec() -> tuple[Callable[[Any], Any], Callable[[Any], Any]]:
+    return (lambda answer: answer.model_dump()), TableSummaryHeaders.model_validate
+
+
+async def rows_site(llm: Any, v: Mapping[str, Any], config_service: Any) -> Optional[KeyedRowDescriptions]:  # noqa: ANN401
+    """The site of ``table_rows`` (one keyed row batch)."""
+    keys = v["keys"]
+    messages = keyed_row_text_prompt.format_messages(
+        table_summary=v["table_summary"], row_count=v["row_count"], keyed_rows_data=v["keyed_rows_data"],
+    )
+    return await cached_model_call(
+        KIND_TABLE_ROWS,
+        llm=llm,
+        template=keyed_row_text_prompt,
+        rendered=_rendered(messages),
+        params={"flow": _FLOW_ROWS},
+        call=lambda: invoke_with_structured_output_and_reflection(
+            llm, messages, KeyedRowDescriptions, _REFLECTIONS, raise_call_errors=True,
+            max_output_tokens=row_batch_output_cap(v["row_count"]), raise_truncated=True,
+            raise_oversized_number=True,
+        ),
+        encode=lambda answer: answer.model_dump(),
+        decode=_strict_decode_keyed(KeyedRowDescriptions),
+        cacheable=lambda answer: _complete(align_by_key(answer.descriptions, keys)),
+        config_service=config_service,
+    )
+
+
+def rows_codec() -> tuple[Callable[[Any], Any], Callable[[Any], Any]]:
+    return (lambda answer: answer.model_dump()), _strict_decode_keyed(KeyedRowDescriptions)
 
 
 async def _stored_texts_for(rows: Sequence[Sequence[str]], known_header_row_count: Optional[int]) -> Optional[StoredTable]:
@@ -1461,9 +1503,7 @@ async def tables_without_model(config: Optional[Mapping[str, Any]]) -> bool:
     indexing sends when the org's AI mode turns table summaries off), or the org bound to the work runs such a mode."""
     if (config or {}).get("skip_table_enrichment"):
         return True
-    from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
-
-    return not await indexing_allows(TABLE_LLM)
+    return not await tables_allowed()
 
 
 def with_plain_table_summaries(container: Any) -> Any:  # noqa: ANN401 - a BlocksContainer

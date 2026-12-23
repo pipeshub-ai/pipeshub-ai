@@ -1,5 +1,4 @@
 import asyncio
-import functools
 import itertools
 import json
 import logging
@@ -12,7 +11,6 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage
 from lxml import etree
 from openpyxl.cell.cell import Cell, MergedCell
 from openpyxl.utils import get_column_letter
@@ -41,9 +39,6 @@ from app.modules.parsers.excel.limits import (
 )
 from app.modules.parsers.excel.prompt_template import (
     ExcelHeaderDetection,
-    TableHeaders,
-    excel_header_detection_prompt,
-    excel_header_generation_prompt,
     sheet_summary_prompt,
     table_summary_prompt,
 )
@@ -68,16 +63,11 @@ from app.modules.parsers.plain_table_layout import (
     table_row_cap,
     table_summary_lead,
 )
-from app.modules.pipeline.ai_mode import indexing_mode
-from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
-from app.services.paid_cache.access import cached_model_call
-from app.services.paid_cache.keys import (
-    KIND_EXCEL_HEADERS,
-    KIND_TABLE_SUMMARY,
-)
+from app.services.paid_calls.accessors import indexing_table_model, mode_is_private
+from app.services.paid_calls.interface import TablePurpose
+from app.services.paid_calls.table_sites import table_call
 from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult
 from app.services.resource_governor.kinds import ParseKind
-from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
 from app.utils.cooperative_yield import CooperativeYield
@@ -90,13 +80,7 @@ from app.utils.error_class import (
 )
 from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
-from app.utils.is_truncated import is_truncated
-from app.utils.llm import get_llm_for_role
-from app.utils.opik import get_llm_invoke_config
 from app.utils.spool import SpoolHandle
-from app.utils.streaming import (
-    invoke_with_structured_output_and_reflection,
-)
 from app.utils.table_enrichment import (
     PlainRowText,
     RetryBudget,
@@ -171,8 +155,9 @@ _TEXT_WEIGHT = 2
 # prompts only need the shape of a value; the row-text prompt keeps long prose in full.
 _PROMPT_SAMPLE_CHARS = 2000
 _PROMPT_ROW_VALUE_CHARS = 20000
-# Copies of a row-text prompt's text alive at once: cut values, json, numbered rows, joined text, messages.
-_PROMPT_COPIES = 5
+# Copies of a row-text prompt's text alive at once: cut values, json, numbered rows, joined text, messages, and the
+# template variable the table call holds while its site builds the messages.
+_PROMPT_COPIES = 6
 
 
 def _cut_for_prompt(value: object, limit: int) -> object:
@@ -619,14 +604,12 @@ class ExcelParser:
             plain = await tables_without_model(config)
             llm = None
             if not plain:
-                llm, _ = await get_llm_for_role(
-                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-                )
+                llm = await indexing_table_model(self.config_service)
             # openpyxl's load is synchronous and can take seconds on large
             # workbooks; keep it off the event loop.
             await asyncio.to_thread(document_parser.load_workbook_from_binary, content)
             # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
-            private = (await indexing_mode()).private
+            private = await mode_is_private()
             if llm is None:
                 blocks_containers = await document_parser.create_blocks_plain(private=private)
             else:
@@ -1491,21 +1474,8 @@ class ExcelParser:
             rows_text = "\n".join(rows_text_lines)
 
             self.logger.info("Calling LLM for header detection")
-            messages = excel_header_detection_prompt.format_messages(
-                rows_text=rows_text
-            )
-
-            # Use centralized utility with reflection
-            parsed_response = await cached_model_call(
-                KIND_EXCEL_HEADERS,
-                llm=llm,
-                template=excel_header_detection_prompt,
-                rendered=rows_text,
-                params={"flow": "detect"},
-                call=lambda: invoke_with_structured_output_and_reflection(llm, messages, ExcelHeaderDetection),
-                encode=lambda detected: detected.model_dump(),
-                decode=ExcelHeaderDetection.model_validate,
-                config_service=self.config_service,
+            parsed_response = await table_call(
+                llm, TablePurpose.EXCEL_HEADER_DETECTION, {"rows_text": rows_text}, config_service=self.config_service,
             )
 
             if parsed_response is not None:
@@ -1575,32 +1545,22 @@ class ExcelParser:
             # Format as JSON string for prompt
             sample_data_str = json.dumps(formatted_samples, indent=2, ensure_ascii=False)
 
-            # Initial messages
-            messages = excel_header_generation_prompt.format_messages(
-                sample_data=sample_data_str,
-                column_count=column_count,
-                sample_count=len(formatted_samples),
-            )
-
-            # Retry loop for count mismatches
+            # Retry loop for count mismatches: each retry carries the earlier wrong answers (``prior``), and core rebuilds
+            # the conversation from them
+            prior: list[list[str]] = []
             for attempt in range(MAX_HEADER_COUNT_RETRIES + 1):
                 if attempt > 0:
                     self.logger.info(f"Retry attempt {attempt}/{MAX_HEADER_COUNT_RETRIES} for header generation")
                 else:
                     self.logger.info("Calling LLM for header generation (initial attempt)")
 
-                # Use centralized utility with reflection for parse errors
-                parsed_response = await cached_model_call(
-                    KIND_EXCEL_HEADERS,
-                    llm=llm,
-                    template=excel_header_generation_prompt,
-                    rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
-                    params={"flow": "generate", "columns": column_count},
-                    call=functools.partial(invoke_with_structured_output_and_reflection, llm, messages, TableHeaders),
-                    encode=lambda generated: generated.model_dump(),
-                    decode=TableHeaders.model_validate,
-                    cacheable=lambda generated: len(generated.headers) == column_count,
-                    config_service=self.config_service,
+                variables: dict[str, Any] = {
+                    "sample_data": sample_data_str, "column_count": column_count, "sample_count": len(formatted_samples),
+                }
+                if prior:
+                    variables["prior"] = prior
+                parsed_response = await table_call(
+                    llm, TablePurpose.EXCEL_HEADER_GENERATION, variables, config_service=self.config_service,
                 )
 
                 if parsed_response is not None and parsed_response.headers:
@@ -1617,37 +1577,10 @@ class ExcelParser:
                             f"Headers: {generated_headers}"
                         )
 
-                        # If we have retries left, add reflection message for count correction
+                        # If we have retries left, ask again with this wrong answer in the conversation
                         if attempt < MAX_HEADER_COUNT_RETRIES:
                             self.logger.info("Adding reflection message to correct header count")
-
-                            # Convert messages to list if not already
-                            messages_list = list(messages)
-
-                            # Add the failed response to context
-                            failed_response = json.dumps({"headers": generated_headers}, indent=2, ensure_ascii=False)
-                            messages_list.append(AIMessage(content=failed_response))
-
-                            # Add reflection prompt
-                            reflection_prompt = f"""Your previous response contained {len(generated_headers)} headers, but I need EXACTLY {column_count} headers.
-
-Previous headers you provided: {generated_headers}
-
-ERROR: You returned {len(generated_headers)} headers but the data has {column_count} columns.
-
-Please correct your response:
-- Analyze the sample data again carefully
-- Count that there are {column_count} columns in the data
-- Generate EXACTLY {column_count} headers, one for each column
-- Verify your count before responding
-
-Respond with ONLY a JSON object with EXACTLY {column_count} headers:
-{{
-    "headers": ["Header1", "Header2", ..., "Header{column_count}"]
-}}"""
-
-                            messages_list.append(HumanMessage(content=reflection_prompt))
-                            messages = messages_list
+                            prior = [*prior, list(generated_headers)]
                             continue  # Try again
                         else:
                             # Out of retries, try smart fallback
@@ -1708,16 +1641,6 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         return consolidated
 
-    async def _call_llm(self, messages: list[Any]) -> AIMessage:
-        """Through the LLM gateway: its cap, the provider's breaker and its 429 retries."""
-        return await get_llm_gateway().invoke(  # type: ignore[no-any-return]
-            self.llm,
-            messages,
-            provider=provider_key(self.llm),
-            call_site="table_summary",
-            config=get_llm_invoke_config(self.llm),
-        )
-
     async def get_tables_in_sheet(self, sheet_name: str, llm: BaseChatModel) -> list[dict[str, Any]]:
         """Get all tables in a specific sheet with LLM-based header detection/generation
 
@@ -1765,30 +1688,10 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             ]
 
             # Get summary from LLM with retry
-            messages = self.table_summary_prompt.format_messages(
-                headers=[_cut_for_prompt(h, _PROMPT_SAMPLE_CHARS) for h in table["headers"]], sample_data=json.dumps(sample_data, indent=2, ensure_ascii=False)
-            )
-            truncated = False
-
-            async def paid_summary() -> str:
-                nonlocal truncated
-                response = await self._call_llm(messages)
-                truncated = is_truncated(response)
-                # Gemini and similar return content as a list of blocks, not a string.
-                text = coerce_message_content_to_text(response.content)
-                if '</think>' in text:
-                    text = text.split('</think>')[-1]
-                return text
-
-            summary = await cached_model_call(
-                KIND_TABLE_SUMMARY,
-                llm=self.llm,
-                template=self.table_summary_prompt,
-                rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
-                call=paid_summary,
-                encode=lambda text: text,
-                decode=str,
-                cacheable=lambda text: bool(text.strip()) and not truncated,
+            summary = await table_call(
+                self.llm, TablePurpose.EXCEL_SUMMARY,
+                {"headers": str([_cut_for_prompt(h, _PROMPT_SAMPLE_CHARS) for h in table["headers"]]),
+                 "sample_data": json.dumps(sample_data, indent=2, ensure_ascii=False)},
                 config_service=self.config_service,
             )
             self.logger.info("Table summary generated")

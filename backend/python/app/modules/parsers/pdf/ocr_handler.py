@@ -7,6 +7,8 @@ from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from pdfplumber.page import Page
 
     from app.config.configuration_service import ConfigurationService
@@ -160,20 +162,25 @@ class OCRHandler:
             logger=self.logger,
             config=cast("ConfigurationService", config),
             contain_page_refusals=bool(kwargs.get("contain_page_refusals", False)),
+            remote_pages=cast("Callable[[str, int, bool], Awaitable[str]] | None", kwargs.get("remote_pages")),
         )
 
-    async def process_document(self, content: bytes) -> Dict[str, Any]:
+    async def process_document(
+        self, content: bytes, *, remote_pages: "Callable[[str, int, bool], Awaitable[str]] | None" = None,
+    ) -> Dict[str, Any]:
         """
         Process document using a fresh OCR strategy instance.
 
         Args:
             content: PDF document content as bytes
+            remote_pages: reads a page in the trusted core (the record's paid calls run there); None: this process
+                makes them itself
 
         Returns:
             Dict containing extracted text and layout information
         """
         self.logger.info("Starting document processing")
-        strategy = self._create_strategy(self.provider, **self._strategy_kwargs)
+        strategy = self._create_strategy(self.provider, **self._strategy_kwargs, remote_pages=remote_pages)
         self.logger.debug("Loading document")
         await strategy.load_document(content)
         return strategy.document_analysis_result
