@@ -2096,6 +2096,38 @@ describe('Knowledge base page — uploading', () => {
     expect(screen.queryByRole('menuitem', { name: /Upload data$/ })).toBeNull();
   });
 
+  it('opens the upload panel for files dropped on the list', async () => {
+    await openEngineering();
+    const file = fileOfSize('readme.txt', 10);
+    const dataTransfer = { types: ['Files'], items: [{ getAsFile: () => file }], files: [file] };
+
+    // false: the page took the drop, so the browser does not open the file.
+    expect(fireEvent.drop(row('spec.pdf'), { dataTransfer })).toBe(false);
+
+    expect(await screen.findByRole('button', { name: 'Upload chosen files' })).toBeTruthy();
+  });
+
+  it('only keeps the browser from opening a dropped file where the person may not upload', async () => {
+    permissions.denied.add('editCollection');
+    await openEngineering();
+    const file = fileOfSize('readme.txt', 10);
+    const dataTransfer = { types: ['Files'], items: [{ getAsFile: () => file }], files: [file] };
+
+    expect(fireEvent.drop(row('spec.pdf'), { dataTransfer })).toBe(false);
+
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Upload chosen files' })).toBeNull();
+  });
+
+  it('lists the files again once the network is back', async () => {
+    await openEngineering();
+    api.hub.loadFolderData.mockClear();
+
+    fireEvent(window, new Event('online'));
+
+    await waitFor(() => expect(api.hub.loadFolderData).toHaveBeenCalled());
+  });
+
   it('marks every file failed when the upload connection drops', async () => {
     await openEngineering();
     const a = fileOfSize('a.txt', 10);

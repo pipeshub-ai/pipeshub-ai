@@ -520,9 +520,11 @@ export function UploadProgressTracker() {
               onValueChange={setActiveTab}
               items={TRACKER_TABS.map((tab) => ({
                 value: tab,
-                label: `${t(`uploadProgress.tab_${tab}`, {
+                label: t(`uploadProgress.tab_${tab}`, {
                   defaultValue: tab === 'all' ? 'All' : tab === 'completed' ? 'Completed' : 'Failed',
-                })} (${tabCount(tab)})`,
+                }),
+                // Not in the label: a label that is too long is cut, the number never.
+                badge: ` (${tabCount(tab)})`,
               }))}
             />
           </Box>
