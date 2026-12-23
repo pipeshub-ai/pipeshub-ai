@@ -3023,6 +3023,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/support/pending-reaps-contract.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/unsent-attachments.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/principal-erasure.mongo.itest.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/project-chats-hand-over.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/principal-erasure.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/redis-org-eraser.test.ts",
         "backend/python/tests/unit/harness/test_opik_conversation_trace.py",
