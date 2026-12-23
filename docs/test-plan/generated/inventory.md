@@ -274,6 +274,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 ### PIN Run-config resolver and pinner
 
+- `backend/nodejs/apps/tests/modules/agent-harness/actions-off-definition.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/ai-mode-pin.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/c410-run-policy.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/canary-definition.test.ts` unit
@@ -4195,6 +4196,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/request-extras-absent.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/request-extras.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/saved-agent-capabilities.test.ts` unit
+- `frontend/app/(main)/chat/__tests__/saved-tool-switches.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/search-results-meta.test.tsx` unit
 - `frontend/app/(main)/chat/__tests__/send-before-models-load.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/sidebar-lists-store.test.ts` unit
@@ -4228,6 +4230,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/tool-approval-request.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/tool-approval.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/tool-result-view.test.ts` unit
+- `frontend/app/(main)/chat/__tests__/tool-switches-request.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/typed-link-words.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/unavailable-tools.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/unread-conversations.test.ts` unit
@@ -4282,6 +4285,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/__tests__/mention-menu.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet-project.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet.test.tsx` unit
+- `frontend/app/(main)/chat/components/__tests__/model-picker-harness-off.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/model-picker-unavailable.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/pasted-text-chip.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/qafix3-activity-wording.test.tsx` unit
@@ -4312,6 +4316,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper-intercept.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper-queue.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper.test.tsx` unit
+- `frontend/app/(main)/chat/components/chat-panel/__tests__/tool-switches.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/__tests__/web-search-setup-dialog.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/__tests__/wp26-repo-picker.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/expansion-panels/__tests__/agent-scoped-actions-connect.test.tsx` unit
@@ -4512,6 +4517,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/prompt-library/__tests__/prompt-library-dialog.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/hidden-source-link.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/narrowing.test.ts` unit
+- `frontend/app/(main)/chat/components/search-results/__tests__/phone-card-name.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/record-provenance.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/search-copy.test.ts` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/search-filter-row-extras.test.tsx` unit
