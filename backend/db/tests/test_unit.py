@@ -1044,3 +1044,24 @@ def test_lint_reads_backslash_escapes_in_an_e_string(tmp_path, sql, flagged):
     py.write_text('revision = "graph_0003"\n\n\ndef upgrade():\n    op.execute(' + repr(sql) + ')\n')
     assert any("may DROP INDEX" in m for m in lint.lint_revision(py, {"graph": 2})) is flagged, sql
 
+
+
+def test_the_migration_and_admin_urls_get_the_services_tls_note(monkeypatch, caplog):
+    import logging
+
+    from db import bootstrap_roles, tls
+
+    monkeypatch.delenv("PGSSLMODE", raising=False)
+    monkeypatch.delenv("PG_ALLOW_PLAINTEXT", raising=False)
+    # the copy in the migration image: the same file the services load, by path, without the app package
+    assert tls._module().__file__ == str(locations.BACKEND_DIR / "python" / "app" / "core" / "db" / "tls.py")
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://pipeshub_migrate:pw@db.example.com/x")
+    monkeypatch.setenv("PG_ADMIN_URL", "postgresql://admin:pw@db.example.com/x?sslmode=require")
+    monkeypatch.setattr(bootstrap_roles.psycopg, "connect", lambda *a, **k: (_ for _ in ()).throw(SystemExit(9)))
+    with caplog.at_level(logging.WARNING):
+        migrate.migrate_url()
+        with pytest.raises(SystemExit):
+            bootstrap_roles.main([])
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_MIGRATE_URL"]
+    assert "pw" not in caplog.text and "db.example.com" not in caplog.text

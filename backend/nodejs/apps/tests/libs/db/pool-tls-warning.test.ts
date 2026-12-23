@@ -3,51 +3,84 @@ import sinon from 'sinon';
 import {
   createPgPool,
   plaintextRemoteWarning,
+  tlsState,
 } from '../../../src/libs/db/pool';
 import { Logger } from '../../../src/libs/services/logger.service';
+import { envGuard } from '../../helpers/env-guard';
 
 const secret = 's3cretpw';
 const url = (rest: string) => `postgresql://app:${secret}@${rest}`;
 
-describe('plaintextRemoteWarning', () => {
-  for (const q of [
-    '',
-    '?sslmode=disable',
-    '?sslmode=prefer',
-    '?sslmode=allow',
-  ]) {
-    it(`warns for a remote host with ${q || 'no sslmode'}, without the URL`, () => {
-      const w = plaintextRemoteWarning(
-        'node',
-        url(`db.example.com:5432/x${q}`),
-      );
-      expect(w).to.include('node');
-      expect(w).to.not.include(secret);
-      expect(w).to.not.include('db.example.com');
+describe('tlsState (as node-pg connects)', () => {
+  const env = envGuard();
+  beforeEach(() => {
+    env.snapshot();
+    delete process.env.PGSSLMODE;
+  });
+  afterEach(() => env.restore());
+
+  const cases: [string, string][] = [
+    [url('db.example.com:5432/x'), 'plaintext'],
+    [url('db.example.com/x?sslmode=disable'), 'disabled'],
+    // node-pg requires TLS for prefer and allow; it never falls back to plaintext
+    [url('db.example.com/x?sslmode=prefer'), 'tls'],
+    [url('db.example.com/x?sslmode=allow'), 'tls'],
+    [url('db.example.com/x?sslmode=require'), 'tls'],
+    [url('db.example.com/x?sslmode=verify-full'), 'tls'],
+    [url('db.example.com/x?ssl=true'), 'tls'],
+    [url('localhost/x'), 'local'],
+    [url('127.0.0.1/x'), 'local'],
+    [url('[::1]/x'), 'local'],
+    [url('db.example.com/x?host=/var/run/postgresql'), 'local'],
+  ];
+  for (const [u, want] of cases) {
+    it(`${u.replace(secret, '***')} is ${want}`, () => {
+      expect(tlsState(u)).to.equal(want);
     });
   }
 
-  for (const u of [
-    url('localhost/x'),
-    url('127.0.0.1/x'),
-    url('[::1]/x'),
-    url('db.example.com/x?host=/var/run/postgresql'),
-    url('db.example.com/x?sslmode=verify-full'),
-    url('db.example.com/x?sslmode=require'),
-    'not a url',
-  ]) {
-    it(`is silent for ${u.replace(secret, '***')}`, () => {
-      expect(plaintextRemoteWarning('node', u)).to.equal(undefined);
-    });
-  }
+  it('reads PGSSLMODE when the URL has no sslmode', () => {
+    process.env.PGSSLMODE = 'require';
+    expect(tlsState(url('db.example.com/x'))).to.equal('tls');
+    process.env.PGSSLMODE = 'disable';
+    expect(tlsState(url('db.example.com/x'))).to.equal('disabled');
+  });
+
+  it('is undefined for what is not a URL', () => {
+    expect(tlsState('not a url')).to.equal(undefined);
+  });
 });
 
-describe('createPgPool TLS warning', () => {
-  let warn: sinon.SinonStub;
-  beforeEach(() => {
-    warn = sinon.stub(Logger.prototype, 'warn');
+describe('plaintextRemoteWarning', () => {
+  it('names the label, never the URL', () => {
+    const w = plaintextRemoteWarning('service "node"', url('db.example.com/x'));
+    expect(w).to.include('service "node"').and.include('without TLS');
+    expect(w).to.not.include(secret);
+    expect(w).to.not.include('db.example.com');
   });
-  afterEach(() => sinon.restore());
+
+  it('is silent for an explicit sslmode=disable, which is an opt-out', () => {
+    expect(
+      plaintextRemoteWarning('x', url('db.example.com/x?sslmode=disable')),
+    ).to.equal(undefined);
+  });
+});
+
+describe('createPgPool TLS note', () => {
+  const env = envGuard();
+  let warn: sinon.SinonStub;
+  let info: sinon.SinonStub;
+  beforeEach(() => {
+    env.snapshot();
+    delete process.env.PGSSLMODE;
+    delete process.env.PG_ALLOW_PLAINTEXT;
+    warn = sinon.stub(Logger.prototype, 'warn');
+    info = sinon.stub(Logger.prototype, 'info');
+  });
+  afterEach(() => {
+    sinon.restore();
+    env.restore();
+  });
 
   // Service names are unique per test: the once-per-process memory is not reset between tests.
   const open = (service: string, rest: string) =>
@@ -55,9 +88,11 @@ describe('createPgPool TLS warning', () => {
 
   const tlsWarnings = () =>
     warn.getCalls().filter((c) => String(c.args[0]).includes('without TLS'));
+  const tlsInfos = () =>
+    info.getCalls().filter((c) => String(c.args[0]).includes('without TLS'));
 
   for (const host of ['pgbouncer', '10.0.0.5', 'db.example.com']) {
-    it(`warns for implicit prefer on ${host}`, async () => {
+    it(`warns for no sslmode on ${host}`, async () => {
       await open(`implicit-${host}`, `${host}:5432/x`);
       expect(tlsWarnings()).to.have.length(1);
     });
@@ -68,20 +103,37 @@ describe('createPgPool TLS warning', () => {
     expect(tlsWarnings()).to.have.length(1);
   });
 
-  it('still warns for another service, host or sslmode', async () => {
+  it('still warns for another service or host', async () => {
     await open('once-a', 'pgbouncer/x');
     await open('once-a', 'pgbouncer/x');
     await open('once-b', 'pgbouncer/x');
     await open('once-a', 'db.example.com/x');
-    await open('once-a', 'pgbouncer/x?sslmode=disable');
-    expect(tlsWarnings()).to.have.length(4);
+    expect(tlsWarnings()).to.have.length(3);
+  });
+
+  it('logs sslmode=disable once at info, never as a warning', async () => {
+    await open('opt-out', 'pgbouncer/x?sslmode=disable');
+    await open('opt-out', 'pgbouncer/x?sslmode=disable');
+    expect(tlsWarnings()).to.have.length(0);
+    expect(tlsInfos()).to.have.length(1);
   });
 
   it('is silent for localhost, a socket host or TLS', async () => {
     await open('silent', 'localhost/x');
     await open('silent', 'db.example.com/x?host=/var/run/postgresql');
     await open('silent', 'db.example.com/x?sslmode=require');
-    await open('silent', 'db.example.com/x?sslmode=verify-full');
+    await open('silent', 'db.example.com/x?sslmode=prefer');
     expect(tlsWarnings()).to.have.length(0);
+    expect(tlsInfos()).to.have.length(0);
+  });
+
+  it('PG_ALLOW_PLAINTEXT=1 turns every warning into one info line', async () => {
+    process.env.PG_ALLOW_PLAINTEXT = '1';
+    await open('allowed-a', 'pgbouncer/x');
+    await open('allowed-b', 'db.example.com/x');
+    expect(tlsWarnings()).to.have.length(0);
+    expect(
+      info.getCalls().filter((c) => String(c.args[0]).includes('PG_ALLOW_PLAINTEXT')),
+    ).to.have.length(1);
   });
 });
