@@ -252,7 +252,7 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ),
     ('services/messaging/kafka/handlers/record.py', 'RecordEventHandler.process_event'): (
         PIPELINE,
-        ('dict(record)',),
+        ('dict(record)', "{**record, '_key': record_id}"),
     ),
     ('services/record_content/authorizer.py', 'TieredRecordAuthorizer._check'): (
         "an access decision's own copy of the records; nothing of it is shown",
