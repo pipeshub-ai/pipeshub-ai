@@ -42,6 +42,7 @@ flowchart LR
 | `providers/vendor-failure.ts` | `vendorFailure`, `storageCause` |
 | `utils/utils.ts` | `storageUnavailable`, `writeToStorage`, `getStorageVendor`, `isValidStorageVendor` |
 | `utils/s3-health-check.util.ts` | `validateS3Capabilities`, run when an admin saves S3 settings |
+| `utils/azure-health-check.util.ts` | `checkAzureBlobAccess`, run when an admin saves Azure Blob settings; logs the vendor's status and code, never its text |
 | `utils/replicas.ts` | The local-storage replica check: `localStorageSaveRefusal` (refuses saving local storage, unless every replica shares the one folder), `localStorageReplicaProblem` (the problem text, a warning on a shared folder), `storageReplicaProblem` (the /health warning and the start-up log, a warning rather than an error on a shared folder, for a `StorageWarningAudience`: the saved settings are read by `configuredLocalStorageReplicaProblem` unless the boot hooks (`EditionBoot`) supply `storageReplicaProblemReader`, which app.ts installs (`setStorageReplicaProblemReader`) before the storage container's start-up log; /health asks only when it returns the full report, and passes the caller's audience: an instance admin, one org's admin, or anonymous) |
 | `../../libs/errors/storage.errors.ts` | `StorageError` and its subclasses; `vendorText` |
 
