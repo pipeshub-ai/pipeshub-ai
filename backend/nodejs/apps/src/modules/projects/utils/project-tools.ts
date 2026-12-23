@@ -4,11 +4,15 @@ import {
 } from '../../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ServiceUnavailableError,
+} from '../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import { bareToolFullName } from '../../enterprise_search/utils/project-context';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { PROJECT_TOOLS_MAX } from '../constants/constants';
 import { isSourceHandle } from './saved-source-names';
 import { SOURCE_NAMES_TIMEOUT_MS, sourceHandle } from './source-names';
 
@@ -179,12 +183,17 @@ export async function toolsToSave(
     );
   }
   const standIns = new Set(sent.filter(isSourceHandle));
-  return [
-    ...new Set([
-      ...named.filter((tool) => isShown(tool, names)),
-      ...stored.filter(
-        (tool) => !isShown(tool, names) || standIns.has(handleOf(tool)),
-      ),
-    ]),
-  ];
+  const tools = new Set([
+    ...named.filter((tool) => isShown(tool, names)),
+    ...stored.filter(
+      (tool) => !isShown(tool, names) || standIns.has(handleOf(tool)),
+    ),
+  ]);
+  // The ones kept are counted too: past the limit, the list a read returns could not be sent back.
+  if (tools.size > PROJECT_TOOLS_MAX) {
+    throw new BadRequestError(
+      `A project may list at most ${String(PROJECT_TOOLS_MAX)} tools`,
+    );
+  }
+  return [...tools];
 }

@@ -17508,7 +17508,6 @@ components:
             type: string
             minLength: 1
             maxLength: 200
-          maxItems: 200
           description: |
             Stand-ins (`hidden-...`) of the sources to remove that the caller can't open.
         removeTools:
@@ -62658,8 +62657,9 @@ paths:
             than 100 characters; a field of the wrong type or over its length limit; a tool or
             `knowledgeScope` id that is empty or longer than 200 characters; more than 200
             `knowledgeScope` ids across its four lists ("A project may list at most 200
-            sources"); an `appliedFilters` node without `id`, `name`, `nodeType` or `connector`,
-            or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
+            sources"), where a stand-in counts only as what it keeps stored; more than 200 tools with
+            those kept for stand-ins ("A project may list at most 200 tools"); an `appliedFilters`
+            node without `id`, `name`, `nodeType` or `connector`, or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
             its values.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").

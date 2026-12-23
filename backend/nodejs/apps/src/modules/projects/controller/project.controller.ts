@@ -24,6 +24,8 @@ import {
   UpdateProjectInput,
 } from '../services/project.service';
 import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
+import { Logger } from '../../../libs/services/logger.service';
+import { assertExpected } from '../../../libs/repositories/project/expected';
 import type { ProjectPatch } from '../../../libs/repositories/project/types';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
 import {
@@ -97,6 +99,8 @@ async function shownProject(
   const [shown] = await shownProjects(appConfig, req, orgId, [project]);
   return projectWithRole(shown ?? project, role, req.user?.userId as string);
 }
+
+const logger = Logger.getInstance({ service: 'ProjectController' });
 
 type ProjectRouteHandler = (
   req: AuthenticatedUserRequest,
@@ -286,6 +290,7 @@ export const updateProject =
         req.body as UpdateProjectInput,
       );
       const headers = req.headers as Record<string, string>;
+      let revoked = false;
       // Narrower visibility is committed only after the org grant is gone.
       // Revoke first: a failed KB call must leave the project still org-wide.
       // Owner check here so a non-owner cannot drop the grant and then bounce
@@ -305,25 +310,51 @@ export const updateProject =
           );
         }
         // update() refuses archived projects. Check first so a failed save
-        // cannot leave the org grant already gone.
+        // cannot leave the org grant already gone. The same for a list that
+        // somebody else changed since it was read.
         ProjectService.assertNotArchived(current);
+        if (expected) assertExpected(current, expected);
         if (current.linkedKnowledgeBaseId && current.visibility === 'org') {
           await ProjectKnowledgeBaseService.revokeOrgVisibility(
             appConfig,
             headers,
             current,
           );
+          revoked = true;
         }
       }
-      const project = await ProjectService.update(
-        orgId,
-        userId,
-        projectId,
-        patch,
-        callerTeamIds,
-        await settings?.forUpdate(req),
-        expected,
-      );
+      let project: ProjectDto;
+      try {
+        project = await ProjectService.update(
+          orgId,
+          userId,
+          projectId,
+          patch,
+          callerTeamIds,
+          await settings?.forUpdate(req),
+          expected,
+        );
+      } catch (error) {
+        if (revoked) {
+          try {
+            await ProjectKnowledgeBaseService.restoreOrgVisibility(
+              appConfig,
+              headers,
+              projectId,
+            );
+          } catch (restoreError) {
+            // Closed to the org until its sharing is saved again.
+            logger.error('Could not give the org its project files back', {
+              projectId,
+              error:
+                restoreError instanceof Error
+                  ? restoreError.message
+                  : String(restoreError),
+            });
+          }
+        }
+        throw error;
+      }
       const role = ProjectService.computeRole(
         project,
         userId,

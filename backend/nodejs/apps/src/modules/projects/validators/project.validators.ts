@@ -8,8 +8,10 @@ import {
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_PRINCIPAL_TYPE_VALUES,
   PROJECT_SCOPE_MAX_IDS,
+  PROJECT_TOOLS_MAX,
   PROJECT_VISIBILITY_VALUES,
 } from '../constants/constants';
+import { isSourceHandle } from '../utils/saved-source-names';
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 const objectId = (label: string): z.ZodString =>
@@ -89,25 +91,38 @@ const appOrKbIdSchema = z.string().min(1).max(200);
  * What a project may search: whole apps and collections (`apps`, `kb`), and
  * record groups, folders or records with everything under them.
  */
-const knowledgeScopeSchema = z
-  .object({
-    apps: z.array(appOrKbIdSchema).optional(),
-    kb: z.array(appOrKbIdSchema).optional(),
-    recordGroups: z.array(appOrKbIdSchema).optional(),
-    records: z.array(appOrKbIdSchema).optional(),
-  })
+const knowledgeScopeLists = z.object({
+  apps: z.array(appOrKbIdSchema).optional(),
+  kb: z.array(appOrKbIdSchema).optional(),
+  recordGroups: z.array(appOrKbIdSchema).optional(),
+  records: z.array(appOrKbIdSchema).optional(),
+});
+const TOO_MANY_SOURCES = {
+  message: `A project may list at most ${PROJECT_SCOPE_MAX_IDS} sources`,
+};
+const knowledgeScopeSchema = knowledgeScopeLists
   .refine(
     (scope) =>
-      Object.values(scope).reduce<number>(
-        (count, ids) => count + (Array.isArray(ids) ? ids.length : 0),
-        0,
-      ) <= PROJECT_SCOPE_MAX_IDS,
-    { message: `A project may list at most ${PROJECT_SCOPE_MAX_IDS} sources` },
+      Object.values(scope).flatMap((ids) => ids ?? []).length <=
+      PROJECT_SCOPE_MAX_IDS,
+    TOO_MANY_SOURCES,
   )
   .optional();
 
-/** Max tool fullNames a project can persist — mirrors PROJECT_MEMBERS_BATCH_MAX's role as a sanity bound, not a real product limit. */
-const PROJECT_TOOLS_MAX = 200;
+/**
+ * An edit sends back what it was given, and a read can hold more stand-ins than a project may list: it has one for each
+ * source of the display lists too. So they are not counted here; the save counts what is to be stored (`sourcesToSave`).
+ */
+const updatedKnowledgeScopeSchema = knowledgeScopeLists
+  .refine(
+    (scope) =>
+      Object.values(scope)
+        .flatMap((ids) => ids ?? [])
+        .filter((id) => !isSourceHandle(id)).length <= PROJECT_SCOPE_MAX_IDS,
+    TOO_MANY_SOURCES,
+  )
+  .optional();
+
 /** Tool fullName, same format the composer sends as `agentStreamTools` (toolset + MCP tools). */
 const toolFullNameSchema = z.string().min(1).max(200);
 const toolsSchema = z.array(toolFullNameSchema).max(PROJECT_TOOLS_MAX).optional();
@@ -209,11 +224,10 @@ export const updateProjectSchema = z.object({
   body: z
     .object({
       ...projectBodyFieldsSchema,
+      knowledgeScope: updatedKnowledgeScopeSchema,
       appliedFilters: updatedAppliedFiltersSchema,
-      removeSources: z
-        .array(appOrKbIdSchema)
-        .max(PROJECT_SCOPE_MAX_IDS)
-        .optional(),
+      // As many as a read can hold stand-ins, which has no bound of its own.
+      removeSources: z.array(appOrKbIdSchema).optional(),
       removeTools: toolsSchema,
       visibility: z.enum(PROJECT_VISIBILITY_VALUES).optional(),
       chatSharing: z.enum(PROJECT_CHAT_SHARING_VALUES).optional(),

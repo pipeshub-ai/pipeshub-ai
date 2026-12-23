@@ -394,6 +394,51 @@ describe('project.controller', () => {
       expect(res.status.called).to.be.false
     })
 
+    it('gives the org its access back when the save is refused after it was taken', async () => {
+      stubNoTeamMemberships()
+      const current = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: 'kb-1' })
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: current })
+      const refused = new ConflictError('The project was changed while you were saving. Reload it and try again.')
+      const updateStub = sinon.stub(ProjectService, 'update').rejects(refused)
+      sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
+      const restoreStub = sinon.stub(ProjectKnowledgeBaseService, 'restoreOrgVisibility').resolves()
+
+      for (const restore of ['works', 'fails']) {
+        if (restore === 'fails') restoreStub.rejects(new Error('KB service unavailable'))
+        restoreStub.resetHistory()
+        const next = createMockNext()
+        await updateProject(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } }),
+          createMockResponse(),
+          next,
+        )
+        expect(restoreStub.calledOnceWith(sinon.match.any, sinon.match.any, PROJECT_ID), restore).to.be.true
+        expect(restoreStub.calledAfter(updateStub), restore).to.be.true
+        expect(next.calledOnceWith(refused), restore).to.be.true
+      }
+    })
+
+    it("leaves the org's access alone when a list was changed since it was read", async () => {
+      stubNoTeamMemberships()
+      const read = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: 'kb-1', tools: ['slack.send'] })
+      const assertAccess = sinon.stub(ProjectService, 'assertAccess')
+      assertAccess.onFirstCall().resolves({ role: 'owner', project: read })
+      assertAccess.resolves({ role: 'owner', project: { ...read, tools: ['jira.search'] } })
+      const updateStub = sinon.stub(ProjectService, 'update')
+      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
+      const next = createMockNext()
+
+      await updateProject(createMockAppConfig())(
+        createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private', tools: ['slack.read'] } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(revokeStub.called).to.be.false
+      expect(updateStub.called).to.be.false
+      expect(next.firstCall.args[0]).to.be.instanceOf(ConflictError)
+    })
+
     it('does not revoke org visibility on an archived project', async () => {
       stubNoTeamMemberships()
       const current = makeProjectDoc({

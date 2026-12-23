@@ -209,13 +209,14 @@ def test_a_source_the_caller_can_open_keeps_its_own_reason(client, graph) -> Non
 
 
 @pytest.mark.parametrize("resent", [False, True], ids=["knowledge left out", "knowledge sent"])
-@pytest.mark.parametrize(("agent", "account"), [("sa", "u-svc"), ("sa-bound", None)], ids=["bind", "unbind"])
+@pytest.mark.parametrize(("agent", "account"), [("sa", "u-svc"), ("sa-bound", None), ("sa-bound", "u-other")], ids=["bind", "unbind", "another account"])
 def test_changing_the_binding_answers_the_same_for_every_source_the_caller_cannot_open(client, graph, agent, account, resent) -> None:
-    graph.add_node(USERS_COLL, {"_key": "k-svc", "userId": "u-svc", "orgId": "org-1", "kind": "service", "isActive": True})
+    for user in ("u-svc", "u-other"):
+        graph.add_node(USERS_COLL, {"_key": f"k-{user}", "userId": user, "orgId": "org-1", "kind": "service", "isActive": True})
     answers = set()
     for source in CLOSED:
         key = f"{agent}-{source}"
-        graph.add_agent(key, "alice", isServiceAccount=True, serviceAccountUserId=None if account else "u-svc")
+        graph.add_agent(key, "alice", isServiceAccount=True, serviceAccountUserId="u-svc" if agent == "sa-bound" else None)
         _attach(graph, key, source)
         body: dict[str, Any] = {"serviceAccountUserId": account}
         if resent:
