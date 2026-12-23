@@ -5,11 +5,11 @@ import { Dialog, Flex, RadioGroup, Text, VisuallyHidden } from '@radix-ui/themes
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
-import { Spinner } from '@/app/components/ui/spinner';
 import { ProjectApi } from '@/chat/project-api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useChatStore } from '@/chat/store';
 import { useFocusReturn } from '@/lib/hooks/use-focus-return';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 export interface MoveToProjectDialogProps {
   open: boolean;
@@ -78,9 +78,7 @@ export function MoveToProjectDialog({
           </Text>
 
           {isLoading ? (
-            <Flex align="center" justify="center" style={{ padding: 'var(--space-4)' }}>
-              <Spinner size={20} />
-            </Flex>
+            <ListSkeleton variant="menu-row" count={4} glyphSize={16} glyphShape="circle" rowHeight={36} />
           ) : (
             <RadioGroup.Root value={selected ?? '__none__'} onValueChange={(v) => setSelected(v === '__none__' ? null : v)}>
               <Flex direction="column" gap="2" style={{ maxHeight: 280, overflowY: 'auto' }}>
@@ -118,12 +116,12 @@ export function MoveToProjectDialog({
           )}
 
           {error && (
-            <Text size="1" style={{ color: '#ef4444' }}>{error}</Text>
+            <Text size="1" style={{ color: 'var(--red-11)' }}>{error}</Text>
           )}
           <Flex gap="2" justify="end">
             <LoadingButton
               type="button"
-              variant="soft"
+              variant="outline"
               color="gray"
               size="2"
               onClick={() => onOpenChange(false)}

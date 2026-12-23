@@ -37,7 +37,9 @@ _ORG_BOUND_USER_IDS = {"created_by"}
 _OPTIONAL_ORG_WRAPPERS = {("utils/user_lookup.py", "get_user_or_503")}
 
 # Every caller below passes the organisation today. The set may grow, never shrink: a caller that stops scoping its
-# lookup fails here even when the organisation is no longer named anywhere else in the function.
+# lookup fails here even when the organisation is no longer named anywhere else in the function. (Two postgres callers left it for
+# ``identity.user_doc_in(tx, org, user_id)``, whose org is a required argument: entity_access.get_entity_access_context and
+# permissions.get_accessible_containers.)
 _SCOPED_LOOKUP_CALLERS = frozenset(
     {
         ('agents/actions/knowledge_graph/ops/scope.py', '_catalog_fallback'),
@@ -135,12 +137,10 @@ _SCOPED_LOOKUP_CALLERS = frozenset(
         ('services/graph_db/neo4j/neo4j_provider.py', 'update_agent_permission'),
         ('services/graph_db/postgres/delete.py', '_refuse_without_delete_role'),
         ('services/graph_db/postgres/delete.py', 'delete_record'),
-        ('services/graph_db/postgres/entity_access.py', 'get_entity_access_context'),
         ('services/graph_db/postgres/identity.py', 'get_app_creator_user'),
         ('services/graph_db/postgres/kb.py', '_kb_writer'),
         ('services/graph_db/postgres/permissions.py', 'check_record_access_with_details'),
         ('services/graph_db/postgres/permissions.py', 'get_accessible_connector_types'),
-        ('services/graph_db/postgres/permissions.py', 'get_accessible_containers'),
         ('services/graph_db/postgres/permissions.py', '_accessible_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_record_group_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_single_record'),
@@ -418,6 +418,7 @@ class TestHandlersAndStoresPassTheOrg:
         )
 
         store = object.__new__(GraphTransactionStore)
+        store.txn = "txn-1"
         store.graph_provider = MagicMock(get_user_by_user_id=AsyncMock(return_value=None))
         await store.get_user_by_user_id(USER_ID, org_id=ORG_B)
         assert store.graph_provider.get_user_by_user_id.await_args.kwargs["org_id"] == ORG_B
@@ -456,7 +457,9 @@ class _UsersByOrg:
     def doc(self, org: str) -> dict:
         return {"_key": f"key-{org}", "userId": USER_ID, "orgId": org, "email": f"{org}@test.com"}
 
-    async def __call__(self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
+    async def __call__(
+        self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None, transaction: str | None = None
+    ) -> dict | None:
         self.asked.append(org_id)
         if user_id != USER_ID:
             return None

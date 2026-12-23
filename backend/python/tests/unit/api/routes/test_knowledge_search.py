@@ -6,6 +6,7 @@ take the caller from the session, never from the body.
 """
 import asyncio
 import json
+import os
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -192,7 +193,7 @@ def test_grep_command_is_a_fixed_string_of_plain_characters() -> None:
     assert ks._grep_command(ks.GrepQuery(pattern=r"(?i)vxy\d+", regex=True, caseSensitive=True))[0] == "grep -rciE -e 'vxy|\"isCompressed\": true' ."
     assert ks._grep_command(ks.GrepQuery(pattern='say "hi"'))[0] == "grep -rciE -e 'ay |\"isCompressed\": true' ."
     assert ks._grep_command(ks.GrepQuery(pattern=r"^\d+$", regex=True))[0] == "grep -rciF -e '' ."
-    assert ks._grep_command(ks.GrepQuery(pattern="ab"))[0] == "grep -rciF -e '' ."  # too short to be worth it
+    assert ks._grep_command(ks.GrepQuery(pattern="ab"))[0] == "grep -rciE -e 'ab|\"isCompressed\": true' ."
 
 
 # Python matches these decoded lines; the record file holds them as JSON.
@@ -201,6 +202,16 @@ _SUPERSET = [
     (r"\d{4}-\d{2}", True, "date 2026-10 ok"),
     ("café", False, "un café noir"),
     ("CAFÉ", False, "un café noir"),
+    ("Größe", False, "Die GRÖßE zählt"),
+    ("déjà", False, "un déjà vu"),
+    ("موعد", False, "ما هو موعد الاجتماع"),
+    ("会議", False, "次の会議は月曜"),
+    ('zz"qx', False, 'a zz"qx b'),
+    ("(", False, "f(x)"),
+    ("$(a", False, "echo $(a)"),
+    ("`;", False, "a `; b"),
+    ("ski", False, "a \u017f\u212ai b"),
+    ("\\1", False, "a \\1 b"),
     ('say "hi"', False, 'print(say "hi")'),
     (r'say "hi"', True, 'print(say "hi")'),
     (r"C:\Users", False, r"path C:\Users\me"),
@@ -248,8 +259,25 @@ def test_grep_command_selects_every_record_the_line_matcher_matches(tmp_path, pa
     command, compiled = ks._grep_command(ks.GrepQuery(pattern=pattern, regex=use_regex))
     assert any(compiled.search(line) for line in text.splitlines()), "the probe line must match in Python"
     _store(tmp_path, text)
-    out = subprocess.run(shlex.split(command), cwd=tmp_path, capture_output=True, text=True, check=False)
+    out = subprocess.run(
+        shlex.split(command), cwd=tmp_path, capture_output=True, text=True, check=False,
+        env={**os.environ, "LC_ALL": "C.UTF-8"},
+    )
     assert any(not line.endswith(":0") for line in out.stdout.splitlines()), (command, out.stdout)
+
+
+@pytest.mark.parametrize("pattern", ["Größe", "déjà", "موعد", 'zz"qx', "("])
+def test_a_short_or_non_ascii_literal_does_not_pick_every_record(tmp_path, pattern) -> None:
+    import shlex
+    import subprocess
+
+    command, _ = ks._grep_command(ks.GrepQuery(pattern=pattern))
+    _store(tmp_path, "nothing of the kind here")
+    out = subprocess.run(
+        shlex.split(command), cwd=tmp_path, capture_output=True, text=True, check=False,
+        env={**os.environ, "LC_ALL": "C.UTF-8"},
+    )
+    assert all(line.endswith(":0") for line in out.stdout.splitlines()), out.stdout
 
 
 def test_grep_ignores_case_of_non_ascii_text_whatever_the_host_locale(tmp_path, monkeypatch) -> None:
@@ -598,7 +626,7 @@ def _two_user_graph(readable: set[str]) -> MagicMock:
 async def _grep_raw(raw_vrids: list[str], graph: MagicMock, **body) -> bytes:
     async def fake(**kwargs: dict) -> list[dict]:
         for v in raw_vrids:
-            kwargs["found"][v] = {"virtual_record_id": v, "match_count": "1", "match_preview": "m"}
+            kwargs["found"][v] = {"virtual_record_id": v, "match_count": "1", "match_preview": "the marker"}
         return list(kwargs["found"].values())
 
     body.setdefault("pattern", "marker")
@@ -623,6 +651,31 @@ async def test_grep_truncation_note_counts_only_readable_records() -> None:
     out = json.loads(await _grep_raw(["v-secret", "v-a", "v-b"], graph, limit=1))
     assert out["totalRecords"] == 1 and out["coverage"]["complete"] is False
     assert "more records matched" in out["coverage"]["note"]
+
+
+async def test_grep_lists_only_records_that_match_and_reads_on_until_the_limit() -> None:
+    """Grep picks records by a hint of the pattern; one that turns out not to match takes no place in the answer."""
+    picked = [f"v-{i}" for i in range(30)] + ["v-real"]
+    graph = _two_user_graph(set(picked) - {"v-3"})
+    retrieval = _retrieval()
+
+    async def stored(vrid: str, *_a: object, **_k: object) -> dict:
+        return {"block_containers": {"blocks": [{"index": 0, "data": "the Größe" if vrid == "v-real" else "nothing"}]}}
+
+    retrieval.blob_store.get_record_from_storage = AsyncMock(side_effect=stored)
+
+    async def fake(**kwargs: dict) -> list[dict]:
+        kwargs["found"].update({v: {"virtual_record_id": v, "match_count": "1", "match_preview": "Gr"} for v in picked})
+        return list(kwargs["found"].values())
+
+    with patch.object(ks, "run_pattern_match_with_llm_grep", fake), \
+         patch.object(ks, "check_pattern_match_eligible", AsyncMock(return_value=True)), \
+         patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
+        response = await ks.grep(_request(), ks.GrepQuery(pattern="größe", limit=2), retrieval, graph)
+
+    out = json.loads(response.body)
+    assert [(r["recordId"], r["matchCount"]) for r in out["records"]] == [("rec-v-real", 1)]
+    assert out["coverage"] == {"complete": True}
 
 
 async def test_grep_limit_applies_after_the_access_check() -> None:

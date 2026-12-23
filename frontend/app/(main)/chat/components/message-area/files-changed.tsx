@@ -7,6 +7,7 @@ import { formatFileSize } from '@/app/components/file-preview/utils';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ChangedFile } from '../../engine-steps';
 import { CodeTaskDiff } from './code-task-diff';
+import { Fold } from '@/app/components/ui/fold';
 
 /** How much of a diff the answer shows; the whole of it is in "View activity". */
 const DIFF_LINES = 200;
@@ -20,6 +21,22 @@ const CHANGE_COLOR: Record<ChangedFile['change'], string> = {
 function shownDiff(diff: string): { diff: string; cut: boolean } {
   const lines = diff.split('\n');
   return lines.length > DIFF_LINES ? { diff: lines.slice(0, DIFF_LINES).join('\n'), cut: true } : { diff, cut: false };
+}
+
+/** An opened file's diff, cut to `DIFF_LINES`. Its own component, so a closed file's diff is never split. */
+function OpenDiff({ file }: { file: ChangedFile }) {
+  const { t } = useTranslation();
+  const shown = file.diff ? shownDiff(file.diff) : null;
+  return (
+    <Box style={{ marginTop: 'var(--space-1)' }}>
+      <CodeTaskDiff file={shown ? { ...file, diff: shown.diff, diffTruncated: false } : file} />
+      {shown && (shown.cut || file.diffTruncated) ? (
+        <Text size="1" color="gray">
+          {t('agentActivity.files.fullDiff')}
+        </Text>
+      ) : null}
+    </Box>
+  );
 }
 
 /**
@@ -40,7 +57,6 @@ export function FilesChanged({ files, onOpen }: { files: ChangedFile[]; onOpen?:
         {files.map((file) => {
           const previews = !file.diff && file.artifactId !== undefined && onOpen !== undefined;
           const open = openPath === file.path;
-          const shown = open && file.diff ? shownDiff(file.diff) : null;
           return (
             <li key={file.path} style={{ padding: 'var(--space-1) 0' }}>
               <Flex
@@ -73,16 +89,9 @@ export function FilesChanged({ files, onOpen }: { files: ChangedFile[]; onOpen?:
                   ) : null}
                 </button>
               </Flex>
-              {open ? (
-                <Box style={{ marginTop: 'var(--space-1)' }}>
-                  <CodeTaskDiff file={shown ? { ...file, diff: shown.diff, diffTruncated: false } : file} />
-                  {shown && (shown.cut || file.diffTruncated) ? (
-                    <Text size="1" color="gray">
-                      {t('agentActivity.files.fullDiff')}
-                    </Text>
-                  ) : null}
-                </Box>
-              ) : null}
+              <Fold open={open}>
+                <OpenDiff file={file} />
+              </Fold>
             </li>
           );
         })}

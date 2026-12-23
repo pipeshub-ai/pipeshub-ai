@@ -16,6 +16,8 @@ import time
 
 import httpx
 
+from app.utils.error_class import error_text
+
 EGRESS_IPS_ENV = "CONNECTOR_EGRESS_IPS"
 _LOOKUP_URLS = ("https://api.ipify.org", "https://checkip.amazonaws.com")
 _LOOKUP_TIMEOUT_S = 3.0
@@ -47,7 +49,7 @@ async def _look_up() -> list[str]:
                 response = await client.get(url)
                 response.raise_for_status()
             except httpx.HTTPError as e:
-                _logger.info("Egress IP lookup via %s failed: %s", url, e)
+                _logger.info("Egress IP lookup via %s failed: %s", url, error_text(e))
                 continue
             ips = _valid_ips([response.text])
             if ips:

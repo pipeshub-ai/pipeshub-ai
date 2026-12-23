@@ -6,6 +6,7 @@ import io
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from PIL import Image
 
 from app.api.routes import chatbot
@@ -70,3 +71,31 @@ async def test_an_uploaded_image_is_stored_with_its_own_bytes_name_and_type() ->
     attachment = out["attachments"][0]
     assert (attachment["recordName"], attachment["mimeType"]) == ("wide.png", "image/png")
     assert records[0].blocks[0].data["uri"].startswith("data:image/jpeg;base64,")
+
+
+@pytest.mark.asyncio
+async def test_a_file_over_the_admins_upload_limit_is_a_413_that_names_the_limit() -> None:
+    png = _png(3000, 20)
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"attachments": [{
+        "fileName": "wide.png", "mimeType": "image/png", "size": len(png),
+        "contentBase64": base64.b64encode(png).decode("ascii"),
+    }]})
+    req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+    req.app.container = MagicMock()
+    gp = AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    config = AsyncMock()
+    config.get_config = AsyncMock(return_value={"fileUploadMaxSizeBytes": len(png) - 1})
+
+    with patch("app.api.routes.chatbot.BlobStorage") as blob_storage_cls, patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock(),
+    ):
+        blob_storage_cls.return_value = AsyncMock()
+        with pytest.raises(HTTPException) as refused:
+            await chatbot.upload_chat_attachments(req, gp, config)
+
+    assert refused.value.status_code == 413
+    assert refused.value.detail.startswith("wide.png is larger than the ")
+    assert "MB upload limit. Make it smaller" in refused.value.detail
+    blob_storage_cls.return_value.save_binary_to_storage.assert_not_awaited()
