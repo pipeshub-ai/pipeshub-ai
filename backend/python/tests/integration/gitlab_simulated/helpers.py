@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from app.agents.mcp import url_guard
+from app.connectors.sources.gitlab.git_dates import CallBudget
 from app.sources.client.http import address_guard
 from app.utils import url_fetcher
 from tests.integration.gitlab_simulated.glsim.model import Fault
@@ -85,6 +86,18 @@ def hook(world: Any, matcher: Callable[[str, str, dict[str, str]], bool], action
     fault = Fault(matcher, kind="hook", times=1, skip=skip, action=action)
     world.gl.faults.append(fault)
     return fault
+
+
+def virtual_call_budget() -> CallBudget:
+    """The per-file date path's call budget with production's limits on a clock that only its own waits move. On the wall clock a run
+    of a repository with a walk still open (no synced head, so the per-file path dates every file) waits the full
+    ``FALLBACK_MAX_WAIT_S`` for it, and ``World.sync`` awaits that backfill: minutes per sync, past the CI job's limit."""
+    now = [0.0]
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    return CallBudget(clock=lambda: now[0], sleep=sleep)
 
 
 def pid(project: Any) -> str:  # noqa: ANN401
