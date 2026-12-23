@@ -70,5 +70,9 @@ async def test_the_account_is_removed_from_an_unchanged_agent(agent: cases.Agent
     await cases.check_the_account_is_removed_from_an_unchanged_agent(agent)
 
 
+async def test_a_conversion_shares_the_agent_only_when_it_is_saved(agent: cases.Agent) -> None:
+    await cases.check_a_conversion_shares_the_agent_only_when_it_is_saved(agent)
+
+
 async def test_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: cases.Agent) -> None:
     await cases.check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent)

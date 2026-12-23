@@ -627,6 +627,7 @@ class AgentService:
                     CollectionNames.AGENT_INSTANCES.value,
                     CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                     CollectionNames.AGENT_KNOWLEDGE.value,
+                    CollectionNames.PERMISSION.value,
                 ],
                 explicit=True,
             )
@@ -855,6 +856,7 @@ class AgentService:
         await self._before_update_write(agent, agent_id, actor, body)
 
         # Handle shareWithOrg flag changes
+        org_permission_edge: dict[str, Any] | None = None
         if "shareWithOrg" in body:
             new_share_with_org = bool(body.get("shareWithOrg", False))
             current_share_with_org = bool(agent.get("shareWithOrg", False))
@@ -872,10 +874,12 @@ class AgentService:
                     "createdAtTimestamp": time,
                     "updatedAtTimestamp": time,
                 }
-                await graph_provider.batch_create_edges(
-                    [org_permission_edge], CollectionNames.PERMISSION.value
-                )
-                self._add_log(shared_with_org=True)
+                # An agent that becomes a service agent is shared below, once its sources are known to be unchanged.
+                if not converting:
+                    await graph_provider.batch_create_edges(
+                        [org_permission_edge], CollectionNames.PERMISSION.value
+                    )
+                    self._add_log(shared_with_org=True)
 
             elif not new_share_with_org and current_share_with_org:
                 if sa_forces_org_sharing() and bool(agent.get("isServiceAccount", False)):
@@ -1143,6 +1147,11 @@ class AgentService:
                     or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
                 ):
                     raise AgentChangedError
+                if converting and org_permission_edge:
+                    ensure_written(await graph_provider.batch_create_edges(
+                        [org_permission_edge], CollectionNames.PERMISSION.value, transaction=transaction_id,
+                    ), "the agent's permissions")
+                    self._add_log(shared_with_org=True)
                 if converting or rebinding:
                     ensure_written(await graph_provider.update_node(
                         agent_id, CollectionNames.AGENT_INSTANCES.value,

@@ -6585,23 +6585,6 @@
     {}
    ],
    [
-    "batch_create_edges",
-    [
-     [
-      {
-       "_from": "organizations/org-1",
-       "_to": "agentInstances/private",
-       "createdAtTimestamp": "<ts>",
-       "role": "READER",
-       "type": "ORG",
-       "updatedAtTimestamp": "<ts>"
-      }
-     ],
-     "permission"
-    ],
-    {}
-   ],
-   [
     "update_agent",
     [
      "private",
@@ -6646,6 +6629,23 @@
     [
      "private",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "batch_create_edges",
+    [
+     [
+      {
+       "_from": "organizations/org-1",
+       "_to": "agentInstances/private",
+       "createdAtTimestamp": "<ts>",
+       "role": "READER",
+       "type": "ORG",
+       "updatedAtTimestamp": "<ts>"
+      }
+     ],
+     "permission"
     ],
     {}
    ],

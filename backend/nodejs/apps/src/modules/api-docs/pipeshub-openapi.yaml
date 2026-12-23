@@ -65784,7 +65784,8 @@ paths:
           description: |
             Another save changed the agent's knowledge or its service account, or turned it into a
             service-account agent, while this one was under way. Its knowledge, `isServiceAccount` and
-            `serviceAccountUserId` are as the other save left them; the other fields sent may be saved. Read the agent again, then save again.
+            `serviceAccountUserId` are as the other save left them, and an agent this save was to turn into a
+            service-account agent is not shared by it; the other fields sent may be saved. Read the agent again, then save again.
           content:
             application/json:
               schema:

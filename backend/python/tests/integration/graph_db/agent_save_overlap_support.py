@@ -173,6 +173,22 @@ async def check_the_account_is_removed_from_an_unchanged_agent(agent: Agent) -> 
     assert stored.get("serviceAccountUserId") is None
 
 
+async def check_a_conversion_shares_the_agent_only_when_it_is_saved(agent: Agent) -> None:
+    await agent.seed(service=False, source=False)
+
+    async def stored() -> tuple[bool, bool]:
+        found = await agent.graph.get_agent(agent.key, agent.org, raise_on_error=True)
+        assert found
+        return bool(found.get("isServiceAccount")), bool(found.get("shareWithOrg"))
+    with _before_the_sources_are_written(agent.graph, lambda: agent.store_source({})), pytest.raises(AgentChangedError):
+        await agent.update({"isServiceAccount": True})
+    assert await stored() == (False, False)
+
+    await agent.update({"knowledge": []})
+    await agent.update({"isServiceAccount": True})
+    assert await stored() == (True, True)
+
+
 async def check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: Agent) -> None:
     await agent.seed(service=True)
     service = agent.service()

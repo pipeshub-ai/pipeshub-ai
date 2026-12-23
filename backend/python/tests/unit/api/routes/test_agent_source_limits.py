@@ -327,10 +327,14 @@ def test_an_agent_whose_limit_was_removed_meanwhile_is_not_turned_into_a_service
 
     response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body)
 
+    def shared() -> bool:
+        return any(e["type"] == "ORG" for e in graph.edges_to(PERMISSION, f"{AGENTS}/{agent}"))
     assert (response.status_code, response.json()["detail"]) == CHANGED
     assert not graph.nodes[AGENTS][agent].get("isServiceAccount")
+    assert not shared()
     assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body).status_code == 200
     assert graph.nodes[AGENTS][agent]["isServiceAccount"] is True
+    assert shared()
 
 
 @pytest.mark.parametrize("sent", [{}, {"records": ["f1", "open-item"]}], ids=["whole", "wider"])
