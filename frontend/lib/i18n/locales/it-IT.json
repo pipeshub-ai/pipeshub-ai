@@ -1132,7 +1132,8 @@
       "notConnected": "Non connesso",
       "connect": "Connetti",
       "actionConnected": "{{name}} è connesso",
-      "limitedToCount": "· {{count}} selezionati"
+      "limitedToCount": "· {{count}} selezionati",
+      "allTabsOff": "La ricerca interna e le azioni sono disattivate. Attivane una nel menu + per scegliere cosa usa questa chat."
     },
     "projectResources": {
       "noConnectors": "Nessun connettore abilitato per questo progetto.",
@@ -1883,7 +1884,9 @@
       "newHarnessAgentNeeds": "Questo agente richiede il nuovo harness degli agenti",
       "newHarnessNewChats": "Si applica alle nuove chat",
       "newHarnessPaused": "Le esecuzioni del nuovo harness degli agenti sono sospese per la tua organizzazione. Le chat usano la chat classica finché non riprendono.",
-      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica"
+      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica",
+      "actions": "Azioni",
+      "actionsTooltip": "Azioni: consenti all'agente di usare le app collegate e i server MCP"
     },
     "resizePanels": "Ridimensiona i pannelli di chat e anteprima",
     "sendMessage": "Invia messaggio",

@@ -345,7 +345,41 @@ def _parse_agent_capabilities(raw: dict[str, Any] | None) -> AgentCapabilities:
         internal_search=bool(raw.get("internalSearch", True)),
         web_search=bool(raw.get("webSearch", True)),
         deep_search=bool(raw.get("deepSearch", False)),
+        actions=bool(raw.get("actions", True)),
     )
+
+
+def _turn_tool_attachments(
+    agent: dict[str, Any],
+    caps: AgentCapabilities,
+    *,
+    actions_enabled: bool,
+    mcp_enabled: bool,
+    tools: list[str] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """The toolsets, MCP servers and API toolset operations a turn may load.
+
+    Each source passes three gates, and every gate only removes: the org's flag
+    (`ENABLE_ACTIONS`, `ENABLE_MCP`), the turn's Actions switch (`agentCapabilities.actions`,
+    which covers toolsets, API toolsets and MCP servers), then the turn's `tools` selection
+    (None keeps everything attached).
+    Nothing a request sends can add a tool the agent does not have attached.
+    """
+    use_actions = actions_enabled and caps.actions
+    toolsets = agent.get("toolsets", []) if use_actions else []
+    if tools is not None:
+        wanted = set(tools)
+        narrowed = []
+        for toolset in toolsets:
+            kept = [tool for tool in toolset.get("tools", []) if tool.get("fullName") in wanted]
+            if kept:
+                narrowed.append({**toolset, "tools": kept})
+        toolsets = narrowed
+    mcp_servers = _mcp_servers_for_chat(
+        agent.get("mcpServers") or [], set(tools) if tools is not None else None,
+    ) if mcp_enabled and caps.actions else []
+    api_tools = _api_toolset_tools_for_chat(agent.get("apiToolsetTools") or [], tools) if use_actions else []
+    return toolsets, mcp_servers, api_tools
 
 # ============================================================================
 # Request Models
@@ -2397,6 +2431,7 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
 async def get_agent_run_definition(
     request: Request, agent_id: str, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
     *, first_use: Annotated[bool, Query(alias="mcpFirstUse")] = False,
+    actions_off: Annotated[bool, Query(alias="actionsOff")] = False,
 ) -> JSONResponse:
     """What this agent grants a run by the caller, for Node's durable-run admission.
 
@@ -2409,6 +2444,10 @@ async def get_agent_run_definition(
     of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; the default chat's
     servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
+
+    ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
+    toolsets and MCP servers, so none of their configuration is read; a saved agent's is unchanged (the grant drops
+    them in Node).
 
     Execute-scoped: an ``agent:execute``-only token may run an agent without
     being able to read its full definition (prompts, sharing). Access is the
@@ -2436,7 +2475,9 @@ async def get_agent_run_definition(
         org_key = current_org_id()
 
         if agent_id == ASSISTANT_AGENT_KEY:
-            definition = await _assistant_run_definition(request, services, user_context, first_use=first_use)
+            definition = await _assistant_run_definition(
+                request, services, user_context, first_use=first_use, actions_off=actions_off,
+            )
             return JSONResponse(
                 status_code=200,
                 content={"definition": definition.model_dump(by_alias=True, mode="json"), AGENT_OWNER_TEAM_FIELD: None},
@@ -2517,6 +2558,7 @@ async def get_agent_run_definition(
 
 async def _assistant_run_definition(
     request: Request, services: dict[str, Any], user_context: dict[str, Any], *, first_use: bool = False,
+    actions_off: bool = False,
 ) -> AgentRunDefinition:
     """The system assistant definition (ASSIST1): what Universal Agent Mode gives this caller now, from the same
     source (``get_assistant_agent``) and through the same projection as a saved agent's. The route's scope rule is the
@@ -2543,10 +2585,14 @@ async def _assistant_run_definition(
         _get_user_document(user_context["userId"], graph_provider, logger),
     )
     _require_live_person(user_doc)
+    if actions_off:
+        # The turn switched Actions off (``actionsOff``): its toolsets, API toolsets and MCP servers are not granted,
+        # so none of their configuration or credentials is read, and an unreadable one cannot refuse the run.
+        actions_enabled = mcp_enabled = False
     assistant, _ = await get_assistant_agent(
         user_context["userId"], current_org_id(), config_service, graph_provider,
         getattr(request.app.state, "toolset_registry", None), logger,
-        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc,
+        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc, api_toolsets=not actions_off,
     )
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)
@@ -3588,12 +3634,18 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         async for chunk in preflight:
                             yield chunk
                         return
+                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 if agent is None:
+                    # With Actions off the assistant loads no toolset or MCP credentials at all, so a
+                    # group the person switched off cannot fail the turn.
                     agent, prefetched_toolset_auth = await get_assistant_agent(
                         user_context["userId"], org_key, config_service, graph_provider,
                         toolset_registry, logger,
-                        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc,
-                        mcp_prefetch=prefetched_mcp,
+                        actions_enabled=actions_enabled if caps.actions else False,
+                        mcp_enabled=mcp_enabled if caps.actions else False,
+                        user_doc=user_doc,
+                        mcp_prefetch=prefetched_mcp if caps.actions else None,
+                        api_toolsets=caps.actions and actions_enabled is not False,
                     )
                 agent.update(perm)
                 timer.mark("authz+agent")
@@ -3667,40 +3719,15 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
 
                     actions_enabled = await is_actions_enabled(config_service)
-                agent_toolsets = agent.get("toolsets", []) if actions_enabled else []
-
-                # `agent_toolsets` was already resolved above behind the ENABLE_ACTIONS
-                # gate — do not re-read it from the agent here, or the gate is lost.
-                if chat_query.tools is not None:
-                    enabled_tools_set = set(chat_query.tools)
-                    filtered_toolsets = []
-                    for toolset in agent_toolsets:
-                        toolset_copy = dict(toolset)
-                        filtered_tools = [
-                            tool for tool in toolset.get("tools", [])
-                            if tool.get("fullName") in enabled_tools_set
-                        ]
-                        if filtered_tools:
-                            toolset_copy["tools"] = filtered_tools
-                            filtered_toolsets.append(toolset_copy)
-                    agent_toolsets = filtered_toolsets
-
-                # Get and filter attached MCP servers — same `chat_query.tools` filter,
-                # applied to MCP tool `fullName`s (mirrors the toolset filter above).
-                # Runs for BOTH custom agents (`agent.mcpServers` from the graph) and the
-                # assistant/placeholder agent (`agent.mcpServers` from
-                # `get_authenticated_mcp_servers`, populated in `get_assistant_agent`).
-                # Gated on the `ENABLE_MCP` platform flag: when disabled, this is forced
-                # empty so the "LOAD MCP SERVER CONFIGS" block below becomes a no-op and
-                # no MCP tool ever reaches the agent loop, regardless of what's attached.
                 if mcp_enabled is None:
                     from app.agents.mcp.service import is_mcp_enabled
 
                     mcp_enabled = await is_mcp_enabled(config_service)
-                agent_mcp_servers = _mcp_servers_for_chat(
-                    agent.get("mcpServers") or [],
-                    set(chat_query.tools) if chat_query.tools is not None else None,
-                ) if mcp_enabled else []
+                # The org's flags, this turn's Actions switch and its `tools` selection, in that
+                # order; the loaders below only see what passes all three.
+                agent_toolsets, agent_mcp_servers, turn_api_toolset_tools = _turn_tool_attachments(
+                    agent, caps, actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, tools=chat_query.tools,
+                )
 
                 # ============================================================================
                 # LOAD TOOLSET CONFIGS (SECURITY-CRITICAL)
@@ -3806,7 +3833,6 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
                     yield _stream_error_frame(protocol, SCOPE_NOT_READY_MESSAGE, code="code_vector_scope_not_ready")
                     return
-                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 try:
                     filters = await _resolve_turn_filters(
                         agent_id=agent_id,
@@ -4004,7 +4030,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "toolsets": agent_toolsets,
                     "mcpServers": agent_mcp_servers,
                     "mcpServerConfigs": mcp_server_configs,
-                    "apiToolsetTools": _api_toolset_tools_for_chat(agent.get("apiToolsetTools") or [], chat_query.tools),
+                    "apiToolsetTools": turn_api_toolset_tools,
                     "knowledge": agent_knowledge,
                     # What the request itself picked: in a turn others read, the only sources a prompt may name.
                     "pickedSourceIds": picked_source_ids(chat_query.filters, filters),
@@ -4192,6 +4218,7 @@ async def get_assistant_agent(
     user_doc: dict[str, Any] | None = None,
     mcp_prefetch: dict[str, dict[str, Any]] | None = None,
     include_withdrawn_toolsets: bool = False,
+    api_toolsets: bool = True,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """
     Get the assistant agent with all authenticated toolsets and accessible connectors.
@@ -4209,6 +4236,8 @@ async def get_assistant_agent(
             second live read of the same flag in the same request.
         user_doc: the caller's already-fetched user document, if any — avoids
             repeating `get_user_by_user_id` for the same user in one request.
+        api_toolsets: False when the chat's Actions switch is off, so no API
+            toolset is listed and none of their credentials is read.
 
     Returns:
         ``(agent, toolset_auth_by_instance_id)``. The second element is the
@@ -4357,7 +4386,10 @@ async def get_assistant_agent(
         "tags": ["assistant", "general-purpose"],
         "toolsets": authenticated_toolsets_list,
         "mcpServers": authenticated_mcp_servers_list,
-        "apiToolsetTools": await _assistant_api_toolset_tools(config_service, org_id, user_id, logger),
+        # Off when the chat's Actions switch is: the turn reads no API toolset credentials.
+        "apiToolsetTools": (
+            await _assistant_api_toolset_tools(config_service, org_id, user_id, logger) if api_toolsets else []
+        ),
         "knowledge": knowledge_sources,
     }, toolset_auth_by_instance
 
