@@ -961,6 +961,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_r43mcp_carried_pins_at_the_claim.py` unit
 - `backend/python/tests/unit/harness/assembly/test_r49plan_default_chat_plan.py` unit
 - `backend/python/tests/unit/harness/assembly/test_record_query_retired_tools.py` unit
+- `backend/python/tests/unit/harness/assembly/test_response_language_agent_mode.py` unit
 - `backend/python/tests/unit/harness/assembly/test_room_withheld_skills.py` unit
 - `backend/python/tests/unit/harness/assembly/test_run_turns.py` unit
 - `backend/python/tests/unit/harness/assembly/test_run_usage.py` unit
@@ -1722,6 +1723,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 - `backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/memory-check-unavailable.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-forget.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts` unit
@@ -1826,6 +1828,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/security/test_r37secb_ai_attacks.py` unit
 - `backend/python/tests/unit/harness/security/test_r38authz_grants.py` unit
 - `backend/python/tests/unit/harness/security/test_r40text_card_text.py` unit
+- `backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py` unit
 - `backend/python/tests/unit/harness/test_codeauto_admin_override.py` unit
 - `backend/python/tests/unit/harness/test_fg2_web_sinks.py` unit
 - `backend/python/tests/unit/harness/test_flowask.py` unit
@@ -2104,6 +2107,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/sandbox_broker/test_docker_broker_reconcile.py` integration-docker `docker`
 - `backend/python/tests/unit/harness/sandbox_broker/test_docker_broker_teardown.py` unit
 - `backend/python/tests/unit/harness/sandbox_broker/test_docker_broker_through_proxy.py` integration-docker `docker`
+- `backend/python/tests/unit/harness/sandbox_broker/test_docker_erase_fresh_daemon.py` unit
 - `backend/python/tests/unit/harness/sandbox_broker/test_docker_networks.py` unit
 - `backend/python/tests/unit/harness/sandbox_broker/test_docker_process.py` unit
 - `backend/python/tests/unit/harness/sandbox_broker/test_docker_session.py` integration-docker `docker`
@@ -3868,6 +3872,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_health_failure_reason.py` unit
 - `backend/python/tests/unit/api/routes/test_health_full_coverage.py` unit
 - `backend/python/tests/unit/api/routes/test_health_missing_credentials.py` unit
+- `backend/python/tests/unit/api/routes/test_health_missing_v1.py` unit
 - `backend/python/tests/unit/api/routes/test_health_pgvector_fence.py` unit
 - `backend/python/tests/unit/api/routes/test_health_provider_rejections.py` unit
 - `backend/python/tests/unit/api/routes/test_health_settings_status.py` unit
@@ -4446,6 +4451,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/__tests__/mcpnote-unavailable-notice.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/mem04-forget-memory-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/memory-chip.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/__tests__/memory-unavailable-notice.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.payloads.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.security.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/message-actions-feedback-save.test.tsx` unit
@@ -4668,6 +4674,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/api/__tests__/streaming.test.ts` unit
 - `frontend/lib/api/__tests__/swr-cache.test.ts` unit
 - `frontend/lib/api/__tests__/toast-api-failure.test.ts` unit
+- `frontend/lib/api/__tests__/upload-readiness.test.ts` unit
 - `frontend/lib/api/__tests__/upload-setup-required.test.ts` unit
 - `frontend/lib/api/__tests__/user-facing-message.test.ts` unit
 - `frontend/lib/auth/__tests__/desktop-oauth.test.ts` unit
@@ -4757,6 +4764,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/store/__tests__/user-store-session.test.ts` unit
 - `frontend/lib/support/__tests__/recent-errors.test.ts` unit
 - `frontend/lib/utils/__tests__/contrast.test.ts` unit
+- `frontend/lib/utils/__tests__/format-app-language.test.ts` unit
 - `frontend/lib/utils/__tests__/format-chat-mode.test.ts` unit
 - `frontend/lib/utils/__tests__/format-relative-time.test.ts` unit
 - `frontend/lib/utils/__tests__/group-by-time.test.ts` unit

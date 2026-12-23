@@ -7,9 +7,11 @@
  * read here from its journal, the records each tool call added to the citation state (`x.pipeshub.citations.recorded`).
  * What it was told of earlier work counts too: a memory it was given or looked up, and text an earlier run wrote for the
  * agent, each with the sources of the turn it was written in (`x.pipeshub.memory.recalled`, `skillLabels`).
- * Public web results name no record and are left out. An item that names no record, a list past `MAX_SOURCES_READ`, or
- * a child run too deep to read leaves it incomplete: another person's answer is then unconfirmed for them.
+ * Public web results name no record and are left out. A chat message, an item that names no record, a list past
+ * `MAX_SOURCES_READ`, or a child run too deep to read leaves it incomplete: another person's answer is then unconfirmed
+ * for them.
  */
+import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type { JournalEvent } from './journal';
 import { MEMORY_RECALLED_EVENT } from './memory';
 import { parseTurnLabel } from './turn-labels';
@@ -85,6 +87,12 @@ class Collector {
     const meta = isObject(value.metadata) ? value.metadata : value;
     // A public web result names no record anyone could lose.
     if (meta.sourceKind === 'web' || meta.origin === 'WEB_SEARCH') return;
+    // A chat message is private to its conversation, which no record check decides: listed, the deletion sweep would
+    // read its id as a deleted record; left out silently, a reader who may not open that chat would pass the check.
+    if (isChatCitation(meta)) {
+      this.complete = false;
+      return;
+    }
     const id = firstText(meta, ['recordId', 'record_id', 'id', '_key']);
     if (id === undefined) this.complete = false;
     else this.add(id);
