@@ -639,14 +639,6 @@ export const cancelAgentConversationStreamParamsSchema =
     body: cancelRunBodySchema,
   });
 
-/** The messages of one conversation are paged, not filtered: a filter is refused rather than ignored. Empty is not sent. */
-const messageFilterNotOffered = z
-  .literal('', {
-    error:
-      'Filtering the messages of a conversation is not supported. Remove startDate, endDate and messageType, and use page and limit.',
-  })
-  .optional();
-
 /** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination. */
 export const getAgentConversationByIdSchema = z.object({
   params: z.object({
@@ -664,9 +656,42 @@ export const getAgentConversationByIdSchema = z.object({
       .string()
       .optional()
       .transform((value) => (value === 'asc' ? 'asc' : 'desc')),
-    startDate: messageFilterNotOffered,
-    endDate: messageFilterNotOffered,
-    messageType: messageFilterNotOffered,
+    // Checked, but not applied: every message of the page is returned.
+    startDate: z
+      .preprocess(
+        (value) => (value === '' ? undefined : value),
+        z.string().optional(),
+      )
+      .refine(
+        (value) => !value || !isNaN(new Date(value).getTime()),
+        'Invalid start date format',
+      ),
+    endDate: z
+      .preprocess(
+        (value) => (value === '' ? undefined : value),
+        z.string().optional(),
+      )
+      .refine(
+        (value) => !value || !isNaN(new Date(value).getTime()),
+        'Invalid end date format',
+      ),
+    messageType: z
+      .preprocess(
+        (value) => (value === '' ? undefined : value),
+        z.string().optional(),
+      )
+      .refine(
+        (value) =>
+          !value ||
+          [
+            'user_query',
+            'bot_response',
+            'error',
+            'feedback',
+            'system',
+          ].includes(value),
+        'Invalid message type. Must be one of: user_query, bot_response, error, feedback, system',
+      ),
   }),
 });
 

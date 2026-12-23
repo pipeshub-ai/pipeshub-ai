@@ -69254,8 +69254,8 @@ paths:
         - `page`: Page number (default: 1)
         - `limit`: Messages per page (default: 20, max: 100)
 
-        The messages cannot be filtered: `startDate`, `endDate` and
-        `messageType` are refused with `400`.
+        The messages are not filtered: `startDate`, `endDate` and
+        `messageType` are accepted and have no effect.
       operationId: getAgentConversationById
       x-pipeshub-sdk: true
       security:
@@ -69303,6 +69303,35 @@ paths:
           schema:
             type: string
             default: desc
+        - name: startDate
+          in: query
+          deprecated: true
+          description: |
+            Has no effect: every message of the page is returned. An ISO 8601 date
+            or date-time. The validator accepts any string JavaScript `Date` can
+            parse (so also forms like `May 1 2020` or `2999/01/01`); one it
+            cannot parse returns HTTP 400. An empty value is read as not sent.
+          schema:
+            type: string
+            pattern: '^$|^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$'
+        - name: endDate
+          in: query
+          deprecated: true
+          description: |
+            Has no effect: every message of the page is returned. An ISO 8601 date
+            or date-time. The validator accepts any string JavaScript `Date` can
+            parse (so also forms like `May 1 2020` or `2999/01/01`); one it
+            cannot parse returns HTTP 400. An empty value is read as not sent.
+          schema:
+            type: string
+            pattern: '^$|^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$'
+        - name: messageType
+          in: query
+          deprecated: true
+          description: "Has no effect: every message of the page is returned. An empty value is read as not sent."
+          schema:
+            type: string
+            enum: ['', user_query, bot_response, error, feedback, system]
       responses:
         '200':
           description: Agent conversation detail
