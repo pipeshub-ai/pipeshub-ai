@@ -167,6 +167,18 @@ describe('clicking a citation', () => {
       expect(push).not.toHaveBeenCalled();
     });
 
+    it('does not open a source link the record hides', async () => {
+      fakeApi({
+        [`GET ${KB}/record/r1`]: {
+          status: 200,
+          data: { record: { origin: 'CONNECTOR', webUrl: 'https://console.example/bucket/r1.pdf', hideWeburl: true } },
+        },
+      });
+      await actions().onOpenInCollection(citation());
+      expect(openWindow).not.toHaveBeenCalled();
+      expect(push).not.toHaveBeenCalled();
+    });
+
     it('falls back to all records when the record cannot be loaded', async () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 500 } });
       await actions().onOpenInCollection(citation({ origin: 'UPLOAD' }));

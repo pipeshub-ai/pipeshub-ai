@@ -17,7 +17,6 @@ import sinon from 'sinon';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import nock from 'nock';
-import winston from 'winston';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import mongoose from 'mongoose';
@@ -56,6 +55,7 @@ import { setDelegationRepository } from '../../../src/libs/repositories/delegati
 import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
 import { setProjectRepository } from '../../../src/libs/repositories/project';
 import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
+import { captureLogRecords } from '../../helpers/log-capture';
 
 const JWT_SECRET = 'user-audit-jwt-secret';
 const SCOPED_SECRET = 'user-audit-scoped-secret';
@@ -131,7 +131,6 @@ describe('user and group audit lines (HTTP)', function () {
     'mia.new@acme.test', 'max.other@acme.test', ada.fullName, max.fullName, mia.fullName, dan.fullName,
     'Sam Signup', 'Cora Created', 'Dora Demo', 'Maximilian Planck', PASSWORD];
 
-  const root = () => (Logger.getInstance() as any).logger as winston.Logger;
   const token = (u: Row) => authJwtGenerator(JWT_SECRET, u.email, u._id, u.orgId, u.fullName, 'business', u.role);
   const live = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && !u.isDeleted) ?? null;
 
@@ -173,7 +172,6 @@ describe('user and group audit lines (HTTP)', function () {
   }
 
   beforeEach(async () => {
-    records = [];
     orgCount = 1;
     activityFails = false;
     everyoneWriteFails = false;
@@ -186,12 +184,8 @@ describe('user and group audit lines (HTTP)', function () {
     published = 0;
     mailsQueued = 0;
     notified = new Promise<void>((resolve) => { notify = resolve; });
-    root().level = 'debug';
-    // Only this file's requests count: other work in the same mocha worker (timers, sweeps, reconnects) logs meanwhile.
-    sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: Row) {
-      if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
-      return this;
-    } as any);
+    // Every winston root at every level; only this file's requests count: other work in the same mocha worker logs meanwhile.
+    records = captureLogRecords((r) => String(r.request_id).startsWith(OUR_REQUESTS));
 
     ada = mkUser('Ada Lovelace', 'ada@acme.test', 'admin');
     max = mkUser('Max Planck', 'max@acme.test', 'member');

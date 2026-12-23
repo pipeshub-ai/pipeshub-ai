@@ -117,6 +117,7 @@ import {
   selectAgentHarnessEnabled,
   selectAgentHarnessOn,
   selectAgentHarnessResumeEnabled,
+  selectActionsEnabled,
   selectMcpEnabled,
   selectPromptLibraryEnabled,
   selectSkillsEnabled,
@@ -158,12 +159,14 @@ import {
   DEFAULT_REASONING_EFFORT,
   buildAssistantApiFilters,
 } from '@/chat/types';
-import type { ChatKnowledgeFilters, ChatSlot } from '@/chat/types';
+import type { ChatKnowledgeFilters, ChatSlot, CollectionMeta } from '@/chat/types';
 import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
-import { useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
+import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
+import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
+import { sourceDisplayName } from '@/chat/utils/source-display-name';
 import {
   mentionMeta,
   retainedMentions,
@@ -652,11 +655,17 @@ export function ChatInput({
     agentId ? s.scopedAgentCapabilities[agentId] : undefined
   );
   const setScopedAgentCapabilities = useChatStore((s) => s.setScopedAgentCapabilities);
+  const restoreScopedAgentCapabilities = useChatStore((s) => s.restoreScopedAgentCapabilities);
   // Whole sources and the nodes a source is limited to both count as knowledge.
   const agentHasInternalSearch = hasAnyFilter(agentKnowledgeDefaults);
   const scopedInternalSearch = scopedAgentCapabilities?.internalSearch ?? true;
   const scopedWebSearch = scopedAgentCapabilities?.webSearch ?? true;
   const universalAgentToolGroups = useChatStore((s) => s.universalAgentToolGroups);
+  const actionsFlagOn = useFeatureFlagsStore(selectActionsEnabled);
+  const mcpFlagOn = useFeatureFlagsStore(selectMcpEnabled);
+  // The web-search group the agent's provider adds is not an action; the Web search switch governs it.
+  const agentHasActions = useChatStore((s) => s.agentChatToolGroups.some((g) => g.toolsetSlug !== 'web_search'));
+  const agentHasMcpServers = useChatStore((s) => s.agentChatMcpGroups.length > 0);
   // Project-scoped chat (`/chat?projectId=` or the /projects workspace). Hydrated by
   // `useProjectScopeHydration`; null everywhere else.
   const projectScope = useChatStore((s) => s.projectScope);
@@ -668,9 +677,14 @@ export function ChatInput({
   const projectCaps = useChatStore((s) =>
     projectCapsKey ? s.scopedAgentCapabilities[projectCapsKey] : undefined
   );
-  // An agent's or project's sources can't be searched in one request, so @ offers nothing there.
-  // Editing or regenerating re-asks with the filters the question was first sent with.
-  const mentionsOff = isAgentChat || isProjectChat || isActionMode;
+  // A reload starts with no scoped choices in the store: read the saved ones before the menu or a send uses them.
+  const scopedCapsKey = isAgentChat && agentId ? agentId : projectCapsKey;
+  useEffect(() => {
+    if (scopedCapsKey) restoreScopedAgentCapabilities(scopedCapsKey);
+  }, [scopedCapsKey, restoreScopedAgentCapabilities]);
+  // An agent's sources can't be searched in one request, so @ offers nothing there; a project's menu searches under
+  // each of its sources. Editing or regenerating re-asks with the filters the question was first sent with.
+  const mentionsOff = isAgentChat || isActionMode;
   /**
    * The composer shows the scoped Connectors·Collections·Actions·MCP panel (agent or project
    * allow-list) instead of the org-wide pickers. Web search has no knowledge scope.
@@ -696,7 +710,26 @@ export function ChatInput({
     const ownCaps = projectCapsKey
       ? { internalSearch: projectCaps?.internalSearch ?? true, webSearch: projectCaps?.webSearch ?? true }
       : settings.agentCapabilities;
+    // Actions (the agent's toolsets and MCP servers): only where the turn can use them (an agent, or agent mode)
+    // and the org has either kind on. The server drops both when it is off (`agentCapabilities.actions`).
+    const toolCaps = isAgentChat ? scopedAgentCapabilities : projectCapsKey ? projectCaps : settings.agentCapabilities;
+    const setActions = (on: boolean) => {
+      if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { actions: on });
+      else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { actions: on });
+      else if (!isAgentChat) setAgentCapabilities({ actions: on });
+    };
+    const hasAttached = isAgentChat
+      ? canPersistScoped && ((actionsFlagOn && agentHasActions) || (mcpFlagOn && agentHasMcpServers))
+      : projectCapsKey
+        ? (actionsFlagOn && (projectScope?.toolGroups ?? []).length > 0) ||
+          (mcpFlagOn && (projectScope?.mcpGroups ?? []).length > 0)
+        : true; // The assistant's catalog loads when its panel opens; its switch is there either way.
+    const actions =
+      (isAgentChat || settings.queryMode === 'agent') && (actionsFlagOn || mcpFlagOn)
+        ? { on: toolCaps?.actions ?? true, available: hasAttached, onToggle: setActions }
+        : undefined;
     return {
+      actions,
       internalSearch: isAgentChat ? scopedInternalSearch : ownCaps.internalSearch,
       webSearch: isAgentChat ? scopedWebSearch && !agentChatWebSearchOff : ownCaps.webSearch && !webSearchNotSetUp,
       onToggleInternalSearch: (enabled: boolean) => {
@@ -758,11 +791,19 @@ export function ChatInput({
     agentHasWebSearch,
     webSearchNotSetUp,
     agentChatWebSearchOff,
+    scopedAgentCapabilities,
+    projectScope,
+    actionsFlagOn,
+    mcpFlagOn,
+    agentHasActions,
+    agentHasMcpServers,
   ]);
 
+  const plusMenuActions = plusMenuCapabilities.actions;
   const showPlusMenuFilterBadge = hasNonDefaultSearchCapabilities(
     plusMenuCapabilities.internalSearch,
     plusMenuCapabilities.webSearch || webSearchNotSetUp || agentChatWebSearchOff,
+    plusMenuActions ? plusMenuActions.on || !plusMenuActions.available : undefined,
   );
 
   // Context key for the active (agent-scoped or assistant) chat. All
@@ -935,9 +976,11 @@ export function ChatInput({
   // Agent and project chats narrow their own sources; there the menu only inserts mentions.
   const mentionSelection = isAgentChat || isProjectChat ? undefined : composerFilters;
   const onMentionSelectionChange = isAgentChat || isProjectChat ? undefined : variant === 'widget' ? setWidgetFilters : setFilters;
-  // An agent's or a project's own sources come first in the @ menu, where their names are known here; a search
-  // still reaches every source.
-  const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : isProjectChat ? projectScope.knowledgeDefaults : null;
+  // An agent's own sources come first in the @ menu, where their names are known here; a search still reaches every
+  // source. A project's menu lists only the project's sources and files (`mentionOnlyUnder`).
+  const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : null;
+  const mentionOnlyUnder = useMemo(() => (isProjectChat && projectScope ? projectMentionRoots(projectScope) : null), [isProjectChat, projectScope]);
+  const mentionProjectFiles = isProjectChat ? (projectScope?.linkedKnowledgeBaseId ?? null) : null;
   // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
   const mentionSourceScope = isAgentChat
     ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
@@ -953,8 +996,25 @@ export function ChatInput({
           return [{ id, name, nodeType: meta?.nodeType || 'app', connector: meta?.connector ?? '', extension: meta?.extension, mimeType: meta?.mimeType }];
         })
       : null;
-    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget', sourceScope: mentionSourceScope };
-  }, [mentionScopeDefaults, mentionSourceScope, collectionMetaCache, collectionNamesCache, variant]);
+    return {
+      surface: variant === 'widget' ? 'widget' : 'chat',
+      preferredSources,
+      sourcesFirst: variant === 'widget',
+      sourceScope: mentionSourceScope,
+      onlyUnder: mentionOnlyUnder,
+      projectFiles: mentionProjectFiles,
+    };
+  }, [mentionScopeDefaults, mentionSourceScope, mentionOnlyUnder, mentionProjectFiles, collectionMetaCache, collectionNamesCache, variant]);
+  // A chip for a source outside the project (pasted, or written before the chat joined it) is named in the box and
+  // left out of the send: the server would drop it without a word.
+  const projectMentionScope = useMemo(() => (isProjectChat && projectScope ? projectScopeIds(projectScope) : null), [isProjectChat, projectScope]);
+  const chipsInBox = useMemo(() => (projectMentionScope ? retainedMentions(message, mentions) : []), [projectMentionScope, message, mentions]);
+  useNodePlaces(
+    projectMentionScope ? chipsInBox.filter((node) => !projectMentionScope.has(node.id)).map(({ id, nodeType }) => ({ id, nodeType })) : []
+  );
+  const outsideProjectMentions = projectMentionScope
+    ? chipsInBox.filter((node) => projectMentionPlace(node.id, projectMentionScope, collectionMetaCache) === 'outside')
+    : [];
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -1354,12 +1414,7 @@ export function ChatInput({
     const belowAppLevel = BELOW_APP_KEYS.flatMap((bucket) =>
       (source?.[bucket] ?? []).map((id) => {
         const meta = collectionMetaCache[id];
-        const name =
-          collectionNamesCache[id] ||
-          meta?.name ||
-          (meta?.unavailable
-            ? t('chat.sourceUnavailable', { defaultValue: "A source you can't open" })
-            : t('chat.sourceLoading', { defaultValue: 'Loading…' }));
+        const name = sourceDisplayName(t, collectionNamesCache[id] || meta?.name, meta);
         return {
           id,
           name: bucket === 'recordsExact' ? t('chat.selectedAlone', { name }) : name,
@@ -1371,13 +1426,16 @@ export function ChatInput({
         };
       })
     );
+    // A source with no name yet (a project's, saved without one) says it is loading, never its id; one that can't be
+    // opened says so, whatever name was known before.
+    const chipName = (id: string, meta: CollectionMeta | undefined) => sourceDisplayName(t, collectionNamesCache[id] || meta?.name, meta, 'Collection');
     return [
       ...hubApps.map((id) => {
         const meta = collectionMetaCache[id];
         const isConnector = meta?.nodeType === 'app';
         return {
           id,
-          name: collectionNamesCache[id] || meta?.name || 'Collection',
+          name: chipName(id, meta),
           kind: (isConnector ? 'connector' : 'collection') as 'connector' | 'collection',
           nodeType: meta?.nodeType || (isConnector ? 'app' : 'kb'),
           connector: meta?.connector,
@@ -1388,7 +1446,7 @@ export function ChatInput({
         const meta = collectionMetaCache[id];
         return {
           id,
-          name: collectionNamesCache[id] || meta?.name || 'Collection',
+          name: chipName(id, meta),
           kind: 'collection' as const,
           nodeType: meta?.nodeType || 'kb',
           connector: meta?.connector,
@@ -1812,7 +1870,10 @@ export function ChatInput({
     // ── Agent tool validation ─────────────────────────────────
     const isUrlAgent = Boolean(agentId);
     const isUniversalAgentMode = !agentId && settings.queryMode === 'agent';
-    if (isUrlAgent && agentDeprecatedToolNames.length > 0) {
+    // With Actions off the turn sends none of the agent's tools, so a retired one, or the
+    // current selection, has nothing to block or check.
+    const actionsOff = plusMenuCapabilities.actions?.on === false;
+    if (isUrlAgent && !actionsOff && agentDeprecatedToolNames.length > 0) {
       toast.error(t('chat.toasts.deprecatedTools'), {
         action: {
           label: t('chat.toasts.openAgentBuilder'),
@@ -1822,10 +1883,12 @@ export function ChatInput({
       });
       return;
     }
-    if (isUrlAgent || isUniversalAgentMode) {
+    if ((isUrlAgent || isUniversalAgentMode) && !actionsOff) {
       const isProjectAgentMode = isUniversalAgentMode && isProjectChat;
+      // MCP servers stay out of the one-instance-per-type check below, as in the other chats: they all share the
+      // `mcp` type, but each server's tools carry its own `mcp_{server}_` prefix, so two servers never clash.
       const groups = isProjectAgentMode
-        ? [...projectScope.toolGroups, ...projectScope.mcpGroups]
+        ? projectScope.toolGroups
         : isUniversalAgentMode
           ? universalAgentToolGroups
           : agentChatToolGroups;
@@ -1924,7 +1987,10 @@ export function ChatInput({
       const refs = uploadedFiles
         .filter((f) => f.status === 'uploaded' && f.ref)
         .map((f) => f.ref!);
-      const kept = retainedMentions(message, mentions);
+      const inBox = retainedMentions(message, mentions);
+      const kept = projectMentionScope
+        ? inBox.filter((node) => projectMentionPlace(node.id, projectMentionScope, useChatStore.getState().collectionMetaCache) !== 'outside')
+        : inBox;
       if (sourcesOverCap(kept.length) > 0) {
         toast.error(t('chat.atMenu.tooManySources', { max: MENTION_SOURCES_MAX, defaultValue: 'A message can name up to {{max}} sources.' }));
         return;
@@ -1981,7 +2047,7 @@ export function ChatInput({
       // The text leaves the box before the send: the page may swap this composer for another while it is in flight.
       const sentText = message;
       draft.markSent();
-      const text = stripMentionPads(resolved.text, kept);
+      const text = stripMentionPads(resolved.text, inBox);
       const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
       const files = refs.length > 0 ? refs : undefined;
       const nodes = sent.length > 0 ? sent : undefined;
@@ -3447,6 +3513,14 @@ export function ChatInput({
               slashMenuOpen && slashEntries[menuIndex] ? slashOptionId(slashEntries[menuIndex].id) : undefined
             }
           />
+          {outsideProjectMentions.length > 0 && !isActionMode ? (
+            <Text as="div" size="1" role="status" data-testid="mention-outside-project" style={{ color: 'var(--amber-11)', padding: '2px 4px' }}>
+              {t('chat.atMenu.notInProject', {
+                names: outsideProjectMentions.map((node) => node.name).join(', '),
+                defaultValue: 'Not in this project, so not sent: {{names}}',
+              })}
+            </Text>
+          ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (
             <BuiltinCommandBar state={commandState} announcement={menuAnnouncement} reasonValues={repoReasonValues} />
@@ -4179,6 +4253,7 @@ export function ChatInput({
       open={isMobileOptionsOpen}
       onOpenChange={setIsMobileOptionsOpen}
       isAgentChat={isAgentChat}
+      isProjectChat={isProjectChat}
       agentId={agentId}
       selection={composerFilters}
       onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}

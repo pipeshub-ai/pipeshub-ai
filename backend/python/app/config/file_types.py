@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Final, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 6
+REGISTRY_VERSION: Final = 7
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
 EXTENSION_ADDED_IN: Final = {
@@ -32,6 +32,8 @@ EXTENSION_ADDED_IN: Final = {
     **dict.fromkeys(("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"), 5),
     # A signed envelope: refused before, now judged as the file it holds (`inside_envelope`).
     "p7m": 6,
+    # Cython, read with the Python grammar.
+    **dict.fromkeys(("pyx", "pxd"), 7),
 }
 TEXT_PLAIN_MIME: Final = "text/plain"
 LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
@@ -340,10 +342,11 @@ def _code(key: str, mimes: tuple[str, ...] = (), *, extensions: tuple[str, ...] 
     )
 
 
-def _grammar(key: str, mimes: tuple[str, ...] = (), *, repo_code: bool = True) -> FileType:
+def _grammar(key: str, mimes: tuple[str, ...] = (), *, repo_code: bool = True,
+             extensions: tuple[str, ...] | None = None) -> FileType:
     """A grammar the code parser has; the gate takes it by extension only."""
     return _offer(
-        key=key, format="code", extensions=(key,), mimes=mimes, grammar=True, repo_code=repo_code,
+        key=key, format="code", extensions=extensions or (key,), mimes=mimes, grammar=True, repo_code=repo_code,
         route=Route.CODE, since=2,
     )
 
@@ -522,7 +525,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _code("dart", ("application/dart",)),
     _code("sh", ("application/x-sh", "text/x-sh", "text/x-shellscript"), extensions=("sh", "bash"),
           fmt="txt"),
-    _grammar("pyi"),
+    _grammar("pyi", extensions=("pyi", "pyx", "pxd")),
     _grammar("mts", repo_code=False),
     _grammar("cts", repo_code=False),
     _grammar("scala", ("text/x-scala",)),
