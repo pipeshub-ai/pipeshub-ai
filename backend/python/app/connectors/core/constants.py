@@ -205,6 +205,12 @@ CONNECTOR_AZURE_FILES_TEAM_ACCESS_INFO = (
     "it syncs. With File Share Names empty, that is every share the credentials can list. "
     + _PERSONAL_CONNECTOR_HINT
 )
+CONNECTOR_NEXTCLOUD_TEAM_ACCESS_INFO = (
+    "If you create a team connector, everyone in your organization can search every file it "
+    "syncs. Without sync filters, that is every file the Nextcloud account can open, including "
+    "files other people shared with it. "
+    + _PERSONAL_CONNECTOR_HINT
+)
 CONNECTOR_GCS_INFO = (
     "If you create a team connector, everyone in your organization can search every bucket it "
     "syncs. With Bucket Names empty, that is every bucket the service account can list. "

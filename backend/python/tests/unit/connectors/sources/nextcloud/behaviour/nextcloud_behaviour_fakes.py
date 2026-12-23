@@ -503,6 +503,7 @@ class FakeRecordsDb:
         self.record_groups: dict[str, Any] = {}
         self.record_group_permissions: dict[str, list[Any]] = {}
         self.app_users: list[Any] = []
+        self.team_links: set[str] = set()  # connectors the organization's All team is linked to
         self.batches: list[list[str]] = []
         self.deleted: list[str] = []
         self.content_updates: list[Any] = []
@@ -690,6 +691,9 @@ class FakeRecordsDb:
     async def withdraw_app_user_access(self, connector_id: str, users: list[Any]) -> None:
         gone = {u.email for u in users}
         self.app_users = [u for u in self.app_users if u.email not in gone]
+
+    async def ensure_team_app_edge(self, connector_id: str) -> None:
+        self.team_links.add(connector_id)
 
     async def on_new_record_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
         for group, permissions in groups:

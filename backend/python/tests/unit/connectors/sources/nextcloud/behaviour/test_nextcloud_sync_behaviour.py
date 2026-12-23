@@ -58,9 +58,12 @@ BASE = "https://cloud.example.com"
 MADE_UP_DOMAIN = "@nextcloud.local"
 # The PipesHub user who created the connector (FakeStore.users), the only one linked to the app.
 CREATOR_EMAIL = "creator@pipeshub.test"
-# No grant of its own: a record inherits up its folders to the drive, and the drive to the app,
-# whose only user is the one who connected it.
+EVERYONE = "everyone in the organization"
+# No grant of its own: a record inherits up its folders to the drive, and the drive to the app.
+# Who reaches the app is ``readers_of``.
 INHERITED = ([], True)
+# Per scope, the only people a connector may let in.
+READERS = {"personal": [CREATOR_EMAIL], "team": [EVERYONE]}
 # Each makes a fresh answer, so an outage can give one to every retry.
 BAD_ANSWERS = [
     pytest.param(lambda: httpx.Response(503), id="server-error"),
@@ -209,10 +212,16 @@ def capture_logs(connector: NextcloudConnector) -> list[logging.LogRecord]:
     return handler.records
 
 
-async def synced(server: FakeNextcloud, db: FakeRecordsDb, store: FakeStore) -> NextcloudConnector:
+def readers_of(db: FakeRecordsDb) -> list[str]:
+    """Who reaches the app, and with it everything that inherits from it."""
+    return [EVERYONE for connector_id in db.team_links if connector_id == CONNECTOR_ID] + [u.email for u in db.app_users]
+
+
+async def synced(server: FakeNextcloud, db: FakeRecordsDb, store: FakeStore,
+                 scope: str = "personal") -> NextcloudConnector:
     """A connector that has finished its first full sync and anchored its activity cursor."""
     seed_drive(server)
-    connector = await make_connector(server, db, store)
+    connector = await make_connector(server, db, store, scope=scope)
     await sync(connector)
     assert store.cursor() == str(server.latest_activity_id)
     return connector
@@ -1568,6 +1577,96 @@ class TestPermissions:
 
         assert "secret.txt" not in db.names() and len(db.permissions) == permission_sets
 
+
+class TestTeamAndPersonalConnectors:
+    """A team connector's files are for the whole organization, a personal one's for its creator alone."""
+
+    @staticmethod
+    def nothing_has_its_own_grant(db: FakeRecordsDb) -> bool:
+        drive = db.record_groups["alice"]
+        return (
+            all(access_of(db, name) == INHERITED for name in db.names())
+            and drive.inherit_permissions and db.record_group_permissions["alice"] == []
+        )
+
+    def test_nextcloud_is_offered_as_a_personal_and_a_team_connector(self) -> None:
+        metadata = NextcloudConnector._connector_metadata
+
+        assert metadata["connectorScopes"] == ["personal", "team"]
+        assert "everyone in your organization can search" in metadata["connectorInfo"]
+
+    @pytest.mark.parametrize("scope", ["personal", "team"])
+    async def test_the_first_sync_gives_the_drive_to_the_scopes_readers(self, server, db, store, scope) -> None:
+        await synced(server, db, store, scope=scope)
+
+        assert {"q1.pdf", "notes.txt", "cat.png", "readme.txt"} <= db.names()
+        assert readers_of(db) == READERS[scope]
+        assert self.nothing_has_its_own_grant(db)
+
+    @pytest.mark.parametrize("scope", ["personal", "team"])
+    async def test_an_incremental_sync_adds_files_the_same_people_read(self, server, db, store, scope) -> None:
+        connector = await synced(server, db, store, scope=scope)
+        listed = len(server.calls("PROPFIND"))
+        server.add_file("later.txt", b"added later")
+        server.share_in("Handover", {"plan.txt": b"shared by someone else"})
+
+        assert await sync(connector)
+
+        assert {r.headers["depth"] for r in server.calls("PROPFIND")[listed:]
+                if r.url.path.endswith("/later.txt")} == {"0"}, "read from the feed, not from a full listing"
+        assert {"later.txt", "plan.txt"} <= db.names()
+        assert readers_of(db) == READERS[scope]
+        assert self.nothing_has_its_own_grant(db)
+
+    @pytest.mark.parametrize("start", ["daily", "full-sync-button"])
+    @pytest.mark.parametrize("scope", ["personal", "team"])
+    async def test_a_later_full_sync_gives_back_a_link_that_was_lost(self, server, db, store, scope, start) -> None:
+        connector = await synced(server, db, store, scope=scope)
+        db.team_links.clear()
+        db.app_users.clear()
+
+        if start == "daily":
+            due_for_full_listing(store)
+            assert await sync(connector)
+        else:
+            store.sync_points.clear()
+            await run_full_sync_task(connector, runner_graph())
+
+        assert readers_of(db) == READERS[scope]
+        assert self.nothing_has_its_own_grant(db)
+
+    @pytest.mark.parametrize("scope", [None, "", "Team", "TEAM", "organization"])
+    async def test_an_unknown_scope_never_opens_the_drive_to_the_organization(self, server, db, store, scope) -> None:
+        seed_drive(server)
+        connector = await make_connector(server, db, store, scope=scope)
+        assert connector.data_source.client.public_only is True
+
+        assert not await sync(connector)
+
+        assert readers_of(db) == [] and db.records == {}
+
+    async def test_a_team_connector_outlives_its_creator(self, server, db, store) -> None:
+        store.users.clear()
+
+        await synced(server, db, store, scope="team")
+
+        assert readers_of(db) == [EVERYONE] and "q1.pdf" in db.names()
+
+    async def test_a_team_connector_serves_a_nextcloud_on_a_private_network(self, server, db, store, monkeypatch) -> None:
+        monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
+        server.dns["cloud.example.com"] = "10.20.30.40"
+        connector = await synced(server, db, store, scope="team")
+
+        streamed = await body_of(await connector.stream_record(db.by_name("q1.pdf")))
+        server.change("Docs/notes.txt", b"edited")
+        await connector.reindex_records([db.by_name("notes.txt")])
+
+        assert streamed == b"%PDF-1.7 quarterly"
+        assert [r.record_name for r in db.content_updates] == ["notes.txt"]
+        assert readers_of(db) == [EVERYONE]
+        assert self.nothing_has_its_own_grant(db)
+
+
 async def body_of(response: StreamingResponse) -> bytes:
     return b"".join([chunk async for chunk in response.body_iterator])
 
@@ -1916,8 +2015,9 @@ class TestReviewFixes:
 
     # ---- S6: remote wipe ----
 
-    async def test_a_remote_wipe_removes_everything_synced_and_is_confirmed(self, server, db, store) -> None:
-        connector = await synced(server, db, store)
+    @pytest.mark.parametrize("scope", ["personal", "team"])
+    async def test_a_remote_wipe_removes_everything_synced_and_is_confirmed(self, server, db, store, scope) -> None:
+        connector = await synced(server, db, store, scope=scope)
         notifications = listen_for_notifications(connector)
         server.wipe_requested = True
 
