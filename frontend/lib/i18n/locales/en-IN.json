@@ -4771,7 +4771,7 @@
         "operator": "Operator",
         "chooseOperator": "Choose operator…",
         "value": "Value",
-        "rollingWindow": "This operator uses a rolling window — no fixed dates to set.",
+        "rollingWindow": "The dates are worked out once, when you save the filter. To move the period on, save it again.",
         "dateRange": "date range",
         "operators": {
           "is": "Is",

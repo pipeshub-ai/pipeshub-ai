@@ -304,15 +304,18 @@ function KnowledgeBasePageContent() {
   const selectedKbId = useMemo(() => {
     const currentTableData = isAllRecordsMode ? allRecordsTableData : tableData;
     const crumbs = currentTableData?.breadcrumbs;
-    if (crumbs?.length && categorizedNodes) {
+    if (crumbs?.length) {
+      // Not loaded on a phone until the sidebar was opened once.
       const allRootNodes = [
-        ...(categorizedNodes.shared ?? []),
-        ...(categorizedNodes.private ?? []),
+        ...(categorizedNodes?.shared ?? []),
+        ...(categorizedNodes?.private ?? []),
       ];
       const kbBreadcrumb = crumbs.find(
         (b) => allRootNodes.some((n) => n.id === b.id) || b.nodeType === 'kb'
       );
       if (kbBreadcrumb) return kbBreadcrumb.id;
+      // In Collections the trail starts at the collection itself.
+      if (!isAllRecordsMode && crumbs[0].nodeType === 'app') return crumbs[0].id;
     }
     return crumbs?.[1]?.id || kbId;
   }, [isAllRecordsMode, allRecordsTableData, tableData, kbId, categorizedNodes]);
@@ -998,6 +1001,8 @@ function KnowledgeBasePageContent() {
 
   // Rows just moved out of a folder. The list can still name them for a moment, so they are left out until it has caught up.
   const movedOutRef = useRef(new Map<string, { from: string; until: number }>());
+  // After an upload the list can lack the new files for a moment: until then it is asked again quietly.
+  const uploadedUntilRef = useRef(0);
   const withoutMovedOut = useCallback((data: KnowledgeHubApiResponse, nodeId: string): KnowledgeHubApiResponse => {
     const { filter, searchQuery } = useKnowledgeBaseStore.getState();
     // A search lists the folders below too, where a moved row may still belong.
@@ -1073,7 +1078,7 @@ function KnowledgeBasePageContent() {
         setTableData(data);
         // Asked again quietly while the source is being prepared, a row is still being indexed or a moved row is still named
         // (no event says when it ends).
-        if (key) settlePreparing(key, data.preparing || data !== answer || hasIndexingInFlight(data.items), () => {
+        if (key) settlePreparing(key, data.preparing || data !== answer || Date.now() < uploadedUntilRef.current || hasIndexingInFlight(data.items), () => {
           // Asked again only under the session that scheduled it: another account's token never reads this listing.
           if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, !data.preparing);
         });
@@ -2277,6 +2282,7 @@ function KnowledgeBasePageContent() {
       notifyUploadFailures(failedInSession, maxFileSizeMB);
 
       if (anySuccess) {
+        uploadedUntilRef.current = Date.now() + 10_000;
         await refreshData();
       }
     },
