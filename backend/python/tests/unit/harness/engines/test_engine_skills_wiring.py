@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
 from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.agents.run_definition import (
@@ -17,8 +19,10 @@ from app.agents.run_definition import (
     RunDefinitionSkill,
     pin_skill_content,
 )
+from app.harness.engines.durable import PipesHubEngineAssembler
 from app.harness.engines.worker import EnginePlan, engine_services
-from harness_core.skills import SkillPin
+from app.harness.skills.bundles import skill_bundle_workspace_prefix
+from harness_core.skills import SkillPin, SkillRef
 from harness_core.telemetry import NOOP_TRACER
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.sandbox import FakeSandboxBroker
@@ -29,6 +33,7 @@ from harness_core.workspace.memory import (
 )
 from harness_engines.release import release_allowlist
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
+from tests.unit.harness_core.engines.durable.test_run_workspace import person_spec
 
 ORG, SESSION = "org-1", "ses-1"
 SKILL_MD = "---\nname: deploy\ndescription: Use when deploying ({marker})\n---\n\nStep 1. {marker}.\n"
@@ -82,7 +87,29 @@ async def test_sk9_a_pinned_skill_resolves_to_the_content_admitted() -> None:
     workspaces = InMemoryWorkspaceStore(clock=ManualClock(datetime(2026, 10, 9, tzinfo=UTC)))
     scope = ObjectScope(ORG, f"ws:{SESSION}")
 
-    bundles = engines.skill_bundles_for(scope, objects, workspaces, SESSION)  # type: ignore[attr-defined]
+    bundles = engines.skill_bundles_for(scope, objects, workspaces, SESSION, f"ws:{SESSION}")  # type: ignore[attr-defined]
     bundle = await bundles.resolve(scope, SkillPin("deploy", pinned.bundle_digest))
 
     assert bundle.name == "deploy" and bundle.digest == pinned.bundle_digest
+
+
+@pytest.mark.parametrize(
+    ("role", "root"), [("collaborator", f"ws:{SESSION}:p:u2"), ("owner", f"ws:{SESSION}"), (None, f"ws:{SESSION}")]
+)
+async def test_a_runs_skills_are_stored_under_its_own_persons_workspace(role: str | None, root: str) -> None:
+    """Node opens no other person's workspace to a run, the skills kept beside its files included."""
+    graph = FakeGraphProvider()
+    _ = await GraphSkillStore(graph, ORG, "author").create_skill("deploy", SKILL_MD.format(marker="x"))  # type: ignore[arg-type]
+    workspaces = InMemoryWorkspaceStore(clock=ManualClock(datetime(2026, 10, 9, tzinfo=UTC)))
+    claim = SimpleNamespace(org_id=ORG, session_id=SESSION, spec=person_spec("p_u2", role=role))
+    assembler = SimpleNamespace(_engines=_services(_Services(graph)))
+
+    bundles = PipesHubEngineAssembler._skills(assembler, InMemoryBinaryObjectStore(), workspaces, claim)  # type: ignore[arg-type]
+    bundle = await bundles.build(ObjectScope(ORG, f"ws:{SESSION}"), SkillRef("deploy"))
+
+    assert bundle.workspace_id == f"{root}:skills:{bundle.digest.removeprefix('sha256:')}"
+
+
+def test_a_childs_skills_are_stored_beside_its_forks_workspace() -> None:
+    assert skill_bundle_workspace_prefix(SESSION, f"ws:{SESSION}:p:u2:fork:c1") == f"ws:{SESSION}:p:u2:skills"
+    assert skill_bundle_workspace_prefix(SESSION, f"ws:{SESSION}:fork:c1") == f"ws:{SESSION}:skills"

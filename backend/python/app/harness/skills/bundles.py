@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from harness_core.skills import StoredSkillBundleBuilder
+from harness_core.workspace.forks import fork_root, session_workspace_id
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -19,12 +20,13 @@ if TYPE_CHECKING:
     from harness_core.workspace import ObjectScope
     from harness_core.workspace.ports import BinaryObjectStore, WorkspaceStore
 
-    SkillBundlesFor = Callable[[ObjectScope, BinaryObjectStore, WorkspaceStore, str], SkillBundleBuilder]
+    SkillBundlesFor = Callable[[ObjectScope, BinaryObjectStore, WorkspaceStore, str, str], SkillBundleBuilder]
 
 
-def skill_bundle_workspace_prefix(session_id: str) -> str:
-    """Inside the session workspace, which Node's ``workspaceInSession`` accepts for the session's runs."""
-    return f"ws:{session_id}:skills"
+def skill_bundle_workspace_prefix(session_id: str, workspace_id: str | None = None) -> str:
+    """Under the workspace of the run's principal (``workspace_id``: the run's own, or a fork under it), which is the
+    session's for its owner: Node opens no other principal's to a run."""
+    return f"{fork_root(workspace_id) if workspace_id is not None else session_workspace_id(session_id)}:skills"
 
 
 class SkillBundleService(StoredSkillBundleBuilder):
@@ -37,13 +39,14 @@ class SkillBundleService(StoredSkillBundleBuilder):
         objects: BinaryObjectStore,
         workspaces: WorkspaceStore,
         session_id: str,
+        workspace_id: str | None = None,
         log: HarnessLog | None = None,
     ) -> None:
         super().__init__(
             source=source,
             objects=objects,
             workspaces=workspaces,
-            workspace_prefix=skill_bundle_workspace_prefix(session_id),
+            workspace_prefix=skill_bundle_workspace_prefix(session_id, workspace_id),
             log=log,
         )
 
@@ -84,12 +87,18 @@ class GraphProviderSkillSource:
 
 def session_skill_bundles(source: SkillContentSource) -> SkillBundlesFor:
     """The engine controller's bundles for one attempt: the run's pins (its agent's assignment, which is how a
-    skill is shared) resolved from ``source``, stored in the run's session."""
+    skill is shared) resolved from ``source``, stored in the run's session under its principal's workspace."""
 
     def bundles_for(
-        _scope: ObjectScope, objects: BinaryObjectStore, workspaces: WorkspaceStore, session_id: str
+        _scope: ObjectScope,
+        objects: BinaryObjectStore,
+        workspaces: WorkspaceStore,
+        session_id: str,
+        workspace_id: str,
     ) -> SkillBundleBuilder:
-        return SkillBundleService(source=source, objects=objects, workspaces=workspaces, session_id=session_id)
+        return SkillBundleService(
+            source=source, objects=objects, workspaces=workspaces, session_id=session_id, workspace_id=workspace_id
+        )
 
     return bundles_for
 

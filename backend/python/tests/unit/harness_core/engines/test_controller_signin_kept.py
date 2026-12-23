@@ -117,6 +117,7 @@ async def test_ks1_the_next_message_of_the_conversation_reuses_the_sandbox_and_i
         {"own_login": OTHER},
         {"session_id": "ses-other"},
         {"workspace": "ws:fork-1"},
+        {"workspace": f"ws:{SESSION}:p:user-2"},
         {"profile_mode": EngineMode.PLAN},
     ],
     ids=["another-person", "another-conversation", "a-fork", "another-agent-profile"],

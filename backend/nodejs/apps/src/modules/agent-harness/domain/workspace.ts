@@ -492,8 +492,9 @@ export const childForkId = (sessionId: string, childRunId: string): string =>
  * What a run may write (P6.4): a root run any workspace of its principal; a
  * child neither its principal's own workspace nor another run's fork, so it
  * writes its files only on its own fork, and `seed`s (a `seed` commit at base
- * revision 0) only its session's skill bundles. Which principal's workspaces a
- * run reaches at all is `workspaceOfPrincipal`'s (OWD-16).
+ * revision 0) only skill bundles, the session's or its principal's own. Which
+ * principal's workspaces a run reaches at all is `workspaceOfPrincipal`'s
+ * (OWD-16).
  */
 export function workspaceWritableBy(
   run: WorkspacePrincipal & { runId: string; parent?: unknown },
@@ -502,11 +503,13 @@ export function workspaceWritableBy(
 ): boolean {
   if (run.parent === undefined || run.parent === null) return true;
   // Its controller stores the skills it runs with before its engine starts; a bundle is write-once at its digest.
-  const skills = `${sessionWorkspaceId(run.sessionId)}:skills:`;
   if (
     seed &&
-    workspaceId.startsWith(skills) &&
-    /^[0-9a-f]{64}$/.test(workspaceId.slice(skills.length))
+    [sessionWorkspaceId(run.sessionId), ownWorkspaceId(run)].some(
+      (root) =>
+        workspaceId.startsWith(`${root}:skills:`) &&
+        /^[0-9a-f]{64}$/.test(workspaceId.slice(`${root}:skills:`.length)),
+    )
   )
     return true;
   // A principal's own workspace (no fork in its id) is never a child's; a fork only when it is this child's, of
