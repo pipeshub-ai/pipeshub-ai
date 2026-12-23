@@ -15,6 +15,7 @@ import {
   stripMessageForCopy,
   copyArtifactsForFork as copyArtifactsForForkUnbound,
   copySessionUpToMessage as copySessionUpToMessageUnbound,
+  createCompareBranch,
   resolveForkProjectId,
   resolveForkOrigin,
   resolveForks,
@@ -23,6 +24,8 @@ import {
   replaceTurnWithBranch,
   redactMarkedCitationRows,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
@@ -698,6 +701,82 @@ describe('copySessionUpToMessage', () => {
 
     const dropped = await copySessionUpToMessage(source, target, String(owner), String(orgId), { sessionType: 'chat' })
     expect(dropped.conversation.projectId).to.equal(undefined)
+  })
+
+  describe("another person's turn in a Compare branch reads as the page shows it to the caller", () => {
+    afterEach(() => {
+      resetVisibility()
+      sinon.restore()
+    })
+    const CANARY = 'The code is CANARY-HERON-1.'
+
+    /**
+     * The rows of a branch made at the owner's last question. Its first turn is another person's: a member's while the
+     * chat was shared, or that of whoever had the chat before (whose rows name nobody). Their answer read `rec-R` and
+     * cites nothing. `opens`: what the caller can open; null when that can't be checked.
+     */
+    const branchOf = async (whose: 'member' | 'earlier owner', opens: string[] | null) => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+        if (opens === null) return { statusCode: 503, data: {} } as any
+        const { recordIds } = JSON.parse(this.body) as { recordIds: string[] }
+        return { statusCode: 200, data: { accessible: recordIds.filter((id) => opens.includes(id)), accessibleUrls: [], unmatchedUrls: [], names: {} } } as any
+      })
+      configureVisibility({
+        appConfig: () => ({ jwtSecret: 'x', scopedJwtSecret: 'y', aiBackend: 'http://query' }) as never,
+        readable: async (_who, ids) => ({ readable: new Set(opens ?? []), asked: new Set(opens === null ? [] : ids), deleted: new Set<string>(), failed: opens === null, validUntil: Date.now() + 30_000 }),
+      })
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const other = oid()
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
+      const by = (field: 'authorUserId' | 'requestedBy') => (whose === 'member' ? { [field]: other } : {})
+      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?', attachments: [{ recordId: 'att-1', recordName: 'plan.pdf' }], ...by('authorUserId') } as never)
+      store.addMessage(source, { messageType: 'tool_call', content: 'CANARY-HERON-1', ...by('requestedBy') } as never)
+      const theirs = store.addMessage(source, {
+        messageType: 'bot_response',
+        content: CANARY,
+        citations: [],
+        sourcesRead: { recordIds: ['rec-R'], complete: true },
+        ...by('requestedBy'),
+      } as never)
+      store.addMessage(source, { messageType: 'user_query', content: 'Hello', authorUserId: owner })
+      store.addMessage(source, { messageType: 'bot_response', content: 'Hello to you.', requestedBy: owner })
+      const question = store.addMessage(source, { messageType: 'user_query', content: 'And now?', authorUserId: owner })
+      if (whose === 'earlier owner')
+        sinon.stub(handOvers, 'handedOverChats').resolves(
+          new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: String(other), seq: (theirs as { seq: number }).seq }] }]]),
+        )
+      const result = await asRequestUser({ orgId: String(orgId) }, () =>
+        createCompareBranch(source as unknown as ChatSessionDto, { _id: String(question._id), seq: (question as { seq: number }).seq }, String(owner), String(orgId)),
+      )
+      return { rows: store.messagesOf(result.conversation._id) as any[], count: result.messageCount }
+    }
+
+    for (const whose of ['member', 'earlier owner'] as const) {
+      const name = whose === 'member' ? 'a member' : 'an earlier owner'
+      for (const [when, opens] of [["the caller can't open what it read", []], ['access could not be checked', null]] as const) {
+        it(`the answer of ${name} is a placeholder when ${when}`, async () => {
+          const { rows, count } = await branchOf(whose, opens as string[] | null)
+          expect(JSON.stringify(rows)).to.not.contain('CANARY')
+          expect(rows[2].content).to.equal(FOREIGN_TURN_STUB)
+          expect(rows[2].foreignTurn).to.equal(true)
+          // Every row keeps its place, and the caller's own are whole.
+          expect(count).to.equal(5)
+          expect(rows.map((m) => m.messageType)).to.deep.equal(['user_query', 'tool_call', 'bot_response', 'user_query', 'bot_response'])
+          expect(rows[0].content).to.equal('What is the code?')
+          expect(rows[0].attachments ?? []).to.have.length(0)
+          expect(rows.slice(3).map((m) => m.content)).to.deep.equal(['Hello', 'Hello to you.'])
+        })
+      }
+
+      it(`the answer of ${name} is copied when the caller can open what it read`, async () => {
+        const { rows } = await branchOf(whose, ['rec-R', 'att-1'])
+        expect(rows[2].content).to.equal(CANARY)
+        expect(rows[0].attachments).to.have.length(1)
+      })
+    }
   })
 
   describe('resolveForkProjectId', () => {

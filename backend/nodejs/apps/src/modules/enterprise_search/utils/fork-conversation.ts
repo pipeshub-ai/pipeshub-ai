@@ -55,7 +55,9 @@ import {
   answersACard,
   DEFAULT_CHECK_TIMEOUT_MS,
   idOf as idOfValue,
+  readerView,
   rowAuthorOf,
+  unlabelledAnswers,
   visibilityDeps,
   visibleRows,
   withheldCardAnswer,
@@ -207,14 +209,17 @@ export function stubCollaboratorTurn(
   if (sender === undefined || sender === null || idText(sender) === forkerId) {
     return message;
   }
-  return {
-    messageType: message.messageType,
-    content: FOREIGN_TURN_STUB,
-    contentFormat: 'MARKDOWN',
-    citations: [],
-    foreignTurn: true,
-  } as unknown as IMessage;
+  return foreignStub(message.messageType) as unknown as IMessage;
 }
+
+/** What a copy keeps in place of another person's row its owner is not shown. */
+const foreignStub = (messageType: string): Record<string, unknown> => ({
+  messageType,
+  content: FOREIGN_TURN_STUB,
+  contentFormat: 'MARKDOWN',
+  citations: [],
+  foreignTurn: true,
+});
 
 /**
  * The copy of a message holds the people filter only when the forker is who sent it: the ids and names the
@@ -238,8 +243,9 @@ export function withPeopleOfSenderOnly(
 
 /**
  * Other people's rows as `copier` may keep them in a chat of their own: the sources each was asked with as the page
- * shows them to the copier (`viewSources`, `othersFiltersFor`). Once copied the rows are the copier's, and no later read
- * would cut them. A check that can't be made opens no source.
+ * shows them to the copier (`viewSources`, `othersFiltersFor`), and its files as the page names them: with the label
+ * rule, those of a chat are its members'; without it, only those the copier can open. Once copied the rows are the
+ * copier's, and no later read would cut them. A check that can't be made opens no source.
  */
 async function withSourcesFor<R extends object>(
   copier: { userId: string; orgId: string },
@@ -254,26 +260,38 @@ async function withSourcesFor<R extends object>(
   );
   const filtersOf = (row: R): object | undefined =>
     (row as { appliedFilters?: object | null }).appliedFilters ?? undefined;
+  const filesAreMembers = await visibilityDeps()
+    .labelRule(copier.orgId)
+    .catch(() => false);
+  /** The files of a row that are checked. */
+  const filesOf = (row: R): Array<{ recordId?: string } | null> | undefined =>
+    filesAreMembers
+      ? undefined
+      : ((row as { attachments?: Array<{ recordId?: string } | null> | null })
+          .attachments ?? undefined);
   const ids = [
-    ...new Set(viewed.flatMap((row) => sourceIdsOf(filtersOf(row)))),
+    ...new Set(
+      viewed.flatMap((row) => [
+        ...sourceIdsOf(filtersOf(row)),
+        ...(filesOf(row) ?? []).flatMap((file) => file?.recordId ?? []),
+      ]),
+    ),
   ];
   const { readable } =
     ids.length === 0
       ? { readable: new Set<string>() }
       : await visibilityDeps().readable(copier, ids, DEFAULT_CHECK_TIMEOUT_MS);
+  const opens = (id?: string): boolean => id !== undefined && readable.has(id);
   return viewed.map((row) => {
     const filters = filtersOf(row);
-    return filters === undefined
-      ? row
-      : {
-          ...row,
-          appliedFilters: othersFiltersFor(
-            filters,
-            '',
-            copier.userId,
-            (id) => id !== undefined && readable.has(id),
-          ),
-        };
+    const files = filesOf(row);
+    return {
+      ...row,
+      ...(filters && {
+        appliedFilters: othersFiltersFor(filters, '', copier.userId, opens),
+      }),
+      ...(files && { attachments: files.filter((f) => opens(f?.recordId)) }),
+    };
   });
 }
 
@@ -1105,21 +1123,65 @@ const compareCopyOf =
     return copyOf(shown, theirs ? undefined : userId);
   };
 
-/** Rows a Compare branch copies, with the sources other people's were asked with as the page shows them to the caller. */
+/**
+ * The rows a Compare branch copies, every one before the compared question: the caller's own as stored, and other
+ * people's as the page shows them to the caller (`readerView`), with the sources each was asked with. One the page does
+ * not show, or shows only as failed or through a share, is a stub, as when continuing privately; so is one that could
+ * not be checked. A stub stays in its row's place: the branch keeps as many rows as it was copied from.
+ */
 async function compareRowsFor(
+  source: ChatSessionDto,
   rows: MessageRow[],
   ownerId: string | undefined,
   caller: { userId: string; orgId: string },
+  identity?: CallerIdentity,
 ): Promise<MessageRow[]> {
-  const theirs = rows.filter(
-    ({ dto }) =>
-      compareAskerOf(dto as unknown as ReaderRow, ownerId) !== caller.userId,
+  const isTheirs = ({ dto }: MessageRow): boolean =>
+    compareAskerOf(dto as unknown as ReaderRow, ownerId) !== caller.userId;
+  if (!rows.some(isTheirs)) return rows;
+  const { rows: views, verdicts } = await readerView(
+    { ...caller, member: true, ...(identity && { identity }) },
+    source,
+    rows.map(({ dto }) => dto),
+    {
+      member: true,
+      fresh: true,
+      ...(ownerId !== undefined && { ownerId }),
+      perRecordFor: unlabelledAnswers,
+    },
   );
+  const isShown = ({ dto }: MessageRow, i: number): boolean => {
+    const view = views[i] as { answerHidden?: unknown; absent?: unknown };
+    return (
+      dto.messageType !== 'error' &&
+      view.answerHidden === undefined &&
+      view.absent !== true &&
+      (verdicts.get(dto._id)?.verdict ?? 'visible') === 'visible'
+    );
+  };
+  const theirs = rows.flatMap((row, i) =>
+    isTheirs(row) ? [{ row, shown: isShown(row, i) }] : [],
+  );
+  const taken = theirs.filter(({ shown }) => shown).map(({ row }) => row);
   const cut = await withSourcesFor(
     caller,
-    theirs.map(({ dto }) => dto),
+    taken.map(({ dto }) => dto),
   );
-  const dtoOf = new Map(theirs.map((row, i) => [row, cut[i]]));
+  const dtoOf = new Map(taken.map((row, i) => [row, cut[i]]));
+  for (const { row, shown } of theirs) {
+    if (shown) continue;
+    const { _id, seq, messageType, authorUserId, requestedBy, senderId } =
+      row.dto as MessageDto & Record<string, unknown>;
+    // Whose it is stays, so that it is copied as another person's.
+    dtoOf.set(row, {
+      _id,
+      seq,
+      authorUserId,
+      requestedBy,
+      senderId,
+      ...foreignStub(messageType),
+    } as unknown as MessageDto);
+  }
   return rows.map((row) => ({ ...row, dto: dtoOf.get(row) ?? row.dto }));
 }
 
@@ -1143,6 +1205,8 @@ export async function createCompareBranch(
   orgId: string,
   tx?: Tx | null,
   repo: ConversationRepository = getConversationRepository(),
+  /** The caller's request, which checks of what they may see (an agent behind an answer) call out as. */
+  identity?: CallerIdentity,
 ): Promise<CompareBranchResult> {
   const unit = tx ?? undefined;
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId);
@@ -1169,6 +1233,8 @@ export async function createCompareBranch(
   );
   let messageCount = 0;
   try {
+    // Together, not batch by batch: an answer is judged with its whole turn, and with the answers before it.
+    const thread: MessageRow[] = [];
     for await (const batch of messagesUpTo(
       source._id,
       orgId,
@@ -1176,14 +1242,14 @@ export async function createCompareBranch(
       unit,
       repo,
     )) {
-      await repo.appendMessages(
-        conversation._id,
-        orgId,
-        (await compareRowsFor(batch, ownerId, { userId, orgId })).map(
-          compareCopyOf(ownerId, userId),
-        ),
-        unit,
-      );
+      thread.push(...batch);
+    }
+    const copied = (
+      await compareRowsFor(source, thread, ownerId, { userId, orgId }, identity)
+    ).map(compareCopyOf(ownerId, userId));
+    for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
+      const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
+      await repo.appendMessages(conversation._id, orgId, batch, unit);
       messageCount += batch.length;
     }
   } catch (error) {
