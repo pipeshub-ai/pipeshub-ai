@@ -4986,8 +4986,7 @@ class TestReindexSingleRecord:
             return_value=AccessCheck()
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
-            assert result["success"] is False
-            assert result["code"] == 403
+            assert result == {"success": False, "code": 404, "reason": "Record not found: r1"}
 
     @pytest.mark.asyncio
     async def test_connector_disabled(self, connected_provider):
@@ -5127,8 +5126,7 @@ class TestReindexSingleRecord:
             new_callable=AsyncMock, return_value=None
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
-            assert result["success"] is False
-            assert result["code"] == 403
+            assert result == {"success": False, "code": 404, "reason": "Record not found: r1"}
 
     @pytest.mark.asyncio
     async def test_upload_origin_with_depth_routes_to_sync_events(self, connected_provider):

@@ -157,6 +157,7 @@ UPLOAD_PATH_SEGMENT_REASON = (
     "from the path and retry."
 )
 # Same wording as the gateway's FOLDER_NAME_DOT_MESSAGE, so both layers refuse alike.
+FOLDER_NAME_SEPARATOR_REASON = 'Folder names cannot contain "/" or "\\".'
 FOLDER_NAME_DOT_REASON = 'Folder names cannot be ".", ".." or only whitespace.'
 MOVE_INTO_ACTION = "move items into it"
 
@@ -399,6 +400,7 @@ def _browse_failure(result: object, missing: str, action: str) -> dict:
 # is ignored. These fields only describe the user's own file, so they are normalised, never a reason to refuse
 # an upload: only a name that is empty once cleaned makes a file unusable.
 MAX_UPLOAD_NAME = 255  # the length the API allows for a KB or folder name (api/models.py)
+NAME_TOO_LONG_REASON = f"This name is too long. Use at most {MAX_UPLOAD_NAME} characters."
 _MAX_UPLOAD_SIZE = 1 << 42
 _MAX_UPLOAD_TIME = 1 << 53
 _UPLOAD_EXTENSION = re.compile(r"[A-Za-z0-9_+-]{1,32}")
@@ -497,6 +499,14 @@ def _trash_cursor_position(cursor: str, kb_id: str, *, files_only: bool) -> tupl
     return deleted_at, batch_id
 
 
+class _MoveRefused(Exception):
+    """A move that a write since its first check made impossible; nothing was moved. ``answer`` is the caller's."""
+
+    def __init__(self, answer: dict) -> None:
+        super().__init__("the move was refused")
+        self.answer = answer
+
+
 class KnowledgeBaseService:
     """Data handler for knowledge base operations."""
 
@@ -568,12 +578,17 @@ class KnowledgeBaseService:
             "reason": folder_in_trash((folder or {}).get("recordName"), action),
         }
 
-    async def _exceeds_folder_depth(self, parent_folder_id: Optional[str], added_levels: int) -> bool:
+    async def _exceeds_folder_depth(
+        self, parent_folder_id: Optional[str], added_levels: int, transaction: str | None = None
+    ) -> bool:
         """Would adding *added_levels* folder levels under *parent_folder_id*
         (None = collection root) go past KB_MAX_FOLDER_DEPTH?"""
         if added_levels <= 0:
             return False
-        base = await self.graph_provider.get_folder_depth(parent_folder_id) if parent_folder_id else 0
+        base = (
+            await self.graph_provider.get_folder_depth(parent_folder_id, transaction=transaction)
+            if parent_folder_id else 0
+        )
         return base + added_levels > KB_MAX_FOLDER_DEPTH
 
     def _validation_failure(self, result: object, action: str) -> dict:
@@ -745,6 +760,7 @@ class KnowledgeBaseService:
         parent_folder_id: Optional[str],
         folder_name: str,
         exclude_record_id: str,
+        transaction: str | None = None,
     ) -> Optional[Dict]:
         """
         Check for folder name conflicts with siblings in the same parent.
@@ -756,6 +772,7 @@ class KnowledgeBaseService:
             folder_name=folder_name,
             parent_folder_id=parent_folder_id,
             exclude_folder_id=exclude_record_id,
+            transaction=transaction,
         )
         
         if existing_folder:
@@ -783,6 +800,7 @@ class KnowledgeBaseService:
         file_name: str,
         mime_type: str,
         exclude_record_id: str,
+        transaction: str | None = None,
     ) -> Optional[Dict]:
         """
         Check for file name conflicts with siblings in the same parent.
@@ -795,6 +813,7 @@ class KnowledgeBaseService:
             mime_type=mime_type,
             parent_folder_id=parent_folder_id,
             exclude_record_id=exclude_record_id,
+            transaction=transaction,
         )
         
         if existing_file:
@@ -825,8 +844,10 @@ class KnowledgeBaseService:
 
         owner_user_id (hidden KBs only) is who becomes createdBy/OWNER — the
         project owner, not whoever triggered first use. The authenticated
-        caller, if different, is granted WRITER in the same write so they can
-        upload immediately without becoming an immovable creator.
+        caller, if different, is granted only the role they are listed with
+        (writer_user_ids / reader_user_ids), in the same write. A caller who is
+        in the project through a team gets no grant of their own: it would
+        outlive the team's access.
         """
         try:
             self.logger.info(f"🚀 Creating KB '{name}' for user {user_id} in org {org_id}")
@@ -890,10 +911,13 @@ class KnowledgeBaseService:
                 created_by = owner_user_id
                 owner_key = owner.get("id") or owner.get("_key")
 
-            # The requester already has WRITER (or OWNER) from the create
-            # write. A direct-viewer who is an editor via a team still
-            # arrives in extra_readers from the project member row — sharing
-            # that would demote them and block the upload they just started.
+            # The create write grants the owner and a listed caller; share the rest.
+            requester_role = (
+                "OWNER" if requester_key == owner_key
+                else "WRITER" if user_id in extra_writers
+                else "READER" if user_id in extra_readers
+                else None
+            )
             already_granted = {user_id, created_by}
             extra_writers = [uid for uid in extra_writers if uid not in already_granted]
             extra_readers = [uid for uid in extra_readers if uid not in already_granted]
@@ -943,12 +967,12 @@ class KnowledgeBaseService:
                     timestamp=timestamp,
                 )
             ]
-            if requester_key != owner_key:
+            if requester_role and requester_key != owner_key:
                 permission_edges.append(
                     _user_kb_permission_edge(
                         from_id=requester_key,
                         kb_id=kb_key,
-                        role="WRITER",
+                        role=requester_role,
                         timestamp=timestamp,
                     )
                 )
@@ -1027,7 +1051,6 @@ class KnowledgeBaseService:
                 # A retry would write a second knowledge base: each create makes a new kb_key.
                 return _after_write(share_error, KB_CREATED_SHARING_UNFINISHED_REASON)
 
-            caller_role = "OWNER" if requester_key == owner_key else "WRITER"
             self.logger.info(f"✅ KB '{name}' created successfully: {kb_key}")
             return {
                 "id": kb_data["id"],
@@ -1035,7 +1058,8 @@ class KnowledgeBaseService:
                 "createdAtTimestamp": kb_data["createdAtTimestamp"],
                 "updatedAtTimestamp": kb_data["updatedAtTimestamp"],
                 "success": True,
-                "userRole": caller_role,
+                # Not listed: they read through a team's grant at least.
+                "userRole": requester_role or "READER",
             }
 
         except Exception as e:
@@ -1108,7 +1132,6 @@ class KnowledgeBaseService:
             )
 
             if result:
-                self.logger.info(f"Knowledge base retrieved successfully: {result}")
                 return result
             else:
                 self.logger.warning("Knowledge base not found after permission check")
@@ -1152,7 +1175,7 @@ class KnowledgeBaseService:
             skip = (page - 1) * limit
 
             # Validate sort parameters
-            valid_sort_fields = ["name", "updatedAtTimestamp", "updatedAtTimestamp", "userRole"]
+            valid_sort_fields = ["name", "createdAtTimestamp", "updatedAtTimestamp", "userRole"]
             if sort_by not in valid_sort_fields:
                 sort_by = "name"
             if sort_order.lower() not in ["asc", "desc"]:
@@ -1266,10 +1289,11 @@ class KnowledgeBaseService:
             self.logger.error(f"❌ Failed to update knowledge base: {str(e)}")
             return _failed(e, action_failed("update this knowledge base"))
 
-    async def _writer_may_delete_hidden_orphan(self, kb_id: str, user_id: str) -> bool:
+    async def _initiator_may_delete_hidden_orphan(self, kb_id: str, user_id: str) -> bool:
         """The editor who created a project collection may remove their empty
-        unused copy after losing the link race. Any WRITER delete would let
-        another editor drop the project's live collection."""
+        unused copy after losing the link race, whatever their role on it: an
+        editor through a team has no grant of their own. Any WRITER delete would
+        let another editor drop the project's live collection."""
         kb = await self.graph_provider.get_document(kb_id, CollectionNames.APPS.value)
         if not _is_hidden_orphan_initiator(kb, user_id):
             return False
@@ -1295,29 +1319,29 @@ class KnowledgeBaseService:
         """
         try:
             self.logger.info(f"🚀 Deleting knowledge base {kb_id}")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(
+            _, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=["OWNER", "WRITER"],
                 permission_denied_reason="Only KB owners can delete knowledge bases", org_id=org_id,
             )
-            if err:
-                # _resolve_user_and_kb_access already logged the denial at warning level;
-                # re-logging here at error would inflate error-rate metrics with auth events.
+            if err and err.get("code") not in (403, 404):
                 return err
-            if user_role != "OWNER" and not await self._writer_may_delete_hidden_orphan(
+            if user_role != "OWNER" and not await self._initiator_may_delete_hidden_orphan(
                 kb_id, user_id,
             ):
-                return {
+                # _resolve_user_and_kb_access already logged the denial at warning level;
+                # re-logging here at error would inflate error-rate metrics with auth events.
+                return err or {
                     "success": False,
                     "code": 403,
                     "reason": "Only KB owners can delete knowledge bases",
                 }
 
-            self.logger.info(f"🔐 User {user_key} has {user_role} permission - proceeding with deletion")
+            self.logger.info(f"User {user_id} has {user_role} permission - proceeding with deletion")
 
             audience = await self._delete_audience(kb_id)
             result = await self.delete_unchecked(kb_id, org_id)
             if result.get("success"):
-                self.logger.info(f"✅ Knowledge base {kb_id} deleted successfully by user_key={user_key}")
+                self.logger.info(f"Knowledge base {kb_id} deleted successfully by user_id={user_id}")
                 result = {**result, **audience}
             return result
 
@@ -2069,7 +2093,7 @@ class KnowledgeBaseService:
             return None, {
                 "success": False,
                 "code": 404,
-                "reason": "Knowledge base context not found for record",
+                "reason": "Record not found",
             }
         if not user:
             return None, {
@@ -2102,10 +2126,14 @@ class KnowledgeBaseService:
         record_id: str,
         updates: Dict,
         file_metadata: Optional[Dict[str, Any]] = None,
+        *,
+        check_only: bool = False,
     ) -> Optional[Dict]:
         """
         Update a record directly in KB root (not in any folder).
         Only OWNER and WRITER can update; READER and COMMENTER cannot.
+        ``check_only`` answers whether the name would be accepted and saves
+        nothing: a replacement file is stored before this update runs.
         """
         try:
             self.logger.info(f"🚀 Updating record {record_id}")
@@ -2126,36 +2154,62 @@ class KnowledgeBaseService:
                 if not new_name or not str(new_name).strip():
                     return {"success": False, "code": 400, "reason": "Record name cannot be empty"}
                 new_name = str(new_name).strip()
-                updates["recordName"] = new_name
+                current_name = current_record.get("recordName", "")
 
                 # Get file metadata to check if this is a file (not a folder)
                 file_doc = await self.graph_provider.get_document(record_id, "files")
-                if file_doc and file_doc.get("isFile"):
-                    # This is a file - check for duplicate file names
-                    current_name = current_record.get("recordName", "")
-                    
-                    # Skip check if name unchanged
-                    if current_name.lower() != new_name.lower():
-                        # Resolve parent
-                        parent_info = await self.graph_provider.get_record_parent_info(record_id)
-                        parent_folder_id = parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
-                        
-                        mime_type = self._file_mime_type(current_record, file_doc)
-                        existing_file = await self.graph_provider.find_file_by_name_in_parent(
-                            kb_id=kb_context.get("kb_id"),
-                            file_name=new_name,
-                            mime_type=mime_type,
-                            parent_folder_id=parent_folder_id,
-                            exclude_record_id=record_id,
-                        )
-                        
-                        if existing_file:
-                            location = "this folder" if parent_folder_id else "this location"
-                            return {
-                                "success": False,
-                                "code": 409,
-                                "reason": f"A file named '{new_name}' already exists in {location}",
-                            }
+                is_folder = bool(file_doc) and file_doc.get("isFile") is False
+                if not is_folder:
+                    # As an upload names its file.
+                    new_name = _CONTROL_CHARS.sub("", new_name).strip()
+                    if not new_name:
+                        return {"success": False, "code": 400, "reason": "Record name cannot be empty"}
+                updates["recordName"] = new_name
+                if len(new_name) > MAX_UPLOAD_NAME and new_name != current_name:
+                    return {"success": False, "code": 400, "reason": NAME_TOO_LONG_REASON}
+
+                if is_folder and new_name != current_name:
+                    if "/" in new_name or "\\" in new_name:
+                        return {"success": False, "code": 400, "reason": FOLDER_NAME_SEPARATOR_REASON}
+                    if is_dot_folder_name(new_name):
+                        return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+                    parent_info = await self.graph_provider.get_record_parent_info(record_id)
+                    conflict = await self._assert_no_folder_sibling_conflict(
+                        kb_id=kb_context["kb_id"],
+                        parent_folder_id=(
+                            parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
+                        ),
+                        folder_name=new_name,
+                        exclude_record_id=record_id,
+                    )
+                    if conflict:
+                        return conflict
+
+                # A file whose name changed: check for duplicate file names
+                if file_doc and file_doc.get("isFile") and current_name.lower() != new_name.lower():
+                    # Resolve parent
+                    parent_info = await self.graph_provider.get_record_parent_info(record_id)
+                    parent_folder_id = parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
+
+                    mime_type = self._file_mime_type(current_record, file_doc)
+                    existing_file = await self.graph_provider.find_file_by_name_in_parent(
+                        kb_id=kb_context.get("kb_id"),
+                        file_name=new_name,
+                        mime_type=mime_type,
+                        parent_folder_id=parent_folder_id,
+                        exclude_record_id=record_id,
+                    )
+
+                    if existing_file:
+                        location = "this folder" if parent_folder_id else "this location"
+                        return {
+                            "success": False,
+                            "code": 409,
+                            "reason": f"A file named '{new_name}' already exists in {location}",
+                        }
+
+            if check_only:
+                return {"success": True}
 
             # Load the existing record so all fields are preserved on re-upsert.
             record = await self.graph_provider.get_file_record_by_id(record_id)
@@ -3555,6 +3609,47 @@ class KnowledgeBaseService:
             return {**deleting, "valid": False}
         return result
 
+    async def _move_refusal(
+        self,
+        kb_id: str,
+        record_id: str,
+        new_parent_id: str | None,
+        name: str,
+        *,
+        is_folder: bool,
+        file_mime_type: str | None,
+        transaction: str | None = None,
+    ) -> dict | None:
+        """Why the record cannot go under *new_parent_id* (None: the collection root), or None when it can.
+
+        ``file_mime_type`` is None for a record that is no file: its name is not compared.
+        """
+        if is_folder:
+            if new_parent_id is not None:
+                if await self.graph_provider.is_record_descendant_of(
+                    record_id=new_parent_id, ancestor_id=record_id, transaction=transaction
+                ):
+                    return {
+                        "success": False,
+                        "code": 400,
+                        "reason": "Cannot move a folder into one of its own sub-folders (circular reference)",
+                    }
+                subtree_height = await self.graph_provider.get_folder_subtree_height(
+                    record_id, folder_mime_types=FOLDER_MIME_TYPES, transaction=transaction
+                )
+                if await self._exceeds_folder_depth(new_parent_id, 1 + subtree_height, transaction):
+                    return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
+            return await self._assert_no_folder_sibling_conflict(
+                kb_id=kb_id, parent_folder_id=new_parent_id, folder_name=name,
+                exclude_record_id=record_id, transaction=transaction,
+            )
+        if file_mime_type is None:
+            return None
+        return await self._assert_no_file_sibling_conflict(
+            kb_id=kb_id, parent_folder_id=new_parent_id, file_name=name, mime_type=file_mime_type,
+            exclude_record_id=record_id, transaction=transaction,
+        )
+
     async def move_record(
         self,
         kb_id: str,
@@ -3645,57 +3740,34 @@ class KnowledgeBaseService:
                     "newParentId": new_parent_id,
                 }
 
-            if new_parent_id is not None:
-                # Circular-reference guard (only relevant when moving a folder)
-                if new_parent_id == record_id:
-                    return {"success": False, "code": 400, "reason": "Cannot move a folder into itself"}
+            if new_parent_id == record_id:
+                return {"success": False, "code": 400, "reason": "Cannot move a folder into itself"}
 
-                record_is_folder = await self.graph_provider.is_record_folder(record_id)
-                if record_is_folder:
-                    is_circular = await self.graph_provider.is_record_descendant_of(
-                        record_id=new_parent_id,
-                        ancestor_id=record_id,
-                    )
-                    if is_circular:
-                        return {
-                            "success": False,
-                            "code": 400,
-                            "reason": "Cannot move a folder into one of its own sub-folders (circular reference)",
-                        }
-                    subtree_height = await self.graph_provider.get_folder_subtree_height(
-                        record_id, folder_mime_types=FOLDER_MIME_TYPES
-                    )
-                    if await self._exceeds_folder_depth(new_parent_id, 1 + subtree_height):
-                        return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
-
-            # ── 6.5. Check for destination sibling name conflicts ────────────
-            record_name = moving_record.get("recordName", "")
+            # ── 6.5. Circular reference, depth and sibling names at the destination ──
             is_folder = await self.graph_provider.is_record_folder(record_id)
-            
-            if is_folder:
-                # Check for folder name conflict in destination
-                conflict_err = await self._assert_no_folder_sibling_conflict(
-                    kb_id=kb_id,
-                    parent_folder_id=new_parent_id,
-                    folder_name=record_name,
-                    exclude_record_id=record_id,
-                )
-                if conflict_err:
-                    return conflict_err
-            else:
-                # Check for file name conflict in destination
-                file_doc = await self.graph_provider.get_document(record_id, "files")
-                if file_doc and file_doc.get("isFile"):
-                    mime_type = self._file_mime_type(moving_record, file_doc)
-                    conflict_err = await self._assert_no_file_sibling_conflict(
-                        kb_id=kb_id,
-                        parent_folder_id=new_parent_id,
-                        file_name=record_name,
-                        mime_type=mime_type,
-                        exclude_record_id=record_id,
-                    )
-                    if conflict_err:
-                        return conflict_err
+            file_doc = None if is_folder else await self.graph_provider.get_document(record_id, "files")
+            placing = {
+                "kb_id": kb_id,
+                "record_id": record_id,
+                "new_parent_id": new_parent_id,
+                "name": moving_record.get("recordName", ""),
+                "is_folder": is_folder,
+                "file_mime_type": (
+                    self._file_mime_type(moving_record, file_doc) if file_doc and file_doc.get("isFile") else None
+                ),
+            }
+            if (refusal := await self._move_refusal(**placing)):
+                return refusal
+
+            async def check(tx_store: "TransactionStore") -> None:
+                # Moves in one collection are written one after the other, and each is checked
+                # against what the one before it wrote: two at once could make a cycle.
+                if not await tx_store.lock_app_if_unchanged(kb_id, {"type": Connectors.KNOWLEDGE_BASE.value}):
+                    raise _MoveRefused({
+                        "success": False, "code": 404, "reason": "The record was not found in this knowledge base.",
+                    })
+                if (refusal := await self._move_refusal(**placing, transaction=tx_store.txn)):
+                    raise _MoveRefused(refusal)
 
             # ── 7. Move through the shared processor ─────────────────────────
             # Validation above stays here. The processor refreshes the apps anchor,
@@ -3712,7 +3784,7 @@ class KnowledgeBaseService:
             old_external_id = record.external_record_id
             record.parent_external_record_id = new_parent_id  # None => KB root (no edge)
             processor = await self.processor_for_kb(kb_id)
-            await processor.on_records_moved([(old_external_id, await self._keep_creator(record), [])])
+            await processor.on_records_moved([(old_external_id, await self._keep_creator(record), [])], check=check)
 
             self.logger.info(f"✅ Record {record_id} moved → {destination}")
             return {
@@ -3723,6 +3795,8 @@ class KnowledgeBaseService:
                 "previousParentId": current_parent_id,
             }
 
+        except _MoveRefused as refused:
+            return refused.answer
         except MoveDestinationMissing:
             # The target folder was deleted or put in the trash after step 6 found it;
             # nothing was moved. The write cannot say which, so it is looked up again.

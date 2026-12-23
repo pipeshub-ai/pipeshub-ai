@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useTranslation, Trans } from 'react-i18next';
 import {
   Box,
+  Callout,
   Flex,
   Text,
   Heading,
@@ -75,6 +76,10 @@ export default function AuthenticationPage() {
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  /** Without the stored policy every switch would show off, and a save would write that. */
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** This page writes one step, so saving over a policy of several would drop the others. */
+  const [hasMoreSteps, setHasMoreSteps] = useState(false);
 
   // Configure panel
   const [panelOpen, setPanelOpen] = useState(false);
@@ -99,8 +104,11 @@ export default function AuthenticationPage() {
           AuthMethodsApi.getSignInRemovalStatus(),
         ]);
 
+      setLoadFailed(authResp.status === 'rejected');
+
       // Parse enabled methods
       if (authResp.status === 'fulfilled') {
+        setHasMoreSteps(authResp.value.authMethods.length > 1);
         const enabledTypes = new Set<string>();
         authResp.value.authMethods.forEach((step) =>
           step.allowedMethods.forEach((m) => enabledTypes.add(m.type)),
@@ -265,6 +273,19 @@ export default function AuthenticationPage() {
     );
   }
 
+  if (loadFailed) {
+    return (
+      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
+        <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
+          {t('workspace.authentication.loadError')}
+        </Text>
+        <Button variant="soft" color="gray" onClick={() => void loadData()}>
+          {t('action.tryAgain')}
+        </Button>
+      </Flex>
+    );
+  }
+
   // ── Render ────────────────────────────────────────────────
   return (
     <Box style={{ height: '100%', overflowY: 'auto', position: 'relative' }}>
@@ -334,7 +355,7 @@ export default function AuthenticationPage() {
               </Text>
             </Box>
 
-            {!isEditing && (
+            {!isEditing && !hasMoreSteps && (
               <Button
                 variant="outline"
                 color="gray"
@@ -357,6 +378,12 @@ export default function AuthenticationPage() {
 
           {/* Method rows */}
           <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
+              {hasMoreSteps && (
+                <Callout.Root color="amber" size="1">
+                  <Callout.Icon><MaterialIcon name="info" size={16} /></Callout.Icon>
+                  <Callout.Text>{t('workspace.authentication.multiStepNotice')}</Callout.Text>
+                </Callout.Root>
+              )}
               {AUTH_METHOD_META.filter((meta) => !unavailableMethods.includes(meta.type)).map((meta) => {
                 const state = methods.find((m) => m.type === meta.type) ?? {
                   type: meta.type,

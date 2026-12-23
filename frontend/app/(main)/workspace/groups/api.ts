@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import { searchByName } from '@/lib/api/refused-search';
 import { GroupType, type Group, type GroupsListResponse, type GroupUsersResponse, type GroupUser } from './types';
 import { isGroupSaveRefusal } from './save-error';
 
@@ -16,11 +17,13 @@ export const GroupsApi = {
     createdAfter?: string;
     createdBefore?: string;
   }): Promise<{ groups: Group[]; totalCount: number }> {
-    const { data } = await apiClient.get<GroupsListResponse>(BASE_URL, { params });
-    return {
-      groups: data.groups ?? [],
-      totalCount: data.pagination?.totalCount ?? data.groups?.length ?? 0,
-    };
+    return searchByName(params?.search, { groups: [], totalCount: 0 }, async (quiet) => {
+      const { data } = await apiClient.get<GroupsListResponse>(BASE_URL, { params, ...quiet });
+      return {
+        groups: data.groups ?? [],
+        totalCount: data.pagination?.totalCount ?? data.groups?.length ?? 0,
+      };
+    });
   },
 
   /**
@@ -40,14 +43,16 @@ export const GroupsApi = {
     groupId: string,
     params?: { page?: number; limit?: number; search?: string }
   ): Promise<{ users: GroupUser[]; totalCount: number }> {
-    const { data } = await apiClient.get<GroupUsersResponse>(
-      `${BASE_URL}/${groupId}/users`,
-      { params }
-    );
-    return {
-      users: data.users ?? [],
-      totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
-    };
+    return searchByName(params?.search, { users: [], totalCount: 0 }, async (quiet) => {
+      const { data } = await apiClient.get<GroupUsersResponse>(
+        `${BASE_URL}/${groupId}/users`,
+        { params, ...quiet }
+      );
+      return {
+        users: data.users ?? [],
+        totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
+      };
+    });
   },
 
   /**
