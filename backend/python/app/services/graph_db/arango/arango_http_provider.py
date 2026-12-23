@@ -10563,9 +10563,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
         )
         try:
+            await release_addresses(self, stub_peers, released, txn)
             for stub_key in stub_keys:
                 await self._absorb_graph_user_stub(keep_key, stub_key, txn)
-            await release_addresses(self, stub_peers, released, txn)
             await self.batch_upsert_nodes(
                 [
                     {

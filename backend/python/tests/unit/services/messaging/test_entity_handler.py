@@ -569,12 +569,16 @@ class TestUserUpdated:
 
         assert await svc.process_event("userUpdated", {"userId": "u-1", "orgId": "org-1", "email": "alice@test.com"}) is True
 
-        assert graph_provider.batch_upsert_nodes.call_args[0][0][0]["email"] == stored
+        assert "email" not in graph_provider.batch_upsert_nodes.call_args[0][0][0]
+        writes = [c.args for c in graph_provider.update_node_fields_if_match.await_args_list]
+        assert writes == ([] if stored == held else [
+            ("user-key-1", CollectionNames.USERS.value, {"email": stored}, {"email": held, "isActive": active}),
+        ])
         svc._relink_source_accounts.assert_awaited_once_with("org-1", stored, user_key="user-key-1")
 
     @pytest.mark.asyncio
     async def test_success(self):
-        existing_user = {"id": "user-key-1", "_key": "user-key-1"}
+        existing_user = {"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com"}
 
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(return_value=existing_user)
@@ -629,7 +633,7 @@ class TestUserUpdated:
         that is the field a bound agent's identity is checked against."""
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(
-            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": False},
+            return_value={"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com", "isActive": False},
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
 
@@ -685,7 +689,7 @@ class TestUserUpdated:
         """The window the guard has to survive: the delete commits after the
         read and before the upsert. Written against a store that merges the way
         both providers do, rather than against the call arguments."""
-        store = {"user-key-1": {"id": "user-key-1", "isActive": True}}
+        store = {"user-key-1": {"id": "user-key-1", "email": "alice@test.com", "isActive": True}}
 
         async def read_then_delete(user_id: str, **_: object) -> dict:
             seen = dict(store["user-key-1"])
@@ -725,7 +729,7 @@ class TestUserUpdated:
         no reason to spend a second write on every rename."""
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(
-            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": True},
+            return_value={"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com", "isActive": True},
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
 

@@ -516,7 +516,9 @@ class TestARemovedAccountIsNoStub:
             keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
             removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
             with pytest.raises(RuntimeError, match="removed-key changed"):
-                await _run_apply(provider, keep=keep, peers=[removed], changed=True)
+                await _run_apply(provider, keep=keep, peers=[removed, {"id": "stub-key", "userId": "google-99"}], changed=True)
+            # Nor is a stub merged: Neo4j can run without transactions, and then nothing takes that back.
+            provider._absorb_graph_user_stub.assert_not_called()
             provider.batch_upsert_nodes.assert_not_called()
             provider.commit_transaction.assert_not_called()
             provider.rollback_transaction.assert_awaited_once_with("txn")

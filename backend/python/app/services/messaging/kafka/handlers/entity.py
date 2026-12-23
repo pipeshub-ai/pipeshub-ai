@@ -105,6 +105,8 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
 
 _REQUEUE_PAGE_SIZE = 100
+# Reads of a user whose address is being written, when other writers keep changing it; then the event is redelivered.
+_ADDRESS_ATTEMPTS = 3
 # The walk of the parked records asks this often, and for this long, for an index that is still being built.
 _PARKED_INDEX_POLL_S = 15.0
 _PARKED_INDEX_WAIT_S = 3600.0
@@ -600,7 +602,7 @@ class EntityEventService(BaseEventService):
                 )
                 user_key = existing_user.id if existing_user else None
                 if user_key and not bootstrap and payload.get("kind") != "service":
-                    user_key = await self._unless_another_account(org_id, payload["userId"], user_key)
+                    user_key = await self._unless_another_account(org_id, payload["userId"], payload["email"], user_key)
 
             current_timestamp = get_epoch_timestamp_in_ms()
             if bootstrap and user_key:
@@ -731,20 +733,29 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
 
-    async def _unless_another_account(self, org_id: str, user_id: str, key: str) -> str | None:
+    async def _unless_another_account(self, org_id: str, user_id: str, email: str, key: str) -> str | None:
         """``key``, the graph user that holds a new account's address, unless it is another account: then None, and the
         new account gets a node of its own. A removed one gives up the address and keeps everything else for its purge."""
-        node = await self.graph_provider.get_document(key, CollectionNames.USERS.value, raise_on_error=True)
-        if not node or node.get("userId") == user_id or not await is_account_node(self.graph_provider, org_id, node):
-            return key
-        if node.get("isActive") is False:
-            address = released_address(str(node["userId"]))
-            await self.graph_provider.update_node(key, CollectionNames.USERS.value, {"email": address})
-        else:
-            # Its removal or its change of address is still on the way; that event settles the address.
-            self.logger.warning("The address of a new account is still held by another one",
-                                extra={"target_user_id": user_id, "source_user_id": node.get("userId")})
-        return None
+        users = CollectionNames.USERS.value
+        for _ in range(_ADDRESS_ATTEMPTS):
+            node = await self.graph_provider.get_document(key, users, raise_on_error=True)
+            if not node or node.get("userId") == user_id or not await is_account_node(self.graph_provider, org_id, node):
+                return key
+            if node.get("isActive") is not False:
+                # Its removal or its change of address is still on the way; that event settles the address.
+                self.logger.warning("The address of a new account is still held by another one",
+                                    extra={"target_user_id": user_id, "source_user_id": node.get("userId")})
+                return None
+            if await self.graph_provider.update_node_fields_if_match(
+                key, users, {"email": released_address(str(node["userId"]))}, {"email": node.get("email"), "isActive": False},
+            ):
+                return None
+            # Restored, or given another address, since it was read: who holds this one is asked again.
+            holder = await self.graph_provider.get_user_by_email(email, raise_on_error=True, org_id=org_id)
+            if not holder:
+                return None
+            key = holder.id
+        raise RuntimeError(f"graph user {key} kept changing while its address was given up")
 
     def _schedule_connector_link(self, org_id: str) -> None:
         """Ask the org's running connectors that link users to do so, without holding up the event.
@@ -844,24 +855,34 @@ class EntityEventService(BaseEventService):
             # raise_on_error: the providers answer None to a failed read too, and
             # "not found" would hide the outage from the classifier.
             org_id = payload["orgId"]
-            existing_user = await self.graph_provider.get_user_by_user_id(
-                payload["userId"], org_id=org_id, raise_on_error=True
-            )
+            for _ in range(_ADDRESS_ATTEMPTS):
+                existing_user = await self.graph_provider.get_user_by_user_id(
+                    payload["userId"], org_id=org_id, raise_on_error=True
+                )
 
-            if not existing_user:
-                self.logger.error(f"User not found with userId: {payload['userId']}")
-                return False
+                if not existing_user:
+                    self.logger.error(f"User not found with userId: {payload['userId']}")
+                    return False
 
-            user_id = existing_user.get("id") or existing_user.get("_key")
-            # A removed account that gave up its address keeps the one it got: an update from before, delivered late,
-            # must not take the address, and the source accounts at it, back from the account that has it now.
-            if existing_user.get("isActive") is False and existing_user.get("email") == released_address(str(payload["userId"])):
-                payload = {**payload, "email": existing_user["email"]}
+                user_id = existing_user.get("id") or existing_user.get("_key")
+                new_email = payload["email"]
+                # A removed account that gave up its address keeps the one it got: an update from before, delivered late,
+                # must not take the address, and the source accounts at it, back from the account that has it now.
+                if existing_user.get("isActive") is False and existing_user.get("email") == released_address(str(payload["userId"])):
+                    new_email = existing_user["email"]
+                # Never in the upsert below: written only while the account is as it was read, and one that gives up its
+                # address meanwhile is read again.
+                if new_email == existing_user.get("email") or await self.graph_provider.update_node_fields_if_match(
+                    user_id, CollectionNames.USERS.value, {"email": new_email},
+                    {field: existing_user.get(field) for field in ("email", "isActive")},
+                ):
+                    break
+            else:
+                raise RuntimeError(f"graph user {user_id} kept changing while its address was written")
             user_data = {
                 "id": user_id,
                 "userId": payload["userId"],
                 "orgId": org_id,
-                "email": payload["email"],
                 "fullName": payload.get("fullName", ""),
                 "firstName": payload.get("firstName", ""),
                 "middleName": payload.get("middleName", ""),
@@ -897,7 +918,6 @@ class EntityEventService(BaseEventService):
                 "firstName",
                 "middleName",
                 "lastName",
-                "email",
             ]
             user_data.update(
                 {
@@ -911,7 +931,6 @@ class EntityEventService(BaseEventService):
             await self.graph_provider.batch_upsert_nodes(
                 [user_data], CollectionNames.USERS.value
             )
-            new_email = payload.get("email")
             if new_email:
                 # the source accounts at an old address are not this user's any more; the ones at this one may be. Run even when the
                 # stored address already matches: a redelivery after a failed move finds it stored, and the move is idempotent.
