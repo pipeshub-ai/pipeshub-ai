@@ -20,6 +20,7 @@ import {
   extractModelInfo,
   storedScopeOf,
 } from './utils';
+import { givenWithPicks, viewerOf } from './viewer-redaction';
 
 export type { FirstTurnInput } from '../services/conversation/turn/turn-extension';
 
@@ -96,18 +97,25 @@ export async function createPlainFirstTurn(
     input.command,
     { authorUserId },
   );
-  const { conversation, userRow } = await openConversation(
-    sessionFields(input, authorUserId, orgId),
-    userMessage,
-  );
+  const session = sessionFields(input, authorUserId, orgId);
+  const [{ conversation, userRow }, sourcesGiven] = await Promise.all([
+    openConversation(session, userMessage),
+    // Said, not left out: an answer with none is from before it was kept, or can't say what it was given.
+    givenWithPicks(
+      input.deps.appConfig,
+      viewerOf(authorUserId, orgId),
+      userMessage.appliedFilters,
+      { recordIds: [], complete: true },
+      { agentChat: input.target.kind === 'agent' },
+    ),
+  ]);
   return {
     conversation,
     userRow,
     run: {
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
-      // Said, not left out: an answer with none is from before it was kept, or can't say what it was given.
-      sourcesGiven: { recordIds: [], complete: true },
+      sourcesGiven,
       ...sentRunId(body),
     },
   };

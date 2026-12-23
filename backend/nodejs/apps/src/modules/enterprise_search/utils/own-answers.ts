@@ -11,9 +11,11 @@ import {
 import { rowAuthorOf } from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
 import { answersOnlyTurns } from './earlier-turns';
+import { storedScopeOf } from './stored-scope';
 import { formatPreviousConversations, getMessages } from './utils';
 import {
   ANSWER_LOST,
+  givenWithPicks,
   leftOutOfHistory,
   newReadable,
   redactMessagesFor,
@@ -68,7 +70,22 @@ const leftOut = (row: Row): Row => ({
  */
 export const senderHistoryCheck =
   (appConfig: () => AppConfig): SenderHistoryCheck =>
-  async ({ orgId, actorId, sessionId, agentKey, leaving }) => {
+  async ({ orgId, actorId, sessionId, agentKey, leaving, picks }) => {
+    const viewer = viewerOf(actorId, orgId);
+    const agentChat = agentKey !== undefined;
+    const picksGiven = (
+      filters: object | undefined,
+      given: SourcesGiven | Promise<SourcesGiven>,
+    ): Promise<SourcesGiven> =>
+      givenWithPicks(appConfig(), viewer, filters, given, {
+        agentChat,
+        timeoutMs: HISTORY_CHECK_MS,
+      });
+    const asked = storedScopeOf(picks ?? {});
+    if (sessionId === undefined)
+      return {
+        given: await picksGiven(asked, { recordIds: [], complete: true }),
+      };
     const repo = getConversationRepository();
     const [session, stored] = await Promise.all([
       repo.findHarnessSession(sessionId, orgId),
@@ -94,13 +111,20 @@ export const senderHistoryCheck =
       (actorId === ownerId &&
         (row.senderId == null || session.session.compareOf != null));
     const through = Math.max(0, ...stored.map((row) => row.seq));
+    // A turn asked again keeps the sources its stored question picked.
+    const rows = beforeTurnOf(stored, leaving);
+    const filters =
+      (rows.length < stored.length
+        ? stored[rows.length]?.appliedFilters
+        : undefined) ?? asked;
     if (!stored.some(isAnswer))
-      return { given: { recordIds: [], complete: true }, through };
+      return {
+        given: await picksGiven(filters, { recordIds: [], complete: true }),
+        through,
+      };
 
-    const viewer = viewerOf(actorId, orgId);
     const known = newReadable();
     known.deadline = Date.now() + HISTORY_CHECK_MS;
-    const agentChat = agentKey !== undefined;
     const judged = (await redactMessagesFor(
       appConfig(),
       viewer,
@@ -152,14 +176,15 @@ export const senderHistoryCheck =
         rows.flatMap((row) => shown.get(row) ?? []),
         { ownerId, ...(agentChat && { agentChat }) },
       );
-    const rows = beforeTurnOf(stored, leaving);
     if (!cut.textOnly) {
       const given = await givenBy(rows);
       return {
-        given:
+        given: await picksGiven(
+          filters,
           rows.length === stored.length
             ? given
             : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
+        ),
         through,
       };
     }
@@ -188,7 +213,7 @@ export const senderHistoryCheck =
           .digest('hex')
           .slice(0, 32),
       },
-      given: await givenBy(rows.filter(isGiven)),
+      given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
       through,
     };
   };

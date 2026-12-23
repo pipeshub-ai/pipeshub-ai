@@ -231,6 +231,39 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
   })
 
+  describe('a source the question picked that was closed to its asker as they asked', () => {
+    const asked = { ...ask(1), appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb' }] } }
+    const CLOSED = { ...NONE, unopened: ['kb-1'] }
+    const seen = async (who: string, known: Readable, over: Record<string, unknown>, ...more: Row[]) =>
+      (await view(who, known, asked, answer(2, { sourcesRead: NONE, ...over }), ...more))
+        .filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+
+    it('gave their answer nothing, so it shows to them; nobody else reads it while that source is closed to them', async () => {
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED })).to.deep.equal([undefined])
+      expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED })).to.deep.equal([LOST])
+      expect(await seen(CAROL, settled('kb-1'), { sourcesGiven: CLOSED })).to.deep.equal([undefined])
+    })
+
+    it('one open to them then and lost since, or an answer that does not say, stays hidden', async () => {
+      for (const over of [{ sourcesGiven: NONE }, {}]) expect(await seen(DANA, settled(), over)).to.deep.equal([LOST])
+    })
+
+    it('what the run read or cited counts all the same', async () => {
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED, sourcesRead: FROM_1 })).to.deep.equal([LOST])
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED, citations: [cite('rec-1')] })).to.deep.equal([LOST])
+      expect(await seen(DANA, settled(), { sourcesGiven: { ...CLOSED, recordIds: ['kb-1'] } })).to.deep.equal([LOST])
+    })
+
+    it('the next answer keeps it apart too, and shows', async () => {
+      const rows = [asked, answer(2, { sourcesRead: NONE, sourcesGiven: CLOSED })]
+      const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+      expect(given).to.deep.equal(CLOSED)
+      const next = [ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([undefined, undefined])
+      expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([LOST, LOST])
+    })
+  })
+
   it('no list of these sources reaches a reader as a citation', async () => {
     const [, seen] = await view(DANA, settled('rec-1'), ask(1), answer(2, { sourcesRead: NONE, sourcesGiven: FROM_1 }))
     expect(seen!.citations).to.deep.equal([])

@@ -47,6 +47,7 @@ import {
   patchTurnSession,
 } from './utils';
 import {
+  givenWithPicks,
   historyForModel,
   newReadable,
   sourcesGivenBy,
@@ -185,6 +186,11 @@ export async function plainFollowUpContext(
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
   const agentKey = (conversation as { agentKey?: unknown }).agentKey;
+  const agentChat = typeof agentKey === 'string' && agentKey !== '';
+  const sender = viewerOf(
+    String(turn.run.requestedBy ?? conversation.userId),
+    String(conversation.orgId),
+  );
   const [{ history, sourcesGiven }, project] = await Promise.all([
     deps.feed
       .historyBefore(conversation._id, userRow.seq, {
@@ -197,18 +203,15 @@ export async function plainFollowUpContext(
         const given = await historyForSender(deps, turn, rows);
         return {
           history: given,
-          sourcesGiven: await sourcesGivenBy(
-            viewerOf(
-              String(turn.run.requestedBy ?? conversation.userId),
-              String(conversation.orgId),
-            ),
-            rows,
-            given,
-            {
+          sourcesGiven: await givenWithPicks(
+            deps.appConfig,
+            sender,
+            userRow.appliedFilters,
+            sourcesGivenBy(sender, rows, given, {
               ownerId: String(conversation.userId),
-              ...(typeof agentKey === 'string' &&
-                agentKey !== '' && { agentChat: true }),
-            },
+              ...(agentChat && { agentChat }),
+            }),
+            { agentChat },
           ),
         };
       }),
