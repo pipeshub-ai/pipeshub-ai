@@ -59,7 +59,7 @@ interface ShareSidebarProps {
   adapter: ShareAdapter;
   /** Called after a successful share/unshare so the parent can re-fetch */
   onShareSuccess?: () => void;
-  /** Optional content rendered above the members list (e.g. org-wide toggle). */
+  /** Optional settings drawn above the people search (e.g. an org-wide toggle). */
   headerContent?: React.ReactNode;
   /** Typed into the people search each time the sidebar opens. */
   initialSearch?: string;
@@ -401,7 +401,9 @@ export function ShareSidebar({
       }
 
       const names = selectedItems.map((s) => s.name).join(', ');
-      toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
+      const sharedWith = t('shareSidebar.sharedWith', { names });
+      if (adapter.sharedHint) toast.success(sharedWith, { description: adapter.sharedHint });
+      else toast.success(t('shareSidebar.accessShared'), { description: sharedWith });
 
       setSelectedItems([]);
       updateSearchQuery('');
@@ -676,6 +678,10 @@ export function ShareSidebar({
               </IconButton>
             </Flex>
 
+            {/* The caller's settings (who can find it, what new chats share) come first, as General access does in the
+                chat Share panel: what the whole group gets is read before adding anyone by name. */}
+            {headerContent && <Box style={{ padding: '16px 16px 0' }}>{headerContent}</Box>}
+
             {/* Search input */}
             <Box style={{ padding: '16px 16px 8px' }}>
               {canAdd && (
@@ -763,8 +769,6 @@ export function ShareSidebar({
                 padding: '0 16px 16px',
               }}
             >
-              {headerContent}
-
               {loadingPeople.visible ? (
                 <ListSkeleton
                   variant="two-line"

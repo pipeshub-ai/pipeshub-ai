@@ -15,6 +15,7 @@ import concurrent.futures
 import contextlib
 import json
 import logging
+import operator
 import re
 import socket
 import sys
@@ -34,7 +35,7 @@ from app.utils.log_redaction import (
     redact_error_for_log,
     redact_secrets_in_text,
 )
-from app.utils.logging_fields import event_fields, log_event
+from app.utils.logging_fields import event_fields, log_event, log_once
 from app.utils.oauth_errors import (
     CLIENT_REJECTED_ERROR_CODES,
     is_permanent_grant_rejection,
@@ -81,6 +82,40 @@ _PROVIDER_CODE = re.compile(r"[A-Za-z][A-Za-z_]{1,63}")
 def level_for(error_class: str) -> int:
     """The level a failure of this class is logged at; an unknown class is ERROR."""
     return LEVEL_BY_CLASS.get(error_class, logging.ERROR)
+
+
+MODEL_KEY_REPEAT_S = 3600.0
+
+
+def model_key_level(error_class: str | None) -> int | None:
+    """The level of a model call the provider refused as ``misconfigured`` (a 401/403 on the key): ERROR the first
+    time for the org within the hour, WARNING after. In SaaS the key is mostly the customer's own, which we cannot
+    fix; the first line still alerts in case the key is ours. None for any other class: its own level stands."""
+    if error_class != "misconfigured":
+        return None
+    from app.core.org_context import bound_org_id
+
+    return logging.ERROR if log_once(f"model_key:{bound_org_id() or '-'}", MODEL_KEY_REPEAT_S) else logging.WARNING
+
+
+def _model_key_refused(exc: BaseException) -> bool:
+    """A model provider refused the key somewhere in the chain: an OpenAI- or Anthropic-style 401/403 (LiteLLM's
+    subclass them), or the agent transport's."""
+    refusals = (*_types("openai", "AuthenticationError", "PermissionDeniedError"),
+                *_types("anthropic", "AuthenticationError", "PermissionDeniedError"))
+    transport = _types("harness_core.kernel.core.exceptions", "TransportError")
+    return any(
+        isinstance(link, refusals) or (isinstance(link, transport) and getattr(link, "status_code", None) in (401, 403))
+        for link in _chain(exc)
+    )
+
+
+def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int | None:
+    """``model_key_level`` when ``exc`` is a provider's refusal of the model key, else None: for a line that forces
+    its own level (``level or logging.ERROR``) and must still follow the once-an-hour rule for a refused key."""
+    if (error_class or classify_error(exc)) == "misconfigured" and _model_key_refused(exc):
+        return model_key_level("misconfigured")
+    return None
 
 
 def _status_class(status: int) -> str:
@@ -194,6 +229,10 @@ def _classify_link(link: BaseException) -> str | None:
     ):
         return "misconfigured"
     status = extract_status_code(link)  # type: ignore[arg-type]
+    if status is None:
+        # The Microsoft Graph SDK's ODataError (Kiota) carries its HTTP status only here. Read for the log's class
+        # alone: extract_status_code also drives message retries, which this leaves as they are.
+        status = getattr(link, "response_status_code", None)
     error_code = getattr(link, "error_code", None)
     if isinstance(error_code, str) and error_code:
         if error_code.lower() in CLIENT_REJECTED_ERROR_CODES:
@@ -307,9 +346,10 @@ def provider_code(exc: BaseException) -> str | None:
     on the failure path, so an SDK property that raises is skipped like a missing one."""
     try:
         for link in _chain(exc):
-            for attr in ("code", "type"):
+            # "error.code": the Microsoft Graph SDK's ODataError has its code only there.
+            for attr in ("code", "type", "error.code"):
                 try:
-                    value = getattr(link, attr, None)
+                    value = operator.attrgetter(attr)(link)
                 except Exception:
                     continue
                 if isinstance(value, str) and value:
@@ -325,8 +365,9 @@ def failure_reason(exc: BaseException, error_class: str | None = None) -> str:
     ``bad_request: content_filter (BadRequestError, HTTP 400)``. For what leaves a log line's reach (frames, tool
     results, run results, traces): a provider's or a driver's message can quote the prompt, an email or a key."""
     try:
-        status = next((s for link in _chain(exc)
-                       if isinstance(s := extract_status_code(link), int) and not isinstance(s, bool)), None)  # type: ignore[arg-type]
+        # response_status_code: the only place the Microsoft Graph SDK's ODataError has it (as in _classify_link).
+        status = next((s for link in _chain(exc) for s in (extract_status_code(link), getattr(link, "response_status_code", None))  # type: ignore[arg-type]
+                       if isinstance(s, int) and not isinstance(s, bool)), None)
         code = provider_code(exc)
         head = (error_class or classify_error(exc)) + (f": {code}" if code else "")
         return f"{head} ({innermost_type(exc)}" + (f", HTTP {status})" if status is not None else ")")
@@ -372,8 +413,26 @@ def _hides_text(exc: BaseException) -> bool:
     return any(getattr(link, "log_hide_text", False) is True for link in _links_and_members(exc))
 
 
+def _link_text(link: BaseException) -> str:
+    text = str(link)
+    return f"{type(link).__name__}: {text}" if text else type(link).__name__
+
+
 def _chain_text(exc: BaseException) -> str:
-    return "; caused by ".join(f"{type(link).__name__}: {link}" for link in _chain(exc))
+    return "; caused by ".join(_link_text(link) for link in _chain(exc))
+
+
+def error_text(exc: BaseException) -> str:
+    """``exc`` for a hand-built log message, never blank: ``Type: message``, or ``Type`` alone where the message is empty
+    (a timeout's ``str()`` is ``""``), masked and capped like ``error_message``. Its causes are left out, so it logs no
+    text that ``{exc}`` did not; one :func:`mark_error` stamped with ``hide_text`` gives its type only. A failure line uses
+    :func:`log_failure` instead. Never raises."""
+    try:
+        if getattr(exc, "log_hide_text", False) is True:
+            return type(exc).__name__
+        return redact_error_for_log(_link_text(exc), max_len=_MAX_ERROR_MESSAGE)
+    except Exception:  # an exception's own __str__ can raise
+        return type(exc).__name__
 
 
 def _prior_level(exc: BaseException) -> int | None:
@@ -512,6 +571,8 @@ def log_failure(
     try:
         include_error_text = include_error_text and not _hides_text(exc)
         cls = error_class or classify_error(exc)
+        if level is None:
+            level = key_refusal_level(exc, cls)  # every line of a refused model key, whichever call site writes it
         want = level if level is not None else level_for(cls)
         prior = _prior_level(exc)
         emitted = want if prior is None or want > prior else logging.DEBUG
@@ -542,6 +603,38 @@ def log_failure(
         # Text-free on purpose: this path skips the masking and include_error_text.
         with contextlib.suppress(Exception):
             logger.log(level or logging.ERROR, event, extra={"error_type": type(exc).__name__}, stacklevel=1 + stacklevel)
+
+
+def skipped_part_level(exc: BaseException) -> int:
+    """The level for one part of a sync (a folder, a user, an item) that failed while the run goes on and records the
+    gap: WARNING, because ``sync_run.end`` decides whether the run alerts. Our own bug is an ERROR: a run that only ever
+    ends ``partial`` would not report it."""
+    return logging.ERROR if chain_has(exc, *OUR_BUGS) else logging.WARNING
+
+
+def log_skipped_part(logger: logging.Logger, exc: BaseException, message: str, /, *args: object) -> None:
+    """The line for such a part, at :func:`skipped_part_level`: the stack for our own bug, and the error behind ``exc``
+    when it was raised from one. A message that does not quote ``exc`` gets its :func:`failure_reason`, which holds no
+    text. Counted on the run, so its ``sync_run.end`` says how many parts it skipped."""
+    # Only connectors call this; utils cannot import them when it loads.
+    from app.connectors.core.sync.run_context import note_skipped_part
+
+    note_skipped_part()
+    level = skipped_part_level(exc)
+    if not str(exc) or str(exc) not in (message % args if args else message):
+        message, args = "%s | reason=%s", (message % args if args else message, failure_reason(exc))
+    if exc.__cause__ is not None:
+        cause = redact_error_for_log(_chain_text(exc.__cause__), max_len=_MAX_ERROR_MESSAGE)
+        message, args = "%s | cause=%s", (message % args if args else message, cause)
+    logger.log(level, message, *args, exc_info=exc if level >= logging.ERROR else None, stacklevel=2)
+
+
+def log_skipped_failure(logger: logging.Logger, event: str, exc: BaseException, /, **fields: object) -> None:
+    """:func:`log_skipped_part` for a part whose line is a :func:`log_failure` event: same level, also counted."""
+    from app.connectors.core.sync.run_context import note_skipped_part
+
+    note_skipped_part()
+    log_failure(logger, event, exc, level=skipped_part_level(exc), stacklevel=2, **fields)
 
 
 def log_unit_end(

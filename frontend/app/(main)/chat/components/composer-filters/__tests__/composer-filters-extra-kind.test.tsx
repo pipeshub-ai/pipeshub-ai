@@ -177,7 +177,7 @@ describe('An extra kind from the extension point (Tags)', () => {
     expect(filters().get(NEW_CHAT_KEY).modifiers).toEqual([]);
     // Tag hits show from the first letter, while people need two.
     type('r');
-    expect(await screen.findByText('Type at least 2 letters to find people.')).toBeTruthy();
+    expect(await screen.findByText('Type at least 3 letters to find people.')).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Tags' })).toBeTruthy();
   });
 

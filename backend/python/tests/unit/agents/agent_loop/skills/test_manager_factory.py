@@ -305,6 +305,8 @@ class TestBuildRuntimeSkillManager:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
+        teams = {"key-u": [{"teamId": "ops", "role": "MEMBER"}], "key-owner": [{"teamId": "leads", "role": "OWNER"}]}
+        graph.get_user_team_roles = AsyncMock(side_effect=lambda key, _org: teams[key])
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=["team-playbook"],
@@ -317,8 +319,10 @@ class TestBuildRuntimeSkillManager:
         # Stamped by the graph user key, the kind a skill's `createdBy` holds; the account id only matches a
         # skill an earlier run stamped with it, and only once no user holds it as a key.
         assert args[2] == "key-u"
-        assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"])
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"], teams=["ops"])
         assert kwargs["account_id"] == "u"
+        # The run's writes are the model's: it changes no shared skill.
+        assert kwargs["run_writes"] is True
 
     @pytest.mark.asyncio
     async def test_a_key_from_the_request_is_used_only_when_it_is_the_callers_user_in_this_org(self) -> None:
@@ -353,6 +357,7 @@ class TestBuildRuntimeSkillManager:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: {**_USERS, "u": {"_key": "u", "orgId": "o"}}.get(key))
+        graph.get_user_team_roles = AsyncMock(return_value=[])
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=None,
@@ -363,7 +368,7 @@ class TestBuildRuntimeSkillManager:
             await build_runtime_skill_manager(context, MagicMock())
         args, kwargs = build.call_args
         assert args[2] == "key-u"
-        assert kwargs["visibility"] == SkillVisibility.of(["key-u"])
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u"], teams=[])
         assert kwargs["account_id"] is None
 
     @pytest.mark.asyncio
@@ -387,7 +392,7 @@ class TestBuildRuntimeSkillManager:
             await build_runtime_skill_manager(context, MagicMock())
         args, kwargs = build.call_args
         assert args[2] == ""
-        assert kwargs["visibility"] == SkillVisibility.of([])
+        assert kwargs["visibility"] == SkillVisibility.of([], teams=[])
         assert kwargs["account_id"] is None
 
 
@@ -504,7 +509,7 @@ class TestBuildManagerInternal:
         args, kwargs = mock_store.call_args
         assert args == (gp, "org", "user")
         assert kwargs == {
-            "visibility": SkillVisibility.of(["creator-scope"]), "rights": None, "provenance": None,
+            "visibility": SkillVisibility.of(["creator-scope"]), "provenance": None,
             "also_visible": frozenset(), "origins": None, "own_skills": True,
             "is_admin": False, "reserved_names": _reserved_skill_names,
         }

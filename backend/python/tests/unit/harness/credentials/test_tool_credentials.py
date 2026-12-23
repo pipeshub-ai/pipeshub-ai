@@ -12,6 +12,7 @@ import pytest
 
 from app.agents.agent_loop.instance_creator import ToolInstanceCreator
 from app.agents.agent_loop.mcp_access import MCPAccessResolver
+from app.agents.credential_target import FINGERPRINT_FIELD
 from app.agents.tools.factories.registry import ClientFactoryRegistry
 from app.api.routes.agent import _resolve_mcp_server_configs, _resolve_toolset_configs
 from app.harness.assembly.teardown import close_environment
@@ -147,7 +148,8 @@ async def test_tc5_mcp_auth_is_resolved_by_handle() -> None:
             run_id="run-1",
         )
         (server,) = await MCPAccessResolver.resolve(context)
-    assert server.auth == record
+    # The stamp of the target it was obtained for (credential_target.py) travels with it.
+    assert {k: v for k, v in server.auth.items() if k != FINGERPRINT_FIELD} == record
     assert MCP_TOKEN not in json.dumps(context.tool_state["mcp_server_configs"])
     assert (configured, missing, unauthenticated) == ([{"instanceId": "mcp-1", "name": "Slack MCP"}], [], [])
 

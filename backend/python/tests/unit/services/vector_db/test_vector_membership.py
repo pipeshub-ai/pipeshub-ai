@@ -1,7 +1,7 @@
 """Tests for VRID-level connectorIds / recordGroupIds on vector points."""
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -25,6 +25,7 @@ from app.services.vector_db.membership import (
     rewrite_or_delete_virtual_record as _membership_rewrite,
 )
 from app.services.vector_db.models import ScrollResult
+from tests.support.log_capture import failure_line
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
@@ -70,7 +71,7 @@ def _graph(
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=keys or [])
     recs = records or {}
 
-    async def _get_document(key, collection):
+    async def _get_document(key, collection, **_kwargs):
         return recs.get(key)
 
     gp.get_document = AsyncMock(side_effect=_get_document)
@@ -871,7 +872,7 @@ class TestMembershipConcurrency:
             trace.append("read")
             return list(state["keys"])
 
-        async def _doc(key, collection):
+        async def _doc(key, collection, **_kwargs):
             await asyncio.sleep(0.01)  # yield between read and write
             return recs.get(key)
 
@@ -1385,7 +1386,7 @@ class TestResolveFansOut:
             "r3": {"connectorId": "c3"},
         }
 
-        async def _doc(key, collection):
+        async def _doc(key, collection, **_kwargs):
             return recs[key]
 
         gp = AsyncMock()
@@ -1395,6 +1396,41 @@ class TestResolveFansOut:
 
         connectors, _ = await resolve_vector_membership(gp, "vr-order")
         assert connectors == ["c1", "c2", "c3"]
+
+
+class TestARecordReadThatFails:
+    """A failed read of one record is retried; a record that is gone is not."""
+
+    @staticmethod
+    def _sync_parts(answer: Exception | None) -> tuple[AsyncMock, AsyncMock, MagicMock]:
+        async def _doc(key: str, _collection: str, *, raise_on_error: bool = False) -> dict | None:
+            if key == "r1":
+                return {"_key": "r1", "connectorId": "c1"}
+            if answer is not None and raise_on_error:
+                raise answer
+            return None
+
+        graph = _graph(keys=["r1", "r2"])
+        graph.get_document = AsyncMock(side_effect=_doc)
+        locator = MagicMock()
+        locator.collections_for_records = MagicMock(return_value=["records"])
+        locator.all_collections = AsyncMock(return_value=["records"])
+        return AsyncMock(), graph, locator
+
+    @pytest.mark.asyncio
+    async def test_the_sync_raises_so_its_event_is_retried(self) -> None:
+        vdb, graph, locator = self._sync_parts(ConnectionError("graph flaky"))
+        with patch("app.services.vector_db.membership.mark_scope_stale", AsyncMock()) as stale:
+            with pytest.raises(ConnectionError):
+                await sync_vector_membership(vdb, locator, graph, "vr-1", MagicMock())
+        stale.assert_awaited_once()
+        vdb.set_payload.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_is_gone_still_skips_the_write(self) -> None:
+        vdb, graph, locator = self._sync_parts(None)
+        await sync_vector_membership(vdb, locator, graph, "vr-1", MagicMock())
+        vdb.set_payload.assert_not_awaited()
 
 
 class TestStorageReconcileIsOptIn:
@@ -1580,7 +1616,7 @@ class TestOtherOrgsHoldPoints:
 
 class TestPostIndexResyncFailure:
     """A resync that cannot run asks the per-connector backfill to walk the record's connector again, once: not for a store
-    outage (one WARNING per record with no traceback, and the stale marker is what is redone), not while a walk is already
+    outage (one WARNING per record with no traceback, and one queued sync of that virtual record), not while a walk is already
     pending, and not for a connector the backfill gave up on. Anything else stays an ERROR."""
 
     def _vectorstore(self, vdb: MagicMock, app: dict | None = None) -> "tuple[VectorStore, AsyncMock]":
@@ -1628,6 +1664,83 @@ class TestPostIndexResyncFailure:
         assert lines[0].virtual_record_id == "vr-1" and lines[0].record_id == "rec-1"
         gp.update_node.assert_not_awaited()
 
+    @staticmethod
+    def _bind_publisher(monkeypatch: pytest.MonkeyPatch, send_event: AsyncMock) -> None:
+        import asyncio
+
+        from app.modules.pipeline.publisher import DeferredPublisher
+        from app.modules.transformers.vectorstore import VectorStore
+
+        publisher = DeferredPublisher()
+        publisher.bind(MagicMock(send_event=send_event), asyncio.get_running_loop())
+        monkeypatch.setattr(VectorStore, "membership_sync_publisher", publisher)
+
+    @pytest.mark.asyncio
+    async def test_a_store_outage_queues_one_sync_of_the_virtual_record(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.services.vector_db.filters import org_for_filter
+
+        send_event = AsyncMock(return_value=True)
+        self._bind_publisher(monkeypatch, send_event)
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, gp = self._vectorstore(vdb)
+
+        await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        send_event.assert_awaited_once_with(
+            "record-events", "syncVectorMembership",
+            {"virtualRecordId": "vr-1", "orgId": org_for_filter(), "connectorId": "c1"}, "vr-1",
+        )
+        gp.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_graph_outage_still_queues_the_sync_without_a_connector(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        send_event = AsyncMock(return_value=True)
+        self._bind_publisher(monkeypatch, send_event)
+        vs, gp = self._vectorstore(AsyncMock())
+        gp.get_records_by_virtual_record_id = AsyncMock(side_effect=TimeoutError("graph"))
+        gp.get_document = AsyncMock(side_effect=TimeoutError("graph"))
+
+        await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        send_event.assert_awaited_once()
+        assert send_event.await_args.args[2]["virtualRecordId"] == "vr-1"
+        assert send_event.await_args.args[2]["connectorId"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_failure_that_is_not_an_outage_queues_no_sync(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        send_event = AsyncMock(return_value=True)
+        self._bind_publisher(monkeypatch, send_event)
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=ValueError("bad payload"))
+        vs, _gp = self._vectorstore(vdb)
+
+        await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        send_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "send_event",
+        [AsyncMock(side_effect=ConnectionError("broker down")), AsyncMock(return_value=False)],
+        ids=["the broker is down", "the broker refused it"],
+    )
+    async def test_a_sync_that_cannot_be_queued_is_an_error_and_does_not_fail_the_index(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, send_event: AsyncMock
+    ) -> None:
+        import logging
+
+        self._bind_publisher(monkeypatch, send_event)
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, _gp = self._vectorstore(vdb)
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert [r.getMessage() for r in errors] == ["membership.sync_queue_failed"]
+
     @pytest.mark.asyncio
     async def test_any_other_failure_stays_an_error_and_also_asks_for_a_repair(self, caplog: pytest.LogCaptureFixture) -> None:
         import logging
@@ -1654,7 +1767,8 @@ class TestPostIndexResyncFailure:
         with caplog.at_level(logging.DEBUG, logger="test.resync"):
             await vs._resync_membership_after_write("vr-1", "rec-1")
 
-        assert any(r.getMessage() == "membership.repair_request_failed" for r in caplog.records)
+        # A graph outage: the stale marker is redone anyway, so not an alert.
+        failure_line(caplog.records, "membership.repair_request_failed", "unavailable", logging.WARNING, "graph down")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

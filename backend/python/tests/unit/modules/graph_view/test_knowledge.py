@@ -53,6 +53,7 @@ class KSpec:
     grants: list[dict] = field(default_factory=list)
     taxonomy: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (kind, name), topics aside
     roles_on: dict[tuple[str, str], str] = field(default_factory=dict)  # (user, node) -> collection role
+    gate_out: dict[str, set[str]] = field(default_factory=dict)  # user -> apps the connector gate keeps them out of
 
 
 class KWorld:
@@ -90,7 +91,7 @@ class KWorld:
     async def check_access(self, user_key: str, org_id: str, *, node_ids=(), virtual_record_ids=(), **k: object) -> AccessCheck:
         if self.fail_access:
             raise self.fail_access
-        allowed = set(self.spec.acl.get(user_key, set()))
+        allowed = set(self.spec.acl.get(user_key, set())) - self.spec.gate_out.get(user_key, set())
         shown: set[str] = set()
         placeholders: set[str] = set()
         for nid in node_ids:
@@ -126,7 +127,14 @@ class KWorld:
         return {"id": node_id, "name": name, "userRole": self.spec.roles_on.get((user_key, node_id))}
 
     async def get_user_apps(self, user_id: str, transaction: str | None = None) -> list[dict]:
+        # Not the gate: it knows no org and skips the narrowing a gate may add (``gate_out``).
         allowed = set(self.spec.acl.get(user_id, set()))
+        return [{"id": aid, "name": name} for aid, name in self.spec.apps.items() if aid in allowed]
+
+    async def get_gated_apps(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
+        if org_id != ORG:
+            return []
+        allowed = set(self.spec.acl.get(user_key, set())) - self.spec.gate_out.get(user_key, set())
         return [{"id": aid, "name": name} for aid, name in self.spec.apps.items() if aid in allowed]
 
     async def get_user_teams(self, user_key: str, *a: object, org_id: str | None = None, is_org_admin: bool = False,
@@ -586,6 +594,26 @@ def test_expanding_me_includes_the_apps_all_records_would_list() -> None:
     assert "app:A" not in ids_of(hidden)
 
 
+@pytest.mark.parametrize("gated_out", [True, False], ids=["gate-closed", "gate-open"])
+def test_an_app_the_connector_gate_keeps_the_caller_out_of_is_not_drawn_or_named(gated_out: bool) -> None:
+    # Twins that differ only in whether the gate admits eve to app A. The app list comes from the gate, as All records'
+    # does: an app list the gate did not narrow must not draw the app or carry its name.
+    graph = world()
+    if gated_out:
+        graph.spec.gate_out = {"eve": {"A"}}
+    me, opened = expand(graph, "eve", ["user:eve"]), expand(graph, "eve", ["app:A"])
+    assert me.status_code == 200, me.text
+    if gated_out:
+        assert "app:A" not in ids_of(me)
+        assert "App connector" not in dumped(me)
+        assert opened.status_code == 404 and opened.json()["detail"] == NOT_FOUND
+        assert "App connector" not in dumped(opened)
+    else:  # negative control: the same world with the gate open draws and names the app
+        assert "app:A" in ids_of(me)
+        assert next(n for n in me.json()["nodes"] if n["id"] == "app:A")["label"] == "App connector"
+        assert opened.status_code == 200 and "app:A" in ids_of(opened)
+
+
 def test_an_app_opened_on_its_own_has_its_name_and_the_callers_link_to_it() -> None:
     res = expand(world(), "eve", ["app:A"])
     assert res.status_code == 200, res.text
@@ -699,6 +727,38 @@ def test_revalidate_lists_only_what_is_still_visible_and_a_failed_check_is_503()
     failed = expand(graph, "ada", ["record:R2"])
     assert failed.status_code == 503 and failed.json()["detail"] == "Graph unavailable."
     assert failed.json() != {"nodes": [], "edges": []}
+
+
+def test_a_failed_app_list_fails_only_an_expand_that_draws_or_names_an_app() -> None:
+    # Expanding oneself for memberships alone never uses the app list, so its outage must not fail that expand; an
+    # expand that draws the caller's apps, or opens one, still fails rather than reading the outage as "no apps".
+    graph = world()
+
+    async def down(*_a: object, **_k: object) -> list[dict]:
+        raise RuntimeError("down")
+
+    graph.get_gated_apps = down
+    memberships = expand(graph, "ada", ["user:ada"], edgeTypes=["memberOf"])
+    assert memberships.status_code == 200, memberships.text
+    assert edge_types(memberships) == {"memberOf"}
+    assert expand(graph, "ada", ["user:ada"]).status_code == 503
+    assert expand(graph, "ada", ["user:ada"], edgeTypes=["userAppRelation"]).status_code == 503
+    assert expand(graph, "eve", ["app:A"], edgeTypes=["memberOf"]).status_code == 503
+
+
+def test_a_failed_app_list_fails_only_the_checks_that_need_it() -> None:
+    # The app list decides app nodes alone. When it cannot be read, a check of records still answers, and a check of an
+    # app is 503: a failed read is never "no apps".
+    graph = world()
+
+    async def down(*_a: object, **_k: object) -> list[dict]:
+        raise RuntimeError("down")
+
+    graph.get_gated_apps = down
+    records = revalidate(graph, "ada", ["record:R1", "record:R3"])
+    assert records.status_code == 200 and records.json()["visible"] == ["record:R1"]
+    app = revalidate(graph, "eve", ["app:A"])
+    assert app.status_code == 503 and app.json()["detail"] == "Graph unavailable."
 
 
 def test_caps_scopes_and_service_tokens() -> None:
@@ -932,4 +992,4 @@ def test_the_knowledge_graph_is_refused_while_labs_has_it_off(monkeypatch) -> No
     graph = world()
     for res in (expand(graph, "ada", ["record:R1"]), search(graph, "ada", "Alpha"),
                 revalidate(graph, "ada", ["record:R1"]), access_path(graph, "ada", "record:R1")):
-        assert res.status_code == 403 and res.json()["detail"] == routes.KNOWLEDGE_OFF
+        assert res.status_code == 403 and res.json()["detail"] == routes.GRAPH_OFF

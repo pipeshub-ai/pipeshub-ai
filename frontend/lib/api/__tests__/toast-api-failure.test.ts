@@ -278,3 +278,10 @@ describe('withToast with a string error', () => {
     ]);
   });
 });
+
+describe('a setup refusal', () => {
+  it('gets no toast of the component\'s own: the setup card says it', () => {
+    const error = { code: 'SETUP_REQUIRED', details: { missing: ['embedding'] } };
+    expect(toastApiFailure(error, 'Failed to replace file')).toBeUndefined();
+  });
+});
