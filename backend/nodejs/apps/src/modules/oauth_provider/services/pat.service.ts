@@ -40,9 +40,16 @@ const SECONDS_PER_DAY = 86400
 // stored expiresAt; verification never looks at these values.
 export const DEFAULT_EXPIRY_DAYS = 30
 
-/** The reason a caller gave. The two values that keep a token listed are the server's to set: from a caller they count as none. */
-const callerReason = (reason?: string): string | undefined =>
-  reason === OWNER_REMOVED || reason === OWNER_DEACTIVATED ? undefined : reason;
+/**
+ * The reason a caller gave, as it is stored (without U+0000). The two values that keep a token listed are the server's to
+ * set: from a caller they count as none.
+ */
+const callerReason = (reason?: string): string | undefined => {
+  const stored = reason?.replaceAll('\u0000', '');
+  return stored === OWNER_REMOVED || stored === OWNER_DEACTIVATED
+    ? undefined
+    : stored;
+};
 
 function patClientId(orgId: string): string {
   return `${PAT_APP_CLIENT_ID_PREFIX}${orgId}`
