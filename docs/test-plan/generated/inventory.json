@@ -8737,6 +8737,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_codeauto_admin_override.py",
      "level": "unit",
      "markers": []

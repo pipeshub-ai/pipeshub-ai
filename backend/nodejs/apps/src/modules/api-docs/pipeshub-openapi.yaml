@@ -18999,13 +18999,35 @@ components:
         Citation metadata as persisted in MongoDB. Required fields mirror the
         Mongoose schema's `required: true` flags; the rest are optional and
         may come through as `null` because the AI retrieval service emits
-        explicit nulls for absent fields.
+        explicit nulls for absent fields. `recordName` is required except on a
+        `chat` citation, which names no record and holds no text.
       required:
         - orgId
         - mimeType
         - recordId
-        - recordName
         - origin
+      anyOf:
+        - required:
+            - recordName
+          properties:
+            sourceKind:
+              not:
+                enum:
+                  - chat
+        - required:
+            - sourceKind
+          properties:
+            sourceKind:
+              enum:
+                - chat
+          not:
+            anyOf:
+              - required:
+                  - quote
+              - required:
+                  - blockText
+              - required:
+                  - recordName
       properties:
         orgId:
           type: string
@@ -19015,6 +19037,7 @@ components:
           type: string
         recordName:
           type: string
+          description: The cited record's name; empty when the record was deleted, absent on a `chat` citation.
         origin:
           type: string
         recordVersion:
@@ -19114,6 +19137,96 @@ components:
           format: date-time
           nullable: true
           description: When the cited record was last updated at its source.
+        subcategoryLevel1:
+          type: string
+          nullable: true
+        subcategoryLevel2:
+          type: string
+          nullable: true
+        subcategoryLevel3:
+          type: string
+          nullable: true
+        categories:
+          type: string
+          nullable: true
+        _id:
+          type: string
+          nullable: true
+        score:
+          type: number
+          nullable: true
+        sourceKind:
+          type: string
+          nullable: true
+          description: |
+            Where the cited content came from: `indexed` (absent on older citations), `attachment`, `generated`,
+            `live` (a file a tool read straight from a connector), `web`, or `chat` (a message of a conversation).
+            Readers treat a kind they do not know as an ordinary citation.
+        externalRecordId:
+          type: string
+          nullable: true
+          description: The item's id in its source system; set on a `live` citation.
+        externalRevisionId:
+          type: string
+          description: |
+            The source's own revision token (ETag, rev, change key) when the content was read; for a `chat`
+            citation, the message's content revision. Absent when the source gives none. Not yet written.
+        blockId:
+          type: string
+          description: Stable identity of the cited block; for a `chat` citation, the message part version. Not yet written.
+        span:
+          type: object
+          additionalProperties: false
+          description: Offsets in the block's normalised text, end excluded, when narrower than the block. Not yet written.
+          required:
+            - start
+            - end
+          properties:
+            start:
+              type: integer
+              minimum: 0
+            end:
+              type: integer
+              minimum: 0
+        quote:
+          type: object
+          additionalProperties: false
+          description: |
+            The verbatim text the citation rests on, with context to find it again (W3C TextQuoteSelector).
+            A `chat` citation on an answer never holds one. Removed when the record is deleted. Not yet written.
+          required:
+            - exact
+          properties:
+            exact:
+              type: string
+              minLength: 1
+              maxLength: 8192
+            prefix:
+              type: string
+              maxLength: 1024
+            suffix:
+              type: string
+              maxLength: 1024
+        blockHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: The block's reconciliation hash as `<alg>-<digest>` (for example `sha256-…`). Not yet written.
+        quoteHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: Hash of the normalised quote as `<alg>-<digest>`. Not yet written.
+        recordHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: Hash of the whole item as `<alg>-<digest>`, when the source gives one. Not yet written.
+        fetchedAt:
+          type: string
+          format: date-time
+          description: When PipesHub read the content this citation quotes. Not yet written.
+        indexedAt:
+          type: string
+          format: date-time
+          description: When that content was last synced from its source, for an indexed record. Not yet written.
         sourceCreatedAtTimestamp:
           type: integer
           format: int64
