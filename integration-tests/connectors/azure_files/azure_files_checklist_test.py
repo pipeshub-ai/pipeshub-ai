@@ -444,7 +444,7 @@ class TestAzureFilesChecklist:
         assert resp.status_code == 202, f"delete: HTTP {resp.status_code} {resp.text[:300]}"
         made["connectors"].remove(connector_id)
         again = pipeshub_client.request("DELETE", f"/api/v1/connectors/{connector_id}")
-        assert again.status_code == 409 and "already in progress" in again.text, (
+        assert again.status_code == 409 and "being deleted" in again.text, (
             f"a second delete must be refused while the first runs; got HTTP {again.status_code} {again.text[:300]}"
         )
         shown = pipeshub_client.request("GET", f"/api/v1/connectors/{connector_id}")
