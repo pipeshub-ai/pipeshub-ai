@@ -488,6 +488,8 @@ describe('project.controller', () => {
       for (const [failure, status, message] of [
         [new ConflictError('The project was changed. Reload it.'), 409, 'The project was changed. Reload it.'],
         [new Error('database gone'), 503, 'The sharing was not saved.'],
+        // Theirs no more: they can't share it again, so they are not told to.
+        [new NotFoundError('Project not found'), 404, ''],
       ] as const) {
         updateStub.rejects(failure)
         revokeStub.resetHistory()
@@ -500,7 +502,9 @@ describe('project.controller', () => {
         const error = next.firstCall.args[0]
         expect(error).to.have.property('statusCode', status)
         expect(error.message).to.equal(
-          `${message} Your organization can't open the project's files for now. Save the sharing again.`,
+          message
+            ? `${message} Your organization can't open the project's files for now. To open them again, limit the project to the people it's shared with, then share it with your organization again.`
+            : failure.message,
         )
         expect(revokeStub.calledOnce).to.be.true
       }

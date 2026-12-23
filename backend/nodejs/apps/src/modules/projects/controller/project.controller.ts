@@ -12,6 +12,7 @@ import {
   BadGatewayError,
   BadRequestError,
   ForbiddenError,
+  NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { BaseError, withCause } from '../../../libs/errors/base.error';
@@ -293,8 +294,12 @@ export const getProjectById =
  * another save may have made the project private meanwhile, and a grant that lands after that one would open its files.
  */
 function closedToOrg(error: unknown): unknown {
+  // Deleted meanwhile, or the caller owns it no more: nothing here is theirs to share again.
+  if (error instanceof NotFoundError || error instanceof ForbiddenError) {
+    return error;
+  }
   const files =
-    "Your organization can't open the project's files for now. Save the sharing again.";
+    "Your organization can't open the project's files for now. To open them again, limit the project to the people it's shared with, then share it with your organization again.";
   if (error instanceof BaseError && error.statusCode < 500) {
     error.message = `${error.message} ${files}`;
     return error;
