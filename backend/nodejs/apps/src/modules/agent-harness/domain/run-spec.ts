@@ -45,6 +45,7 @@ import {
   GITHUB_TOOLSET,
   type SessionRepository,
 } from './repository';
+import { principalWorkspaceId, withheldWorkspaceId } from './workspace';
 import type { RunGates } from './run-gates';
 import { ENVIRONMENT_PIN_FEATURE, pinsEnvironment } from './agent-environment';
 import { type AnsweredRunPin, ownCostCap } from './answered-run';
@@ -991,6 +992,15 @@ export function resolveRunSpec(
       : (run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
         ? { history: { earlierTurns: 'answers' as const } }
         : {}),
+    // A turn that leaves out answers its actor can't open now works on none of the files earlier turns wrote.
+    ...(run.historyWithheld === true && run.withheldKey !== undefined
+      ? {
+          workspace: {
+            workspaceId: withheldWorkspaceId(run, run.withheldKey),
+            forkOf: { workspaceId: principalWorkspaceId(run), revision: 0 },
+          },
+        }
+      : {}),
     ...(subject.memory !== undefined && subject.memory !== null
       ? { memory: structuredClone(subject.memory) }
       : {}),

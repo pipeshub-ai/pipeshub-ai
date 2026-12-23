@@ -9,6 +9,12 @@ import type { StoreSession } from '../../../libs/repositories/agent-harness/dura
 import type { JournalTail } from '../ports/journal-tail';
 import type { HarnessAdmissionStore } from '../../../libs/repositories/agent-harness/run-admission-store';
 import { RunKeyDigest } from '../domain/run-key-digest';
+import type { ExecutionStore } from '../ports/execution-store';
+import { OwnRunViews, type OwnAnswerCheck } from '../application/own-answers';
+import {
+  AGENT_HARNESS_EXECUTION_STORE,
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
+} from './tokens';
 
 /**
  * What every binder shares: the stores composition builds once per call, so
@@ -41,3 +47,17 @@ export const boundOrNull = <T>(
   container: interfaces.Container,
   token: interfaces.ServiceIdentifier<T>,
 ): T | null => (container.isBound(token) ? container.get<T>(token) : null);
+
+/** What of a finished run its actor's views show; the store and the conversation module's check are looked up at each read. */
+export const ownRunViewsOf = (container: interfaces.Container): OwnRunViews =>
+  new OwnRunViews(
+    {
+      get: (orgId, runId) =>
+        container
+          .get<ExecutionStore>(AGENT_HARNESS_EXECUTION_STORE)
+          .get(orgId, runId),
+    },
+    () =>
+      boundOrNull<OwnAnswerCheck>(container, AGENT_HARNESS_OWN_ANSWER_CHECK) ??
+      undefined,
+  );

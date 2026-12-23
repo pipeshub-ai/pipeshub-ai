@@ -6,6 +6,7 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
+import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
@@ -45,6 +46,11 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** What its run read, and whether that is all of it. */
+  label?: unknown;
+  sourcesRead?: unknown;
+  /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
+  sourcesGiven?: SourcesGiven;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
@@ -75,6 +81,14 @@ export interface ForkedMessage {
   passed?: boolean;
 }
 
+/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
+const readByOther = (sourcesRead: unknown): unknown => {
+  if (typeof sourcesRead !== 'object' || sourcesRead === null)
+    return sourcesRead;
+  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
+  return read;
+};
+
 const stubPair = (): ForkedMessage[] =>
   (['user_query', 'bot_response'] as const).map((messageType) => ({
     messageType,
@@ -86,22 +100,27 @@ const stubPair = (): ForkedMessage[] =>
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
- * copy; a turn of another participant that passes the label check is copied without them.
+ * copy; a turn of another participant that passes the label check is copied without them, and its copy is judged by
+ * all that the earlier turns it was given had read.
  */
-function withPeopleOfSenderOnly(
+function copiedFields(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
 ): ForkedMessageFields {
-  const { appliedFilters } = message.fields;
-  if (appliedFilters === undefined) return message.fields;
+  const senderId = message.senderId ?? ownerId;
+  const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
   return {
     ...message.fields,
-    appliedFilters: appliedFiltersFor(
-      appliedFilters,
-      message.senderId ?? ownerId,
-      forkerId,
-    ),
+    ...(appliedFilters !== undefined && {
+      appliedFilters: appliedFiltersFor(appliedFilters, senderId, forkerId),
+    }),
+    ...(sourcesGiven !== undefined &&
+      senderId !== forkerId && {
+        sourcesGiven: sourcesGivenToOthers(sourcesGiven),
+      }),
+    ...(sourcesRead !== undefined &&
+      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
   };
 }
 
@@ -129,7 +148,7 @@ export function forkTranscript(
       messageType: message.messageType as ForkMessageType,
       content: message.content,
       citations: message.citations,
-      fields: withPeopleOfSenderOnly(message, forkerId, ownerId),
+      fields: copiedFields(message, forkerId, ownerId),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
     }),

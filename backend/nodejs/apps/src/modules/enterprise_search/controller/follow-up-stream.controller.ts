@@ -192,6 +192,8 @@ export const followUpStream = (
       const context = await followUpContext(req, turn, deps);
       if (givesEarlierResults(context.previousConversations))
         pump.markEarlierResults();
+      if (context.sourcesGiven !== undefined)
+        pump.markSourcesGiven(context.sourcesGiven);
       const aiRequest = buildAiChatRequest(
         responder.target,
         aiRequestBody(body, attachments, turn.run),

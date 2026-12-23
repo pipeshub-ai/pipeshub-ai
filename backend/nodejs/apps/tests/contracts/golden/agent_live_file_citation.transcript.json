@@ -105,6 +105,10 @@
         ],
         "complete": true
       },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-8",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

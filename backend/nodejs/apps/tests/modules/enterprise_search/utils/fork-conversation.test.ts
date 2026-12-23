@@ -124,6 +124,23 @@ describe('copySessionUpToMessage', () => {
     expect(forked.every((m) => String(m.sessionId) === String(result.conversation._id))).to.equal(true)
   })
 
+  it('a copy keeps what its run read and what the answers it was given used', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Sources', sessionType: 'chat' })
+    const sourcesRead = { recordIds: [], complete: true }
+    const sourcesGiven = { recordIds: ['rec-1'], read: ['rec-2'], complete: true }
+    store.addMessage(source, { messageType: 'user_query', content: 'again?' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'Again.', sourcesRead, sourcesGiven })
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
+    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
+  })
+
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
     const store = new InMemoryChatStore()
     store.install()

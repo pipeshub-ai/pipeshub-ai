@@ -21,7 +21,8 @@ import { joinLabels, type TurnLabel } from './turn-labels';
  * - nothing after the ledger: nothing to import;
  * - messages after it, none before it changed: import just those (a delta);
  * - the covered messages no longer digest to the ledger (legacy regenerated
- *   an answer, a message is gone), or another writer wrote while the harness
+ *   an answer, a message is gone, an answer's results are not to be given
+ *   again), or another writer wrote while the harness
  *   did (`diverged`), or the session ran durably before there was a ledger:
  *   the journal no longer describes the conversation. The import then carries
  *   the whole conversation and replaces the history before it, so the model
@@ -39,6 +40,11 @@ export interface HistoryMessage {
    * legacy wrote), which is unknown. Never part of the ledger's digest.
    */
   provenance?: TurnLabel | null;
+  /**
+   * An answer whose steps returned something nothing says the source of: `turns` leaves those results out, while the
+   * journal of the run that wrote it still holds them. Part of the digest, so the history is imported over that journal.
+   */
+  unlisted?: true;
 }
 
 export interface HistoryLedger {
@@ -95,7 +101,13 @@ export const EMPTY_LEDGER: HistoryLedger = {
 const chain = (digest: string, message: HistoryMessage): string =>
   `sha256:${createHash('sha256')
     .update(digest)
-    .update(canonicalJsonBytes({ seq: message.seq, turns: message.turns }))
+    .update(
+      canonicalJsonBytes({
+        seq: message.seq,
+        turns: message.turns,
+        ...(message.unlisted === true && { unlisted: true }),
+      }),
+    )
     .digest('hex')}`;
 
 /** `ledger` extended over the messages after it (in seq order). */
@@ -109,7 +121,7 @@ export function extendLedger(
     if (
       message.seq > ledger.seq &&
       message.seq <= upTo &&
-      message.turns.length > 0
+      (message.turns.length > 0 || message.unlisted === true)
     ) {
       digest = chain(digest, message);
     }

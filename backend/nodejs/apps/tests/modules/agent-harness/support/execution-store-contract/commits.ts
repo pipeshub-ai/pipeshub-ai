@@ -767,6 +767,60 @@ export function describeCommitCases(
       const written = await h.backend.transcripts!.written(run);
       expect(written.map((m) => m['messageType'])).to.deep.equal(['error']);
       expect(String(written[0]!['content'])).to.include('no longer available');
+      // It says what it read, as an answer does: here nothing.
+      expect(written[0]!['sourcesRead']).to.deep.equal({ recordIds: [], complete: true });
+    });
+
+    it("a later turn's answer keeps what the earlier answers it was given used", async () => {
+      const given = { recordIds: ['rec-2'], read: ['rec-3'], complete: true };
+      const first = await h.admit(agentRun);
+      await complete(await h.claim(first.run));
+      h.setSenderHistory(async () => ({ given }));
+      try {
+        const next = await h.admit({ ...agentRun, sessionId: first.sessionId });
+        const run = await h.claim(next.run);
+        await complete(run);
+        const answers = (await h.backend.transcripts!.written(run)).filter((m) => m['messageType'] === 'bot_response');
+        // A backend may list the whole conversation's rows: the last is this run's.
+        expect(answers.at(-1)!['sourcesGiven']).to.deep.equal(given);
+      } finally {
+        h.setSenderHistory(undefined);
+      }
+    });
+
+    it('a run that failed after it read keeps what it read and was given', async () => {
+      const given = { recordIds: ['rec-2'], read: ['rec-3'], complete: true };
+      const first = await h.admit(agentRun);
+      await complete(await h.claim(first.run));
+      h.setSenderHistory(async () => ({ given }));
+      try {
+        const next = await h.admit({ ...agentRun, sessionId: first.sessionId });
+        const run = await h.claim(next.run);
+        await h.service.commit({
+          commandId: 'worker-a:read-then-failed',
+          orgId: run.orgId,
+          runId: run.runId,
+          workerId: 'worker-a',
+          attemptId: 'attempt-worker-a',
+          fence: run.fence,
+          events: [
+            workerEvent('x.pipeshub.citations.recorded', {
+              callId: 'call-1',
+              records: { 'vr-1': { recordId: 'rec-1', connector: 'KB', content: 'x', metadata: { recordId: 'rec-1' } } },
+              finalResults: [],
+              knownRecordNames: [],
+            }, { critical: false }),
+          ],
+          legacyEvents: [],
+          transition: { status: 'failed', errorType: 'capability_lost', detail: { kind: 'fail' } },
+          outbox: [],
+        });
+        const failed = (await h.backend.transcripts!.written(run)).find((m) => m['messageType'] === 'error');
+        expect(failed?.['sourcesRead']).to.deep.equal({ recordIds: ['rec-1'], complete: true });
+        expect(failed?.['sourcesGiven']).to.deep.equal(given);
+      } finally {
+        h.setSenderHistory(undefined);
+      }
     });
 
     describe('DL-1: a run the sweeper fails at its absolute deadline leaves the legacy error answer (PA-10)', () => {

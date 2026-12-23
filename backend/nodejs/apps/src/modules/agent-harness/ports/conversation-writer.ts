@@ -1,5 +1,6 @@
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
+import type { SourcesRead } from '../domain/sources-read';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { AccountedConversation } from '../domain/session-import';
 
@@ -46,6 +47,8 @@ export type RunTranscript = (
       memoryLimitMb?: number;
       /** The run's steering messages, kept with the failure (C-21); absent: none. */
       parts?: Array<Record<string, unknown>>;
+      /** What the run's tools read before it failed; absent: not known. */
+      sourcesRead?: SourcesRead;
     }
 ) & {
   /**

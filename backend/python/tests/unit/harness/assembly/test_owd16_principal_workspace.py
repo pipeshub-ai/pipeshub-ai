@@ -80,6 +80,23 @@ async def test_owd16_the_sessions_owner_keeps_the_session_workspace(role: str | 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["owner", "collaborator"])
+async def test_a_run_whose_history_leaves_answers_out_works_in_the_workspace_node_pinned(role: str) -> None:
+    """The files of the turns left out hold what those turns said: the run, and its children, get the empty one."""
+    own = principal_workspace_id("ses-1", w.ACTOR, collaborator=True)
+    withheld = f"{own}:fork:withheld-{'a' * 32}"
+    for workspace_id, fork_of in ((withheld, own), (f"{own}:fork:c1", withheld)):
+        spec = dump_contract(_spec(role, pinned=True))
+        spec["extensions"]["x.pipeshub"]["workspace"] = {  # type: ignore[index]
+            "workspaceId": workspace_id,
+            "forkOf": {"workspaceId": fork_of, "revision": 0},
+        }
+        pinned = validate_contract(RunSpec, spec)
+        assert RunContext.from_claim(w.claim(pinned)).workspace_id == workspace_id
+        assert run_workspace(pinned, "ses-1") == workspace_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["owner", "collaborator"])
 async def test_a_group_chat_turn_whose_history_the_host_pinned_works_in_its_askers_own_workspace(role: str) -> None:
     """A pinned run (a group chat turn) never gets ``ws:{sessionId}``, even as the owner: after the chat's owner
     changed, that workspace holds files the previous owner's runs fetched under their access, which today's loop

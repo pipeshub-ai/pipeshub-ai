@@ -150,6 +150,14 @@
         }
       ],
       "labelVer": "oid-6",
+      "sourcesRead": {
+        "recordIds": [],
+        "complete": true
+      },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-7",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

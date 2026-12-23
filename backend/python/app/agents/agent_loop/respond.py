@@ -141,9 +141,10 @@ class AnswerFinalizer:
 
     def _sources_read(self) -> dict[str, Any]:
         """What the run's tools read, cited or not, for the answer to carry (`sourcesRead`): Node shows another person's
-        answer to a reader only when each record is readable to them. Nothing here reaches the model."""
+        answer to a reader only when each record is readable to them. An empty list says that they read none; an answer
+        without the list is one nobody can say it of. Nothing here reaches the model."""
         read = sources_read_of_state(self._context.tool_state)
-        return {} if read is None else {"sourcesRead": read}
+        return {"sourcesRead": read if read is not None else {"recordIds": [], "complete": True}}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_
@@ -742,6 +743,7 @@ class AnswerFinalizer:
         if detail:
             error_response["errorDetail"] = detail
         error_response.update(_tool_names_from_state(self._context.tool_state))
+        error_response.update(self._sources_read())
         self._attach_parts(error_response, final_text=answer)
         from app.utils.streaming import strip_llm_authored_markers_in_parts
 

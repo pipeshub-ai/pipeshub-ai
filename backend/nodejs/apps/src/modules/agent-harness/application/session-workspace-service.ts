@@ -34,6 +34,7 @@ import {
   ChatSessionRepository,
   SessionExecutionScope,
 } from '../ports/chat-session-repository';
+import type { OwnRunViews } from './own-answers';
 import { ObjectRead, ObjectWrite } from './workspace-object-resealer';
 import {
   RestoredWorkspaceVersion,
@@ -261,6 +262,8 @@ export class SessionWorkspaceService {
     private readonly objects?: SessionObjectReader,
     private readonly audit?: WorkspaceAuditSink,
     private readonly writer?: SessionObjectWriter,
+    /** Whose files the chat keeps back with their answer; absent: none. */
+    private readonly ownRuns?: Pick<OwnRunViews, 'filesHidden'>,
   ) {}
 
   /**
@@ -409,8 +412,13 @@ export class SessionWorkspaceService {
     ]);
     const a = filesOf(before);
     const b = filesOf(after);
+    const withheld = await this.withheld(scope, head.revision);
     const paths = changedPaths(a, b).filter(
-      (path) => !isStorageRecordPath(path),
+      (path) =>
+        !isStorageRecordPath(path) &&
+        ![a.get(path), b.get(path)].some(
+          (entry) => entry !== undefined && withheld.has(entry.contentHash),
+        ),
     );
     const listed = paths.slice(0, DIFF_MAX_FILES);
     const read =
@@ -464,7 +472,7 @@ export class SessionWorkspaceService {
     query: { revision?: number; prefix?: string },
   ): Promise<WorkspaceFileList> {
     await this.owner(scope);
-    const view = await this.workspaces.sessionFiles(scope, query.revision);
+    const view = await this.shownFiles(scope, query.revision);
     const found = filesUnder(view, query.prefix);
     const references = (await this.references(scope, view)).filter((ref) =>
       under(ref.path, query.prefix),
@@ -527,7 +535,7 @@ export class SessionWorkspaceService {
   ): Promise<WorkspaceFileContent> {
     await this.owner(scope);
     const path = normalizeWorkspacePath(query.path);
-    const view = await this.workspaces.sessionFiles(scope, query.revision);
+    const view = await this.shownFiles(scope, query.revision);
     const entry = personFiles(view).find((f) => f.path === path);
     if (entry === undefined || this.objects === undefined) {
       throw pathNotFound(query.path);
@@ -567,7 +575,7 @@ export class SessionWorkspaceService {
     query: { revision?: number; prefix?: string },
   ): Promise<WorkspaceArchive> {
     await this.owner(scope);
-    const view = await this.workspaces.sessionFiles(scope, query.revision);
+    const view = await this.shownFiles(scope, query.revision);
     // SEC-FS-02: a path saved before the portable rules, that a reader on another system would place outside the
     // folder it unpacks into, stays out of the zip.
     const under = filesUnder(view, query.prefix).filter(portable);
@@ -643,6 +651,79 @@ export class SessionWorkspaceService {
       deletions,
       ...(truncated ? { diffTruncated: true } : {}),
     };
+  }
+
+  /** A revision's files without those a run wrote whose answer the chat hides from the owner. */
+  private async shownFiles(
+    scope: SessionExecutionScope,
+    revision?: number,
+  ): Promise<WorkspaceManifestView> {
+    const view = await this.workspaces.sessionFiles(scope, revision);
+    const withheld = await this.withheld(scope, view.revision);
+    return withheld.size === 0
+      ? view
+      : {
+          ...view,
+          files: view.files.filter(
+            (entry) =>
+              !withheld.has(entry.contentHash) &&
+              // One record names every run's fetched copies: none is named while a run's files are kept back.
+              !isStorageRecordPath(entry.path),
+          ),
+        };
+  }
+
+  /**
+   * The contents, by hash, that hidden runs brought into the workspace up to `revision`: each is one the revision before
+   * did not hold under any name, so a file the person or another run had already put there stays, and a hidden run's
+   * file moved, copied or restored later does not come back.
+   */
+  private async withheld(
+    scope: SessionExecutionScope,
+    revision: number,
+  ): Promise<ReadonlySet<string>> {
+    if (this.ownRuns === undefined || revision === 0) return new Set();
+    const written: Array<{
+      runId: string;
+      revision: number;
+      parent: number | null;
+    }> = [];
+    let before: number | undefined = revision + 1;
+    while (before !== undefined) {
+      const page: WorkspaceVersions = await this.workspaces.versions(scope, {
+        limit: MAX_VERSIONS_PAGE,
+        before,
+      });
+      for (const row of page.versions) {
+        if (row.runId === undefined) continue;
+        written.push({
+          runId: row.runId,
+          revision: row.revision,
+          parent: row.parentRevision,
+        });
+      }
+      before =
+        page.versions.length < MAX_VERSIONS_PAGE
+          ? undefined
+          : page.versions[page.versions.length - 1]?.revision;
+    }
+    const hidden = await this.ownRuns.filesHidden(
+      scope.orgId,
+      [...new Set(written.map((row) => row.runId))],
+      scope.actorId,
+    );
+    const hashes = new Set<string>();
+    for (const row of written) {
+      if (!hidden.has(row.runId)) continue;
+      const [after, was] = await Promise.all([
+        this.workspaces.sessionFiles(scope, row.revision),
+        this.workspaces.sessionFiles(scope, row.parent ?? 0),
+      ]);
+      const had = new Set(was.files.map((entry) => entry.contentHash));
+      for (const entry of after.files)
+        if (!had.has(entry.contentHash)) hashes.add(entry.contentHash);
+    }
+    return hashes;
   }
 
   private async owner(scope: SessionExecutionScope): Promise<void> {

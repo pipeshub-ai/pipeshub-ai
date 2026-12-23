@@ -50,6 +50,9 @@ const COPIED_FIELDS = [
   'modelInfo',
   'appliedFilters',
   'metadata',
+  'label',
+  'sourcesRead',
+  'sourcesGiven',
 ] as const;
 
 /** A stored citation's own content, without the document's bookkeeping. */

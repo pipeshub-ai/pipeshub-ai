@@ -101,12 +101,12 @@ class TestTheAnswerCarriesIt:
         assert result["status"] == "stopped"
         assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True}
 
-    async def test_an_answer_whose_tools_read_no_record_carries_none(self) -> None:
+    async def test_an_answer_whose_tools_read_no_record_says_so(self) -> None:
         context = make_context()
         result = await AnswerFinalizer(context, CitationCollector(context)).run(
             agent_success=True, agent_error=None, agent_output="Yes.", streamed_answer="Yes.", event_sink=_Sink(),
         )
-        assert "sourcesRead" not in result
+        assert result["sourcesRead"] == {"recordIds": [], "complete": True}
 
 
 class TestNeverForwarded:

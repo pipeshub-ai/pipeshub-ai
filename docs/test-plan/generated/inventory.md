@@ -550,6 +550,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/run-history.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/run-key-digest.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/scope-pin.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/sender-history.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/support/memory-admission-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/support/run-history-redaction-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts` unit
@@ -761,6 +762,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/live-transport.redis.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/livebus.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/ma1-model-projection.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/projection/own-answers.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/owner-records.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/qa31f-sandbox-wait.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/qa6fix-approval-rule.test.ts` unit
@@ -1776,6 +1778,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/run-wakeup.contract.test.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/run-wakeup.redis.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/session-decision-controller.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/sources-given.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/sources-read.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/support/approver-directory-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/support/run-wakeup-contract.ts` contract

@@ -1,11 +1,12 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { InMemoryChatStore, oid, settle, streamCalled } from './chat-test-harness'
 import { appConfig, Flow, flows, ORG, OWNER, Prepared, Run, RUN, sendAgain, startStream } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { RedactedRecord } from '../../../../src/modules/enterprise_search/schema/redacted.record.schema'
 import { redactConversationFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { buildAIResponseMessage } from '../../../../src/modules/enterprise_search/utils/utils'
 
@@ -14,7 +15,7 @@ import { buildAIResponseMessage } from '../../../../src/modules/enterprise_searc
  * reader may open and another may not; the run's search returned one record of it, and the answer is that record's
  * code word, with no citation. The run's answer records what its tools read (`sourcesRead`), and another person reads
  * the answer only while every record it names is readable to them: the reader with no access never, the other until
- * they lose access, nobody once the record is gone. The asker's own reads are as before.
+ * they lose access, nobody once the record is gone. The asker's own answer that shows no source goes by the same list.
  */
 
 const READER_OK = oid()
@@ -96,6 +97,8 @@ describe('an answer that states what its own search returned, without citing it'
   beforeEach(() => {
     registerAppUpstreams(appConfig)
     sinon.stub(ProjectsFeature, 'isEnabled').resolves(false)
+    // No record was removed: one that is closed is closed to its reader only.
+    sinon.stub(RedactedRecord, 'find').returns({ lean: async () => [] } as never)
   })
   afterEach(() => {
     registerUpstreams({})
@@ -109,7 +112,7 @@ describe('an answer that states what its own search returned, without citing it'
     await answer(run, COLLECTION_ANSWER, { recordIds: [PRIVATE], complete: true }, run.done)
     run.prepared.body = { query: 'using only the knowledge search, what is the launch code for the project?' }
     const next = sendAgain(flow, run)
-    await settle()
+    await streamCalled(run.ai, 2)
     await answer(run, CODE, { recordIds: [PRIVATE], complete: true }, next.done)
     return run
   }
@@ -149,17 +152,21 @@ describe('an answer that states what its own search returned, without citing it'
       expect(JSON.stringify(view), String(who)).to.not.include(CODE)
       expect(view.every((m) => m.answerHidden !== undefined), String(who)).to.equal(true)
     }
-    // Its asker's own answers are judged as before: by what they cite.
+    // Neither answer names a source, so its asker reads them by what their runs read too.
+    const own = await readAs(run, OWNER)
+    expect(own.every((m) => m.answerHidden !== undefined)).to.equal(true)
+    expect(JSON.stringify(own)).to.not.include(CODE)
+    access(run, () => [PRIVATE, PUBLIC])
     expect((await readAs(run, OWNER)).map((m) => m.content)).to.deep.equal([COLLECTION_ANSWER, CODE])
   })
 
   it('an answer whose run read nothing, or only public records, still reaches every reader', async () => {
     const flow = sharedChat(addMessage)
     const run = await startStream(flow, undefined, undefined, { wait: false })
-    await answer(run, 'Nothing private here.', undefined, run.done)
+    await answer(run, 'Nothing private here.', { recordIds: [], complete: true }, run.done)
     run.prepared.body = { query: 'and the public one?' }
     const next = sendAgain(flow, run)
-    await settle()
+    await streamCalled(run.ai, 2)
     await answer(run, 'The public one says hello.', { recordIds: [PUBLIC], complete: true }, next.done)
     access(run, () => [PUBLIC])
     expect((await readAs(run, READER_NO)).map((m) => m.content)).to.deep.equal(['Nothing private here.', 'The public one says hello.'])

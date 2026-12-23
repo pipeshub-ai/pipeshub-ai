@@ -1,0 +1,760 @@
+import 'reflect-metadata'
+import { expect } from 'chai'
+import sinon from 'sinon'
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { ownAnswerCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
+import { OwnRunViews } from '../../../../src/modules/agent-harness/application/own-answers'
+import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution'
+import { InMemoryExecutionStore } from '../../../../src/modules/agent-harness/adapters/in-memory-execution-store'
+import { RunAdmissionService } from '../../../../src/modules/agent-harness/application/run-admission-service'
+import { PINNED_HISTORY_FEATURE, principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec'
+import { fixedRollout, HARNESS_ENABLED } from '../../agent-harness/support/rollout'
+import { FakeAIBackend } from '../controller/chat-test-harness'
+import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
+import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-tail'
+import { InMemoryPayloadStore } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-store'
+import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access'
+import { JournalService } from '../../../../src/modules/agent-harness/application/journal-service'
+import { RunActivityService } from '../../../../src/modules/agent-harness/application/run-activity-service'
+import { RunFollowupsService } from '../../../../src/modules/agent-harness/application/run-followups-service'
+import { RunTimelineService } from '../../../../src/modules/agent-harness/application/run-timeline-service'
+import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
+import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations'
+import { type FrameSink, RunStreamService } from '../../../../src/modules/agent-harness/projection/stream-service'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
+import { parseSse, readJournal } from '../../../contracts/support/durable'
+import { recordCitation, withCitations } from '../../agent-harness/support/citations'
+import { testCipher } from '../../agent-harness/support/data-protection'
+
+/**
+ * The two checks the agent harness asks about a person's own answers: which earlier answers a new turn's model may be
+ * given, and whether a finished run's answer still shows. Both by the verdict the chat itself shows them.
+ */
+
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+const OTHER_ORG = 'aaaaaaaaaaaaaaaaaaaaaaab'
+const CHAT = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+const DANA = 'd00000000000000000000001'
+const CAROL = 'c00000000000000000000002'
+const FACT = 'The budget is 4.2M'
+const appConfig = {
+  aiBackend: 'http://ai.test',
+  iamBackend: 'http://iam.test',
+  jwtSecret: 'test-jwt-secret',
+  scopedJwtSecret: 'test-scoped-secret',
+} as never
+
+type Row = Record<string, unknown> & { _id: string; seq: number }
+const cite = (recordId: string) => ({ citationId: `c-${recordId}`, citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId } } })
+const label = (recordIds: string[], complete = true) => ({
+  complete,
+  sources: recordIds.map((recordId) => ({ kind: 'indexed', recordId })),
+})
+const row = (seq: number, messageType: string, content: string, over: Record<string, unknown> = {}): Row => ({
+  _id: String(seq).padStart(24, '0'),
+  sessionId: CHAT,
+  orgId: ORG,
+  seq,
+  messageType,
+  content,
+  citations: [],
+  createdAt: new Date(seq),
+  ...over,
+})
+const ask = (seq: number, content: string, over: Record<string, unknown> = {}) => row(seq, 'user_query', content, over)
+const answer = (seq: number, content: string, over: Record<string, unknown> = {}) =>
+  row(seq, 'bot_response', content, { runId: `run-${String(seq)}`, ...over })
+
+const NONE = { recordIds: [], complete: true }
+const FROM_1 = { recordIds: ['rec-1'], complete: true }
+
+describe("the harness's checks of a person's own answers", () => {
+  let rows: Row[]
+  let readable: string[]
+  let removed: string[]
+  /** Deleted, whether it is in the trash or gone: the access service says them apart from what is closed. */
+  let trashed: string[]
+  let accessStatus: number
+  /** The chat's own fields beside its owner. */
+  let chat: Record<string, unknown>
+  let chatId: string
+
+  beforeEach(() => {
+    chat = {}
+    chatId = CHAT
+    readable = []
+    removed = []
+    trashed = []
+    accessStatus = 200
+    accessCheckBreakers.reset()
+    registerAppUpstreams(appConfig)
+    const backend = new FakeAIBackend()
+    backend.install()
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
+      status: accessStatus,
+      body: {
+        accessible: (body.recordIds as string[]).filter((id) => readable.includes(id)),
+        deleted: (body.recordIds as string[]).filter((id) => trashed.includes(id)),
+        accessibleUrls: [],
+        unmatchedUrls: [],
+      },
+    }))
+    setConversationRepository({
+      findHarnessSession: async (id: string, orgId: string) =>
+        id === chatId && orgId === ORG ? { session: { userId: DANA, ...chat }, sessionType: 'chat', nextSeq: 99 } : null,
+      listMessages: async (id: string, q: { orgId: string; maxSeq?: number; order?: string; limit?: number }) => {
+        const found = rows.filter((r) => id === chatId && q.orgId === ORG && r.seq <= (q.maxSeq ?? Infinity))
+        const ordered = q.order === 'desc' ? [...found].reverse() : found
+        return ordered.slice(0, q.limit ?? ordered.length).map((dto) => ({ dto: structuredClone(dto) }))
+      },
+      listMessagesOfRuns: async (orgId: string, _sessions: string[], runIds: string[]) =>
+        rows.filter((r) => orgId === ORG && runIds.includes(String(r.runId))),
+      listRedactedRecordIds: async (_orgId: string, ids: string[]) => ids.filter((id) => removed.includes(id)),
+    } as never)
+  })
+  afterEach(() => {
+    setConversationRepository()
+    registerUpstreams({})
+    sinon.restore()
+  })
+
+  describe('what a new turn is given of them', () => {
+    const check = (over: Record<string, unknown> = {}) =>
+      senderHistoryCheck(() => appConfig)({ orgId: ORG, actorId: DANA, sessionId: CHAT, ...over })
+    /** The turns given in place of the chat's own; null when nothing is left out. */
+    const history = async (over: Record<string, unknown> = {}) => (await check(over))?.withheld?.turns ?? null
+    const contents = (turns: Array<Record<string, unknown>> | null) => turns?.map((t) => t.content)
+
+    it('they can open every source: nothing is left out, the turn is admitted as any other', async () => {
+      readable = ['rec-1']
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')], label: label(['rec-1']) })]
+      expect(await history()).to.equal(null)
+    })
+
+    it('a source they lost: the answer goes with no text, no tool results and no references; the questions stay', async () => {
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, {
+          citations: [cite('rec-1')],
+          referenceData: [{ id: 'x', name: FACT }],
+          parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', resultPreview: FACT }],
+        }),
+      ]
+      const turns = await history()
+      expect(contents(turns)).to.deep.equal(['budget?', ''])
+      expect(JSON.stringify(turns)).to.not.include('4.2M')
+    })
+
+    it('an answer that repeats it and names no source is left out by its label', async () => {
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], label: label(['rec-1']) }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { label: label(['rec-1']) }),
+        ask(5, 'hello'),
+        answer(6, 'Hello Dana.', { label: label([]), sourcesGiven: { recordIds: [], complete: true } }),
+      ]
+      expect(contents(await history())).to.deep.equal(['budget?', '', 'again', '', 'hello', 'Hello Dana.'])
+    })
+
+    it('or, with no complete label, because it follows an answer left out', async () => {
+      rows = [
+        ask(1, 'hello'),
+        answer(2, 'Hello Dana.'),
+        ask(3, 'budget?'),
+        answer(4, FACT, { citations: [cite('rec-1')] }),
+        ask(5, 'again'),
+        answer(6, `Again: ${FACT}`, { label: label([], false) }),
+      ]
+      expect(contents(await history())).to.deep.equal(['hello', 'Hello Dana.', 'budget?', '', 'again', ''])
+    })
+
+    it('an answer that read a lost source and cites an open one goes with nothing; those after it as their text', async () => {
+      readable = ['rec-2']
+      rows = [
+        ask(1, 'launch date?'),
+        answer(2, 'The launch is on 3 May.', {
+          citations: [cite('rec-2')],
+          label: label(['rec-1', 'rec-2']),
+          parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', resultPreview: FACT }],
+        }),
+        ask(3, 'which room?'),
+        answer(4, 'Room Birch.', {
+          citations: [cite('rec-2')],
+          sourcesRead: { recordIds: ['rec-2'], complete: true },
+          sourcesGiven: { recordIds: [], complete: true },
+          parts: [{ type: 'tool_call', toolCallId: 'c2', toolName: 'search', status: 'completed', resultPreview: 'other rows' }],
+        }),
+      ]
+      const turns = await history()
+      expect(contents(turns)).to.deep.equal(['launch date?', '', 'which room?', 'Room Birch.'])
+      for (const text of ['4.2M', '3 May', 'other rows']) expect(JSON.stringify(turns)).to.not.include(text)
+    })
+
+    it('a check that cannot answer leaves out every answer that used a source', async () => {
+      readable = ['rec-1']
+      accessStatus = 500
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect(contents(await history())).to.deep.equal(['budget?', ''])
+    })
+
+    it("another participant's turns are stubs, and the sender's own are named as theirs", async () => {
+      rows = [
+        ask(1, "Dana's question"),
+        answer(2, "Dana's answer", { citations: [cite('rec-9')] }),
+        ask(3, 'budget?', { senderId: CAROL }),
+        answer(4, FACT, { senderId: CAROL, citations: [cite('rec-1')] }),
+      ]
+      const turns = (await history({ actorId: CAROL }))!
+      const text = JSON.stringify(turns)
+      for (const leak of ["Dana's question", "Dana's answer", '4.2M']) expect(text).to.not.include(leak)
+      expect(text).to.include('budget?')
+      expect(turns.every((t) => t.sender === turns[0]!.sender && t.sender !== undefined)).to.equal(true)
+    })
+
+    describe('a new question the harness runs, after the source of the first answer was closed', () => {
+      const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
+      const none = { recordIds: [], complete: true }
+      /** The run admitted for a third question of a chat whose first two are asked with `first` and `second`. */
+      const third = async (first: Record<string, unknown>, second: Record<string, unknown>) => {
+        const executions = new InMemoryExecutionStore()
+        const service = new RunAdmissionService({
+          store: executions,
+          rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 })),
+          senderHistory: () => senderHistoryCheck(() => appConfig),
+        })
+        const submit = async (query: string, sessionId?: string) => {
+          const outcome = await service.submit({
+            orgId: ORG,
+            actorId: DANA,
+            idempotencyKey: `k-${query}`,
+            deadlineMs: 9_000,
+            input: { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+            ...(sessionId !== undefined && { sessionId }),
+          })
+          if (outcome.route !== 'durable') expect.fail('expected durable')
+          return outcome.admission
+        }
+        const { run, sessionId } = await submit('budget?')
+        await executions.control({
+          orgId: ORG,
+          runId: run.runId,
+          expectedRevision: (await executions.get(ORG, run.runId))!.revision,
+          action: 'cancel',
+          by: principalRefFor(DANA),
+          commandId: 'end-1',
+          dispatchCommandId: 'end-1:dispatch',
+        })
+        chatId = sessionId
+        rows = [
+          ask(1, 'budget?', first),
+          answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1'], complete: true }, sourcesGiven: none }),
+          ask(3, 'in other words', second),
+          answer(4, `Put differently: ${FACT}`, { sourcesRead: none, sourcesGiven: { recordIds: ['rec-1'], complete: true } }),
+        ]
+        return (await submit('what was the budget?', sessionId)).run
+      }
+
+      for (const [sent, first, second] of [
+        ['sources picked in both', picked, picked],
+        ['no source picked in the second', picked, {}],
+        ['none picked at all', {}, {}],
+      ] as const) {
+        it(`${sent}: its model is given neither answer, and nothing else of the chat`, async () => {
+          const run = await third(first, second)
+          expect(contents(run.input?.previousConversations ?? null)).to.deep.equal(['budget?', '', 'in other words', ''])
+          expect(run.requires?.features).to.include(PINNED_HISTORY_FEATURE)
+          expect(run.sourcesGiven).to.deep.include(none)
+        })
+      }
+
+      it('while the source is open, the turn is an ordinary one, told what both used', async () => {
+        readable = ['rec-1', 'kb-1']
+        const run = await third(picked, {})
+        expect(run.requires?.features).to.not.include(PINNED_HISTORY_FEATURE)
+        expect(run.sourcesGiven?.recordIds).to.deep.equal(['rec-1'])
+      })
+    })
+
+    describe("another person's answers in a chat that is the sender's alone", () => {
+      const byCarol = { requestedBy: CAROL, copied: true }
+      const copy = (names: Record<string, unknown> = byCarol) => [
+        ask(1, 'budget?', names),
+        answer(2, FACT, { ...names, citations: [cite('rec-1')], label: label(['rec-1']), sourcesRead: FROM_1, sourcesGiven: NONE }),
+        ask(3, 'which room?', names),
+        answer(4, 'Room Birch.', {
+          ...names,
+          citations: [cite('rec-2')],
+          label: label(['rec-2']),
+          sourcesRead: { recordIds: ['rec-2'], complete: true },
+          sourcesGiven: NONE,
+        }),
+      ]
+
+      it('a copy where every source is open: an ordinary turn, told what each of them used', async () => {
+        readable = ['rec-1', 'rec-2']
+        rows = copy()
+        const checked = await check()
+        expect(checked?.withheld).to.equal(undefined)
+        expect(checked?.given.recordIds).to.have.members(['rec-1', 'rec-2'])
+      })
+
+      it('a copy where a source is closed: that answer goes with nothing, an open one as its text', async () => {
+        readable = ['rec-2']
+        rows = copy()
+        const checked = await check()
+        expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal(['budget?', '', 'which room?', 'Room Birch.'])
+        expect(JSON.stringify(checked)).to.not.include('4.2M')
+        expect(checked?.given.recordIds).to.deep.equal(['rec-2'])
+        readable = []
+        expect((await check())?.withheld?.key).to.not.equal(checked?.withheld?.key)
+      })
+
+      it("the sender's repeat of it goes with it", async () => {
+        readable = ['rec-2']
+        rows = [
+          ...copy(),
+          ask(5, 'the budget again'),
+          answer(6, `Again: ${FACT}`, { label: label([]), sourcesGiven: { recordIds: ['rec-1', 'rec-2'], complete: true } }),
+        ]
+        const checked = await check()
+        expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal(['budget?', '', 'which room?', 'Room Birch.', 'the budget again', ''])
+        expect(checked?.given.recordIds).to.deep.equal(['rec-2'])
+      })
+
+      it('a Compare branch keeps who sent a turn, and is judged the same', async () => {
+        chat = { compareOf: 'eeeeeeeeeeeeeeeeeeeeeeee' }
+        readable = ['rec-2']
+        rows = copy({ senderId: CAROL })
+        expect(contents(await history())).to.deep.equal(['budget?', '', 'which room?', 'Room Birch.'])
+        readable = ['rec-1', 'rec-2']
+        expect(await history()).to.equal(null)
+      })
+
+      it('a chat others take part in: their turns are stubs there, so a source of theirs is no loss', async () => {
+        rows = [...copy({ senderId: CAROL }), ask(5, 'hello'), answer(6, 'Hello Dana.', { label: label([]) })]
+        expect(await history()).to.equal(null)
+      })
+    })
+
+    it('a record that was deleted and removed everywhere leaves nothing out', async () => {
+      removed = ['rec-1']
+      rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { label: label(['rec-1']) })]
+      expect(await history()).to.equal(null)
+    })
+
+    it("in an agent's chat too, a lost source the run read and did not cite leaves the answer out", async () => {
+      rows = [ask(1, 'status?'), answer(2, 'All good.', { label: label(['rec-agent']) })]
+      expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['status?', ''])
+      expect(contents(await history())).to.deep.equal(['status?', ''])
+    })
+
+    it('what a service agent read as itself is not its asker’s to have lost: nothing is left out', async () => {
+      const provenance = {
+        v: 5,
+        direct: { records: [], vrids: [], nodes: [], saVrids: ['rec-agent'], personal: [], agents: [{ key: 'agent-1', kind: 'service' }], chat: [], projects: [], marks: [] },
+        parents: [],
+        complete: true,
+        tagset: 2,
+        pub: false,
+      }
+      rows = [
+        ask(1, 'status?'),
+        answer(2, 'All good.', { provenance, sourcesRead: { recordIds: ['rec-agent'], complete: true }, sourcesGiven: { recordIds: [], complete: true } }),
+      ]
+      const checked = await check({ agentKey: 'agent-1' })
+      expect(checked?.withheld).to.equal(undefined)
+      // The next answer is not judged by it for its asker; for anyone else it counts.
+      expect(checked?.given.recordIds).to.deep.equal([])
+      expect(checked?.given.read ?? checked?.given.readCut).to.not.equal(undefined)
+    })
+
+    it('regenerate: the turn it leaves is no earlier turn, but its lost source still ends an engine’s own conversation', async () => {
+      rows = [ask(1, 'hello'), answer(2, 'Hello Dana.'), ask(3, 'budget?'), answer(4, FACT, { citations: [cite('rec-1')] })]
+      expect(contents(await history({ leaving: rows[3]!._id }))).to.deep.equal(['hello', 'Hello Dana.'])
+      expect(contents(await history())).to.have.length(4)
+      // The only answer of the chat, hidden: no turn is left, and that is said, not passed over.
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect(await history({ leaving: rows[1]!._id })).to.deep.equal([])
+    })
+
+    it('an answer is told what the answers it is given used, a repeat’s included, though the repeat cites nothing', async () => {
+      readable = ['rec-1']
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) }),
+      ]
+      expect(await check()).to.deep.equal({ given: { recordIds: ['rec-1'], complete: true } })
+      rows = [ask(1, 'again'), answer(2, `Again: ${FACT}`, { sourcesRead: NONE, sourcesGiven: FROM_1, label: label([]) })]
+      expect((await check())?.given.recordIds).to.deep.equal(['rec-1'])
+    })
+
+    it('an answer that shows no source tells the next one what its run read, whatever its question picked', async () => {
+      readable = ['rec-1', 'kb-1']
+      const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
+      rows = [ask(1, 'budget?', picked), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
+      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] } })
+      readable = ['kb-1']
+      expect(contents(await history())).to.deep.equal(['budget?', ''])
+    })
+
+    it('once the source is lost: the repeat and the repeat of the repeat go with it, an answer given neither stays', async () => {
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+        ask(3, 'in other words'),
+        answer(4, `Put differently: ${FACT}`, { sourcesRead: NONE, sourcesGiven: FROM_1 }),
+        ask(5, 'as a table'),
+        answer(6, `| ${FACT} |`, { sourcesRead: NONE, sourcesGiven: FROM_1 }),
+        ask(7, 'a haiku about rain'),
+        answer(8, 'Rain on the tin roof.', { sourcesRead: NONE, sourcesGiven: NONE }),
+        ask(9, 'make it rhyme'),
+        answer(10, 'Rain and pain.', { sourcesRead: NONE, sourcesGiven: NONE }),
+      ]
+      const checked = await check()
+      expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal([
+        'budget?', '', 'in other words', '', 'as a table', '', 'a haiku about rain', 'Rain on the tin roof.', 'make it rhyme', 'Rain and pain.',
+      ])
+      expect(JSON.stringify(checked)).to.not.include('4.2M')
+      // Its own answer will have been given only what passed.
+      expect(checked?.given).to.deep.equal(NONE)
+    })
+
+    it('one given more sources than can be kept goes with an earlier answer that is hidden, and only then', async () => {
+      const over = { recordIds: [], readCut: true, tooMany: true, complete: false }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: over }),
+      ]
+      readable = ['rec-1', 'rec-2']
+      expect(await history()).to.equal(null)
+      expect((await check())?.given).to.deep.include({ tooMany: true, complete: false })
+      readable = ['rec-2']
+      expect(contents(await history())).to.deep.equal(['budget?', '', 'again', ''])
+    })
+
+    it('one given something that could not be named is unknown, never none', async () => {
+      readable = ['rec-1']
+      rows = [ask(1, 'again'), answer(2, FACT, { sourcesRead: NONE, sourcesGiven: { recordIds: [], readCut: true, complete: false } })]
+      expect(contents(await history())).to.deep.equal(['again', ''])
+    })
+
+    it('an old chat where nothing is lost: an ordinary turn of the chat, though an answer never recorded what it read', async () => {
+      readable = ['rec-1']
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, {
+          citations: [cite('rec-1')],
+          sourcesGiven: NONE,
+          parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', resultPreview: 'other rows' }],
+        }),
+      ]
+      const checked = await check()
+      // No turns of its own: the run keeps the chat's workspace, memory and engine. The results stay out of the history
+      // the store reads (`asHistory`).
+      expect(checked?.withheld).to.equal(undefined)
+      expect(checked?.given).to.deep.include({ recordIds: ['rec-1'], readCut: true, complete: true })
+      readable = []
+      expect(contents(await history())).to.deep.equal(['budget?', ''])
+    })
+
+    it('an old answer that cites nothing goes by the records its steps name: left out once one of them is closed', async () => {
+      const read = (over: Record<string, unknown>) => ({
+        parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__fetch_record', status: 'completed', ...over }],
+      })
+      const ID = 'e3a1f0c2-0000-4000-8000-000000000001'
+      for (const names of [{ args: JSON.stringify({ record_ids: [ID] }) }, { resultPreview: `Record ID: ${ID}\nName: Plan` }]) {
+        rows = [ask(1, 'budget?'), answer(2, FACT, read(names)), ask(3, 'hello'), answer(4, 'Hello Dana.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        readable = []
+        expect(contents(await history()), JSON.stringify(names)).to.deep.equal(['budget?', '', 'hello', 'Hello Dana.'])
+        readable = [ID]
+        expect(await history(), JSON.stringify(names)).to.equal(null)
+      }
+    })
+
+    it('an id its stored text is cut in names nothing: no answer is left out for it', async () => {
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, {
+          parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', status: 'completed', resultPreview: 'Record ID: e3a1f0c2-0000-40…' }],
+        }),
+      ]
+      expect(await history()).to.equal(null)
+    })
+
+    it('a regenerate is no stricter than a next turn: the answer it leaves counts for other readers only', async () => {
+      readable = ['rec-1', 'rec-2']
+      rows = [
+        ask(1, 'launch date?'),
+        answer(2, '3 May.', { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: NONE }),
+        ask(3, 'budget?'),
+        answer(4, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+      ]
+      expect(await check({ leaving: rows[3]!._id })).to.deep.equal({ given: { recordIds: ['rec-2'], read: ['rec-1'], complete: true } })
+      rows[3] = row(4, 'error', 'It stopped.', { runId: 'run-4', sourcesGiven: NONE })
+      expect((await check({ leaving: rows[3]!._id }))?.withheld).to.equal(undefined)
+    })
+
+    it('a run that failed: left out by what it recorded, and no loss when it recorded nothing', async () => {
+      const failed = (over: Record<string, unknown>) => row(2, 'error', 'It stopped.', { runId: 'run-2', sourcesGiven: NONE, ...over })
+      rows = [ask(1, 'budget?'), failed({ sourcesRead: NONE })]
+      expect(await history()).to.equal(null)
+      rows = [ask(1, 'budget?'), failed({})]
+      expect(await history()).to.equal(null)
+      rows = [ask(1, 'budget?'), failed({ sourcesRead: FROM_1 })]
+      expect(contents(await history())).to.deep.equal(['budget?', ''])
+    })
+
+    it("a chat of another org is not read, and a chat with none of the sender's answers leaves nothing out", async () => {
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect(await history({ orgId: OTHER_ORG })).to.equal(null)
+      expect(await history({ actorId: CAROL })).to.equal(null)
+    })
+  })
+
+  describe("whether a finished run's answer still shows", () => {
+    const verdicts = (runIds: string[], over: Record<string, unknown> = {}) =>
+      ownAnswerCheck(() => appConfig)({
+        orgId: ORG,
+        userId: DANA,
+        answers: runIds.map((runId) => ({ sessionId: CHAT, runId, agentChat: false })),
+        ...over,
+      })
+    const shown = async (runIds: string[], over: Record<string, unknown> = {}) => [...(await verdicts(runIds, over)).shown]
+
+    /** What every view of the run asks before it shows it: its stream, a reloaded one too, timeline, activity and steps. */
+    const viewsHidden = (runId: string) =>
+      new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)).hidden(
+        { runId, orgId: ORG, sessionId: CHAT, actorId: DANA, status: 'completed' } as HarnessRun,
+      )
+
+    it('only the runs whose answer the chat shows', async () => {
+      readable = ['rec-2']
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')] }),
+        ask(3, 'launch date?'),
+        answer(4, 'The launch is on 3 May.', { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: NONE }),
+      ]
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-4'])
+    })
+
+    it('not one that names no source once a record its run read is lost, nor what repeats it; both show while it is open', async () => {
+      const read = { recordIds: ['rec-1'], complete: true }
+      const none = { recordIds: [], complete: true }
+      const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
+      readable = ['kb-1']
+      rows = [
+        ask(1, 'budget?', picked),
+        answer(2, FACT, { sourcesRead: read, sourcesGiven: none }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: none, sourcesGiven: read }),
+        ask(5, 'hello'),
+        answer(6, 'Hello Dana.', { sourcesRead: none, sourcesGiven: none }),
+      ]
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.deep.equal(['run-6'])
+      expect([await viewsHidden('run-2'), await viewsHidden('run-4'), await viewsHidden('run-6')]).to.deep.equal([true, true, false])
+      readable = ['rec-1', 'kb-1']
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.have.length(3)
+    })
+
+    it('not a run with no answer in the chat, one removed from it, or one of another org', async () => {
+      rows = [ask(1, 'hello'), answer(2, 'Hello Dana.'), answer(4, 'Gone.', { removedAt: new Date(5) })]
+      expect(await shown(['run-2', 'run-4', 'run-9'])).to.deep.equal(['run-2'])
+      expect(await shown(['run-2'], { orgId: OTHER_ORG })).to.deep.equal([])
+      expect([...(await verdicts(['run-2', 'run-4', 'run-9'])).absent]).to.deep.equal(['run-4', 'run-9'])
+    })
+
+    it('a deleted source hides it as a lost one does, before its text is removed and after', async () => {
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect(await shown(['run-2'])).to.deep.equal([])
+      removed = ['rec-1']
+      rows = [ask(1, 'budget?'), answer(2, '', { sourceRemoved: true, sourcesRead: { recordIds: ['rec-1'], complete: true } })]
+      const after = await verdicts(['run-2'])
+      expect([[...after.shown], [...after.absent]]).to.deep.equal([[], []])
+      expect(await viewsHidden('run-2')).to.equal(true)
+    })
+
+    it('a source in the trash hides it, and what was made from it, as a lost one does; restored, both show', async () => {
+      const given = { recordIds: ['rec-1'], complete: true }
+      const none = { recordIds: [], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: given, sourcesGiven: none }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: none, sourcesGiven: given }),
+      ]
+      trashed = ['rec-1']
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal([])
+      expect([await viewsHidden('run-2'), await viewsHidden('run-4')]).to.deep.equal([true, true])
+      trashed = []
+      readable = ['rec-1']
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-2', 'run-4'])
+      expect([await viewsHidden('run-2'), await viewsHidden('run-4')]).to.deep.equal([false, false])
+    })
+
+    it('an answer made from an earlier one follows it, however many answers lie between', async () => {
+      const given = { recordIds: ['rec-1'], complete: true }
+      const none = { recordIds: [], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: given, sourcesGiven: none }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: none, sourcesGiven: given }),
+        ask(5, 'and again'),
+        answer(6, `Once more: ${FACT}`, { sourcesRead: none, sourcesGiven: given }),
+        ask(7, 'hello'),
+        answer(8, 'Hello Dana.', { sourcesRead: none, sourcesGiven: none }),
+      ]
+      expect(await shown(['run-2', 'run-4', 'run-6', 'run-8'])).to.deep.equal(['run-8'])
+      readable = ['rec-1']
+      expect(await shown(['run-2', 'run-4', 'run-6', 'run-8'])).to.have.length(4)
+    })
+
+    it('an answer from before that was kept: hidden once one before it is, and only then', async () => {
+      rows = [
+        ask(1, 'hello'),
+        answer(2, 'Hello Dana.'),
+        ask(3, 'budget?'),
+        answer(4, FACT, { citations: [cite('rec-1')] }),
+        ask(5, 'again'),
+        answer(6, `Again: ${FACT}`),
+      ]
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.deep.equal(['run-2'])
+      readable = ['rec-1']
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.have.length(3)
+    })
+
+    it('none that a failed check could not confirm', async () => {
+      accessStatus = 500
+      readable = ['rec-1']
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect(await shown(['run-2'])).to.deep.equal([])
+    })
+  })
+
+  /** The routes that read a finished run, each over the check above, with a journal that still holds all the run read and wrote. */
+  describe('every route of a finished run whose source was deleted', () => {
+    const journal = withCitations(readJournal('agent_quick_tool_call'), [recordCitation('rec-1', 1)])
+    const ANSWER = 'You get 25 days of paid leave a year.'
+    /** The answer's words, a file its search named, and what the file it cites is called and says. */
+    const LEAKS = ['25 days', 'Leave policy', 'NAME-rec-1', 'SNIPPET-rec-1']
+    const events = journal.events.map((e) => ({ ...e, orgId: ORG, sessionId: CHAT, streamId: CHAT }))
+    const run = {
+      runId: journal.runId,
+      orgId: ORG,
+      sessionId: CHAT,
+      actorId: DANA,
+      status: 'completed',
+      harnessMajor: 2,
+      input: { query: journal.query },
+      followups: [{ text: 'Can the 25 days in Leave policy be carried over?' }],
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    } as unknown as HarnessRun
+    const scope = { orgId: ORG, actorId: DANA, sessionId: CHAT }
+
+    const deps = () => ({
+      runs: { streamAccess: async () => ({ run, access: { audience: 'owner' } }) },
+      executions: { get: async () => run },
+      journal: {
+        readRun: async (_org: string, runId: string, after: number, limit: number) =>
+          events.filter((e) => e.runId === runId && e.seq > after).slice(0, limit),
+      },
+      journals: new JournalService(new InMemoryPayloadStore(), testCipher()),
+      tail: new InMemoryJournalTail(),
+      // The credential's own record check stays open: what is kept back is kept back by the answer's verdict.
+      citations: new SharedCitationService(new InMemoryRecordReadAccess().grant('Bearer dana', 'rec-1')),
+      ownRuns: new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)),
+    })
+    const written = async (open: (sink: FrameSink) => { done: Promise<void> }): Promise<string> => {
+      let body = ''
+      await open({ write: (chunk) => ((body += chunk), true), end: () => undefined, onDrain: () => undefined, pending: 0 }).done
+      return body
+    }
+    const stream = (lastEventId?: string) => {
+      const { citations, ...rest } = deps()
+      const service = new RunStreamService({
+        ...rest,
+        conversations: {
+          finishedConversation: async () => ({
+            _id: CHAT,
+            initiator: DANA,
+            messages: rows.map((row) => structuredClone(Object.fromEntries(Object.entries(row).filter(([key]) => key !== '_id')))),
+          }),
+        },
+        conversationView: (viewer, conversation, opts) => redactRunConversationFor(appConfig, viewer, conversation, opts),
+        liveBus: null,
+        sharedCitations: citations,
+        sharedArtifacts: new SharedArtifactService(new InMemoryArtifactReadAccess()),
+      } as never)
+      return written((sink) =>
+        service.open({ run, audience: 'owner', authorization: 'Bearer dana', ...(lastEventId !== undefined && { lastEventId }) }, sink),
+      )
+    }
+    /** Where a client that read the run's first frames asks to go on from. */
+    let cursor: string
+
+    const ROUTES: Array<[name: string, read: () => Promise<string>]> = [
+      ['the stream, replayed', () => stream()],
+      ['the stream, reconnected', () => stream(cursor)],
+      [
+        'the timeline',
+        async () =>
+          JSON.stringify(await new RunTimelineService({ ...deps(), workspaces: null, ledger: null } as never).timeline(scope, run.runId, 'Bearer dana')),
+      ],
+      [
+        'the activity',
+        () => written((sink) => new RunActivityService({ ...deps(), bus: null } as never).stream(run, sink, undefined, 'Bearer dana')),
+      ],
+      [
+        'the suggested questions',
+        async () => JSON.stringify(await new RunFollowupsService({ ...deps(), bus: null } as never).read(scope, run.runId, 0)),
+      ],
+    ]
+
+    const answered = (content: string, over: Record<string, unknown>) =>
+      answer(2, content, { runId: run.runId, sourcesRead: FROM_1, sourcesGiven: NONE, ...over })
+
+    beforeEach(async () => {
+      // These rows are the whole chat: its store holds nothing before them.
+      configureVisibility({ rowsUpTo: async () => [] })
+      readable = ['rec-1']
+      rows = [ask(1, journal.query), answered(ANSWER, { citations: [{ citationId: 'c-1', citationData: recordCitation('rec-1', 1) }] })]
+      cursor = parseSse(await stream()).filter((e) => e.id !== undefined)[1]!.id!
+    })
+    afterEach(() => resetVisibility())
+
+    for (const [name, read] of ROUTES) {
+      it(`${name}: nothing of it while the source is in the trash, all of it once restored, nothing once it is gone`, async () => {
+        const nothing = async (when: string) => {
+          const body = await read()
+          for (const leak of LEAKS) expect(body, `${when}: ${leak}`).to.not.include(leak)
+        }
+        expect(await read(), 'open').to.include('25 days')
+
+        readable = []
+        trashed = ['rec-1']
+        await nothing('in the trash')
+
+        readable = ['rec-1']
+        trashed = []
+        expect(await read(), 'restored').to.include('25 days')
+
+        // Gone for good: the chat's row is emptied, the run's journal is not.
+        readable = []
+        trashed = ['rec-1']
+        await nothing('deleted, its row not emptied yet')
+        removed = ['rec-1']
+        rows = [ask(1, journal.query), answered('', { sourceRemoved: true })]
+        await nothing('deleted')
+      })
+    }
+  })
+})

@@ -133,7 +133,27 @@ describe("what a token limited to some knowledge reads of its owner's past", () 
   it('leaves a session, and a token with no limit, as before', async () => {
     readable()
     expect((await read({}, null)).content).to.equal('HERON')
-    expect((await read({ sourcesRead: { recordIds: ['r'], complete: true } }, null)).content).to.equal('HERON')
+    // It names an open source, so what else its run read does not count.
+    sinon.restore()
+    readable('q')
+    const cited = { citations: [{ citationData: { metadata: { recordId: 'q' } } }], sourcesRead: { recordIds: ['q', 'r'], complete: true } }
+    expect((await read(cited, null)).content).to.equal('HERON')
+  })
+
+  it('judges an answer by all that the runs of the answers it was given read; a session reads it without that', async () => {
+    readable('q')
+    const cited = { citations: [{ citationData: { metadata: { recordId: 'q' } } }], sourcesRead: { recordIds: ['q'], complete: true } }
+    const given = (over: object) => ({ ...cited, sourcesGiven: { recordIds: ['q'], complete: true, ...over } })
+    expect((await read(given({}))).content).to.equal('HERON')
+    for (const over of [{ read: ['r'] }, { readCut: true }, { recordIds: [], readCut: true, tooMany: true, complete: false }]) {
+      const hidden = await read(given(over))
+      expect(hidden.answerHidden, JSON.stringify(over)).to.not.equal(undefined)
+      expect(hidden.content, JSON.stringify(over)).to.not.include('HERON')
+      expect((await read(given(over), null)).content, JSON.stringify(over)).to.equal('HERON')
+      // Asked for with the same limit, its run could reach nothing outside it.
+      const within = { ...given(over), sourcesRead: { recordIds: ['q'], complete: true, within: LIMIT } }
+      expect((await read(within)).content, JSON.stringify(over)).to.equal('HERON')
+    }
   })
 
   it('shows an answer without a source that the same limit asked for, and no other limit reads it', async () => {

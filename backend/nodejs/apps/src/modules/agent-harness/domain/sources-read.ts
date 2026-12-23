@@ -35,6 +35,7 @@ export interface KnowledgeScope {
 export const MAX_SOURCES_READ = 2000;
 
 const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
+const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
 
 type Json = Record<string, unknown>;
 
@@ -160,6 +161,29 @@ export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
     sameIds(recordGroups, limit.recordGroups) &&
     sameIds(records, limit.records)
   );
+}
+
+/**
+ * What a run that named no record keeps (`sourcesReadOfRun` undefined): an empty list, or nothing when its journal
+ * can't say so. A worker records a call's citation state only when there is some, so a run that called tools and
+ * recorded none read nothing if its own label is complete, and is unknown if it is not: a call whose citations could
+ * not be prepared leaves the same silence.
+ */
+export function readNothingOf(
+  events: readonly RunEvent[],
+  runId: string,
+): SourcesRead | undefined {
+  const own = events.filter((event) => event.runId === runId);
+  const known =
+    !own.some((event) => event.type === 'tool.intent') ||
+    own.some(
+      (event) =>
+        event.type === CITATIONS_EVENT ||
+        (event.type === ANSWER_FINALIZED &&
+          (event.data?.['label'] as { complete?: unknown } | undefined)
+            ?.complete === true),
+    );
+  return known ? { recordIds: [], complete: true } : undefined;
 }
 
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
