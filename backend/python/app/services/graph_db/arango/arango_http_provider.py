@@ -30722,7 +30722,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     raise ReadBudgetExceeded()     # candidates left past the budget: the read cannot say it is complete
                 results = results if limit is None or not with_dates else results[:limit]
             if with_dates:
-                return _dated_rows(results)
+                # The walk and the declared arm are each cut at ``limit`` and may both name a record: the answer is one row per pair, at most ``limit``.
+                firsts: dict[tuple[str, str], DatedRow] = {}
+                for row in _dated_rows(results):
+                    firsts.setdefault((row.virtual_id, row.record_id), row)
+                rows = list(firsts.values())
+                return rows if limit is None else rows[:limit]
             elapsed = time.time() - query_start
             virtual_id_to_record_id = _smallest_record_per_virtual_id(results)
 

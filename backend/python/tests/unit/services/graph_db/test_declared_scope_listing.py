@@ -144,3 +144,30 @@ async def test_neo4j_pinned_read_lists_the_member_by_its_virtual_record_id() -> 
     assert got == {"v1": "r1"}
     pinned = next(p for q, p in driver.calls if "kh_dg.id IN $declaredScope" in q)
     assert pinned["vrids"] == ["v1"] and pinned["declaredScope"] == ["dec"]
+
+
+class _ArangoBoth(_Arango):
+    """The walk and the declared arm each answer up to the limit, and both name r1."""
+
+    async def __call__(self, query: str, bind_vars: dict[str, Any] | None = None, *_: object, **__: object) -> list:
+        if "LET declaredHere" in query:
+            self.calls.append((query, dict(bind_vars or {})))
+            walk = [{"virtualRecordId": "v1", "recordId": "r1", "appWide": False}, {"virtualRecordId": "v2", "recordId": "r2", "appWide": False}]
+            return [*walk, {"khDeclaredHere": True, "appWide": False, "userKey": "u"}]
+        if "@declaredScope" in query:
+            self.calls.append((query, dict(bind_vars or {})))
+            return [{"virtualRecordId": "v1", "recordId": "r1"}, {"virtualRecordId": "v3", "recordId": "r3"}]
+        return await super().__call__(query, bind_vars)
+
+
+@pytest.mark.asyncio
+async def test_arango_bounded_dated_read_answers_at_most_the_limit_once_per_record() -> None:
+    rows = await _arango(_ArangoBoth())._get_virtual_ids_for_connector(
+        "uid", "org", "app", raise_on_error=True, with_dates=True, limit=2)
+    assert [(r.virtual_id, r.record_id) for r in rows] == [("v1", "r1"), ("v2", "r2")]
+
+
+@pytest.mark.asyncio
+async def test_arango_unbounded_dated_read_names_a_record_both_arms_reach_once() -> None:
+    rows = await _arango(_ArangoBoth())._get_virtual_ids_for_connector("uid", "org", "app", raise_on_error=True, with_dates=True)
+    assert [(r.virtual_id, r.record_id) for r in rows] == [("v1", "r1"), ("v2", "r2"), ("v3", "r3")]
