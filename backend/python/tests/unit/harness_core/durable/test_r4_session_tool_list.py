@@ -260,6 +260,7 @@ _CONTRACT = {
     "required": ["q"],
     "$defs": {"Id": {"type": "string", "title": "Id", "examples": ["x"]}},
     "anyOf": [{"required": ["q"], "$comment": "always"}],
+    "dependencies": {"mode": {"required": ["q"], "description": "Mode needs a query."}, "ids": ["q"]},
 }
 
 
@@ -295,6 +296,7 @@ _DROP = object()
         ("$defs", "Id", "title"),
         ("$defs", "Id", "examples"),
         ("anyOf", 0, "$comment"),
+        ("dependencies", "mode", "description"),
     ],
 )
 def test_r4_a_parameters_text_alone_is_not_a_change(path: tuple[str | int, ...]) -> None:
@@ -315,10 +317,25 @@ def test_r4_a_parameters_text_alone_is_not_a_change(path: tuple[str | int, ...])
         (("properties", "opts", "default", "description"), "changed"),
         (("$defs", "Id", "type"), "integer"),
         (("anyOf", 0, "required"), ["ids"]),
+        (("dependencies", "mode", "required"), ["ids"]),
+        (("dependencies", "ids"), ["mode"]),
     ],
 )
 def test_r4_a_contract_change_fails_closed(path: tuple[str | int, ...], value: Any) -> None:  # noqa: ANN401
     assert _refused(_edit(path, value))
+
+
+def test_r4_a_ref_into_prose_keeps_that_prose_in_the_contract() -> None:
+    """A ``$ref`` into an ``examples`` value validates with it: changing the type there changes what passes."""
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    def tool(item_type: str) -> Any:  # noqa: ANN401
+        items = {"$ref": "#/properties/q/items/examples/0", "examples": [{"type": item_type}]}
+        return _schema("lookup", schema={"type": "object", "properties": {"q": {"type": "array", "items": items}}})
+
+    pinned = {"lookup": tool("string")}
+    assert changed_since_pinned("lookup", pinned, tool("integer"), available=True) is not None
+    assert changed_since_pinned("lookup", pinned, tool("string"), available=True) is None
 
 
 async def test_r4_a_plan_gated_run_in_a_pinned_session_still_offers_submit_plan() -> None:

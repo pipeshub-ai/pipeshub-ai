@@ -3337,6 +3337,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_context.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_entities_declared_kinds.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_results.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_schema_session_pin.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_scope.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_time_range.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_title_hits.py` unit

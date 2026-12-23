@@ -79,9 +79,27 @@ def _contract(schema: object) -> object:
             out[key] = [_contract(sub) for sub in value]
         elif key in _SCHEMA_ONE:
             out[key] = _contract(value)
+        elif key == "dependencies" and isinstance(value, dict):  # draft-07: a subschema, or a list of property names
+            out[key] = {name: _contract(sub) for name, sub in value.items()}
         else:
             out[key] = value
     return out
+
+
+def _refs_prose(node: object) -> bool:
+    """A ``$ref`` that points through a prose keyword makes that text part of the contract."""
+    if isinstance(node, list):
+        return any(_refs_prose(v) for v in node)
+    if not isinstance(node, dict):
+        return False
+    for key, value in node.items():
+        if key in ("$ref", "$dynamicRef") and isinstance(value, str):
+            path = value.partition("#")[2]
+            if any(seg.replace("~1", "/").replace("~0", "~") in _PROSE for seg in path.split("/")):
+                return True
+        elif _refs_prose(value):
+            return True
+    return False
 
 
 def changed_since_pinned(
@@ -106,9 +124,13 @@ def changed_since_pinned(
             "Start a new chat to use the tools available now.",
             "not_found",
         )
-    # The contract only (``_contract``): kept private, the MCP admission pin holds a tool on any text change.
-    if current is not None and canonical_digest(_contract(current.input_schema)) != canonical_digest(
-        _contract(shown.input_schema)
+    # The contract only (``_contract``): kept private, the MCP admission pin holds a tool on any text change. A schema
+    # whose ``$ref`` reads prose is compared whole, since stripping that prose would hide a change of what it validates.
+    if current is not None:
+        whole = _refs_prose(current.input_schema) or _refs_prose(shown.input_schema)
+        contract = (lambda s: s) if whole else _contract
+    if current is not None and canonical_digest(contract(current.input_schema)) != canonical_digest(
+        contract(shown.input_schema)
     ):
         return (
             f"{name} changed after this chat started, so this chat cannot call it as listed. "
