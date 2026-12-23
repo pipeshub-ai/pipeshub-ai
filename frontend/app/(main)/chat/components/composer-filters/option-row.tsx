@@ -2,8 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Checkbox, Flex, Text } from '@radix-ui/themes';
-import { Spinner } from '@/app/components/ui/spinner';
+import { Box, Button, Checkbox, Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 export interface OptionRowProps {
   id: string;
@@ -106,14 +106,12 @@ export function Group({
 export function Loading() {
   const { t } = useTranslation();
   return (
-    <Flex align="center" gap="2" style={{ padding: 'var(--space-1) var(--space-2)' }}>
-      <span aria-hidden style={{ display: 'inline-flex' }}>
-        <Spinner size={14} />
-      </span>
-      <Text size="2" color="gray" aria-live="polite">
-        {t('common.loading')}
-      </Text>
-    </Flex>
+    <>
+      <VisuallyHidden asChild>
+        <span aria-live="polite">{t('common.loading')}</span>
+      </VisuallyHidden>
+      <ListSkeleton variant="menu-row" count={3} announce={false} style={{ padding: 'var(--space-1) 0' }} />
+    </>
   );
 }
 

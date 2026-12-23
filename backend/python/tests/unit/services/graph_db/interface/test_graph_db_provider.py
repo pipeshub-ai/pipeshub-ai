@@ -539,6 +539,7 @@ class TestAbstractMethodInventory:
         "check_toolset_instance_in_use",
         "check_api_toolset_in_use",
         "check_mcp_instance_in_use",
+        "get_agents_using_mcp_instance",
         "check_connector_in_use",
         # Knowledge hub operations. The three inventory tests below fail if one
         # of these is removed or renamed, and one of them fails on additions too.

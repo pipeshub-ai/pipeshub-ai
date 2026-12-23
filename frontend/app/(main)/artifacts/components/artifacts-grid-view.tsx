@@ -82,6 +82,11 @@ function GridCard({ item, handlers }: { item: ArtifactListItem; handlers: Artifa
               v{item.version}
             </Badge>
           )}
+          {item.sourceRemoved && (
+            <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }} title={t('artifacts.sourceRemoved.hint')}>
+              {t('artifacts.sourceRemoved.label')}
+            </Badge>
+          )}
         </Flex>
         <Text size="1" style={{ ...ellipsis, color: 'var(--slate-11)' }}>
           {[typeLabel, formatSize(item.sizeInBytes ?? undefined), item.createdAt ? formatDate(item.createdAt) : null]

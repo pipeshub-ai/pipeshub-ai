@@ -15,9 +15,15 @@ from typing import Any, Generic, TypeVar
 import asyncpg
 
 from app import edition
-from app.config.key_value_store import KeyValueStore, decode_for_compare
+from app.config.key_value_store import (
+    KeyValueStore,
+    RawBytes,
+    StoredValueUnreadable,
+    WriteGuard,
+)
 from app.core.db import notify
 from app.services.pg_runtime import KV_CHANNEL, PgListener, RuntimeDb, listen_dsn
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 logger = create_logger("postgres_store")
@@ -44,13 +50,33 @@ _UPDATE_PRESENT = """/* pipeshub:kv.update */
 UPDATE platform.kv_entries SET value = $2, updated_at = now(),
   expires_at = CASE WHEN $3::double precision IS NULL THEN NULL ELSE now() + make_interval(secs => $3::double precision) END
 WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
-# Under READ COMMITTED a concurrent writer makes this UPDATE wait and then re-check its WHERE on the row it committed
-# (https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED), so the value test and the write are one step.
-_SET_IF_UNCHANGED = """/* pipeshub:kv.cas */
-UPDATE platform.kv_entries SET value = $3, expires_at = NULL, updated_at = now()
-WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
 _GET = """/* pipeshub:kv.get */
 SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
+_GET_MANY = """/* pipeshub:kv.get_many */
+SELECT key, value FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > now())"""
+_GET_RAW = """/* pipeshub:kv.getraw */
+SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
+# Swap only while the stored bytes still equal $2. expires_at is left alone, as Redis KEEPTTL does.
+_CAS = """/* pipeshub:kv.cas */
+UPDATE platform.kv_entries SET value = $3, updated_at = now()
+WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
+_CAS_DELETE = """/* pipeshub:kv.casdelete */
+DELETE FROM platform.kv_entries WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
+# The guarded forms: the write also needs the guard key ($g) to hold exactly the guard bytes, in the same statement. The
+# statement reads the guard and writes the key under one snapshot, so a guard change committed meanwhile orders after it.
+_GUARD = """EXISTS (SELECT 1 FROM platform.kv_entries g WHERE g.key = {k} AND g.value = {v} AND (g.expires_at IS NULL OR g.expires_at > now()))"""
+_INSERT_ABSENT_GUARDED = """/* pipeshub:kv.setnx_guarded */
+INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+SELECT $1, $2, NULL, now() WHERE """ + _GUARD.format(k="$3", v="$4") + """
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, updated_at = excluded.updated_at
+WHERE platform.kv_entries.expires_at <= now()
+RETURNING true"""
+_CAS_GUARDED = """/* pipeshub:kv.cas_guarded */
+UPDATE platform.kv_entries SET value = $3, updated_at = now()
+WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) AND """ + _GUARD.format(k="$4", v="$5") + """ RETURNING true"""
+_CAS_DELETE_GUARDED = """/* pipeshub:kv.casdelete_guarded */
+DELETE FROM platform.kv_entries WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now())
+AND """ + _GUARD.format(k="$3", v="$4") + """ RETURNING true"""
 _DELETE = """/* pipeshub:kv.delete */
 DELETE FROM platform.kv_entries WHERE key = $1 RETURNING (expires_at IS NULL OR expires_at > now()) AS live"""
 _RANGE = """/* pipeshub:kv.range */
@@ -104,7 +130,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
                     is True
                 )
         except Exception as e:
-            logger.error("PostgreSQL KV health check failed: %s", e)
+            logger.error("PostgreSQL KV health check failed: %s", error_text(e))
             return False
 
     async def wait_for_connection(self, timeout: float = 60.0) -> bool:
@@ -127,7 +153,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
                 async with db.runtime_uow(write=True) as tx:
                     await tx.execute(_PURGE)
             except Exception as e:
-                logger.warning("PostgreSQL KV expired-row purge failed: %s", e)
+                logger.warning("PostgreSQL KV expired-row purge failed: %s", error_text(e))
         return res
 
     async def create_key(
@@ -171,35 +197,81 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
         try:
             out = self.deserializer(bytes(data))
             if out is None and data and raise_on_error:
-                raise ValueError("Stored value could not be decoded")
+                raise StoredValueUnreadable("Failed to get key: stored value could not be decoded")
             return out
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as e:
             if raise_on_error:
-                raise
+                raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
             return None
 
-    async def compare_and_set(self, key: str, expected: T | None, new: T) -> bool:
+    async def get_keys(self, keys: list[str]) -> dict[str, T | None]:
+        """One read per org binding (``kv_key_binds_org``) for all of ``keys``."""
+        found: dict[str, T | None] = dict.fromkeys(keys)
+        by_binding: dict[bool, list[str]] = {}
+        for key in found:
+            by_binding.setdefault(edition.kv_key_binds_org(key), []).append(key)
+        rows = []
+        try:
+            db = await self._rt.db()
+            for group in by_binding.values():
+                rows += await self._get_many(db, group[0], group)
+        except Exception as e:
+            raise ConnectionError(f"Failed to get keys: {e}") from e
+        for row in rows:
+            try:
+                found[row["key"]] = self.deserializer(bytes(row["value"]))
+            except json.JSONDecodeError:
+                found[row["key"]] = None
+        return found
+
+    @staticmethod
+    async def _get_many(db: Any, key: str, group: list[str]) -> list[Any]:  # noqa: ANN401
+        """The rows of ``group``, read on the org binding of ``key``, which every key of the group shares."""
+        async with db.runtime_uow(org=edition.kv_key_binds_org(key)) as tx:
+            return await tx.fetch(_GET_MANY, group)
+
+    async def get_raw(self, key: str) -> bytes | None:
         try:
             db = await self._rt.db()
             async with db.runtime_uow(org=edition.kv_key_binds_org(key)) as tx:
-                raw = await tx.fetchval(_GET, key)
+                data = await tx.fetchval(_GET_RAW, key)
         except Exception as e:
-            raise ConnectionError(f"Failed to read key for compare-and-set: {e}") from e
-        raw = None if raw is None else bytes(raw)
-        current = decode_for_compare(self.deserializer, raw) if raw else None
-        if current != expected:
-            return False
-        data = self.serializer(new)
+            raise ConnectionError(f"Failed to get key: {e}") from e
+        return None if data is None else bytes(data)
+
+    async def compare_and_set(
+        self, key: str, expected_raw: bytes | None, new_value: T, *, guard: WriteGuard | None = None
+    ) -> bool:
         try:
-            if raw is None:
+            data = bytes(new_value) if isinstance(new_value, RawBytes) else self.serializer(new_value)
+            if guard is not None:
+                if expected_raw is None:
+                    swapped = await self._write(_INSERT_ABSENT_GUARDED, key, data, guard[0], guard[1])
+                else:
+                    swapped = await self._write(_CAS_GUARDED, key, expected_raw, data, guard[0], guard[1])
+            elif expected_raw is None:
                 swapped = await self._write(_INSERT_ABSENT, key, data, None)
             else:
-                swapped = await self._write(_SET_IF_UNCHANGED, key, raw, data)
+                swapped = await self._write(_CAS, key, expected_raw, data)
         except Exception as e:
             raise ConnectionError(f"Failed to compare-and-set key: {e}") from e
-        if swapped:
-            await self._notify_watchers(key, new)
-        return bool(swapped)
+        if not swapped:
+            return False
+        await self._notify_watchers(key, new_value)
+        return True
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes, *, guard: WriteGuard | None = None) -> bool:
+        try:
+            if guard is not None:
+                deleted = await self._write(_CAS_DELETE_GUARDED, key, expected_raw, guard[0], guard[1])
+            else:
+                deleted = await self._write(_CAS_DELETE, key, expected_raw)
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-delete key: {e}") from e
+        if not deleted:
+            return False
+        await self._notify_watchers(key, None)
+        return True
 
     async def delete_key(self, key: str) -> bool:
         try:
@@ -250,7 +322,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             try:
                 callback(value)
             except Exception as e:
-                logger.error("Error in watcher callback: %s", e)
+                logger.error("Error in watcher callback: %s", error_text(e))
 
     async def watch_key(
         self,
@@ -299,7 +371,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             async with db.runtime_uow(write=True) as tx:
                 await notify(tx, KV_CHANNEL, payload)
         except Exception as e:
-            logger.error("Failed to publish change for %s: %s", key, e)
+            logger.error("Failed to publish change for %s: %s", key, error_text(e))
 
     async def unsubscribe_changes(self, handle: Any) -> None:  # noqa: ANN401
         lst = self._listeners.pop(id(handle), None)

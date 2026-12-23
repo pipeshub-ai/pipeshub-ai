@@ -36,6 +36,7 @@ from app.utils.oauth_config import (
     oauth_app_public_only,
     remove_personal_oauth_apps,
 )
+from tests.support.config_double import bridge_cas_class
 
 ORG_ID = "org-1"
 ALICE = "user-alice"
@@ -48,6 +49,7 @@ ORG_APP_SECRET = "org-secret-that-must-not-leak"
 ALICE_SECRET = "alice-secret-that-must-not-leak"
 
 
+@bridge_cas_class
 class InMemoryConfigService:
     """Stands in for ConfigurationService: values go in and come out as copies."""
 
@@ -603,6 +605,24 @@ class TestDeletedUser:
         assert [app["_id"] for app in store.apps()] == ["org-app", "bob-app", "elsewhere"]
         assert store.values["/services/oauth/gmail"] == []
 
+    @pytest.mark.parametrize(
+        "then",
+        [[_personal_app(BOB, "bob-app")], {"not": "a list"}, []],
+        ids=["their-app-already-gone", "no-longer-a-list", "none-of-theirs"],
+    )
+    async def test_a_retry_that_finds_nothing_of_theirs_removes_nothing_and_does_not_fail(self, then: object) -> None:
+        # The first attempt drops Alice's app but loses the compare-and-set; the retry reads ``then``.
+        class _LostFirstWrite:
+            async def list_keys_in_directory(self, _prefix: str) -> list[str]:
+                return [APPS_PATH]
+
+            async def update_config(self, _key: str, mutate: Any, **_kw: Any) -> bool:  # noqa: ANN401
+                mutate([_personal_app(ALICE, "alice-app"), _personal_app(BOB, "bob-app")])
+                mutate(copy.deepcopy(then))
+                return True
+
+        assert await remove_personal_oauth_apps(_LostFirstWrite(), ORG_ID, ALICE) == 0
+
     async def test_the_event_handler_reads_the_edition_s_store_for_the_org(self) -> None:
         # EE keeps each org's apps under that org: the cleanup goes through the edition's resolver.
         from app.services.messaging.kafka.handlers.entity import EntityEventService
@@ -730,7 +750,8 @@ class TestAFailedSave:
         with pytest.raises(HTTPException) as exc:
             await _save_auth(store, ALICE, {"clientId": "alice-client", "clientSecret": ALICE_SECRET})
 
-        assert exc.value.status_code == 500
+        # The store did not confirm the write: 503, and the note names the app it kept.
+        assert exc.value.status_code == 503
         assert exc.value.detail.endswith("Its OAuth app was saved: pick that app when you try again.")
         [app] = store.apps()
         assert app[OAUTH_APP_OWNER_FIELD] == ALICE
@@ -936,6 +957,11 @@ class _OAuthAppsCanNotBeRead(InMemoryConfigService):
             return copy.deepcopy(default)
         return await super().get_config(path, default, use_cache)
 
+    async def update_config(self, key: str, mutate: object, **kwargs: object) -> bool:
+        if key.startswith("/services/oauth/"):
+            raise ConnectionError("store down")  # as the store's own read-for-update raises
+        return await super().update_config(key, mutate, **kwargs)
+
 
 class _OrgAppChangesWhileTheConnectorFails(_ConnectorConfigWriteFails):
     """An admin rotates the org app's secret while this save runs; then the connector's config is
@@ -1116,7 +1142,7 @@ class TestAnAppWriteThatAnswersFailureIsNamed:
         with pytest.raises(HTTPException) as exc:
             await _save_auth(store, ALICE, {"clientId": "alice-client", "clientSecret": ALICE_SECRET})
 
-        assert exc.value.status_code == 500
+        assert exc.value.status_code == 503
         assert exc.value.detail.endswith("Its OAuth app may have been saved: check the app list before you try again.")
 
     async def test_the_full_save_s_new_app(self) -> None:
@@ -1125,7 +1151,7 @@ class TestAnAppWriteThatAnswersFailureIsNamed:
         with pytest.raises(HTTPException) as exc:
             await _save_full(store, ALICE, {"clientId": "alice-client", "clientSecret": ALICE_SECRET})
 
-        assert exc.value.status_code == 500
+        assert exc.value.status_code == 500  # it tried an app write: a retry is not safe, so never a 503
         assert "check the app list" in exc.value.detail
 
     async def test_not_an_update_of_the_named_app(self) -> None:

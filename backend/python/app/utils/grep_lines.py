@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -353,9 +354,34 @@ def _safe_runs(text: str, *, ignore_case: bool) -> list[str]:
 
 
 def literal_prefilter(text: str, *, ignore_case: bool) -> str:
-    """The longest run of *text* that is safe to search the stored file for."""
+    """An extended regular expression every stored file holding *text* matches: its longest run that is stored as
+    it is, or, when that is too short to tell records apart, the text in each way the storage writer spells it."""
     best = max(_safe_runs(text, ignore_case=ignore_case), key=len, default="")
-    return best if len(best) >= MIN_PREFILTER_CHARS else ""
+    if len(best) >= MIN_PREFILTER_CHARS:
+        return best
+    return "".join(_stored_spellings(c, ignore_case=ignore_case) for c in text[:_MAX_SPELLED_CHARS])
+
+
+# Every match holds the pattern's first characters too, so a long one is not spelled out in full.
+_MAX_SPELLED_CHARS = 24
+_ERE_SPECIAL = frozenset("\\.[]{}()*+?^$|")
+# The letters of ``_NON_ASCII_FOLD`` and their non-ASCII case variants.
+_FOLD_VARIANTS = {"k": "\u212a", "s": "\u017f", "i": "\u0130\u0131"}
+
+
+def _stored_spellings(char: str, *, ignore_case: bool) -> str:
+    """*char* as stored JSON spells it (as written, or escaped), as an extended regular expression."""
+    forms = {char}
+    if ignore_case and (not char.isascii() or char in _NON_ASCII_FOLD):
+        forms |= {f for f in (char.lower(), char.upper()) if len(f) == 1}
+        forms |= set(_FOLD_VARIANTS.get(char.lower(), ""))
+    # A lone surrogate is only ever stored escaped, and cannot be put on a command line.
+    spellings = {
+        json.dumps(f, ensure_ascii=ascii_only)[1:-1]
+        for f in forms for ascii_only in (True, False) if ascii_only or not 0xD800 <= ord(f) <= 0xDFFF
+    }
+    escaped = sorted("".join(f"\\{c}" if c in _ERE_SPECIAL else c for c in s) for s in spellings)
+    return escaped[0] if len(escaped) == 1 else f"({'|'.join(escaped)})"
 
 
 def ere_prefilter(pattern: str, *, ignore_case: bool = False) -> tuple[str, bool]:

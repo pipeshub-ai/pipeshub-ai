@@ -88,6 +88,24 @@ class ComponentMapTest(unittest.TestCase):
             self.assertIn(c["owner"], data["owners"])
 
 
+class CommittedOutputTest(unittest.TestCase):
+    """The committed files hold no count, so a test added to an existing file changes neither of them."""
+
+    def test_adding_a_test_changes_no_committed_byte(self):
+        def built(tests: int) -> dict:
+            tf = {"path": "t/test_a.py", "level": "unit", "markers": [], "tests": tests}
+            return {"generatedBy": "g", "componentMap": "m", "harnessTestFiles": 1, "claimedTestFiles": 1,
+                    "claimedTests": tests, "claimedFilesByLevel": {"unit": 1}, "unmappedHarnessTestFiles": [],
+                    "components": [{"id": "A", "name": "a", "status": "built", "files": 1, "tests": tests,
+                                    "filesByLevel": {"unit": 1}, "testsByLevel": {"unit": tests}, "markers": {},
+                                    "unmatchedTestGlobs": [], "unmatchedSourceGlobs": [], "testFiles": [tf]}]}
+
+        one, two = built(1), built(2)
+        self.assertEqual(json.dumps(inv.committed(one)), json.dumps(inv.committed(two)))
+        self.assertEqual(inv.render_md(one), inv.render_md(two))
+        self.assertIn("| A a | 1 | 2 |", inv.render_counts(two))
+
+
 class ExtraComponentsTest(unittest.TestCase):
     """docs/test-plan/data/extra-components.json, when a build has one, adds globs to components of the map."""
 

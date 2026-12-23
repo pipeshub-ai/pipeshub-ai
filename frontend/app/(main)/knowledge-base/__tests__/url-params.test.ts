@@ -8,7 +8,8 @@ import {
   serializeAllRecordsParams,
   serializeCollectionsParams,
 } from '../url-params';
-import { buildAllRecordsFilterParams, buildFilterParams, hasKnowledgeHubFlatteningFilters } from '../utils';
+import { buildAllRecordsFilterParams, buildFilterParams, hasKnowledgeHubFlatteningFilters, withCollectionsInFront } from '../utils';
+import { hubNode, hubResponse } from './kb-page-harness';
 
 const PAGE = { cursor: null, limit: 50 };
 
@@ -137,5 +138,28 @@ describe('modifierIds in the URL and the listing request', () => {
   it('a last-editor filter lists records, not collection folders', () => {
     expect(hasKnowledgeHubFlatteningFilters({ modifierIds: ['u-priya'] })).toBe(true);
     expect(hasKnowledgeHubFlatteningFilters({ modifierIds: [] })).toBe(false);
+  });
+});
+
+describe('collections of the searched name, in front of the results', () => {
+  const page = (hasPrev: boolean, startIndex: number, endIndex: number) =>
+    hubResponse([hubNode({ id: `r${startIndex}`, name: 'a.pdf' })], {
+      pagination: { limit: 50, totalItems: 70, hasNext: !hasPrev, hasPrev, startIndex, endIndex },
+    });
+  const named = [hubNode({ id: 'kb-1', name: 'A', nodeType: 'app' }), hubNode({ id: 'kb-2', name: 'Aa', nodeType: 'app' })];
+
+  it('are listed on the first page only and counted on every page', () => {
+    const first = withCollectionsInFront(page(false, 1, 50), named);
+    expect(first.items.map((i) => i.id)).toEqual(['kb-1', 'kb-2', 'r1']);
+    expect(first.pagination).toMatchObject({ totalItems: 72, startIndex: 1, endIndex: 52 });
+
+    const second = withCollectionsInFront(page(true, 51, 70), named);
+    expect(second.items.map((i) => i.id)).toEqual(['r51']);
+    expect(second.pagination).toMatchObject({ totalItems: 72, startIndex: 53, endIndex: 72 });
+  });
+
+  it('leave a page alone when there are none', () => {
+    const only = page(false, 1, 50);
+    expect(withCollectionsInFront(only, [])).toBe(only);
   });
 });

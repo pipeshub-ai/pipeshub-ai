@@ -40,6 +40,7 @@ _QUERY_VERB = re.compile(r"UPDATE|SET|MERGE|WITH|INSERT")
 WRITERS: dict[tuple[str, str, str], int] = {
     ('ai_mode/funnel.py', 'attribute', 'reason'): 1,  # ModelNotLocalError's refusal, worded by the settings check; never a record's
     ('api/middlewares/auth.py', 'attribute', 'reason'): 1,
+    ('api/middlewares/turn_gate.py', 'keyword', "'turn_gate_full'"): 1,  # a log field of the 503 a full worker answers, never a record's
     ('api/routes/agent.py', 'dict', "(MCPFailureReason.UNAUTHORIZED if entry['problem'] == 'not_connected' else MCPFailureReason.ERROR).value"): 1,
     ('api/routes/agent.py', 'dict', "failure.get('reason')"): 1,
     ('api/routes/agent.py', 'keyword', "'schema_rejected'"): 1,
@@ -59,13 +60,17 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
     ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
+    ('api/routes/skills.py', 'dict', 'r'): 2,  # why an imported package leaves a file out: the import preview's answer, never a record's
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'provider_error'"): 1,
-    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 1,
+    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 2,  # request-failure log fields (a store outage too); never a record's
     ('api/routes/toolsets.py', 'keyword', "'toolset_setup_error'"): 1,
     ('api/routes/toolsets.py', 'keyword', 'err_param'): 1,
     ('api/routes/toolsets.py', 'keyword', 'type(e).__name__'): 1,
+    ('config/configuration_service.py', 'dict', 'grant.reason'): 1,  # the audit line of an explicit replacement; never a record's
+    ('config/configuration_service.py', 'dict', 'unreadable.reason'): 1,  # the same audit line: why the replaced value was unreadable
+    ('config/recover_main.py', 'dict', 'reason'): 1,  # the recover command's quarantine record of an unreadable value
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
@@ -79,6 +84,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
@@ -92,7 +99,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     # (``commit_reason``, written to the manifest's meta and read back by ``commit_status``). A record's ``indexingStatus``/``reason`` pair and its
     # parked flag are not involved, so there is no sanctioned record writer to go through, and the UI never shows them as a record's wait text.
     ('connectors/sources/local_repo/store.py', 'dict', "'insufficient_space'"): 2,
-    ('connectors/sources/local_repo/store.py', 'dict', 'None'): 1,                         # the commit state's reason when none is recorded
+    ('connectors/sources/local_repo/store.py', 'dict', 'None'): 2,                         # the commit state's reason when none is recorded (idle, and a queued commit whose repository went under the read)
     ('connectors/sources/local_repo/store.py', 'dict', "get('commit_reason', '') or None"): 1,
     ('connectors/sources/local_repo/store.py', 'attribute', 'reason'): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'ignored'"): 1,
@@ -213,7 +220,6 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Folder not found'"): 1,
-    ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Insufficient KB permissions. Required: OWNER, WRITER, READER'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Internal error: user record is malformed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Knowledge base not found'"): 3,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Legacy KB record group missing _key/id'"): 1,
@@ -226,7 +232,6 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'You do not have access to this record group'"): 1,
-    ('services/graph_db/arango/arango_http_provider.py', 'dict', "'You do not have access to this record'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'You do not have permission to access this knowledge base'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "action_failed('check access to this record group')"): 1,
@@ -240,13 +245,13 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Internal error: {str(e)}'"): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Invalid role. Must be one of: {', '.join(valid_roles)}'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'KB record deletion failed: {str(e)}'"): 1,
-    ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Knowledge base context not found for record {record_id}'"): 2,
+    ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Knowledge base context not found for record {record_id}'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Local FS record deletion failed: {str(e)}'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Only mailbox owner can delete emails. Role: {user_role}'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Only the connector owner can delete Local FS records. Role: {user_role}'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Outlook record deletion failed: {str(e)}'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Record group not found: {record_group_id}'"): 1,
-    ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Record not found: {record_id}'"): 2,
+    ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Record not found: {record_id}'"): 5,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Transaction failed: {str(e)}'"): 4,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Unsupported connector: {connector_name}'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "f'Unsupported record origin: {origin}'"): 1,
@@ -271,7 +276,6 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'text', 'WHERE n.connectorId = $connector AND n.indexingStatus = $off'): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
-    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Insufficient KB permissions. Required: OWNER, WRITER, READER'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Internal error: user record is malformed'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Knowledge base not found'"): 5,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Legacy KB record group missing _key/id'"): 1,
@@ -285,17 +289,16 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'You do not have access to this record group'"): 1,
-    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'You do not have access to this record'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'listing state not stamped yet'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "action_failed('check access to this record group')"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "cascade.get('reason') or f'Record {record_id} could not be deleted'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', 'f"The connector \'{display_name}\' is currently disabled. Enable it from Connector Settings and try again."'): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Internal error: {str(e)}'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Invalid role. Must be one of: {', '.join(valid_roles)}'"): 1,
-    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Knowledge base context not found for record {record_id}'"): 2,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Knowledge base context not found for record {record_id}'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Neo4j record deletion failed: {e}'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Record group not found: {record_group_id}'"): 1,
-    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Record not found: {record_id}'"): 2,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Record not found: {record_id}'"): 5,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'The folder was not found in knowledge base {kb_label}. The folder may not exist or may belong to a different knowledge base.'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'Unsupported record origin: {origin}'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "f'User not found: {user_id}'"): 5,
@@ -336,17 +339,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/sync_state.py', 'dict', 'reason'): 2,
     ('services/graph_db/postgres/sync_state.py', 'text', '/* pipeshub:graph.reset_indexing_status_for_connector */ UPD'): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Cannot reindex deleted record'"): 1,
-    ('services/graph_db/postgres/trash.py', 'dict', "'Insufficient KB permissions. Required: OWNER, WRITER, READER'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Record group does not have a connector id or name'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', "'You do not have access to this record group'"): 1,
-    ('services/graph_db/postgres/trash.py', 'dict', "'You do not have access to this record'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "action_failed('check access to this record group')"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', 'f"The connector \'{display_name}\' is currently disabled. Enable it from Connector Settings and try again."'): 2,
-    ('services/graph_db/postgres/trash.py', 'dict', "f'Knowledge base context not found for record {record_id}'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "f'Record group not found: {record_group_id}'"): 1,
-    ('services/graph_db/postgres/trash.py', 'dict', "f'Record not found: {record_id}'"): 1,
+    ('services/graph_db/postgres/trash.py', 'dict', "f'Record not found: {record_id}'"): 4,
     ('services/graph_db/postgres/trash.py', 'dict', "f'Unsupported record origin: {origin}'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "f'User not found: {user_id}'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', 'str(e)'): 2,
@@ -420,6 +420,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('utils/aimodels.py', 'attribute', 'reason if reason is not None else stt_refusal_reason(status_code)'): 1,
     ('utils/credential_refresh_log.py', 'dict', "'recursion'"): 1,
     ('utils/embedding_precision.py', 'dict', 'result.detail'): 1,
+    ('utils/encryption/encryption_service.py', 'attribute', 'reason'): 1,  # SecretUnavailable's code (decrypt_failed, ...); never a record's
     ('utils/indexing_timing.py', 'dict', 'reason'): 1,
     ('utils/spool.py', 'dict', "st.disabled_reason or 'not started'"): 1,
     ('web/errors.py', 'attribute', 'reason'): 1,

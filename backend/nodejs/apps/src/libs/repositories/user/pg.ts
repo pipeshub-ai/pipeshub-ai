@@ -24,6 +24,7 @@ import {
   oidsOf,
   type KernelTx as PgKernelTx,
 } from '../pg-util';
+import { LAST_ACTIVE_ACTIVITIES } from '../../utils/userActivities.utils';
 import { getIdentityPort } from '../identity';
 import { nextSlug } from '../slug/pg';
 import type { Tx } from '../uow';
@@ -602,32 +603,37 @@ export class PgUserRepository implements UserRepository, Importable {
         q.hasLoggedIn !== undefined
           ? `u.has_logged_in = ${p.add(q.hasLoggedIn)}`
           : undefined;
+      let status = loggedIn;
       if (blockedIds !== undefined) {
-        const ids = p.add(oidsOf(blockedIds));
+        const isBlocked = `u.id = ANY(${p.add(oidsOf(blockedIds))}::text[])`;
         if (q.blocked === true) {
           // blocked people, and with `hasLoggedIn` either condition
-          conds.push(
-            loggedIn
-              ? `(${loggedIn} OR u.id = ANY(${ids}::text[]))`
-              : `u.id = ANY(${ids}::text[])`,
-          );
+          status = loggedIn ? `(${loggedIn} OR ${isBlocked})` : isBlocked;
         } else {
-          if (loggedIn) conds.push(loggedIn);
-          conds.push(`NOT (u.id = ANY(${ids}::text[]))`);
+          status = `${loggedIn ? `${loggedIn} AND ` : ''}NOT (${isBlocked})`;
         }
-      } else if (loggedIn) conds.push(loggedIn);
+      }
+      if (q.disabled === true) {
+        status = status ? `((${status}) OR u.is_disabled)` : 'u.is_disabled';
+      } else if (q.disabled === false) conds.push('NOT u.is_disabled');
+      if (status) conds.push(status);
       if (q.groupIds !== undefined && q.groupIds.length > 0) {
         conds.push(`u.id IN (SELECT m.user_id FROM identity.user_group_members m JOIN identity.user_groups g ON g.org_id = m.org_id AND g.id = m.group_id
           WHERE m.org_id = ${org} AND g.org_id = ${org} AND NOT g.is_deleted AND g.id = ANY(${p.add(oidsOf(q.groupIds))}::text[]))`);
       }
-      for (const [column, range] of [
-        ['u.created_at', q.createdAt],
-        ['u.updated_at', q.updatedAt],
-      ] as const) {
-        if (range?.from !== undefined)
-          conds.push(`${column} >= ${p.add(range.from)}`);
-        if (range?.to !== undefined)
-          conds.push(`${column} < ${p.add(range.to)}`);
+      if (q.createdAt?.from !== undefined)
+        conds.push(`u.created_at >= ${p.add(q.createdAt.from)}`);
+      if (q.createdAt?.to !== undefined)
+        conds.push(`u.created_at < ${p.add(q.createdAt.to)}`);
+      const { from, to } = q.lastActive ?? {};
+      if (from !== undefined || to !== undefined) {
+        const types = p.add([...LAST_ACTIVE_ACTIVITIES]);
+        // By the index user_activities_by_user, one short look per person and bound.
+        const active = (since?: Date): string =>
+          `EXISTS (SELECT 1 FROM identity.user_activities a WHERE a.org_id = ${org} AND a.user_id = u.id AND NOT a.is_deleted
+            AND a.activity_type = ANY(${types}::text[])${since === undefined ? '' : ` AND a.created_at >= ${p.add(since)}`})`;
+        conds.push(active(from));
+        if (to !== undefined) conds.push(`NOT ${active(to)}`);
       }
       const where = conds.join(' AND ');
       const page = await k.query<UserRow>(
@@ -1120,18 +1126,21 @@ export class PgUserRepository implements UserRepository, Importable {
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
+    tx?: Tx,
+    opts?: { whileRequestedAt?: number },
   ): Promise<boolean> {
     const oid = oidOf(id);
     if (oid === undefined) return false;
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
-        '/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3',
+        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric)",
         [
           k.orgId,
           oid,
           deletedAt,
           purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
+          opts?.whileRequestedAt ?? null,
         ],
       );
       return (rowCount ?? 0) > 0;
