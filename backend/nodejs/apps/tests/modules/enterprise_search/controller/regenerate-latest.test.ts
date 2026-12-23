@@ -174,8 +174,11 @@ describe('regenerate the latest answer', () => {
             expect(sent.query).to.equal(edit ?? 'And for contractors?')
             expect(sent.filters.kb).to.deep.equal(['kb-open'])
             expect(sent.previousConversations.map((turn) => turn.content)).to.include('What was first?')
-            for (const kept of ['HERON-7', 'kb-closed', 'TYPED-9']) {
-              for (const call of w.ai.calls) expect(JSON.stringify(call.body), call.url).to.not.contain(kept)
+            // The access check itself asks about the closed source by its id; nothing else is sent it.
+            const isAccessCheck = (url: string) => url.endsWith('/api/v1/chat/records/access')
+            for (const call of w.ai.calls) {
+              for (const kept of ['HERON-7', 'TYPED-9', ...(isAccessCheck(call.url) ? [] : ['kb-closed'])])
+                expect(JSON.stringify(call.body), call.url).to.not.contain(kept)
             }
 
             const args = JSON.stringify({ query: sent.query, filters: sent.filters })

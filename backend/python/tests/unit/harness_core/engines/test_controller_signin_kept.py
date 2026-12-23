@@ -120,7 +120,7 @@ async def test_ks1_the_next_message_of_the_conversation_reuses_the_sandbox_and_i
         {"workspace": f"ws:{SESSION}:p:user-2"},
         {"profile_mode": EngineMode.PLAN},
     ],
-    ids=["another-person", "another-conversation", "a-fork", "another-agent-profile"],
+    ids=["another-person", "another-conversation", "a-fork", "another-persons-workspace", "another-agent-profile"],
 )
 async def test_ks2_another_person_conversation_workspace_or_profile_never_gets_it(other: dict[str, object]) -> None:
     relay = FakeRelay()
