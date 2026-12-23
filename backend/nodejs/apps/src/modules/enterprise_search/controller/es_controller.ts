@@ -127,6 +127,7 @@ import {
   withoutErrorStacks,
   withoutErasureMarker,
   savePartialConversation,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   type RunReservation,
@@ -722,6 +723,7 @@ import {
   SEARCH_UNSHARED,
   notifyAccess,
 } from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
 import { tellSharedUsersOfArchive } from '../services/conversation/sharing/shared-chat-archive-notice';
 
 export { startAIStream };
@@ -3209,9 +3211,11 @@ async function regenerateAnswersInternal(
       turnRun = { ...turnRun, earlierResults: true };
       run = turnRun;
     }
+    // A project's own sources are no more its asker's pick than an agent's are.
     const agentChat =
-      typeof existingConversation.agentKey === 'string' &&
-      existingConversation.agentKey !== '';
+      (typeof existingConversation.agentKey === 'string' &&
+        existingConversation.agentKey !== '') ||
+      existingConversation.projectId != null;
     turnRun = {
       ...turnRun,
       // The question is asked now, so what it picks is judged by what its asker can open now.
@@ -3457,12 +3461,17 @@ async function regenerateAnswersInternal(
     /** True when the AI backend already sent a terminal error we forwarded and saved */
     let upstreamAiErrorEventForwarded = false;
 
-    const stream = await streamRun.open(() =>
-      startAIStream(
-        aiCommandOptions,
-        'Regenerate Answers Stream',
-        upstreamAbort.signal,
+    const stream = await aliveDuring(
+      streamRun.open(() =>
+        startAIStream(
+          aiCommandOptions,
+          'Regenerate Answers Stream',
+          upstreamAbort.signal,
+        ),
       ),
+      existingConversation._id,
+      reservation?.runId,
+      gate.lease,
     );
 
     if (!stream) {
@@ -6404,6 +6413,7 @@ export const deleteAgent =
       const told = {
         subjectId: agentKey,
         name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
       };
       notifyAccess(AGENT_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
       void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {

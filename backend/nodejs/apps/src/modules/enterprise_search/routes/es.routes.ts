@@ -139,6 +139,7 @@ import {
   unshareAgentConversation,
 } from '../controller/es_controller';
 import { isTemporaryConversation } from '../utils/temporary-chat';
+import { oncePerRunId } from '../utils/run-claim';
 import {
   deleteArtifactById,
   deleteConversationArtifacts,
@@ -458,7 +459,7 @@ export function createConversationalRouter(container: Container): Router {
     defaultChatModel,
     ...firstSend,
     guards.caller(),
-    createConversation(appConfig, turnDeps),
+    oncePerRunId(createConversation(appConfig, turnDeps)),
   );
 
   /**
@@ -617,7 +618,7 @@ export function createConversationalRouter(container: Container): Router {
     guards.caller(),
     chatTurn,
     legacyChatTurn,
-    streamChat(appConfig, turnDeps),
+    oncePerRunId(streamChat(appConfig, turnDeps)),
   );
 
   router.post(
@@ -662,7 +663,7 @@ export function createConversationalRouter(container: Container): Router {
     defaultChatModel,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
-    addMessage(appConfig, turnDeps),
+    oncePerRunId(addMessage(appConfig, turnDeps)),
   );
 
   /**
@@ -718,7 +719,7 @@ export function createConversationalRouter(container: Container): Router {
     legacyChatTurn,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
-    addMessageStream(appConfig, turnDeps),
+    oncePerRunId(addMessageStream(appConfig, turnDeps)),
   );
 
   router.post(
@@ -925,7 +926,7 @@ export function createConversationalRouter(container: Container): Router {
     legacyChatTurn,
     guards.authorize('regenerate', 'chat'),
     guards.runLease('chat', { op: 'regenerate' }),
-    regenerateAnswers(appConfig, turnDeps),
+    oncePerRunId(regenerateAnswers(appConfig, turnDeps)),
   );
 
   const authenticate = authMiddleware.authenticate;
@@ -1430,7 +1431,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentModel,
     ...firstSend,
     guards.caller(),
-    createAgentConversation(appConfig, turnDeps),
+    oncePerRunId(createAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1450,7 +1451,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     guards.caller(),
     agentTurn,
     legacyAgentTurn,
-    streamAgentConversation(appConfig, turnDeps),
+    oncePerRunId(streamAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1467,7 +1468,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     turnRoleGuard,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    addMessageToAgentConversation(appConfig, turnDeps),
+    oncePerRunId(addMessageToAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1487,7 +1488,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    addMessageStreamToAgentConversation(appConfig, turnDeps),
+    oncePerRunId(addMessageStreamToAgentConversation(appConfig, turnDeps)),
   );
 
   // Slack bot entry points. They carry a scoped token, not an OAuth/PAT token, so
@@ -1589,7 +1590,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     legacyAgentTurn,
     guards.authorize('regenerate', 'agent'),
     guards.runLease('agent', { op: 'regenerate' }),
-    regenerateAgentAnswers(appConfig, turnDeps),
+    oncePerRunId(regenerateAgentAnswers(appConfig, turnDeps)),
   );
 
   const authenticate = authMiddleware.authenticate;

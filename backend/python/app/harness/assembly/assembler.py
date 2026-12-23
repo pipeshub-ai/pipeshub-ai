@@ -180,6 +180,7 @@ from app.services.featureflag.platform_settings import (
     is_scheduled_runs_on,
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
+from app.utils.record_access import knowledge_reader_of
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
 from harness_core.activity import BoundedCommandActivity
@@ -197,6 +198,7 @@ from harness_core.engines.outcome.loop import loop_settled
 from harness_core.gates.spec import dry_run, verify_gate
 from harness_core.ids import RandomIds
 from harness_core.journal.types import (
+    AGENT_READS,
     ATTACHMENT_COUNT,
     OUTCOME_LEDGER,
     OUTCOME_WORDS,
@@ -722,7 +724,8 @@ class PipesHubRuntimeAssembler:
                 await write_identity_port().prepare(run, env, policy, log)
                 tools = await load_run_tools(
                     self._services, container, env, run, claim, memory=memory, workspace=workspace, log=log,
-                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep),
+                    # A sub-agent has the fixed tools its parent named and no search to list a server's with.
+                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep or run.sub_agent is not None),
                 )
                 built = await self._parts(
                     claim, run, env, model, tools, memory, child_budget, governance, log,
@@ -762,6 +765,7 @@ class PipesHubRuntimeAssembler:
                 inherited_fields=inherited_fields(claim.spec),
                 inherited_records=inherited_records(claim.spec),
                 pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
+                reads_as_agent=knowledge_reader_of(env.context) != run.actor_id,
             )
             ledger = (
                 GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
@@ -1550,7 +1554,9 @@ def _shape(
         withheld=sum(1 for t in tools.sourced if not t.hidden) - len(composed.flat_names),
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
-    citations = CitationJournal(env.context, registry=registry, log=log)
+    citations = CitationJournal(
+        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+    )
     presenter = PipesHubPresenter(
         env.context,
         registry,

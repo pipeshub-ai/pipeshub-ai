@@ -13,6 +13,11 @@
  * its run read (`readUnshown`). Known limit: a record an answer used but did not
  * cite, beside a source it names, is not detected on the viewer's own answer.
  *
+ * A reader whose token is limited to some knowledge is held closer: an answer
+ * is judged by everything its run read, their own included, and one that names
+ * no source is hidden, since nothing says it came from inside the limit. Only
+ * answers asked for with the same limit are read as a session reads them.
+ *
  * A shared conversation or search is also rendered for the person looking at
  * it: every structured reference to a record the viewer cannot read (citation,
  * attachment, reference data, applied filter, search hit) in another user's
@@ -33,7 +38,11 @@ import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
 import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  madeWithin,
+  parseSourcesRead,
+  readAsAgent,
+} from '../../agent-harness/domain/sources-read';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   joinSourcesGiven,
@@ -93,6 +102,8 @@ export const ANSWER_UNCONFIRMED = {
 } as const;
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const SEARCH_OUTSIDE_LIMIT_TEXT =
+  "This search is hidden because this token can't reach everything it found.";
 const ANSWER_UNCONFIRMED_TEXT =
   "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 // One request asks for every record id of a read, up to this many: the query service resolves the
@@ -839,6 +850,7 @@ export const messageActor = (message: unknown, owner: string): string => {
 };
 export interface ViewerSearch {
   userId?: unknown;
+  query?: unknown;
   citationIds?: unknown[];
   records?: Map<string, string> | Record<string, string>;
   toObject?: () => ViewerSearch;
@@ -942,12 +954,12 @@ export interface RedactOptions<M> {
   /**
    * Judge the viewer's own answer a service agent's run wrote as any other: with what the run read as the agent, and
    * the agent's own knowledge in its turn's question filters. The history sent to the model does, where such an answer
-   * goes by its label (`unemptiedServiceAnswers`).
+   * goes by its label (`unemptiedServiceAnswers`). A deleted source among the question's filters counts there too.
    */
   agentReadsCount?: boolean;
   /**
-   * The rows are an agent's chat: what its questions' filters name that their asker did not name with @ is the agent's
-   * own knowledge (`namedByAsker`), which the run only narrowed its search to. The viewer's own answer is judged without
+   * The rows are an agent's or a project's chat: what its questions' filters name that their asker did not name with @
+   * is the agent's (the project's) own knowledge (`namedByAsker`), which the run only narrowed its search to. The viewer's own answer is judged without
    * it, as a service agent's is: a run never read past what its asker (or the agent) could open, so the asker has lost
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
@@ -1171,6 +1183,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 ): Promise<M[]> => {
   const { known, timeoutMs, fresh } = opts;
   const isOthers = (m: M): boolean => ownerOf(m) !== viewer.userId;
+  // The reader's token is limited to some knowledge, and this is not an answer that same limit gave them.
+  const limit = knowledgeLimitOf(viewer.userId);
+  const beyondLimit = (m: M): boolean =>
+    limit !== undefined &&
+    (isOthers(m) ||
+      !madeWithin((m as { sourcesRead?: unknown }).sourcesRead, limit));
+  // Judged by all its run read, cited or not.
+  const judgedWhole = (m: M): boolean => isOthers(m) || beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
   const decided = (m: M): boolean =>
     isOthers(m) && opts.citationsDecided?.(m) === true;
@@ -1235,7 +1255,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
   const readOf = (m: M): { ids: string[]; unknown: boolean } => {
     // A model's history is told every row as its sender's own, and one that names someone else is still theirs.
-    const whole = opts.agentReadsCount === true ? ofAnother(m) : isOthers(m);
+    const whole =
+      judgedWhole(m) || (opts.agentReadsCount === true && ofAnother(m));
     if (!isAnswer(m) || !whole) return { ids: [], unknown: false };
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
     const copied = (m as { copied?: unknown }).copied === true;
@@ -1273,7 +1294,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const given = givenOf(m);
     return [
       ...(given?.recordIds ?? []),
-      ...(ofAnother(m) ? (given?.read ?? []) : []),
+      ...(ofAnother(m) || judgedWhole(m) ? (given?.read ?? []) : []),
     ];
   };
 
@@ -1358,9 +1379,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const okUrl = (u?: string): boolean =>
     u !== undefined && (readable.urls.has(u) || readable.unmatched.has(u));
   // A source an earlier question picked that no longer exists is no access its asker lost, where the check tells.
-  const { deleted } = readable as Readable & { deleted?: ReadonlySet<string> };
   const pickedAndDeleted = (id: string): boolean =>
-    opts.agentReadsCount !== true && deleted?.has(id) === true;
+    opts.agentReadsCount !== true && readable.deleted?.has(id) === true;
   // What a message used: record ids, and addresses where a reference has no record id. An address
   // no record is stored at (a public web page) is no record the viewer could have lost. A stored
   // citation that cannot be read at all (its row is gone) is unknown, never "record-free".
@@ -1401,7 +1421,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (decided(m) && !alreadyWithheld(c) && !isPage(metaOf(c))) continue;
       // The owner's own live reads are theirs, as C-6 leaves them; another reader's are unconfirmed without the harness's check.
       if (isLive(c)) {
-        if (isOthers(m)) unknown = true;
+        if (judgedWhole(m)) unknown = true;
         continue;
       }
       const id = recordIdOf(c);
@@ -1437,22 +1457,20 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (read.unknown) unknown = true;
     const given = givenOf(m);
     if (given !== undefined) {
+      const isWhole = ofAnother(m) || judgedWhole(m);
       ids.push(
         ...givenIds(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
         ...[
           ...(given.picked ?? []),
-          ...(ofAnother(m) ? (given.unopened ?? []) : []),
+          ...(isWhole ? (given.unopened ?? []) : []),
         ].filter((id) => !pickedAndDeleted(id)),
       );
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
       );
       // Too many to keep: its asker is judged by their chat's earlier answers (`mayRepeat`).
-      const byChat = given.tooMany === true && !ofAnother(m);
-      if (
-        (!given.complete && !byChat) ||
-        (given.readCut === true && ofAnother(m))
-      )
+      const byChat = given.tooMany === true && !isWhole;
+      if ((!given.complete && !byChat) || (given.readCut === true && isWhole))
         unknown = true;
     }
     return { ids, urls, filters, unknown, denied };
@@ -1470,6 +1488,21 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnDeps: TurnDeps[] = [noDeps()];
   // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
   const namedDeps: TurnDeps[] = [noDeps()];
+  // The same as `turnDeps`, without the sources picked as a filter that were deleted since.
+  const ownDeps: TurnDeps[] = [noDeps()];
+  // A source its asker picked that no longer exists is no access they lost: it does not hide their own answer, which is
+  // still judged by every record it cites. For another reader, and for what a model is told, it counts as before.
+  const withoutDeleted = (filters: unknown): object =>
+    Object.fromEntries(
+      filterLists(filters as object | undefined).map(([k, l]) => [
+        k,
+        l.filter(
+          (e) =>
+            opts.agentReadsCount === true ||
+            refIds(e).every((id) => readable.deleted?.has(id) !== true),
+        ),
+      ]),
+    );
   let turn = 0;
   const addTo = (
     into: TurnDeps[],
@@ -1487,33 +1520,58 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       turn += 1;
       turnDeps[turn] = noDeps();
       namedDeps[turn] = noDeps();
+      ownDeps[turn] = noDeps();
     }
     if (m.messageType === 'user_query') {
       const all = usedBy(m);
       const named = usedBy({
         ...m,
-        appliedFilters: namedByAsker(m.appliedFilters),
+        appliedFilters: withoutDeleted(namedByAsker(m.appliedFilters)),
       });
       addTo(turnDeps, all);
+      addTo(
+        ownDeps,
+        usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
+      );
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
     }
     turnOf.push(turn);
   }
+  // What the asker brought to the chat themselves, with @ or as a file, counts whoever a later run read it as.
+  const brought = new Set(
+    namedDeps.flatMap((deps) => [...deps.ids, ...deps.filters]),
+  );
+  const readForAsker = (m: M): ReadonlySet<string> | undefined => {
+    if (judgedWhole(m)) return undefined;
+    const byLabel = readAsServiceAgent(m);
+    // The label's own check decides such an answer for a model's history (`agentReadsCount`).
+    if (byLabel !== undefined)
+      return opts.agentReadsCount === true ? undefined : byLabel;
+    const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+    return read && new Set([...read].filter((id) => !brought.has(id)));
+  };
+  // An answer that says nothing of where it came from. A bare error is the product's own words.
+  const namesNoSource = (m: M): boolean =>
+    (m.citations ?? []).length === 0 &&
+    (parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.recordIds
+      .length ?? 0) === 0 &&
+    !(m.messageType === 'error' && (m.parts ?? []).length === 0);
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
-    // judged without what its label says the run read as the agent. In an agent's chat (`agentChat`), or on a service
-    // agent's answer, the viewer's own answer is judged without the agent's own knowledge in its turn's question
-    // filters. Sources the asker named with @, files, and anything else the answer names still count.
-    const agentRead =
-      opts.agentReadsCount !== true && !isOthers(m)
-        ? readAsServiceAgent(m)
-        : undefined;
+    // judged without what its label, or its `sourcesRead`, says the run read as the agent. In an agent's chat
+    // (`agentChat`), or on a service agent's answer, the viewer's own answer is judged without the agent's own
+    // knowledge in its turn's question filters. Sources the asker named with @, files, and anything else the answer
+    // names still count.
+    const agentRead = readForAsker(m);
     const own = usedBy(m, agentRead);
     const named =
-      agentRead !== undefined || (opts.agentChat === true && !isOthers(m));
-    const deps = (named ? namedDeps : turnDeps)[t];
+      agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
+    const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
+    const deps = (named ? namedDeps : askerDeps)[t];
     // A source its question picked that was closed to the asker as they asked gave their answer nothing.
-    const unopened = new Set(ofAnother(m) ? [] : (givenOf(m)?.unopened ?? []));
+    const unopened = new Set(
+      ofAnother(m) || judgedWhole(m) ? [] : (givenOf(m)?.unopened ?? []),
+    );
     const ids = [
       ...own.ids,
       ...own.filters,
@@ -1530,6 +1588,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       mine && readable.publishedUnread?.has(id) === true;
     // A settled denial hides the answer whatever else could not be checked.
     if (
+      (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
       own.denied ||
       deps?.denied === true ||
       ids.some(
@@ -1914,7 +1973,7 @@ export interface TurnViewOptions {
   deadline?: number;
   /** Add the viewer's display provenance to the shown citations (`RedactOptions.provenance`): a read, never history. */
   provenance?: boolean;
-  /** The rows are an agent's chat (`RedactOptions.agentChat`). */
+  /** The rows are an agent's or a project's chat (`RedactOptions.agentChat`). */
   agentChat?: boolean;
 }
 
@@ -3187,7 +3246,9 @@ const recordEntries = (s: ViewerSearch): Array<[string, string]> =>
  * bare id is dropped) the placeholder is `no_access`. On the viewer's own, a
  * hit with no record to check and a bare id (no text) stay, and the placeholder
  * says why: `no_longer_accessible`, or `access_check_unavailable` if the check
- * could not answer.
+ * could not answer. A token limited to some knowledge also gets a notice in
+ * place of the search text, unless the search found something and the token can
+ * reach all of it.
  */
 export const redactSearchesFor = async <S extends ViewerSearch>(
   appConfig: AppConfig,
@@ -3206,11 +3267,23 @@ export const redactSearchesFor = async <S extends ViewerSearch>(
     ]) as string[],
   );
   const verdict = readable.failed === true ? ANSWER_UNCONFIRMED : ANSWER_LOST;
+  const limited = knowledgeLimitOf(viewer.userId) !== undefined;
+  const outsideLimit = (o: ViewerSearch): boolean => {
+    // A list's hits are bare ids: there the records say what was found.
+    const found = [
+      ...(o.citationIds ?? []).filter(isHit).map(hitRecord),
+      ...recordEntries(o).map(([k]) => keyToRecordId(k)),
+    ];
+    return (
+      found.length === 0 || !found.every((id) => readable.ids.has(id ?? ''))
+    );
+  };
   return searches.map((s) => {
     const o = plain(s);
     const others = isOthers(s);
     const view: Record<string, unknown> = {
       ...o,
+      ...(limited && outsideLimit(o) && { query: SEARCH_OUTSIDE_LIMIT_TEXT }),
       // The spec types the history's `citationIds` as id strings, so another user's bare id (it
       // cannot be checked) is left out; a populated hit the viewer cannot read becomes a placeholder.
       citationIds: (o.citationIds ?? []).flatMap((h) => {

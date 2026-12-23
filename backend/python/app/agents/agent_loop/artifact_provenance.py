@@ -11,14 +11,16 @@ sandbox, so its sources are:
   request's citation state exactly as a durable run's journal is
   (`labels.citation_sources` over `CitationJournal`'s view);
 - the sources of every registry artifact staged into a sandbox or read back as
-  text this request, recorded per version (`note_artifact_inputs`).
+  text this request, recorded per version (`note_artifact_inputs`): changing an
+  earlier file starts by reading the program that made it, which has its own
+  record (`_capture_code_artifact`).
 
 Anything nobody can name leaves them unknown, which hides the artifact from
 everyone but its owner: a tool whose results carry content from no record
-(`labels.tool_kind` "opaque": connector actions, MCP, web fetches, artifact
-reads), a live (unindexed) file, the run's workspace files, or a staged
-artifact whose own provenance is unknown, or an earlier turn of the chat that
-read any of these.
+(`labels.tool_kind` "opaque": connector actions, MCP, web fetches), a live
+(unindexed) file, the run's workspace files, a staged or read artifact whose
+own provenance is unknown, or an earlier turn of the chat that read any of
+these.
 
 The records that are known are kept even then (`named_record_ids`), for the
 artifact's owner: it stays theirs while they can open those. What earlier
@@ -26,7 +28,8 @@ answers of the chat used counts for the owner the same way: they could open it
 when the turn started, so one lost while the turn works is still named, unless
 the record is deleted by then (`opened_record_ids`). What they may never have
 been able to open (`mayLack`, artifacts read back) counts as far as they can
-open it (`given_record_ids`, `input_artifacts`).
+open it (`given_record_ids`, `input_artifacts`). A service agent's run reads as
+itself: what it read is not asked of the owner, what they brought to the chat is.
 """
 
 from __future__ import annotations
@@ -100,9 +103,12 @@ _NO_NEW_CONTENT = frozenset(
     )
     for sep in ("__", "_")
 )
+_READ_ARTIFACT = frozenset(f"artifacts{sep}get_artifact_content" for sep in ("__", "_"))
 _PINS_KEY = "artifact_provenance_staged_inputs"
 # The recorded sources of each artifact this request took in, one entry per read; `None`: unknown.
 _READS_KEY = "artifact_provenance_reads"
+# How many calls of `get_artifact_content` were noted: `_READS_KEY` holds other tools' notes too.
+_READ_BACK_KEY = "artifact_provenance_read_back"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
 _SESSION_KEY = "artifact_provenance_session_records"
 _SESSION_NAMED_KEY = "artifact_provenance_session_named"
@@ -143,16 +149,19 @@ def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Itera
 
 async def note_artifact_inputs(
     holder: AgentContext | Mapping[str, Any], registry: Any, actor: Actor, resolved: Iterable[dict[str, Any]],  # noqa: ANN401 - ArtifactRegistryService
+    *, read_back: bool = False,
 ) -> None:
     """`note_staged_inputs`, with what those versions were made from, so that it counts for whatever the model makes or
     says next. The records of it `actor` can open join those the request's tools surfaced: the answer names them, and a
     run that goes on in another process, or a later one of the chat, still knows them. So do the uploads among
-    `resolved` (`record_id`)."""
+    `resolved` (`record_id`). `read_back`: a call of `get_artifact_content` gave them (`_READ_ARTIFACT`)."""
     resolved = list(resolved)
     before = set(cast("dict[str, Any]", _state_of(holder)).get(_PINS_KEY) or ())
     note_staged_inputs(holder, resolved)
     state = cast("dict[str, Any]", _state_of(holder))
     named = {str(entry["record_id"]) for entry in resolved if entry.get("record_id")}
+    if read_back and all((entry.get("artifact_id"), entry.get("version")) in state[_PINS_KEY] for entry in resolved):
+        state[_READ_BACK_KEY] = state.get(_READ_BACK_KEY, 0) + 1
     pins = sorted(state[_PINS_KEY] - before)
     if pins:
         ids = list(dict.fromkeys(aid for aid, _ in pins))
@@ -200,16 +209,24 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     calls = state.get("all_tool_results")
     if not isinstance(calls, list):
         return None
+    reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
+    read_calls = 0
     for call in calls:
         name = str(call.get("tool_name") or "") if isinstance(call, dict) else ""
         if _accounted_here(name):
             continue
+        if name in _READ_ARTIFACT:
+            # A read that failed showed the model nothing.
+            read_calls += call.get("status") != "error"
+            continue
         if not name or tool_kind(name) == "opaque":
             return None
+    if read_calls > state.get(_READ_BACK_KEY, 0):
+        # A read nobody noted (a run resumed in another process).
+        return None
     label = citation_sources(CitationJournal(_StateView(state)).delta() or {})
     if not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
-    reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
     # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
     # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
     return union_sources(frozenset(source.record_id for source in label.sources), _answers_used(state), *reads)
@@ -222,7 +239,8 @@ def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
     calls = state.get("all_tool_results")
     if callable(state.get(_SESSION_NAMED_KEY)) or not isinstance(calls, list) or read.get("complete") is not True:
         return False
-    if not any(_accounted_here(str(call.get("tool_name") or "")) for call in calls if isinstance(call, dict)):
+    names = [str(call.get("tool_name") or "") for call in calls if isinstance(call, dict)]
+    if not any(_accounted_here(name) or name in _READ_ARTIFACT for name in names):
         return False
     try:
         sources = request_sources(state)
@@ -275,14 +293,18 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     used, may_lack = _answers_used(state), _answers_used(state, "mayLack")
     given |= used & may_lack
     session = state.get(_SESSION_KEY)
+    as_agent = knowledge_user_id_of(state) != str(artifact_owner_id(state) or "")
     opened = [rid for rid in _ids_given(state, "recordIds") if rid not in may_lack]
+    if as_agent:
+        # The files of this turn's question: any other run reads those as the person, and so names them itself.
+        opened += [str(a["recordId"]) for a in state.get("attachments") or [] if isinstance(a, dict) and a.get("recordId")]
     if callable(session):
         opened += sorted(session())
     return {
         "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {})),
         "opened_record_ids": list(dict.fromkeys(opened)),
         "given_record_ids": sorted(given),
-        "read_as_agent": knowledge_user_id_of(state) != str(artifact_owner_id(state) or ""),
+        "read_as_agent": as_agent,
     }
 
 

@@ -8,12 +8,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.agent_loop_lib.hooks.middleware.context import ToolCallContext
 from app.agents.agent_loop.artifact_provenance import (
     note_staged_inputs,
     note_unlabelled_workspace,
 )
 from app.agents.agent_loop.context import AgentContext
-from app.agents.agent_loop.sandbox_bridge import _register_and_deliver
+from app.agents.agent_loop.sandbox_bridge import (
+    _capture_code_artifact,
+    _register_and_deliver,
+)
 from app.models.entities import ArtifactType
 from app.services.artifact_registry import Actor, ArtifactRegistryService
 from app.services.artifact_registry.models import ArtifactProvenance
@@ -82,6 +86,15 @@ async def test_an_output_of_a_turn_that_read_r_is_shown_to_readers_of_r_only() -
     assert await registry.lineage.sources_of(ORG, [artifact]) == {artifact: frozenset({"rec-R"})}
     assert (await access.decide(READER, [artifact]))[artifact] == "readable"
     assert (await access.decide(OUTSIDER, [artifact]))[artifact] == "denied"
+
+
+async def test_the_program_of_a_run_is_kept_with_what_it_was_written_from() -> None:
+    registry, _ = _world({})
+    context = _context(virtual_record_id_to_result=_shown("rec-R"), all_tool_results=[SEARCH, RUN_CODE])
+    ctx = ToolCallContext(tool_path="/toolsets/coding_sandbox/run_code", tool_input={"code": "print('quoted from R')", "language": "python"})
+    await _capture_code_artifact(context, registry, ctx)
+    program = ctx.metadata["code_artifact_id"]
+    assert await registry.lineage.sources_of(ORG, [program]) == {program: frozenset({"rec-R"})}
 
 
 async def test_an_output_with_no_knowledge_inputs_is_shown_to_every_participant() -> None:

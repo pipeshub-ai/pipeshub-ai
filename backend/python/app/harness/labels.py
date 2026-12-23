@@ -724,6 +724,8 @@ class SessionSourceLedger:
     in-progress ancestor's host did, was given turns no event of the stream names: its context is unknown, while the
     label its answer records still counts its own work only (``answer_label``). ``pinned_run``: the claim's run, when
     its spec says so (``spec_pins_history``), so the ledger knows before it reads the run's pinned spec.
+    ``reads_as_agent``: the claim's run reads as a service agent, so what the session's runs read is not its person's
+    (``named_records``).
     """
 
     def __init__(
@@ -734,7 +736,9 @@ class SessionSourceLedger:
         inherited_fields: Mapping[str, str] | None = None,
         inherited_records: frozenset[str] = frozenset(),
         pinned_run: str | None = None,
+        reads_as_agent: bool = False,
     ) -> None:
+        self._reads_as_agent = reads_as_agent
         self._tool_names = dict(tool_names or {})
         self._inherited = inherited
         self._inherited_fields = dict(inherited_fields or {})
@@ -864,20 +868,29 @@ class SessionSourceLedger:
         session, those of the earlier answers Node says those runs were given, and those of the label a child
         inherited. A run given turns of its own counts those and its own reads alone: it is given them because its
         person has lost a source of the chat, which it holds nothing of. Known even when the context is not: an unknown
-        context says that something else reached it, not that these did not."""
+        context says that something else reached it, not that these did not.
+
+        A service agent's run names only what Node, or its parent, says its person could open: the rest was read as
+        the agent, and a complete label doesn't tell the two apart."""
         principal = None if run_id in self._pinned else self._principal(run_id)
-        named = set(self._inherited_records)
+        as_agent = self._reads_as_agent
+        whole = self._inherited is not None and self._inherited.complete
+        named: set[str] = set() if as_agent and whole else set(self._inherited_records)
         for run in self.provenance.runs:
             if run != run_id and (principal is None or self._principal(run) != principal):
                 continue
-            named.update(s.record_id for s in self.provenance.sources(run) if isinstance(s, RecordRef))
+            if not as_agent:
+                named.update(s.record_id for s in self.provenance.sources(run) if isinstance(s, RecordRef))
             for event in self.provenance.events_of(run):
-                if event.type == CITATIONS_EVENT:
+                if event.type == CITATIONS_EVENT and not as_agent:
                     named |= own_record_ids(event.data)
                 elif event.type == HISTORY_LABELLED_EVENT and event.writer == "node":
+                    label = event.data.get("label")
+                    if as_agent and isinstance(label, dict) and label.get("complete") is True:
+                        continue
                     # Read as sent: `label_from_wire` keeps no source of an unknown label.
-                    named |= _wire_records(event.data.get("label"))
-        if self._inherited is not None:
+                    named |= _wire_records(label)
+        if self._inherited is not None and not as_agent:
             named.update(s.record_id for s in self._inherited.sources if s.record_id)
         return frozenset(named)
 

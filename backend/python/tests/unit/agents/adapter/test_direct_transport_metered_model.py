@@ -1,6 +1,6 @@
 """The direct SDK transports skip LangChain callbacks. A model carrying a callback that
-must see every call (one that records token usage, say) stays on LangChain under
-`PIPESHUB_AGENT_TRANSPORT=direct`; any other keeps the direct arm."""
+must see every call (one that records token usage, say) still takes the direct arm under
+`PIPESHUB_AGENT_TRANSPORT=direct`, its transport firing those callbacks (`spend_callbacks.py`)."""
 
 from __future__ import annotations
 
@@ -45,10 +45,8 @@ def test_a_model_is_metered_only_when_a_callback_says_so(callbacks: object, *, m
     assert meters_spend_through_callbacks(_openai(callbacks)) is metered
 
 
-@pytest.mark.parametrize(("callbacks", "arm"), [([_Metering()], "langchain"), ([_Tracing()], "direct")])
-def test_the_harness_keeps_a_metered_model_on_langchain(
-    monkeypatch: pytest.MonkeyPatch, callbacks: list, arm: str,
-) -> None:
+@pytest.mark.parametrize("callbacks", [[_Metering()], [_Tracing()]], ids=["metered", "traced"])
+def test_the_harness_takes_the_direct_arm_for_any_model(monkeypatch: pytest.MonkeyPatch, callbacks: list) -> None:
     from app.harness.assembly import model as harness_model
 
     monkeypatch.setenv("PIPESHUB_AGENT_TRANSPORT", "direct")
@@ -69,11 +67,29 @@ def test_the_harness_keeps_a_metered_model_on_langchain(
 
     _transport, name = harness_model.build_transport(_openai(callbacks), model_name="gpt-5.6-luna", model_key="k")
 
-    assert name == arm
+    assert name == "direct"
+    assert built == []
 
 
-def test_the_classic_loop_skips_direct_for_a_metered_model() -> None:
-    from app.agents.agent_loop.factory import _direct_skipped_for_metering
+@pytest.mark.parametrize(("callbacks", "wrapped"), [([_Metering()], True), ([_Tracing()], False)])
+def test_a_metered_models_direct_transport_fires_its_spend_callbacks(
+    monkeypatch: pytest.MonkeyPatch, callbacks: list, *, wrapped: bool,
+) -> None:
+    from app.agents.agent_loop import direct_transport
+    from app.agents.agent_loop.spend_callbacks import SpendCallbacksTransport
 
-    assert _direct_skipped_for_metering(_openai([_Metering()])) is True
-    assert _direct_skipped_for_metering(_openai([_Tracing()])) is False
+    sdk = object()
+    monkeypatch.setattr(direct_transport, "_sdk_transport", lambda *_a, **_k: sdk)
+
+    transport = direct_transport.build_direct_transport(_openai(callbacks), model_name="gpt-5.6-luna")
+
+    assert isinstance(transport, SpendCallbacksTransport) is wrapped
+    assert (transport is sdk) is not wrapped
+
+
+def test_no_direct_path_is_still_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.agents.agent_loop import direct_transport
+
+    monkeypatch.setattr(direct_transport, "_sdk_transport", lambda *_a, **_k: None)
+
+    assert direct_transport.build_direct_transport(_openai([_Metering()])) is None

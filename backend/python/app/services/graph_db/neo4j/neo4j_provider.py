@@ -208,7 +208,11 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
-from app.services.graph_db.common.name_match import cypher_name_key, name_query_params
+from app.services.graph_db.common.name_match import (
+    cypher_file_name,
+    cypher_name_key,
+    name_query_params,
+)
 from app.services.graph_db.common.org_scope import (
     cypher_agent_in_org,
     cypher_app_in_org,
@@ -615,6 +619,11 @@ def _cypher_hub_origin(v: str) -> str:
             f"THEN 'COLLECTION' ELSE 'CONNECTOR' END")
 
 
+def _cypher_shown_weburl(v: str) -> str:
+    """``v``'s webUrl, or null unless ``hideWeburl`` is absent or false, as ``entities.shown_weburl`` reads a document."""
+    return f"CASE WHEN coalesce({v}.hideWeburl, false) <> false THEN null ELSE {v}.webUrl END"
+
+
 def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
     """A knowledge hub date: the source's own for a connector node, the upload's
     for a collection item (its source date is the file's, not when it was added)."""
@@ -813,6 +822,9 @@ _KH_CHILDREN_ORDER_DDL = (f"CREATE INDEX {KH_CHILDREN_ORDER_INDEX} IF NOT EXISTS
 # whatever its statistics. Each has its unhinted twin, run where the index is refused (`_execute_hinted`).
 _KH_WINDOW_ORDER_HINT = "USING INDEX SEEK kh_ur:NODE_RELATION(khFrom, khOrd, khChild)"
 _KH_STUBS_ORDER_HINT = "USING INDEX SEEK kh_r:NODE_RELATION(khFrom, khOrd, khChild)"
+# A batch read of records by external id names its (externalRecordId, connectorId) index: a plan cached while the graph
+# was near empty can pick the connectorId index instead and scan the whole connector for every id.
+_RECORD_EXTERNAL_ID_HINT = "USING INDEX SEEK r:Record(externalRecordId, connectorId)"
 # The order stamps on an edge; never part of an edge document handed out (`node_validator.INTERNAL_PROPERTIES` lists them too).
 _KH_EDGE_INTERNAL_PROPERTIES = frozenset({"khFrom", "khOrd", "khChild"})
 # What the backend derives and keeps itself on records, groups and hierarchy edges: never taken from a caller's document, which could
@@ -6152,20 +6164,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
     ) -> dict[str, Record]:
-        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query."""
+        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query, on the index named by
+        ``_RECORD_EXTERNAL_ID_HINT`` (without it a stale plan was seen scanning the connector, ~0.5 s a call on 15k records)."""
         wanted = list(dict.fromkeys(external_ids))
         if not wanted:
             return {}
-        query = f"""
-        UNWIND $external_ids AS external_id
-        MATCH (r:Record {{externalRecordId: external_id, connectorId: $connector_id}})
-        WHERE {cypher_record_visibility("r", visibility)}
-        WITH external_id, head(collect(r)) AS r
-        RETURN external_id, r
-        """
+        def lookup(hint: str) -> str:
+            return f"""
+            UNWIND $external_ids AS external_id
+            MATCH (r:Record {{externalRecordId: external_id, connectorId: $connector_id}})
+            {hint  # vocabulary: closed (hint is _RECORD_EXTERNAL_ID_HINT or empty, the two calls below)
+            }
+            WHERE {cypher_record_visibility("r", visibility)}
+            WITH external_id, head(collect(r)) AS r
+            RETURN external_id, r
+            """
         try:
-            results = await self.client.execute_query(
-                query, parameters={"external_ids": wanted, "connector_id": connector_id}, txn_id=transaction,
+            results = await self._execute_hinted(
+                lookup(_RECORD_EXTERNAL_ID_HINT), lookup(""),
+                {"external_ids": wanted, "connector_id": connector_id}, transaction, index="record_external_id",
             )
             return {
                 row["external_id"]: Record.from_arango_base_record(
@@ -8293,6 +8310,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        transaction: str | None = None,
     ) -> dict | None:
         """Get user by user ID; with ``org_id``, only a user of that organisation.
         Memoized for the current chat turn (see `app.utils.turn_memo`): a turn
@@ -8303,7 +8321,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         from app.utils.turn_memo import memo
 
         try:
-            user = await memo(
+            user = await self._get_user_by_user_id(user_id, org_id, transaction) if transaction else await memo(
                 ("user_by_user_id", user_id, org_id), lambda: self._get_user_by_user_id(user_id, org_id)
             )
         except Exception as e:
@@ -8313,7 +8331,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return None
         return copy.deepcopy(user)
 
-    async def _get_user_by_user_id(self, user_id: str, org_id: str | None = None) -> dict | None:
+    async def _get_user_by_user_id(
+        self, user_id: str, org_id: str | None = None, transaction: str | None = None
+    ) -> dict | None:
         scoped = org_id is not None
         org_filter = f"WHERE {cypher_user_in_org('u', '$org_id')}" if scoped else ""
         query = f"""
@@ -8325,6 +8345,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         results = await self.client.execute_query(
             query,
             parameters={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
+            txn_id=transaction,
             plain=True,
         )
         if results:
@@ -8921,6 +8942,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         app_type: str | None = None,
         raise_on_error: bool = False,
         app_ids: list[str] | None = None,
+        transaction: str | None = None,
     ) -> list[dict]:
         """Get all apps for an organization"""
         try:
@@ -8943,6 +8965,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             results = await self.client.execute_query(
                 query,
                 parameters={"org_id": org_id, "app_type": app_type, "app_ids": app_ids},
+                txn_id=transaction,
                 plain=True,
             )
 
@@ -16670,6 +16693,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             user_role = None
 
             # Check permissions based on origin type
+            # No access answers as a missing record does, so the answer does not tell that the id exists.
             if origin == OriginTypes.UPLOAD.value:
                 # KB record - check KB permissions
                 kb_context = await self._get_kb_context_for_record(record_id)
@@ -16677,15 +16701,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     return {
                         "success": False,
                         "code": 404,
-                        "reason": f"Knowledge base context not found for record {record_id}"
+                        "reason": f"Record not found: {record_id}"
                     }
 
                 user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key, org_id=org_id)
                 if not user_role:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "Insufficient KB permissions. Required: OWNER, WRITER, READER"
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}"
                     }
 
             elif origin == OriginTypes.CONNECTOR.value:
@@ -16696,8 +16720,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )).node_ids:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "You do not have access to this record"
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}"
                     }
 
                 # Check if connector is enabled before allowing reindex
@@ -23422,7 +23446,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         if search_query:
             params.update(name_query_params(search_query))
-            conditions.append(f"{cypher_name_key('node.name')} CONTAINS $kh_search")
+            named = f"{cypher_name_key('node.name')} CONTAINS $kh_search"
+            conditions.append(f"({named} OR {cypher_file_name('node.name', 'node.id')})" if "kh_ext" in params else named)
 
         if node_types:
             params["kh_node_types"] = node_types
@@ -23574,7 +23599,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "sizeInBytes": f"{node_var}.sizeInBytes",
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
-            "webUrl": f"{node_var}.webUrl",
+            "webUrl": _cypher_shown_weburl(node_var),
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"coalesce({node_var}.isInternal, false)",
             "isPlaceholder": f"coalesce({node_var}.isPlaceholder, false)",
@@ -27536,15 +27561,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
         Any connector may list them: the walks, not the connectorId, place a node."""
         name = "kh_c.khSortName" if state else "coalesce(kh_c.name, kh_c.recordName, kh_c.groupName)"
+        binds = name_query_params(search)
+        file = f" OR {cypher_file_name(name, 'kh_c.id')}" if "kh_ext" in binds else ""
         rows = await self._kh_query(f"""
         MATCH (kh_c:Record|RecordGroup)
         WHERE kh_c.orgId = $org_id
           AND NOT {self._kh_deleted("kh_c", state=state)}
-          AND {cypher_name_key(name)} CONTAINS $kh_search
+          AND ({cypher_name_key(name)} CONTAINS $kh_search{file})
         WITH kh_c.id AS kh_name_matches LIMIT $kh_cap
         RETURN collect(kh_name_matches) AS ids
         """, parameters={
-            "org_id": org_id, **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            "org_id": org_id, **binds, "kh_cap": self._KH_NAME_FIRST_MAX + 1,
         }, txn_id=transaction)
         ids = (rows or [{}])[0].get("ids") or []
         return None if len(ids) > self._KH_NAME_FIRST_MAX else ids
@@ -29313,6 +29340,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return {str(r["id"]) for r in rows or []}
 
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See :meth:`IGraphDBProvider.org_node_kinds`: one seek per id and label, on the org's own nodes. An app is the
+        org's by the shared app rule (``cypher_app_in_org``), so one the orgId backfill left unstamped still counts; a
+        record or group with no orgId is the org's when its connector is."""
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids or not org_id:
+            return {}
+        order = (CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
+        owned = (f"(n.orgId = $org_id OR (coalesce(n.orgId, '') = '' AND EXISTS {{ MATCH (kh_nc:App {{id: n.connectorId}})"
+                 f" WHERE {cypher_app_in_org('kh_nc', '$org_id')} }}))")
+        parts = [
+            f"""UNWIND $ids AS nid MATCH (n:{collection_to_label(coll)} {{id: nid}})
+            WHERE {cypher_app_in_org("n", "$org_id") if coll == CollectionNames.APPS.value else owned}
+              AND {cypher_live_record("n")} RETURN n.id AS id, '{coll}' AS kind"""
+            for coll in order
+        ]
+        rows = await self.client.execute_query(" UNION ALL ".join(parts), parameters={"ids": ids, "org_id": org_id})
+        found: dict[str, str] = {}
+        for row in sorted(rows or [], key=lambda r: order.index(r["kind"])):
+            found.setdefault(str(row["id"]), str(row["kind"]))
+        return found
+
     async def get_vrid_copies(
         self,
         org_id: str,
@@ -29398,8 +29447,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
         return results
 
-    # A record a title may name: live, neither a placeholder nor internal.
-    _PLAIN_TITLE_RECORD = """coalesce(rec.isDeleted, false) = false
+    # A record a title may name: live (as every store reads it: a non-boolean flag is live), neither a placeholder nor
+    # internal.
+    _PLAIN_TITLE_RECORD = f"""{cypher_live_record("rec")}
               AND NOT coalesce(rec.isPlaceholder = true, false) AND NOT coalesce(rec.isInternal = true, false)"""
 
     @staticmethod
@@ -30883,13 +30933,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WHEN n:Record THEN {
                 id: n.id, name: n.recordName,
                 nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END,
-                subType: n.recordType, connector: n.connectorName, webUrl: n.webUrl,
+                subType: n.recordType, connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
                 recordType: n.recordType, indexingStatus: n.indexingStatus}
               WHEN n:RecordGroup THEN {
                 id: n.id, name: n.groupName, nodeType: 'recordGroup',
                 subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION'
                               ELSE coalesce(n.groupType, n.connectorName) END,
-                connector: n.connectorName, webUrl: n.webUrl,
+                connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
                 recordType: null, indexingStatus: null}
               ELSE {
                 id: n.id, name: n.name, nodeType: 'app', subType: n.type,
@@ -30974,7 +31024,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
-                webUrl: v.webUrl,
+                webUrl: """ + _cypher_shown_weburl("v") + """,
                 relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,
                 userRole: null

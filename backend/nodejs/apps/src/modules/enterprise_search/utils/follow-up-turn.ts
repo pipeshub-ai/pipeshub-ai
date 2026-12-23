@@ -128,7 +128,9 @@ export async function appendPlainFollowUp(
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    // The run's id too, so its asker can still stop it after a reload.
+    { authorUserId, ...sentRunId(body) },
+    body.reasoningEffort,
   );
   const sessionPatch = {
     status: CONVERSATION_STATUS.INPROGRESS,
@@ -186,7 +188,10 @@ export async function plainFollowUpContext(
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
   const agentKey = (conversation as { agentKey?: unknown }).agentKey;
-  const agentChat = typeof agentKey === 'string' && agentKey !== '';
+  // A project's own sources are no more its asker's pick than an agent's are.
+  const agentChat =
+    (typeof agentKey === 'string' && agentKey !== '') ||
+    conversation.projectId != null;
   const sender = viewerOf(
     String(turn.run.requestedBy ?? conversation.userId),
     String(conversation.orgId),

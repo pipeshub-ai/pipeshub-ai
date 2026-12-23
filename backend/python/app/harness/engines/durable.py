@@ -150,6 +150,7 @@ from app.harness.write_identity.settings import use_write_identity
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
+from app.utils.output_language import build_response_language
 from app.utils.record_access import knowledge_reader_of
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
@@ -186,6 +187,7 @@ from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
 from harness_core.journal.types import (
+    AGENT_READS,
     KNOWLEDGE_EXPORTS,
     PROVENANCE_RECORDS,
     REPOSITORY_FETCHES,
@@ -697,7 +699,9 @@ class PipesHubEngineAssembler:
                     tool_state=env.context.tool_state,
                 )
                 content = await container.content_store()
-                citations = CitationJournal(env.context, registry=registry, log=log)
+                citations = CitationJournal(
+                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+                )
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
                 mounted = await mounted_skills(
@@ -913,6 +917,7 @@ class PipesHubEngineAssembler:
 
         binding = attempt_binding(claim)
         cited = JournalCitationSink(env.context.tool_state, citations_for)
+        reads_as_agent = knowledge_reader_of(env.context) != (claim.run.actor_id if claim.run is not None else "")
         # The kernel feeds this ledger the session's stream: the flow rule reads what the run has read from it, and the
         # conversation's grants come from it and from what the child's admission pinned of its parent's.
         sessions = SessionSourceLedger(
@@ -921,6 +926,7 @@ class PipesHubEngineAssembler:
             inherited_fields=inherited_fields(claim.spec),
             inherited_records=inherited_records(claim.spec),
             pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
+            reads_as_agent=reads_as_agent,
         )
         ledger = GrantingLedger(sessions, inherited_grants(claim.spec, enabled=conversation_grants))
 
@@ -1113,7 +1119,7 @@ class PipesHubEngineAssembler:
         publisher = WorkspaceArtifactPublisher(
             RegistryArtifactStore(
                 env.context.artifact_registry, actor,
-                read_as_agent=knowledge_reader_of(env.context) != actor.user_id,
+                read_as_agent=reads_as_agent,
                 read_back=lambda: noted_inputs(env.context.tool_state),
             ),
             TaskCardPublicationLog(attempt, presenter),
@@ -1166,8 +1172,9 @@ class PipesHubEngineAssembler:
             withhold=withholding(catalog),
             # G-05: the sources the run read; the kernel reads the workspace its turns saved.
             verify=VerifyPorts(citations=RunCitationSources(env.context)) if verify_gate(claim.spec) is not None else None,
-            # G-52: the person's language, from the run's pinned locale, at the first task's tail.
-            answer_language=engine_answer_language(claim.run),
+            # G-52: the organization's answer language, else the person's from the run's pinned locale, at the first
+            # task's tail.
+            answer_language=build_response_language(env.context.response_language) or engine_answer_language(claim.run),
         )
 
     def _repository_tools(

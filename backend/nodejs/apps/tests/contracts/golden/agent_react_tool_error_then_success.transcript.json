@@ -37,6 +37,7 @@
       "messageType": "user_query",
       "content": "What is the status of ticket T-42?",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",

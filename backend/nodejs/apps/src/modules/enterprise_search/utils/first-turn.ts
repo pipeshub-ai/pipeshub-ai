@@ -95,7 +95,9 @@ export async function createPlainFirstTurn(
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    // The run's id too, so its asker can still stop it after a reload.
+    { authorUserId, ...sentRunId(body) },
+    body.reasoningEffort,
   );
   const session = sessionFields(input, authorUserId, orgId);
   const [{ conversation, userRow }, sourcesGiven] = await Promise.all([
@@ -106,7 +108,11 @@ export async function createPlainFirstTurn(
       viewerOf(authorUserId, orgId),
       userMessage.appliedFilters,
       { recordIds: [], complete: true },
-      { agentChat: input.target.kind === 'agent' },
+      // A project's own sources are no more its asker's pick than an agent's are.
+      {
+        agentChat:
+          input.target.kind === 'agent' || session.projectId !== undefined,
+      },
     ),
   ]);
   return {

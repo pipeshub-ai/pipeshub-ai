@@ -312,6 +312,38 @@ async def test_what_an_earlier_answer_read_as_an_agent_is_asked_of_readers_and_n
     assert await world.opens(report)
 
 
+async def test_a_service_agent_s_file_closes_with_what_its_asker_brought_and_not_with_what_the_agent_read(world: _World) -> None:
+    """rec-A was named with @ in an earlier turn and upload-1 is attached to this one; the agent itself read rec-R."""
+    world.graph.access.revoke("rec-R", user="maker")
+    context = world.turn(
+        "rec-R", calls=(SEARCH,), knowledge_user_id="agent-account", service_agent=True, attachments=[{"recordId": "upload-1"}],
+        previous_conversations=[{"role": "bot_response", "content": "a"}],
+        sources_given={"recordIds": ["rec-A", "rec-R"], "mayLack": ["rec-R"], "complete": True},
+    )
+    report = await world.saved(context)
+    entry = await world.entry(report)
+    assert (entry.source_record_ids, entry.named_record_ids) == (["rec-A", "rec-R"], ["rec-A", "upload-1"])
+    assert await world.opens(report)
+    for brought in ("rec-A", "upload-1"):
+        world.graph.access.revoke(brought, user="maker")
+        assert not await world.opens(report)
+        world.graph.access.grant(brought, user="maker")
+        assert await world.opens(report)
+
+
+async def test_a_note_of_another_tool_does_not_stand_for_a_read_nobody_noted(world: _World) -> None:
+    first = await world.report(["rec-A"])
+    read = {"tool_name": "artifacts__get_artifact_content", "status": "success"}
+    context = world.turn(calls=(RUN_CODE, read))
+    pin = [{"artifact_id": first, "version": 1}]
+    await note_artifact_inputs(context, world.registry, MAKER, pin)
+    assert request_sources(context) is None
+    # Staged before and read back now: its sources are known already, and the read is noted.
+    await note_artifact_inputs(context, world.registry, MAKER, pin, read_back=True)
+    assert request_sources(context) == {"rec-A"}
+    assert answer_names_all(context.tool_state, sources_read_of_state(context.tool_state) or {})
+
+
 async def test_a_search_hit_deleted_since_does_not_close_the_chat_s_later_files(world: _World) -> None:
     """An earlier answer read rec-R without using it, and rec-R was deleted at its source: no access of the maker's was
     lost. rec-A, lost while the turn works, was."""

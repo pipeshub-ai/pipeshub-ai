@@ -9,7 +9,7 @@ import inspect
 import json
 import logging
 from typing import Any
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
 
@@ -439,6 +439,13 @@ class TestTurnPeople:
         graph.get_nodes_by_field_in.side_effect = lambda _c, _f, ids, **_: [
             {"id": i, "isFile": kinds[i]} for i in ids if i in kinds
         ]
+
+        async def org_node_kinds(org: str, ids: list[str]) -> dict[str, str]:
+            # The people check asks only for the turn's own org.
+            assert org == ORG_ID, org
+            return {i: "records" for i in ids if i in kinds}
+
+        graph.org_node_kinds = AsyncMock(side_effect=org_node_kinds)
         filters = {"people": [{"roles": ["author"], "ids": [person]}]} if person else {}
         ok, payload = await KnowledgeHub(_state(graph, filters=filters, retrieval_service=self._engine())).list_files(
             query="doc",

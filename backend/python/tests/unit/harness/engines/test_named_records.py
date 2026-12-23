@@ -305,8 +305,42 @@ async def test_an_engine_run_that_read_as_its_agent_leaves_the_file_to_the_asker
     graph, registry = world
     graph.access.revoke("rec-1", user="owner")
     store = RegistryArtifactStore(registry, OWNER, read_as_agent=True)
-    made = await _published(store, sources=frozenset({"rec-1"}), named=frozenset({"rec-1"}))
+    made = await _published(store, sources=frozenset({"rec-1"}), named=frozenset())
     assert await store.content(RUN, made, 1) == b"v1"
+
+
+async def test_what_the_asker_brought_to_an_agent_s_chat_closes_the_engine_s_file(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService],
+) -> None:
+    graph, registry = world
+    store = RegistryArtifactStore(registry, OWNER, read_as_agent=True)
+    made = await _published(store, sources=None, named=frozenset({"rec-1"}))
+    assert await store.content(RUN, made, 1) == b"v1"
+    graph.access.revoke("rec-1", user="owner")
+    with pytest.raises(ArtifactNotWritable):
+        await store.content(RUN, made, 1)
+
+
+def test_a_service_agent_s_run_names_only_what_its_person_is_said_to_have_brought() -> None:
+    """The session's reads were the agent's, and so may be the sources of a complete label."""
+    stream, world = Stream(), PipesHubLedgerWorld()
+    ledger = SessionSourceLedger(tool_names=TOOL_NAMES, reads_as_agent=True)
+    _history_named(stream, EARLIER, "rec-brought")
+    whole = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-agent"}]}
+    _ = stream.add(HISTORY_LABELLED_EVENT, {"transcriptDigest": "sha256:" + "1" * 64, "label": whole}, run_id=EARLIER, writer="node")
+    _admit(stream, EARLIER, "p_alice")
+    world.recorded(stream, EARLIER, "inv-e", ["rec-earlier"])
+    _admit(stream, ENGINE, "p_alice")
+    world.recorded(stream, ENGINE, "inv-1", ["rec-1"])
+    ledger.apply(stream.events)
+    assert named_records(ledger, ENGINE) == {"rec-brought"}
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_child_of_a_service_agent_s_run_names_what_its_parent_says_was_brought(complete: bool) -> None:
+    inherited = label_from_wire({"complete": complete, "sources": [{"kind": "indexed", "recordId": "rec-x"}]})
+    ledger = SessionSourceLedger(inherited=inherited, inherited_records=frozenset({"rec-x"}), reads_as_agent=True)
+    assert named_records(ledger, ENGINE) == (frozenset() if complete else {"rec-x"})
 
 
 @pytest.mark.parametrize("bind", [True, False])

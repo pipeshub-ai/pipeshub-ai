@@ -173,11 +173,12 @@ class LineageTracker:
         """What reached the run without it reading a record: the sources of the artifact versions it took in, over
         every step they were made in, and those of the chat's earlier answers. Of these only the ones the artifact's
         owner can open now, or that are published to them: any other is no access they had to lose, unless they could
-        open it when the run started (`opened_record_ids`) and the record is still there. Of what a service agent's run took in, only what the owner
-        of each artifact had to be able to open."""
+        open it when the run started (`opened_record_ids`) and the record is still there. Of what a service agent's run
+        took in, only those, which the owner brought to the chat, and what the owner of each artifact had to be able to
+        open."""
         as_agent = provenance.read_as_agent
-        could_open: frozenset[str] = frozenset() if as_agent else frozenset(provenance.opened_record_ids)
-        given: set[str] = set() if as_agent else {*could_open, *provenance.given_record_ids}
+        could_open = frozenset(provenance.opened_record_ids)
+        given = {*could_open, *(() if as_agent else provenance.given_record_ids)}
         pins = {(pin.artifact_id, pin.version) for pin in provenance.input_artifacts}
         try:
             for entry, agent_made in await self._entries_of(org_id, pins):

@@ -538,6 +538,7 @@ class ArtifactManager:
         # What the model makes of this file next was made from the file's own sources too.
         await note_artifact_inputs(
             self.chat_state, registry, actor, [{"artifact_id": metadata.artifact_id, "version": metadata.version}],
+            read_back=True,
         )
         total = len(text)
         start = max(0, offset)
