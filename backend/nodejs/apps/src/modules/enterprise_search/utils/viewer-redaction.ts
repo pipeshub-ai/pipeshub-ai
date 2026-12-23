@@ -924,8 +924,8 @@ export interface RedactOptions<M> {
    */
   agentReadsCount?: boolean;
   /**
-   * The rows are an agent's chat: what its questions' filters name that their asker did not name with @ is the agent's
-   * own knowledge (`namedByAsker`), which the run only narrowed its search to. The viewer's own answer is judged without
+   * The rows are an agent's or a project's chat: what its questions' filters name that their asker did not name with @
+   * is the agent's (the project's) own knowledge (`namedByAsker`), which the run only narrowed its search to. The viewer's own answer is judged without
    * it, as a service agent's is: a run never read past what its asker (or the agent) could open, so the asker has lost
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
@@ -1644,7 +1644,7 @@ export interface TurnViewOptions {
   deadline?: number;
   /** Add the viewer's display provenance to the shown citations (`RedactOptions.provenance`): a read, never history. */
   provenance?: boolean;
-  /** The rows are an agent's chat (`RedactOptions.agentChat`). */
+  /** The rows are an agent's or a project's chat (`RedactOptions.agentChat`). */
   agentChat?: boolean;
 }
 
