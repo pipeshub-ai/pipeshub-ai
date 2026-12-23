@@ -8705,7 +8705,7 @@
       "emptyPrompt": "Search for a function, method or class above to see what calls it and what it calls.",
       "disclosure": "Shows only what you can access.",
       "legendInferred": "Dashed: inferred link",
-      "disabled": "The code graph isn't enabled.",
+      "disabled": "The knowledge graph is turned off. An administrator can turn it on in Labs.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Choose a repository",

@@ -8843,7 +8843,7 @@
       "emptyPrompt": "Vyhledejte nahoře funkci, metodu nebo třídu a uvidíte, co ji volá a co volá ona.",
       "disclosure": "Zobrazuje jen to, k čemu máte přístup.",
       "legendInferred": "Přerušovaná čára: odvozená vazba",
-      "disabled": "Graf kódu není povolen.",
+      "disabled": "Znalostní graf je vypnutý. Správce ho může zapnout v Labs.",
       "search": {
         "repo": "Repozitář",
         "repoPlaceholder": "Vyberte repozitář",

@@ -8581,7 +8581,7 @@
       "emptyPrompt": "在上方搜索函数、方法或类，查看谁调用了它以及它调用了谁。",
       "disclosure": "仅显示你有权访问的内容。",
       "legendInferred": "虚线：推断的链接",
-      "disabled": "代码图谱未启用。",
+      "disabled": "知识图谱已关闭。管理员可以在实验室中开启。",
       "search": {
         "repo": "仓库",
         "repoPlaceholder": "选择仓库",

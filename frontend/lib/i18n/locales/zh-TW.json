@@ -8581,7 +8581,7 @@
       "emptyPrompt": "在上方搜尋函式、方法或類別，查看誰呼叫它以及它呼叫了誰。",
       "disclosure": "僅顯示你有權存取的內容。",
       "legendInferred": "虛線：推斷的連結",
-      "disabled": "程式碼圖譜未啟用。",
+      "disabled": "知識圖譜已關閉。管理員可以在實驗室中開啟。",
       "search": {
         "repo": "儲存庫",
         "repoPlaceholder": "選擇儲存庫",
