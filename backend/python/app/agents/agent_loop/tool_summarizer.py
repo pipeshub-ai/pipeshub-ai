@@ -439,7 +439,10 @@ def _run_code_result(args: dict[str, Any], result: "ToolResult") -> str | None:
     parts = [f"exit {code}", line] if line else [f"exit {code}"]
     files = parsed.get("artifacts")
     if isinstance(files, list) and files:
-        names = [str(f).rsplit("/", 1)[-1] for f in files[:_MAX_SUMMARY_ITEMS]]
+        names = [
+            str(f.get("name") or "file") if isinstance(f, dict) else str(f).rsplit("/", 1)[-1]
+            for f in files[:_MAX_SUMMARY_ITEMS]
+        ]
         parts.append(", ".join(names) + (f" (+{len(files) - len(names)} more)" if len(files) > len(names) else ""))
     return " · ".join(parts)
 
