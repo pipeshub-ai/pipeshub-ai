@@ -123,6 +123,7 @@ from app.services.artifact_registry.access import (
 )
 from app.utils.conversation_tasks import register_task
 from app.utils.env_flags import SANDBOX_ALLOW_NETWORK, env_flag
+from app.utils.error_class import error_text
 from app.utils.log_redaction import redact_secrets_in_text
 from harness_core.mime import mime_for
 
@@ -909,7 +910,7 @@ async def _resolve_input_artifacts(
             )
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             logger.warning(
-                "_resolve_input_artifacts: ref %r not found or access denied: %s", ref, exc,
+                "_resolve_input_artifacts: ref %r not found or access denied: %s", ref, error_text(exc),
             )
             _try_upload(ref)
             continue

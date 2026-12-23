@@ -82,7 +82,12 @@ from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
 from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import classify_error, log_failure, model_key_level
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
@@ -1013,7 +1018,7 @@ class ExcelParser:
             return sheet_data
 
         except Exception as e:
-            self.logger.debug(f"Error processing sheet {sheet.title}: {e}")
+            self.logger.debug(f"Error processing sheet {sheet.title}: {error_text(e)}")
             raise
 
     async def find_tables(self, sheet: Worksheet, llm: BaseChatModel) -> list[dict[str, Any]]:
@@ -1313,7 +1318,7 @@ class ExcelParser:
             return tables
 
         except Exception as e:
-            self.logger.debug(f"Error finding tables in sheet {sheet.title}: {e}")
+            self.logger.debug(f"Error finding tables in sheet {sheet.title}: {error_text(e)}")
             raise
 
     def _process_cell(self, cell: Cell | MergedCell, header: str | None, row: int, col: int) -> dict[str, Any]:
@@ -1368,7 +1373,7 @@ class ExcelParser:
                 },
             }
         except Exception as e:
-            self.logger.debug(f"Error processing cell at ({row}, {col}): {e}")
+            self.logger.debug(f"Error processing cell at ({row}, {col}): {error_text(e)}")
             raise
 
     def _count_empty_values(self, row: dict[str, Any]) -> int:
@@ -1518,7 +1523,7 @@ class ExcelParser:
         except NonRetryableError:
             raise
         except Exception as e:
-            self.logger.warning(f"Error in Excel header detection: {e}, defaulting to no headers")
+            self.logger.warning(f"Error in Excel header detection: {error_text(e)}, defaulting to no headers")
             return ExcelHeaderDetection(
                 has_headers=False,
                 num_header_rows=0,
@@ -1727,7 +1732,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             return tables
 
         except Exception as e:
-            self.logger.debug(f"Error getting tables in sheet {sheet_name}: {e}")
+            self.logger.debug(f"Error getting tables in sheet {sheet_name}: {error_text(e)}")
             raise
 
     async def get_table_summary(self, table: dict[str, Any]) -> str:
@@ -1870,7 +1875,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             self.logger.info(f"Generated natural language descriptions for {len(descriptions)} rows")
             return descriptions
         except Exception as e:
-            self.logger.debug(f"Error converting rows to natural language text: {e}")
+            self.logger.debug(f"Error converting rows to natural language text: {error_text(e)}")
             raise
 
     async def process_sheet_with_summaries(
