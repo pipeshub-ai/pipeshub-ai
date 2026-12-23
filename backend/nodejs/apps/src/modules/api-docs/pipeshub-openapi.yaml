@@ -38925,6 +38925,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The store that holds sign-in sessions is briefly unavailable. Safe to retry after the
+            number of seconds in the `Retry-After` header.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /userAccount/authenticate:
     post:
       tags:
@@ -39054,7 +39062,9 @@ paths:
         '503':
           description: |
             The identity provider could not be reached: the connection to Google's
-            signing-key endpoint, or to Microsoft's, was refused or dropped. Safe to retry.
+            signing-key endpoint, or to Microsoft's, was refused or dropped. Also returned, with a
+            `Retry-After` header, while the store that holds sign-in sessions is briefly unavailable.
+            Safe to retry.
           content:
             application/json:
               schema:
