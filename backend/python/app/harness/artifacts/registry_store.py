@@ -205,9 +205,9 @@ class RegistryArtifactStore:
                 source_record_ids=(
                     sorted(provenance.source_records) if provenance.source_records is not None else None
                 ),
-                named_record_ids=(
-                    sorted(provenance.named_records) if provenance.named_records is not None else None
-                ),
+                # What the session read, not the engine's own work alone: one deleted since is not named.
+                named_record_ids=None if provenance.named_records is None else [],
+                opened_record_ids=sorted(provenance.named_records or ()),
                 read_as_agent=self._read_as_agent,
             ),
         )

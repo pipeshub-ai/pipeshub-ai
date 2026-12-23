@@ -102,6 +102,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    inherited_records,
     spec_pins_history,
 )
 from app.harness.memories import recalled_event_for, source_free
@@ -918,6 +919,7 @@ class PipesHubEngineAssembler:
             tool_names={effect.tool_id: name for name, effect in granted.items()},
             inherited=inherited_label(claim.spec),
             inherited_fields=inherited_fields(claim.spec),
+            inherited_records=inherited_records(claim.spec),
             pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
         )
         ledger = GrantingLedger(sessions, inherited_grants(claim.spec, enabled=conversation_grants))

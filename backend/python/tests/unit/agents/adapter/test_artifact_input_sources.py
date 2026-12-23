@@ -31,6 +31,7 @@ from app.agents.agent_loop.sandbox_bridge import (
     coding_sandbox_artifact_staging,
 )
 from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+from app.config.constants.arangodb import CollectionNames
 from app.harness.citations import CitationJournal
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.sources_read import sources_read_of_state
@@ -311,6 +312,25 @@ async def test_what_an_earlier_answer_read_as_an_agent_is_asked_of_readers_and_n
     assert await world.opens(report)
 
 
+async def test_a_search_hit_deleted_since_does_not_close_the_chat_s_later_files(world: _World) -> None:
+    """An earlier answer read rec-R without using it, and rec-R was deleted at its source: no access of the maker's was
+    lost. rec-A, lost while the turn works, was."""
+    world.graph.nodes[CollectionNames.RECORDS.value]["rec-R"]["isDeleted"] = True
+    context = world.turn(
+        previous_conversations=[{"role": "bot_response", "content": "a"}],
+        sources_given={"recordIds": ["rec-A", "rec-R"], "complete": True},
+    )
+    for record in ("rec-A", "rec-R"):
+        world.graph.access.revoke(record, user="maker")
+    report = await world.saved(context)
+    entry = await world.entry(report)
+    # The rest stays named for everyone else.
+    assert (entry.source_record_ids, entry.named_record_ids) == (["rec-A", "rec-R"], ["rec-A"])
+    assert not await world.opens(report)
+    world.graph.access.grant("rec-A", user="maker")
+    assert await world.opens(report)
+
+
 async def test_a_source_lost_while_the_turn_works_is_still_named(world: _World) -> None:
     """The maker could open it when the turn was given the answer that used it."""
     context = world.turn(
@@ -384,6 +404,24 @@ def test_an_answer_says_that_it_names_all_only_when_it_does(
 
 
 # ---- at the limit ----
+
+
+async def test_past_the_limit_what_the_answers_used_is_kept_before_what_was_only_read(world: _World) -> None:
+    """The ids the answers used are sent first. What the turn read itself is kept before either."""
+    read = [f"rec-{i:05}" for i in range(MAX_PROVENANCE_SOURCES + 1)]
+    for record in ("used-z", *read):
+        world.graph.add_record(record, org_id=ORG, readers=("maker",))
+    context = world.turn(
+        "rec-A", calls=(SEARCH,), previous_conversations=[{"role": "bot_response", "content": "a"}],
+        sources_given={"recordIds": ["used-z", *read], "complete": False},
+    )
+    report = await world.saved(context)
+    entry = await world.entry(report)
+    assert entry.named_record_ids is not None and len(entry.named_record_ids) == MAX_PROVENANCE_SOURCES
+    assert {"used-z", "rec-A"} <= set(entry.named_record_ids)
+    assert await world.opens(report)
+    world.graph.access.revoke("used-z", user="maker")
+    assert not await world.opens(report)
 
 
 async def test_past_the_limit_a_file_keeps_the_first_names_and_closes_with_them(world: _World) -> None:

@@ -147,6 +147,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    inherited_records,
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
@@ -759,6 +760,7 @@ class PipesHubRuntimeAssembler:
             sessions = SessionSourceLedger(
                 inherited=inherited_label(claim.spec),
                 inherited_fields=inherited_fields(claim.spec),
+                inherited_records=inherited_records(claim.spec),
                 pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
             )
             ledger = (
@@ -786,7 +788,6 @@ class PipesHubRuntimeAssembler:
                 env.context.tool_state,
                 lambda: sessions.named_records(run.run_id),
                 lambda: sessions.names_every_source(run.run_id, accounted=adds_no_content),
-                pinned=run.history_pinned,
             )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned

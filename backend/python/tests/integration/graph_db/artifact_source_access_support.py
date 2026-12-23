@@ -133,7 +133,7 @@ class SourceWorld:
                 version=0, run_id="run-1", task_id="t",
                 source_record_ids=None if sources is None else [self.id(s) for s in sources],
                 named_record_ids=None if named is None else [self.id(s) for s in named],
-                given_record_ids=[self.id(s) for s in given or ()], given_opened=given is not None,
+                opened_record_ids=[self.id(s) for s in given or ()],
             ),
         )
         return made.artifact_id
@@ -224,6 +224,7 @@ async def a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_not(w:
     for name in ("src", "other"):
         await w.lose(w.id(name), "maker")
     assert await w.graph.update_node(w.id("other"), C.RECORDS.value, {"isDeleted": True})
+    # `other`: found by an earlier search of the chat, and deleted before this file is made.
     report = await w.make(None, given=["src", "other", "no-record"])
     (entry,) = await w.registry.lineage.provenance_of(report)
     assert entry.named_record_ids == [w.id("src")]

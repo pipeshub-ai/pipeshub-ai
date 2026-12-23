@@ -23,9 +23,10 @@ read any of these.
 The records that are known are kept even then (`named_record_ids`), for the
 artifact's owner: it stays theirs while they can open those. What earlier
 answers of the chat used counts for the owner the same way: they could open it
-when the turn started, so one lost while the turn works is still named. What
-they may never have been able to open (`mayLack`, artifacts read back) counts as
-far as they can open it (`given_record_ids`, `input_artifacts`).
+when the turn started, so one lost while the turn works is still named, unless
+the record is deleted by then (`opened_record_ids`). What they may never have
+been able to open (`mayLack`, artifacts read back) counts as far as they can
+open it (`given_record_ids`, `input_artifacts`).
 """
 
 from __future__ import annotations
@@ -105,7 +106,6 @@ _READS_KEY = "artifact_provenance_reads"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
 _SESSION_KEY = "artifact_provenance_session_records"
 _SESSION_NAMED_KEY = "artifact_provenance_session_named"
-_SESSION_PINNED_KEY = "artifact_provenance_session_pinned"
 
 
 def adds_no_content(tool_id: str) -> bool:
@@ -119,16 +119,13 @@ def adds_no_content(tool_id: str) -> bool:
 
 
 def bind_session_records(
-    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], all_named: Callable[[], bool], *,
-    pinned: bool = False,
+    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], all_named: Callable[[], bool],
 ) -> None:
-    """How a durable run says what its person read in the session so far, and whether that is all that reached the
-    session, earlier attempts of the run included; asked when an artifact is made. `pinned`: the run was given turns
-    of its own, which it is when its person has lost a source of the chat; else they could open them all when it was
-    admitted."""
+    """How a durable run says what of the session its person could open when it was admitted and has read since
+    (`NamesRecords`), and whether that is all that reached the session, earlier attempts of the run included; asked
+    when an artifact is made."""
     tool_state[_SESSION_KEY] = records
     tool_state[_SESSION_NAMED_KEY] = all_named
-    tool_state[_SESSION_PINNED_KEY] = pinned
 
 
 def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Iterable[dict[str, Any]]) -> None:
@@ -245,9 +242,14 @@ def _accounted_here(name: str) -> bool:
 def _answers_used(state: Mapping[str, Any], field: str = "recordIds") -> frozenset[str]:
     """The records the earlier answers sent with the turn used, as far as they are named; `mayLack`: those of them
     the asker may never have been able to open."""
+    return frozenset(_ids_given(state, field))
+
+
+def _ids_given(state: Mapping[str, Any], field: str) -> list[str]:
+    """The ids of one field of what the turn was given, as sent: those the answers used go first."""
     given = state.get("sources_given")
     ids = given.get(field) if isinstance(given, dict) else None
-    return frozenset(rid for rid in ids if isinstance(rid, str) and rid) if isinstance(ids, list) else frozenset()
+    return [rid for rid in ids if isinstance(rid, str) and rid] if isinstance(ids, list) else []
 
 
 def _earlier_turns_named(state: Mapping[str, Any]) -> bool:
@@ -273,12 +275,13 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     used, may_lack = _answers_used(state), _answers_used(state, "mayLack")
     given |= used & may_lack
     session = state.get(_SESSION_KEY)
+    opened = [rid for rid in _ids_given(state, "recordIds") if rid not in may_lack]
     if callable(session):
-        given |= session()
+        opened += sorted(session())
     return {
-        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {}) | (used - may_lack)),
+        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {})),
+        "opened_record_ids": list(dict.fromkeys(opened)),
         "given_record_ids": sorted(given),
-        "given_opened": callable(session) and state.get(_SESSION_PINNED_KEY) is not True,
         "read_as_agent": knowledge_user_id_of(state) != str(artifact_owner_id(state) or ""),
     }
 

@@ -3,6 +3,7 @@ they reach the files an engine publishes."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -12,11 +13,17 @@ from app.agents.agent_loop.artifact_provenance import (
     bind_session_records,
     request_provenance,
 )
+from app.config.constants.arangodb import CollectionNames
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.harness.labels import (
     HISTORY_LABELLED_EVENT,
+    INHERITED_LABEL_KEY,
     LabelSource,
     SessionSourceLedger,
+    inherited_label,
+    inherited_records,
+    label_from_wire,
+    unknown_label,
 )
 from app.models.entities import ArtifactType
 from app.services.artifact_registry.access import ArtifactNotFoundError
@@ -46,6 +53,12 @@ RUN = RunBinding(ORG, "conv-1", ENGINE)
 
 def _admit(stream: Stream, run_id: str, principal: str) -> None:
     _ = stream.add("run.admitted", {"runKind": "interactive", "principalRef": principal}, run_id=run_id, writer="node")
+
+
+def _history_named(stream: Stream, run_id: str, *records: str) -> None:
+    """Node's word for the earlier answers ``run_id`` was given, with no import of its own."""
+    label = {"complete": False, "sources": [{"kind": "indexed", "recordId": r} for r in records]}
+    _ = stream.add(HISTORY_LABELLED_EVENT, {"transcriptDigest": "sha256:" + "0" * 64, "label": label}, run_id=run_id, writer="node")
 
 
 def _session(earlier_person: str = "p_alice") -> SessionSourceLedger:
@@ -125,11 +138,52 @@ async def test_a_file_made_after_the_chat_moved_closes_with_what_the_earlier_ans
 
 
 @pytest.mark.parametrize("pinned", [False, True])
-def test_a_run_given_the_whole_chat_could_open_all_of_it(pinned: bool) -> None:
-    """One given turns of its own is so because its person has lost a source of the chat."""
-    state: dict[str, Any] = {"org_id": ORG, "user_id": "owner", "all_tool_results": []}
-    bind_session_records(state, frozenset, lambda: True, pinned=pinned)
-    assert request_provenance(state, task_id="t").given_opened is not pinned
+def test_a_run_given_turns_of_its_own_names_those_and_its_own_reads(pinned: bool) -> None:
+    """It is given them because its person has lost a source of the chat; any other run could open all of it."""
+    stream, world = Stream(), PipesHubLedgerWorld()
+    ledger = SessionSourceLedger(tool_names=TOOL_NAMES, pinned_run=ENGINE if pinned else None)
+    _admit(stream, EARLIER, "p_alice")
+    world.recorded(stream, EARLIER, "inv-e", ["rec-earlier"])
+    _history_named(stream, ENGINE, "rec-given")
+    _admit(stream, ENGINE, "p_alice")
+    world.recorded(stream, ENGINE, "inv-1", ["rec-1"])
+    ledger.apply(stream.events)
+    assert named_records(ledger, ENGINE) == {"rec-1", "rec-given"} | (set() if pinned else {"rec-earlier"})
+
+
+async def test_what_node_says_a_person_s_later_run_was_given_closes_their_file(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService],
+) -> None:
+    """Somebody else's run brought the chat's earlier answers in; this run's person is named theirs beside its own run."""
+    graph, registry = world
+    stream, ledger = Stream(), SessionSourceLedger()
+    _history_named(stream, EARLIER, "rec-theirs")
+    _admit(stream, EARLIER, "p_bob")
+    _history_named(stream, ENGINE, "rec-1")
+    _admit(stream, ENGINE, "p_alice")
+    ledger.apply(stream.events)
+    named = named_records(ledger, ENGINE)
+    assert named == {"rec-1"}
+    made = await _published(RegistryArtifactStore(registry, OWNER), sources=None, named=named)
+    assert await registry.get_content(actor=OWNER, artifact_id=made) == b"v1"
+    graph.access.revoke("rec-1", user="owner")
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await registry.get_content(actor=OWNER, artifact_id=made)
+    graph.access.grant("rec-1", user="owner")
+    assert await registry.get_content(actor=OWNER, artifact_id=made) == b"v1"
+
+
+async def test_an_engine_s_file_stays_its_maker_s_after_a_record_the_session_read_was_deleted(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService],
+) -> None:
+    graph, registry = world
+    graph.add_record("rec-gone", org_id=ORG)
+    graph.nodes[CollectionNames.RECORDS.value]["rec-gone"]["isDeleted"] = True
+    made = await _published(RegistryArtifactStore(registry, OWNER), sources=None, named=frozenset({"rec-1", "rec-gone"}))
+    assert await registry.get_content(actor=OWNER, artifact_id=made) == b"v1"
+    graph.access.revoke("rec-1", user="owner")
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await registry.get_content(actor=OWNER, artifact_id=made)
 
 
 def test_a_child_names_what_its_parent_s_label_names() -> None:
@@ -137,6 +191,21 @@ def test_a_child_names_what_its_parent_s_label_names() -> None:
         True, frozenset({LabelSource("indexed", record_id="rec-parent"), LabelSource("live", connector="DRIVE", external_record_id="f")}),
     )
     assert named_records(SessionSourceLedger(inherited=inherited), ENGINE) == {"rec-parent"}
+
+
+def test_a_child_names_what_its_parent_s_person_read_though_the_parent_s_context_is_unknown() -> None:
+    label = _session().context_label(ENGINE)
+    assert (label["complete"], label_from_wire(label)) == (False, unknown_label())
+    spec: Any = SimpleNamespace(extensions={"x.pipeshub": {INHERITED_LABEL_KEY: label}})
+    child, stream = SessionSourceLedger(inherited=inherited_label(spec), inherited_records=inherited_records(spec)), Stream()
+    admitted = {"runKind": "child", "principalRef": "p_alice", "parentRunId": ENGINE}
+    _ = stream.add("run.admitted", admitted, run_id="run_child", writer="node")
+    child.apply(stream.events)
+    assert named_records(child, "run_child") == {"rec-earlier", "rec-1"}
+    assert child.source_records("run_child") is None
+    # So does a child of that child.
+    assert label_from_wire(child.context_label("run_child")) == unknown_label()
+    assert child.context_label("run_child")["sources"] == label["sources"]
 
 
 def _names_all(*steps: Callable[[PipesHubLedgerWorld, Stream], None], accounted: Callable[[str], bool] = adds_no_content, **init: Any) -> bool:  # noqa: ANN401
@@ -245,7 +314,7 @@ def test_a_run_s_tools_are_told_what_the_session_read(bind: bool) -> None:
     records: Callable[[], frozenset[str]] = lambda: _session().named_records(ENGINE)  # noqa: E731
     if bind:
         bind_session_records(state, records, lambda: True)
-    assert request_provenance(state, task_id="t").given_record_ids == (["rec-1", "rec-earlier"] if bind else [])
+    assert request_provenance(state, task_id="t").opened_record_ids == (["rec-1", "rec-earlier"] if bind else [])
 
 
 async def test_an_artifact_a_tool_gave_the_engine_passes_its_sources_on(

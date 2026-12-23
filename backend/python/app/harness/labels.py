@@ -46,6 +46,7 @@ from app.harness.classification import classification_port
 from app.harness.knowledge.provenance import untrusted_in
 from app.harness.memories import RECALLED_EVENT as MEMORY_RECALLED_EVENT
 from app.models.citation_source import LIVE_SOURCE_KIND, is_live_record_id
+from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
 from harness_core.effects.flow import ConversationGrants, grants_from_wire
 from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
 from harness_core.kernel.fold import FoldIncompatible, fold_run
@@ -651,6 +652,13 @@ def inherited_label(spec: RunSpec) -> TurnLabel | None:
     return label_from_wire(extension.get(INHERITED_LABEL_KEY)) if isinstance(extension, dict) else None
 
 
+def inherited_records(spec: RunSpec) -> frozenset[str]:
+    """The records the label a child's admission pinned of its parent names, also when it says that more is not known
+    (``context_label``)."""
+    extension = (spec.extensions or {}).get("x.pipeshub")
+    return _wire_records(extension.get(INHERITED_LABEL_KEY)) if isinstance(extension, dict) else frozenset()
+
+
 # The turn label's own fields; any other is an edition's (``x-extensible``), carried for its ports.
 _LABEL_FIELDS: Final = frozenset({"complete", "sources", "integrity"})
 _CARRIED = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,63}$")
@@ -726,11 +734,13 @@ class SessionSourceLedger:
         tool_names: Mapping[str, str] | None = None,
         inherited: TurnLabel | None = None,
         inherited_fields: Mapping[str, str] | None = None,
+        inherited_records: frozenset[str] = frozenset(),
         pinned_run: str | None = None,
     ) -> None:
         self._tool_names = dict(tool_names or {})
         self._inherited = inherited
         self._inherited_fields = dict(inherited_fields or {})
+        self._inherited_records = inherited_records
         # What an edition adds to the label a child this run asks for inherits (``bind_label_fields``).
         self._label_fields: Callable[[], Mapping[str, str]] | None = None
         self._seq = 0
@@ -806,8 +816,13 @@ class SessionSourceLedger:
 
     def context_label(self, run_id: str) -> dict[str, JsonValue]:
         """What a child this run asks for inherits (UX2): this run's label as it stands, in its wire form, with the
-        fields an edition adds to it when bound (``bind_label_fields``)."""
-        wire = label_wire(self.label_for(run_id))
+        fields an edition adds to it when bound (``bind_label_fields``). An unknown one still names what this run's
+        person read (``named_records``): a file the child makes can repeat what it was told, and closes with it."""
+        label = self.label_for(run_id)
+        wire = label_wire(label)
+        if not label.complete:
+            named = sorted(self.named_records(run_id))[:MAX_PROVENANCE_SOURCES]
+            wire["sources"] = [LabelSource("indexed", record_id=r).to_wire() for r in named]
         if self._label_fields is not None:
             wire.update({key: value for key, value in self._label_fields().items() if key not in _LABEL_FIELDS})
         return wire
@@ -848,10 +863,12 @@ class SessionSourceLedger:
 
     def named_records(self, run_id: str) -> frozenset[str]:
         """``NamesRecords``: the records this run's person read on their own access, in every run of theirs in the
-        session, those the answers imported into those runs used, and those of the label a child inherited. Known even when the context is not: an unknown context says
-        that something else reached it, not that these did not."""
-        principal = self._principal(run_id)
-        named: set[str] = set()
+        session, those of the earlier answers Node says those runs were given, and those of the label a child
+        inherited. A run given turns of its own counts those and its own reads alone: it is given them because its
+        person has lost a source of the chat, which it holds nothing of. Known even when the context is not: an unknown
+        context says that something else reached it, not that these did not."""
+        principal = None if run_id in self._pinned else self._principal(run_id)
+        named = set(self._inherited_records)
         for run in self.provenance.runs:
             if run != run_id and (principal is None or self._principal(run) != principal):
                 continue
@@ -924,6 +941,7 @@ __all__ = [
     "inherited_fields",
     "inherited_grants",
     "inherited_label",
+    "inherited_records",
     "known_tools",
     "label_from_wire",
     "label_wire",

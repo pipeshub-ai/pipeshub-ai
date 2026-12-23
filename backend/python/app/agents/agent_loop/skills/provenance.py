@@ -73,4 +73,7 @@ class RunSkillProvenance:
 
     def __call__(self) -> SkillProvenance:
         label = self._labels.context_label(self._run_id) if self._labels is not None else None
+        if label is not None and label.get("complete") is not True:
+            # What it names beside "not known" is for the files a child run makes.
+            label = {**label, "sources": []}
         return SkillProvenance(label=dict(label) if label is not None else None, session_id=self._session_id)

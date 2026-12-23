@@ -151,9 +151,15 @@ class LineageTracker:
                 artifact_id, version, len(named), MAX_PROVENANCE_SOURCES,
             )
         if named != owner_sources(entry, agent_made=agent_made):
-            # shortcut: past the bound only the first ids are kept, so losing one of the rest is not noticed; keep the
-            # list outside the document if runs that read this much become common.
-            entry = entry.model_copy(update={"named_record_ids": sorted(named)[:MAX_PROVENANCE_SOURCES]})
+            # What was named before and what the run read itself first, then what the chat's earlier answers used.
+            # shortcut: past the bound losing one of the rest is not noticed; keep the list outside the document if
+            # runs that read this much become common.
+            first = dict.fromkeys([
+                *(sorted(owner_sources(earlier, agent_made=agent_made)) if earlier is not None else ()),
+                *(provenance.named_record_ids or ()), *provenance.opened_record_ids, *sorted(named),
+            ])
+            kept = [rid for rid in first if rid in named][:MAX_PROVENANCE_SOURCES]
+            entry = entry.model_copy(update={"named_record_ids": sorted(kept)})
         entries[version] = entry
         payload = json.dumps([_stored(e) for _, e in sorted(entries.items())], separators=(",", ":"))
         await self._graph_provider.update_node(artifact_id, _ARTIFACTS, {"provenance": payload})
@@ -165,11 +171,12 @@ class LineageTracker:
     async def _given_sources(self, artifact_id: str, org_id: str, provenance: ArtifactProvenance) -> frozenset[str]:
         """What reached the run without it reading a record: the sources of the artifact versions it took in, over
         every step they were made in, and those of the chat's earlier answers. Of these only the ones the artifact's
-        owner can open now: they were handed what they could open, so any other is no access they had to lose; with
-        `given_opened` it is one they lost while the run worked, unless the record is gone. Of what a
-        service agent's run took in, only what the owner of each artifact had to be able to open."""
+        owner can open now: any other is no access they had to lose, unless they could open it when the run started
+        (`opened_record_ids`) and the record is still there. Of what a service agent's run took in, only what the owner
+        of each artifact had to be able to open."""
         as_agent = provenance.read_as_agent
-        given: set[str] = set() if as_agent else set(provenance.given_record_ids)
+        could_open: frozenset[str] = frozenset() if as_agent else frozenset(provenance.opened_record_ids)
+        given: set[str] = set() if as_agent else {*could_open, *provenance.given_record_ids}
         pins = {(pin.artifact_id, pin.version) for pin in provenance.input_artifacts}
         try:
             for entry, agent_made in await self._entries_of(org_id, pins):
@@ -184,9 +191,7 @@ class LineageTracker:
                 return frozenset(given)
             check = await self._graph_provider.check_access(owner, org_id, node_ids=sorted(given))
             opened = frozenset(check.node_ids) & given
-            if provenance.given_opened and not as_agent:
-                opened |= await self._live_records(org_id, frozenset(provenance.given_record_ids) - opened)
-            return opened
+            return opened | await self._live_records(org_id, could_open - opened)
         except Exception:
             # The rest of the entry is still written: without it the version would say nothing of what it read.
             logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
