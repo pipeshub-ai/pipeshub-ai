@@ -151,8 +151,8 @@ The release is not published. `:latest` still points at the previous image, so
 Compose installs and running clusters are unaffected. The Helm chart on the
 branch already names the new version: a chart install or upgrade from it without
 an explicit `image.tag` cannot pull its image until the release is published.
-Until then, install with `--set image.tag=<last release>`, or use the chart of
-the last release's tag. Diagnostics — container logs and the health payload — are
+Until then, use the chart of the last release's tag, or set both `image.tag` and
+`config.sandboxDockerImage` to the last release's images. Diagnostics — container logs and the health payload — are
 attached to the run as artifacts.
 
 Fix forward and tag again: delete the failed tag on both sides first
@@ -175,7 +175,7 @@ What to do instead depends on the failure:
 | The run failed at | Do this |
 |-------------------|---------|
 | Resolve: `released_heads.json does not hold the migration heads` | Run **Release — prepare** for the version, merge its pull request, delete the failed tag on both sides and tag the merge commit (or tag the next patch version) |
-| Resolve: `appVersion ... is not` the version | As above: run the prepare workflow for the version and merge its pull request. After a tag push, delete the failed tag and tag the merge commit. A manual run with **promote** made no tag: run it again from the corrected branch |
+| Resolve: `appVersion ... is not` the version | As above: run the prepare workflow for the version and merge its pull request. After a tag push, delete the failed tag and tag the merge commit. A manual run with **promote** made no tag to delete: tag the merge commit, or run it again with **Use workflow from** set to `v<version>`, since only a run from a tag signs the images |
 | A runner that shut down, a registry or network timeout, before **Publish release tags** | **Re-run failed jobs** on the run. Nothing was published, so a re-run is safe |
 | **Publish release tags**, partway | A tag push publishes with promote, which overwrites: **Re-run failed jobs**, unless a newer release has published since (a re-run would move `:latest` and `:slim` back to this one): then fix forward with the next patch version. A manual run of a prerelease without promote stops at the partial set it left: delete those tags on Docker Hub and re-run it, or run it again with **promote** from the release tag (**Use workflow from**: `v<version>`), not a branch, since only a run from a tag signs the images |
 | Verify, Security, Scan | A real problem in the release: fix forward and tag again, as above |
