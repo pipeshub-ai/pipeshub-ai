@@ -40,6 +40,7 @@ from app.core import org_context
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.caller import caller_user_id_of
+from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.retrieval.filter_schema import PEOPLE_FILTER_KEY
 from app.modules.retrieval.people_filter import (
     readable_people_named,
@@ -194,6 +195,8 @@ async def resolve_people_args(state: ChatState, people: list[dict] | None) -> Pe
             continue
         groups = shown[entry.position]
         if len(groups) > 1:
+            # It names people by the records they are linked to, and none of those is listed.
+            note_unnamed(state)
             return PeopleArgs(clauses=None, reply=_ambiguous_reply(entry.position, groups))
         if not groups:
             return PeopleArgs(clauses=None, reply=_no_match_reply(state, entry.position, context))

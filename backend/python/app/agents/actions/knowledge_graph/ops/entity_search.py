@@ -36,6 +36,7 @@ from app.agents.agent_loop.protocol.run_usage import (
     ENTITY_LINKING_SOURCE,
     llm_usage_reporter,
 )
+from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import kind_family
@@ -163,6 +164,8 @@ async def execute_search_by_entities(
         linking, scope, match_all=match_all, notes=notes, shortener=shortener,
         record_query=knowledge_graph_policy_in(state).record_query,
     )
+    if not scope.virtual_record_ids or any(names_look_alikes(result) for result in linking.results):
+        note_unnamed(state)
     _log(linking, scope, started)
 
     if not scope.virtual_record_ids:
@@ -199,6 +202,11 @@ def build_linker(
         graph,
         context.org_id,
     )
+
+
+def names_look_alikes(result: LinkResult) -> bool:
+    """Whether the reply names entities beside the one asked for, whose records it does not list."""
+    return bool(result.namesakes or result.left_out or result.rejected or result.unchecked)
 
 
 def accepted_caveats(result: LinkResult, names: dict[str, str]) -> str:

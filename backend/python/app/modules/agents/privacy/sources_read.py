@@ -5,7 +5,10 @@ shows another person's answer to a reader only when every record its run read
 is readable to that reader now. The answer carries the list as `sourcesRead`
 (`{"recordIds": [...], "complete": bool}`), built from the request's tool state
 as the citation journal reads it (``app.harness.citations``): the records and
-blocks the tools put there, and the record ids navigation surfaced. Public web
+blocks the tools put there, the record ids navigation surfaced, and what a
+tool showed by name alone (``ledger.remember_named``: a listing's folders, record
+groups and apps, whose ids the reader's access check reads as it reads a
+record's, and the records an entity search took its names from). Public web
 results name no record and are left out. An item that names no record, or a
 list past `MAX_SOURCES_READ`, makes it incomplete, which Node treats as unknown.
 
@@ -16,6 +19,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from typing import Any
+
+from app.modules.agents.privacy.ledger import NAMED_STATE_KEY, UNNAMED_STATE_KEY
 
 # Ids kept at most; past it the list is incomplete.
 MAX_SOURCES_READ = 2000
@@ -85,13 +90,19 @@ def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | N
         return None
     try:
         records = state.get("virtual_record_id_to_result")
-        known = state.get("known_record_ids")
-        return sources_read(
+        known = [
+            i for key in ("known_record_ids", NAMED_STATE_KEY)
+            if isinstance(ids := state.get(key), (set, frozenset, list, tuple)) for i in ids
+        ]
+        read = sources_read(
             records=records if isinstance(records, Mapping) else None,
             final_results=_list(state.get("final_results")),
             tool_records=_list(state.get("tool_records")),
-            known_record_ids=known if isinstance(known, (set, frozenset, list, tuple)) else None,
+            known_record_ids=known,
         )
+        if state.get(UNNAMED_STATE_KEY):
+            read = {**(read or {"recordIds": []}), "complete": False}
+        return read
     except Exception:
         return {"recordIds": [], "complete": False}
 
