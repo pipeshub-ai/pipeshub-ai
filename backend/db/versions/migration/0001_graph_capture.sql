@@ -4,8 +4,10 @@
 -- move is retired: the copy keeps a durable cursor (capture_cursor) instead of deleting what it applied.
 CREATE SCHEMA IF NOT EXISTS migration;
 
--- One position space for intents and markers. CACHE 1: positions are handed out in allocation order, which the copy's
--- "nothing below the lowest unsettled position" rule relies on; the floor reads last_value from the sequence.
+-- One position space for intents and markers. CACHE 1: positions are handed out one at a time in allocation order, and the floor
+-- (the lowest position a writer has not settled) reads last_value from the sequence. Allocation order is not commit order: a lower
+-- seq can commit after a higher one. So readers move a (txid, seq) cursor and only read rows whose txid is below
+-- pg_snapshot_xmin(pg_current_snapshot()), because every transaction below xmin has finished.
 CREATE SEQUENCE migration.capture_seq AS bigint CACHE 1;
 
 -- A writer never chooses a row's position, transaction or time: this stamps all three on insert, whatever the statement said.
@@ -13,7 +15,7 @@ CREATE FUNCTION migration.capture_stamp() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, migration, pg_temp AS $fn$
 BEGIN
   NEW.seq := nextval('migration.capture_seq');
-  NEW.txid := txid_current();
+  NEW.txid := pg_current_xact_id()::text::bigint;
   NEW.at := clock_timestamp();
   RETURN NEW;
 END $fn$;
@@ -32,7 +34,7 @@ INSERT INTO migration.capture_control DEFAULT VALUES;
 -- database's clock, so no process can keep another alive, remove it, or look fresher than it is. floor_seq: the lowest position the
 -- process has not settled yet.
 CREATE TABLE migration.capture_heartbeat (
-  pod        text PRIMARY KEY,
+  pod        text NOT NULL,
   owner_role name NOT NULL DEFAULT current_user,
   service    text NOT NULL,
   build      text NOT NULL,
@@ -42,12 +44,15 @@ CREATE TABLE migration.capture_heartbeat (
   armed_at   timestamptz,
   floor_seq  bigint,
   started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  seen_at    timestamptz NOT NULL DEFAULT now()
+  seen_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (owner_role, pod)      -- per role, so one role cannot hold a pod name another role needs
 );
 
 -- The intents. op: N node, D node delete (with every edge touching it), E a node's edges in edge_coll (direction o/i/b),
 -- P one edge pair (coll/key -> to_coll/to_key in edge_coll), F field scope (the nodes of coll whose `field` equals key),
--- C re-copy collection coll ('*': every collection). txid: the writing transaction, so a reader can stop below the oldest open one.
+-- C re-copy collection coll ('*': every collection). txid: the writing transaction (top level). Readers order by (txid, seq) and read
+-- only rows whose txid is below pg_snapshot_xmin(pg_current_snapshot()): every transaction below xmin has finished, so no row can
+-- appear later behind the cursor.
 CREATE TABLE migration.graph_capture (
   org_id    text NOT NULL,
   seq       bigint NOT NULL,
@@ -65,11 +70,11 @@ CREATE TABLE migration.graph_capture (
   at        timestamptz NOT NULL,
   PRIMARY KEY (org_id, seq),
   CHECK ((op = 'C') = (key IS NULL)
-     AND (op = 'E') = (direction <> '-')
+     AND (op = 'E') = (direction <> '-') AND (op <> 'E' OR edge_coll <> '')
      AND (op = 'P') = (to_key <> '') AND (op <> 'P' OR (edge_coll <> '' AND to_coll <> ''))
      AND (op = 'F') = (field <> ''))
 );
-CREATE INDEX graph_capture_by_seq ON migration.graph_capture (seq);
+CREATE INDEX graph_capture_by_txid ON migration.graph_capture (txid, seq);
 CREATE TRIGGER capture_stamp BEFORE INSERT ON migration.graph_capture FOR EACH ROW EXECUTE FUNCTION migration.capture_stamp();
 SELECT kernel.apply_rls('migration.graph_capture', 'org');
 SELECT kernel.grant_import_access('migration.graph_capture');
@@ -85,12 +90,14 @@ CREATE TABLE migration.capture_marker (
   reason text NOT NULL CHECK (reason IN ('org_unresolved', 'bypass', 'ddl')),
   at     timestamptz NOT NULL
 );
+CREATE INDEX capture_marker_by_txid ON migration.capture_marker (txid, seq);
 CREATE TRIGGER capture_stamp BEFORE INSERT ON migration.capture_marker FOR EACH ROW EXECUTE FUNCTION migration.capture_stamp();
 
--- The copy's acknowledged position per consumer; it only moves forward (the reader writes greatest(upto, new)).
+-- The copy's acknowledged (txid, seq) per consumer; it only moves forward (the reader updates it only to a greater pair).
 CREATE TABLE migration.capture_cursor (
-  consumer text PRIMARY KEY,
-  upto     bigint NOT NULL CHECK (upto >= 0),
+  consumer  text PRIMARY KEY,
+  upto_txid bigint NOT NULL CHECK (upto_txid >= 0),
+  upto_seq  bigint NOT NULL CHECK (upto_seq >= 0),
   acked_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -108,18 +115,19 @@ SELECT kernel.register_internal_policy('migration.capture_heartbeat', 'heartbeat
 
 -- The backlog for lag and barrier checks. Under forced row security a login that is not the import role reads none of the intents,
 -- so a count there would say "nothing pending": this refuses instead of answering 0.
-CREATE FUNCTION migration.capture_backlog(p_after bigint)
-RETURNS TABLE (pending bigint, first_seq bigint, last_seq bigint, markers bigint)
+CREATE FUNCTION migration.capture_backlog(p_txid bigint, p_seq bigint)
+RETURNS TABLE (pending bigint, first_txid bigint, last_txid bigint, markers bigint)
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, migration, pg_temp AS $fn$
 BEGIN
   IF NOT pg_has_role(current_user, 'pipeshub_import', 'USAGE') THEN
     RAISE EXCEPTION 'the capture backlog is read as the import role' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-    SELECT count(*), min(g.seq), max(g.seq), (SELECT count(*) FROM migration.capture_marker m WHERE m.seq > p_after)
-    FROM migration.graph_capture g WHERE g.seq > p_after;
+    SELECT count(*), min(g.txid), max(g.txid),
+           (SELECT count(*) FROM migration.capture_marker m WHERE (m.txid, m.seq) > (p_txid, p_seq))
+    FROM migration.graph_capture g WHERE (g.txid, g.seq) > (p_txid, p_seq);
 END $fn$;
-REVOKE ALL ON FUNCTION migration.capture_backlog(bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION migration.capture_backlog(bigint, bigint) FROM PUBLIC;
 
 -- The graph writers are the Python services (connectors, indexing, query); Node and the key-value role write no graph.
 GRANT USAGE ON SCHEMA migration TO pipeshub_connectors, pipeshub_indexing, pipeshub_query, pipeshub_import;
@@ -132,4 +140,4 @@ GRANT SELECT ON migration.capture_heartbeat TO pipeshub_import;
 -- The copy reads everything and keeps its cursor; nothing is deleted before the move is retired (the owner truncates then).
 GRANT SELECT ON migration.graph_capture, migration.capture_marker TO pipeshub_import;
 GRANT SELECT, INSERT, UPDATE ON migration.capture_cursor TO pipeshub_import;
-GRANT EXECUTE ON FUNCTION migration.capture_backlog(bigint) TO pipeshub_import;
+GRANT EXECUTE ON FUNCTION migration.capture_backlog(bigint, bigint) TO pipeshub_import;
