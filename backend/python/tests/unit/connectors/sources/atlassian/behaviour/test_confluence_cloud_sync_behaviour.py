@@ -75,7 +75,11 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
-from tests.support.log_capture import assert_not_logged
+from tests.support.log_capture import (
+    assert_event_absent,
+    assert_not_logged,
+    logged_line,
+)
 
 CONNECTOR_ID = "confluence-cloud-1"
 V2 = f"/ex/confluence/{CLOUD_ID}/wiki/api/v2"
@@ -1986,12 +1990,16 @@ class TestSyncProblemsNotice:
 
         bind_run_stats(SyncRunStats())
         await self._run(connector)
-        assert unread_parts() == 1 and "✅ Confluence sync finished in part: parts not read 1" in caplog.messages
+        assert unread_parts() == 1
+        logged_line(caplog.records, logging.INFO, "✅ Confluence sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "✅ Confluence sync completed successfully")
+        caplog.clear()
 
         api.on("GET", f"{V2}/spaces", {"results": [], "_links": {"base": WIKI}})
         bind_run_stats(SyncRunStats())
         await self._run(connector)
-        assert unread_parts() == 0 and "✅ Confluence sync completed successfully" in caplog.messages
+        assert unread_parts() == 0
+        logged_line(caplog.records, logging.INFO, "✅ Confluence sync completed successfully")
 
     async def test_the_same_failure_is_reported_on_every_run(self, api, db, checkpoints) -> None:
         api.on("GET", f"{V2}/spaces", json_response({"message": "busy"}, status=503))

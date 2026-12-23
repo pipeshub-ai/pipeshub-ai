@@ -84,6 +84,7 @@ from app.connectors.sources.microsoft.sharepoint_online.container_tracker import
 from app.models.entities import FileRecord, RecordGroupType, RecordType, SourcePerson
 from app.models.permission import EntityType, PermissionType
 from tests.support.harness_edition import default_harness_edition  # noqa: F401 - the fixture, used by name
+from tests.support.log_capture import assert_event_absent, logged_line
 
 # The connector as it is with no source metadata reader: these tests count every request a sync makes.
 pytestmark = pytest.mark.usefixtures("default_harness_edition")
@@ -681,7 +682,9 @@ class TestDriveDeltaSync:
         assert unread_parts() == 1
         titles = [n["title"] for n in await notes(connector)]
         assert "OneDrive sync finished in part" in titles and "OneDrive sync complete" not in titles
-        assert "OneDrive connector sync finished in part: parts not read 1" in caplog.messages
+        logged_line(caplog.records, logging.INFO, "OneDrive connector sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "OneDrive connector sync completed successfully")
+        caplog.clear()
 
         # The failed drive kept no link, so the next run reads all of it and is a success.
         ana.by_token[None] = page([drive_item("f-ana", "ana.pdf")], delta_link=delta_link("u-ana", "D1"))
@@ -691,7 +694,7 @@ class TestDriveDeltaSync:
 
         assert "f-ana" in db.records and unread_parts() == 0
         assert "OneDrive sync complete" in [n["title"] for n in await notes(connector)]
-        assert "OneDrive connector sync completed successfully" in caplog.messages
+        logged_line(caplog.records, logging.INFO, "OneDrive connector sync completed successfully")
 
     @pytest.mark.parametrize("change", ["deleted", "updated", "new"])
     async def test_a_change_the_store_cannot_take_just_now_is_read_again(self, cloud, tenant, db, checkpoints, monkeypatch, change) -> None:

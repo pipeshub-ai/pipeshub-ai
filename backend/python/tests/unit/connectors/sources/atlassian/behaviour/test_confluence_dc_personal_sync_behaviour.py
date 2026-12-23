@@ -47,6 +47,7 @@ from app.models.entities import (
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
+from tests.support.log_capture import logged_line
 
 CONNECTOR_ID = "conf-dc-personal-1"
 BASE = "https://confluence.example.com"
@@ -705,12 +706,15 @@ class TestPartialFailures:
             await connector.run_sync()
             assert unread_parts() == 0
         assert len([m for m in caplog.messages if m.endswith("sync completed successfully")]) == 2
+        caplog.clear()
 
         search.add("page", "ENG", 0, json_response({"message": "boom"}, status=500))
         bind_run_stats(SyncRunStats())
         await connector.run_sync()
 
-        assert unread_parts() == 1 and caplog.messages[-1].endswith("sync finished in part: parts not read 1")
+        assert unread_parts() == 1
+        logged_line(caplog.records, logging.INFO, "sync finished in part: parts not read 1")
+        assert not [m for m in caplog.messages if m.endswith("sync completed successfully")]
 
     async def test_a_failed_listing_page_does_not_move_the_checkpoint_past_unfetched_pages(
         self, atlassian_api, records_db, checkpoints, search

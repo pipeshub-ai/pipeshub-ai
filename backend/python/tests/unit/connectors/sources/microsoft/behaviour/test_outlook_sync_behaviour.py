@@ -1322,7 +1322,7 @@ class TestFolderInventoryAndFullReads:
         bind_run_stats(SyncRunStats())
         await connector.run_sync()
 
-        assert unread_parts() == 2, "folder A, whose mail this test does not serve, and the short listing"
+        assert unread_parts() == 1, "folder A, whose mail this test does not serve; a short count alone may be a hidden folder"
         assert "b1" in db.records
         assert db.deleted_record_groups == []
         assert connector.full_sync_coverage().complete is False

@@ -57,6 +57,7 @@ from app.sources.client.nextcloud.nextcloud import (
 )
 from app.sources.client.resilience import ResiliencePolicy
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource
+from tests.support.log_capture import assert_event_absent, logged_line
 
 CONNECTOR_ID = "nextcloud-1"
 BASE = "https://cloud.example.com"
@@ -2325,7 +2326,8 @@ class TestChecklistAudit:
     async def test_a_full_sync_that_could_not_read_a_folder_is_not_a_success(self, server, db, store, caplog) -> None:
         caplog.set_level(logging.INFO)
         connector = await synced(server, db, store)
-        assert "✅ [Full Sync] Nextcloud full sync completed successfully" in caplog.messages
+        logged_line(caplog.records, logging.INFO, "✅ [Full Sync] Nextcloud full sync completed successfully")
+        caplog.clear()
         server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Docs"), lambda: httpx.Response(500))
         due_for_full_listing(store)
 
@@ -2333,7 +2335,8 @@ class TestChecklistAudit:
         assert await sync(connector)
 
         assert unread_parts() == 1
-        assert "✅ [Full Sync] Nextcloud full sync finished in part: parts not read 1" in caplog.messages
+        logged_line(caplog.records, logging.INFO, "✅ [Full Sync] Nextcloud full sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "✅ [Full Sync] Nextcloud full sync completed successfully")
 
     # ---- only the creator is linked to the app ----
 

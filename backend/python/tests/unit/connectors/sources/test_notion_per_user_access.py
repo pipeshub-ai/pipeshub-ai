@@ -1093,8 +1093,10 @@ class TestUserPassRefresh:
 
     async def test_a_sign_in_that_cannot_be_refreshed_is_revoked(self) -> None:
         connector = self._setup(False, [401])
+        bind_run_stats(SyncRunStats())
         assert await connector._run_user_pass(_connection(refresh_token="rt"), SimpleNamespace(id="n")) is False
         connector._revoke_connection.assert_awaited_once()
+        assert unread_parts() == 1, "their view was not read"
 
     async def test_a_refresh_that_could_not_run_keeps_access_but_marks_the_run_incomplete(self) -> None:
         connector = self._setup(None, [401])

@@ -1272,17 +1272,18 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
     # Most lines one notification lists; the rest are counted.
     _MAX_PROBLEMS_SHOWN = 10
 
-    def _note_problem(self, problem: str, *, unread: bool = True, persistent: bool = False) -> None:
+    def _note_problem(self, problem: str, *, unread: bool = True, persistent: bool = False, count: bool = True) -> None:
         """Note a step this sync could not finish; all of them are reported once when the sync ends.
 
         ``unread``: part of the source was not read (or not saved), so a full sync must not
         unlink what it did not see. False for a problem that left nothing unread, such as a
         removal that is retried next sync. ``persistent``: a setting-like condition (no audit
         log access, an access class with no group) reported when it first appears, not every run.
+        ``count``: False when the read that failed already counted itself (``note_unread_parts``).
         """
         if problem not in self._sync_problems:
             self._sync_problems.append(problem)
-            if unread:
+            if unread and count:
                 note_unread_parts()
         if persistent:
             self._persistent_problems.add(problem)
@@ -3214,7 +3215,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self._note_problem(
                     f"Space {space_key}: couldn't check or remove some deleted items; the next sync tries again",
                     # After a full listing an unsettled check may hide items it missed: no unlink then.
-                    unread=listing.full,
+                    unread=listing.full, count=False,
                 )
 
         try:

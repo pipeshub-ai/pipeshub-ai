@@ -1391,6 +1391,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if connection.refresh_token else "Notion refused the token; connect again."
                 )
                 await self._revoke_connection(connection, user, reason)
+                note_unread_parts()
                 return False
         return False
 

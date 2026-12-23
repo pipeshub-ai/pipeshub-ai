@@ -981,6 +981,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # A shared mailbox folder whose subfolders the user may not list: they are not read, and
             # the ones stored below it are kept as they are (a full sync does not unlink them).
             self.logger.warning(f"Subfolders of '{parent_folder_name}' are not listed for the user; skipped: {e}")
+            note_unread_parts()
             if self._full_sync_running():
                 # Only the stored subfolders are kept, not the whole run left incomplete. Not this folder:
                 # its own mail is read, so mail gone from it is still removed.
@@ -997,14 +998,12 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                         f"Could not look up the stored subfolders of '{parent_folder_name}' ({type(lookup_error).__name__})"
                     )
                     self._folder_listing_complete = False
-                    note_unread_parts()
                     return []
                 self._folders_maybe_present.update(c["externalGroupId"] for c in children if c.get("externalGroupId"))
                 self._hold_folders_maybe_present = True
             else:
                 # Its stored subfolders are missing from this listing: none is removed.
                 self._folder_listing_complete = False
-                note_unread_parts()
             return []
         if not complete:
             self.logger.warning(
@@ -1012,7 +1011,6 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 f"({parent_folder.child_folder_count}); no folder is removed this run"
             )
             self._folder_listing_complete = False
-            note_unread_parts()
 
         if not child_folders:
             return []

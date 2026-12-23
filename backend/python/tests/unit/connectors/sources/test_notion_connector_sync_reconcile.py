@@ -30,6 +30,7 @@ from app.models.blocks import Block, BlockSubType, BlockType, DataFormat
 from app.models.entities import Record, RecordType
 from app.services.notification.types import NotificationType
 from app.sources.client.notion.notion import NotionRESTClientViaOAuth
+from tests.support.log_capture import assert_event_absent, logged_line
 from tests.unit.connectors.sources.test_notion_connector import (
     _make_api_response,
     _make_connector,
@@ -197,12 +198,15 @@ async def test_a_run_whose_listing_did_not_finish_is_not_logged_as_a_success(cap
         bind_run_stats(SyncRunStats())
         await conn._run_sync_once()
         assert unread_parts() == 2, "the pages and the data sources"
-        assert "✅ Notion sync finished in part: parts not read 2" in caplog.messages
+        logged_line(caplog.records, logging.INFO, "✅ Notion sync finished in part: parts not read 2")
+        assert_event_absent(caplog.records, "✅ Notion sync completed successfully")
+        caplog.clear()
 
         conn._reconcile_with_source = AsyncMock()
         bind_run_stats(SyncRunStats())
         await conn._run_sync_once()
-        assert unread_parts() == 0 and "✅ Notion sync completed successfully" in caplog.messages
+        assert unread_parts() == 0
+        logged_line(caplog.records, logging.INFO, "✅ Notion sync completed successfully")
 
 
 # ---- search walk: watermark and checkpoint ------------------------------------------------------------

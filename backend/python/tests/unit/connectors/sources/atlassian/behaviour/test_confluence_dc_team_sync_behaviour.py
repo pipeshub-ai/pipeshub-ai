@@ -51,6 +51,7 @@ from app.models.entities import AppUser, AppUserGroup, Record, RecordType, Webpa
 from app.models.permission import EntityType, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from tests.support.log_capture import assert_event_absent, logged_line
 
 CONNECTOR_ID = "conf-dc-team-1"
 BASE = "https://confluence.example.com"
@@ -1109,11 +1110,14 @@ class TestFullSyncCoverage:
             await connector.run_sync()
             assert unread_parts() == 0
         assert caplog.messages.count("✅ Confluence sync completed successfully") == 2
+        caplog.clear()
 
         search.add("page", 0, json_response({"message": "boom"}, status=500))
         bind_run_stats(SyncRunStats())
         await connector.run_sync()
-        assert unread_parts() == 1 and "✅ Confluence sync finished in part: parts not read 1" in caplog.messages
+        assert unread_parts() == 1
+        logged_line(caplog.records, logging.INFO, "✅ Confluence sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "✅ Confluence sync completed successfully")
 
         search.add("page", 0, listing([content("p1")]))
         connector._list_space_content = AsyncMock(return_value=None)
