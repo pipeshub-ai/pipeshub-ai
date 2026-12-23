@@ -130,7 +130,7 @@ class InMemoryRecordAccess:
         for name in RECORD_ACCESS_METHODS:
             setattr(graph, name, getattr(self, name))
         self._served = graph
-        for name in ("get_user_by_user_id", "get_nodes_by_field_in", "get_selection_nodes"):
+        for name in ("get_user_by_user_id", "get_nodes_by_field_in", "get_selection_nodes", "org_node_kinds"):
             current = getattr(graph, name, None)
             if current is None or (
                 isinstance(current, Mock) and current.side_effect is None and current._mock_return_value is DEFAULT
@@ -167,6 +167,13 @@ class InMemoryRecordAccess:
             return []
         rows = [{"id": rid, **doc} for rid, doc in self.records.items() if {"id": rid, **doc}.get(field) in set(values)]
         return [{k: row.get(k) for k in return_fields} for row in rows] if return_fields else rows
+
+    async def org_node_kinds(self, org_id: str, node_ids: list[str]) -> dict[str, str]:
+        """The seeded records of ``org_id`` that are not in the trash (the fake seeds no record groups or apps)."""
+        return {
+            rid: "records" for rid in node_ids
+            if (doc := self.records.get(rid)) is not None and doc.get("orgId") == org_id and not doc.get("isDeleted")
+        }
 
     async def get_user_by_user_id(self, user_id: str | None = None, *_: object, **__: object) -> dict[str, Any] | None:
         """Any named user resolves (an unseeded one is a user with no grants, so the rule still denies it)."""

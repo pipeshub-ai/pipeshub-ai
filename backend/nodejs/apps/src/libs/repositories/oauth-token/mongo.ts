@@ -50,6 +50,8 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         actorUserId:
           input.actorUserId === undefined ? undefined : oid(input.actorUserId),
         knowledgeLimit: input.knowledgeLimit,
+        parentRefreshTokenId:
+          input.signInId === undefined ? undefined : oid(input.signInId),
       });
       return toPlain<AccessTokenDto>(stored);
     } catch (error) {
@@ -67,6 +69,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         scopes: input.scopes,
         expiresAt: input.expiresAt,
         knowledgeLimit: input.knowledgeLimit,
+        previousTokenHash: input.signInId,
       });
       return toPlain<RefreshTokenDto>(stored);
     } catch (error) {
@@ -234,6 +237,34 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
       OAuthRefreshToken.updateMany(
         { clientId: { $eq: clientId }, userId: userObjId, isRevoked: false },
         { isRevoked: true, revokedAt: new Date(), revokedReason: reason },
+      ),
+    ]);
+  }
+
+  async revokeSignInBecause(
+    clientId: string,
+    userId: string,
+    signInId: string,
+    reason: string,
+  ): Promise<void> {
+    const held = {
+      clientId: { $eq: clientId },
+      userId: oid(userId),
+      isRevoked: false,
+    };
+    const revoked = {
+      isRevoked: true,
+      revokedAt: new Date(),
+      revokedReason: reason,
+    };
+    await Promise.all([
+      OAuthAccessToken.updateMany(
+        { ...held, parentRefreshTokenId: oid(signInId) },
+        revoked,
+      ),
+      OAuthRefreshToken.updateMany(
+        { ...held, previousTokenHash: { $eq: signInId } },
+        revoked,
       ),
     ]);
   }

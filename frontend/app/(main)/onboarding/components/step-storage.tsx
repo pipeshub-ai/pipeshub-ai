@@ -15,6 +15,7 @@ import { resolveS3Credentials } from '../utils/s3-credentials';
 import { toast } from '@/lib/store/toast-store';
 import type { StorageFormData, StorageProviderType, OnboardingStepId } from '../types';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 
 
 const selectStyle: React.CSSProperties = {
@@ -27,7 +28,6 @@ const selectStyle: React.CSSProperties = {
   fontSize: '14px',
   width: '100%',
   outline: 'none',
-  appearance: 'auto',
 };
 
 interface StepStorageProps {
@@ -158,13 +158,10 @@ export function StepStorage({
           borderRadius: 'var(--radius-3)',
           padding: '24px',
           width: 'min(576px, 100%)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
           minHeight: '200px',
         }}
       >
-        <Spinner size="3" />
+        <FormFieldsSkeleton fields={3} />
       </Box>
     );
   }
@@ -389,14 +386,8 @@ export function StepStorage({
         <Button
           onClick={handleSubmit}
           disabled={submitting || !isFormValid}
-          style={{
-            width: '100%',
-            backgroundColor: submitting || !isFormValid ? 'var(--gray-4)' : 'var(--accent-9)',
-            color: submitting || !isFormValid ? 'var(--gray-11)' : 'white',
-            cursor: submitting || !isFormValid ? 'not-allowed' : 'pointer',
-            height: '40px',
-            opacity: 1,
-          }}
+          size="3"
+          style={{ width: '100%' }}
         >
           {submitting ? (
             <Flex align="center" gap="2">

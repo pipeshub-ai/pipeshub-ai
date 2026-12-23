@@ -1,5 +1,5 @@
 import axios, { AxiosError, InternalAxiosRequestConfig, isAxiosError } from 'axios';
-import { useAuthStore, logoutAndRedirect } from '@/config';
+import { useAuthStore } from '@/config';
 import { ErrorType, extractApiErrorMessage, processError, ProcessedError } from './api-error';
 import { showErrorToast } from './error-toast';
 import {
@@ -9,6 +9,7 @@ import {
   isTokenExpired,
   isRefreshInProgress,
   REFRESH_TOKEN_ENDPOINT,
+  signOutExpired,
 } from './token-refresh';
 import { captureSession } from './session-cache';
 import { sessionUnavailableMessage } from './session-notice';
@@ -231,7 +232,7 @@ apiClient.interceptors.response.use(
     if (error.response?.status === 401 && extractApiErrorMessage(error.response.data) === SESSION_EXPIRED_LOGOUT_MESSAGE) {
       localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
       sessionStorage.clear();
-      logoutAndRedirect();
+      signOutExpired();
       return dropped();
     }
 
