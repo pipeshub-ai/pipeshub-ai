@@ -4998,12 +4998,16 @@ export class PgConversationRepository
               AND (s.user_id = ANY($4::text[]) OR s.metadata->'@{HANDED}' IS NOT NULL OR @{WRITER} = ANY($4::text[]))`),
         [k.orgId, wanted, CHAT_ATTACHMENT_CONNECTOR, owners],
       );
-      const rows = [...attaching, ...citing].map((row): FileRow => ({
+      const fileRow = (row: (typeof attaching)[number]): FileRow => ({
         sessionId: row.session_id,
         recordId: row.record_id,
         seq: row.seq,
         author: row.author,
-      }));
+      });
+      const rows = [
+        ...attaching.map(fileRow),
+        ...citing.map((row): FileRow => ({ ...fileRow(row), cited: true })),
+      ];
       const named = new Set([
         ...rows.map((row) => row.sessionId),
         ...oidsOf(files.flatMap((file) => file.conversationId ?? [])),

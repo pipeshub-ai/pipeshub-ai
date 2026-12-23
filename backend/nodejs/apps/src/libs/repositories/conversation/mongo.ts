@@ -4362,6 +4362,7 @@ export class MongoConversationRepository implements ConversationRepository {
               recordId,
               seq: message.seq,
               author: writerOf(message),
+              cited: true,
             });
         }
     }

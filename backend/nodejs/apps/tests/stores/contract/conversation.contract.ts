@@ -3124,6 +3124,22 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await holds(member, 'member-1')).to.equal(true);
       });
 
+      it('a citation counts only where no message of the chat attaches the file', async () => {
+        const { org, bob, chat, holds, citing } = await world();
+        const member = fx.newId();
+        await repo.appendMessages(chat._id, org, [
+          att('bob-2', { senderId: member } as Partial<NewMessage>),
+          await citing('bob-2'),
+          await citing('bob-1', { requestedBy: member } as Partial<NewMessage>),
+        ]);
+        expect(await holds(bob, 'bob-2'), 'attached by the member').to.equal(false);
+        expect(await holds(bob, 'bob-1'), 'attached by its owner').to.equal(true);
+        const copy = await open(org, bob);
+        await repo.appendMessages(copy._id, org, [await citing('bob-2')]);
+        expect(await holds(bob, 'bob-2', copy._id), 'only cited there').to.equal(true);
+        expect(await holds(bob, 'bob-2'), 'another chat changes nothing').to.equal(false);
+      });
+
       it("an answer copied into someone else's fork cites for the fork's owner", async () => {
         const { org, bob, ann, holds, citing } = await world();
         const fork = await open(org, ann);
