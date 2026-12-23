@@ -93,16 +93,19 @@ describe('the answers a copy of a chat may take', () => {
     sinon.restore();
   });
 
-  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them', async () => {
+  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them, nor any after it', async () => {
     rows = [
       row(1, 'user_query'),
-      row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open'), cite('rec-closed')], sourcesRead: read('rec-open', 'rec-closed'), sourcesGiven: read() }),
+      row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
       row(3, 'user_query'),
-      row(4, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
+      row(4, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open'), cite('rec-closed')], sourcesRead: read('rec-open', 'rec-closed'), sourcesGiven: read() }),
+      row(5, 'user_query'),
+      // As the page has it for anyone but its asker: an answer after a hidden one is hidden with it.
+      row(6, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
     ];
-    expect(await shownTo(CAROL)).to.deep.equal([4]);
+    expect(await shownTo(CAROL)).to.deep.equal([2]);
     readable[CAROL]!.push('rec-closed');
-    expect(await shownTo(CAROL)).to.deep.equal([2, 4]);
+    expect(await shownTo(CAROL)).to.deep.equal([2, 4, 6]);
   });
 
   it('nor one that cites only the open file and was given the closed one', async () => {
@@ -113,30 +116,31 @@ describe('the answers a copy of a chat may take', () => {
     expect(await shownTo(CAROL)).to.deep.equal([]);
   });
 
-  it('nor the next answer, which repeats it and names no source of its own', async () => {
+  it('nor one that repeats an earlier answer of it and names no source of its own', async () => {
     rows = [
       row(1, 'user_query'),
-      row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-closed')], sourcesRead: read('rec-closed'), sourcesGiven: read() }),
+      row(2, 'bot_response', { ...NO_TOOL, sourcesRead: read(), sourcesGiven: read() }),
       row(3, 'user_query'),
       row(4, 'bot_response', { ...NO_TOOL, sourcesRead: read(), sourcesGiven: read('rec-closed') }),
-      row(5, 'user_query'),
-      row(6, 'bot_response', { ...NO_TOOL, sourcesRead: read(), sourcesGiven: read() }),
     ];
-    expect(await shownTo(CAROL)).to.deep.equal([6]);
-    expect(await shownTo(DANA)).to.deep.equal([2, 4, 6]);
+    expect(await shownTo(CAROL)).to.deep.equal([2]);
+    expect(await shownTo(DANA)).to.deep.equal([2, 4]);
   });
 
   it('a copy that is shared and copied again is judged the same way', async () => {
     const copied = { ...NO_TOOL, copied: true };
-    rows = [
-      row(1, 'user_query', { copied: true }),
-      row(2, 'bot_response', { ...copied, citations: [cite('rec-open')], sourcesRead: read('rec-closed', 'rec-open'), sourcesGiven: read() }),
-      row(3, 'user_query', { copied: true }),
-      row(4, 'bot_response', { ...copied, sourcesRead: read(), sourcesGiven: read('rec-closed') }),
-      row(5, 'user_query', { copied: true }),
-      row(6, 'bot_response', { ...copied, sourcesRead: read('rec-open'), sourcesGiven: read() }),
-    ];
-    expect(await shownTo(CAROL)).to.deep.equal([6]);
+    for (const closed of [
+      { citations: [cite('rec-open')], sourcesRead: read('rec-closed', 'rec-open'), sourcesGiven: read() },
+      { sourcesRead: read(), sourcesGiven: read('rec-closed') },
+    ]) {
+      rows = [
+        row(1, 'user_query', { copied: true }),
+        row(2, 'bot_response', { ...copied, sourcesRead: read('rec-open'), sourcesGiven: read() }),
+        row(3, 'user_query', { copied: true }),
+        row(4, 'bot_response', { ...copied, ...closed }),
+      ];
+      expect(await shownTo(CAROL), JSON.stringify(closed)).to.deep.equal([2]);
+    }
   });
 
   it('a durable run told of the closed file by a memory: its answer is not among them', async () => {
@@ -171,18 +175,20 @@ describe('the answers a copy of a chat may take', () => {
       row(seq, 'user_query', { senderId: DANA }),
       row(seq + 1, 'bot_response', { runId: `run-${String(seq)}`, senderId: DANA, sourcesRead: read(...recordIds), sourcesGiven: read() }),
     ];
-    // From a memory of the closed file alone; from it beside a search that found the open one; from one of no source.
-    rows = [...told(1, 'rec-closed'), ...told(3, 'rec-closed', 'rec-open'), ...told(5)];
-    expect(await shownTo(CAROL)).to.deep.equal([6]);
-    const stream = await redactRunConversationFor(
-      appConfig,
-      { userId: CAROL, orgId: ORG },
-      { _id: CHAT, userId: DANA, initiator: DANA, messages: structuredClone(rows) },
-      { citationsDecided: false, checkFailed: false },
-    );
-    const answers = (stream['messages'] as Row[]).filter((r) => r.messageType === 'bot_response');
-    expect(answers.map((r) => r['answerHidden'] == null)).to.deep.equal([false, false, true]);
-    expect(JSON.stringify(answers.slice(0, 2))).to.not.include('row ');
+    // From a memory of the closed file alone, and from it beside a search that found the open one.
+    for (const closed of [['rec-closed'], ['rec-closed', 'rec-open']]) {
+      rows = [...told(1), ...told(3, ...closed)];
+      expect(await shownTo(CAROL), closed.join()).to.deep.equal([2]);
+      const stream = await redactRunConversationFor(
+        appConfig,
+        { userId: CAROL, orgId: ORG },
+        { _id: CHAT, userId: DANA, initiator: DANA, messages: structuredClone(rows) },
+        { citationsDecided: false, checkFailed: false },
+      );
+      const answers = (stream['messages'] as Row[]).filter((r) => r.messageType === 'bot_response');
+      expect(answers.map((r) => r['answerHidden'] == null), closed.join()).to.deep.equal([true, false]);
+      expect(JSON.stringify(answers[1])).to.not.include('row ');
+    }
   });
 
   it('none while the access check is down, and none of a chat of another organization', async () => {

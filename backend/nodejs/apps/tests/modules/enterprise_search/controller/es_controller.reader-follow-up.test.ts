@@ -7,6 +7,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { historyForModel, newReadable, redactConversationFor, sourcesGivenBy, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
@@ -60,6 +61,7 @@ const chain = (value: unknown): any => {
 
 /** `ChatSessionMessage.find` as the store answers it: ids and a `seq` bound, the order a query asks for, then its window. */
 const storeReads = (rows: any[]): void => {
+  ;(ChatSessionMessage.countDocuments as sinon.SinonStub).resolves(rows.length)
   ;(ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: any = {}) => {
     let skip = 0
     let limit: number | undefined
@@ -136,7 +138,7 @@ const stubChat = (rows: any[]): void => {
     chain({ _id: SESSION, orgId: ORG, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith, status: 'complete' }),
   )
   sinon.stub(ChatSession, 'find').returns(chain([]))
-  sinon.stub(ChatSessionMessage, 'countDocuments').resolves(rows.length)
+  sinon.stub(ChatSessionMessage, 'countDocuments')
   sinon.stub(ChatSessionMessage, 'find')
   storeReads(rows)
 }
@@ -345,6 +347,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
 
       it(`gives a reader's own next question nothing of an answer hidden from them (${store})`, async () => {
         stubAccess()
+        sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
         const rows = await chat({ read: [REC_FIRST] })
         const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, newReadable())).map((m) => m.content).join(' ')
         expect(await told(READER_B)).to.not.contain(FIRST_SECRET)
