@@ -17,6 +17,7 @@ from app.connectors.sources.gitlab.constants import (
     CONNECTION_TEST_TIMEOUT_S,
     INIT_USER_TIMEOUT_S,
 )
+from app.utils.api_call import ApiCallError
 
 
 def test_the_gitlab_sdk_and_http_clients_are_real_imports_not_test_doubles() -> None:
@@ -132,10 +133,20 @@ async def test_an_address_nobody_answers_at_is_told_before_the_caller_gives_up(h
 
     monkeypatch.setattr(type(gitlab.requests_adapter()), "send", nobody)
     connector = await harness.connector()
-    assert await connector.test_connection_and_access() is False
+    with pytest.raises(ConnectionError):  # an outage, which the API does not answer with "verify your credentials"
+        await connector.test_connection_and_access()
     assert len(sdk_sleeps) > 2, "a short failure is still retried"
     assert sum(sdk_sleeps) < 30, sdk_sleeps
     assert INIT_USER_TIMEOUT_S + CONNECTION_TEST_TIMEOUT_S < 60, "an address that never answers at all"
+
+
+async def test_a_connection_test_does_not_wait_a_rate_limit_out(harness, gitlab, rate_waits) -> None:
+    build_acme(gitlab)
+    gitlab.fail("GET", r"^/api/v4/user$", 429, headers={"Retry-After": "30"})
+    connector = await harness.connector()
+    with pytest.raises(ApiCallError) as limited:
+        await connector.test_connection_and_access()
+    assert limited.value.status_code == 429 and rate_waits == []
 
 
 async def test_an_administrators_token_is_recognised_when_the_start_could_not_reach_gitlab(harness, gitlab) -> None:

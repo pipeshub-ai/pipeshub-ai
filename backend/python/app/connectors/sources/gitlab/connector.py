@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from logging import WARNING, Logger
 from typing import TYPE_CHECKING, Any
 
+import requests
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
@@ -449,6 +450,7 @@ class GitLabConnector(BaseConnector):
         try:
             me_res = await self.runtime.ds_call(
                 self.data_source.get_user, max_retries=INIT_USER_RETRIES, _gitlab_timeout=INIT_USER_TIMEOUT_S,
+                _max_rate_limit_wait=0,
             )
             if me_res.success and me_res.data is not None:
                 self._is_admin, self._is_auditor = _token_role(me_res.data)
@@ -476,10 +478,14 @@ class GitLabConnector(BaseConnector):
             await self.runtime.refresh_token_if_needed()
             response = await self.runtime.call_with_auth_retry(
                 lambda: self.data_source.get_user(max_retries=CONNECTION_TEST_RETRIES), timeout=CONNECTION_TEST_TIMEOUT_S,
+                max_rate_limit_wait=0,
             )
             if response.success and response.data:
                 self.logger.info("GitLab connection test successful.")
                 return True
+            if isinstance(response.cause, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+                # No answer at all, which is an outage. requests has a ConnectionError of its own, unknown to is_source_outage.
+                raise ConnectionError(response.error) from response.cause
             # GitLabResponse keeps GitLab's status: raised, so an outage escapes below and anything else answers False.
             raise ApiCallError(
                 response.error or "GitLab answered no user",

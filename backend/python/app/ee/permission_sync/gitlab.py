@@ -498,6 +498,14 @@ class GitLabProjectsPermissionsMixin:
                     ticket.add_only = True
                 elif found is not None:
                     ticket.wanted.append(found)
+            if withhold:
+                # The token's own account is the one holder such a ticket can be given back, on the next run with members.
+                # Named by the addresses GitLab shows for it: with no member listed, its link can answer the creator.
+                ticket.left.extend(
+                    Permission(email=address, type=PermissionType.OWNER, entity_type=EntityType.USER)
+                    for user_id in ticket.ids & c.current_token_ids()
+                    for address in sorted(c.current_token_addresses(user_id))
+                )
         await self._resolve_wanted_edges(tickets)
         # After the wanted grants: one with no principal yet makes its ticket add-only, and so a ticket to trim.
         for ticket in tickets:

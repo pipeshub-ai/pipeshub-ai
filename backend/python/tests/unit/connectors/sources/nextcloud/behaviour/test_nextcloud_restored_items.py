@@ -17,7 +17,11 @@ from nextcloud_behaviour_fakes import FakeConfigService, FakeNextcloud
 from test_nextcloud_sync_behaviour import CONNECTOR_ID, CREATOR_EMAIL, auth_config
 
 from app.config.constants.arangodb import DeleteSource
-from app.connectors.sources.nextcloud.connector import NextcloudConnector
+from app.connectors.sources.nextcloud.connector import (
+    MAX_HELD_ATTEMPTS,
+    NextcloudChangesHeldError,
+    NextcloudConnector,
+)
 from tests.support.trash_store import LIVE, TRASH, RestoredItemContract, TrashWorld
 
 if TYPE_CHECKING:
@@ -115,6 +119,34 @@ class TestNextcloud(RestoredItemContract):
 
         server.nodes.update({team.path: team, brief.path: brief})
         server._log("shared", "shared_with_by", {team.file_id: "/Team"}, app="files_sharing")
+        await source.sync()
+
+        assert source.where(team, brief) == [LIVE, LIVE]
+
+    @pytest.mark.parametrize("attempts", [1, MAX_HELD_ATTEMPTS], ids=["held", "parked"])
+    async def test_what_a_folder_shared_again_holds_comes_back_after_its_listing_failed(self, source: _Drive, attempts: int) -> None:
+        server = source.server
+        team = server.share_in("Team", {"brief.txt": b"brief"})
+        brief = server.nodes["Team/brief.txt"]
+        await source.sync()
+        server.unshare("Team")
+        await source.sync()
+        server.nodes.update({team.path: team, brief.path: brief})
+        server._log("shared", "shared_with_by", {team.file_id: "/Team"}, app="files_sharing")
+        # Nextcloud answers for the folder, and stops once it is saved: only what it holds cannot be read.
+        outage = server.outage(
+            "PROPFIND", lambda p: p.rstrip("/").endswith("/Team") and source.trash.where(team.file_id) == LIVE,
+            lambda: httpx.Response(503),
+        )
+        for attempt in range(attempts):
+            if attempt < MAX_HELD_ATTEMPTS - 1:
+                with pytest.raises(NextcloudChangesHeldError):
+                    await source.sync()
+            else:
+                await source.sync()
+        assert source.where(team, brief) == [LIVE, TRASH]
+
+        outage.end()
         await source.sync()
 
         assert source.where(team, brief) == [LIVE, LIVE]

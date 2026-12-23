@@ -24,4 +24,6 @@ export interface SessionErasureDocument {
   lastErrorType: string | null;
   holder: string | null;
   leaseExpiresAt: number | null;
+  /** Its `journal` step, or the retention sweeper after it, called `eraseRunText`; absent: neither did yet. */
+  runTextErased?: true;
 }

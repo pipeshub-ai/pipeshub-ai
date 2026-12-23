@@ -64566,6 +64566,7 @@ paths:
         '200':
           description: |
             Search ID plus retrieval payload (`searchResponse`) from the AI search service.
+            Records whose name is the query (with or without its file extension) come first.
             `searchResponse.unindexedMatches` lists records found by name whose content is not
             indexed yet.
           content:

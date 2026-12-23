@@ -397,7 +397,7 @@ class GitLabDataSource:
                 return GitLabResponse(success=True, data=self._sdk.user)
             return GitLabResponse(success=True, data=self._sdk.users.get(user_id))
         except Exception as e:
-            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e), cause=e)
 
     # ------------------------------------------------------------------
     # Projects

@@ -3234,3 +3234,62 @@ class TestObjectStoreMoveWorkflow:
         inherits = graph_store.get_edges_from_node(node, CollectionNames.INHERIT_PERMISSIONS.value)
         assert folders(inherits, "_to") == [f"{container}/new"]
         assert not {"newRecord", "updateRecord"} & set(self._events(processor)), "unchanged content was indexed again"
+
+    @staticmethod
+    def _azure(processor) -> AzureBlobConnector:
+        connector = AzureBlobConnector(MagicMock(), processor, MagicMock(), AsyncMock(), "az-1", "team", "user-1")
+        connector.account_name = "acct"
+        connector._still_in_container = AsyncMock(return_value=False)
+        return connector
+
+    @staticmethod
+    def _blob(name: str, md5: str = "md5-1", **more: str) -> dict:
+        return {"name": name, "content_md5": md5, "size": 5, "content_type": "text/plain", **more}
+
+    @pytest.mark.asyncio
+    async def test_a_batch_saved_again_leaves_the_folder_that_took_a_moved_blobs_old_name(self, processor, graph_store) -> None:
+        """z.txt became a.txt and a folder z.txt/ was made: the save after the move failed, so the batch is saved again."""
+        connector = self._azure(processor)
+        stored, permissions = await connector._process_azure_blob(self._blob("z.txt"), "docs")
+        await connector._save([(stored, permissions)])
+        connector._reset_run_state()
+        batch = [
+            await connector._process_azure_blob(self._blob("a.txt"), "docs"),
+            await connector._process_azure_blob(self._blob("b.txt", "md5-2"), "docs"),
+        ]
+        assert batch[0][0].id == stored.id, "the scenario did not happen: not taken for a move"
+
+        with patch.object(processor, "on_new_records", AsyncMock(side_effect=ConnectionError("database down"))), \
+                pytest.raises(ConnectionError):
+            await connector._save(batch)
+        await connector._ensure_parent_folders_exist("docs", ["z.txt"])
+        folder = await processor.get_record_by_external_id("az-1", "docs/z.txt")
+        assert folder is not None and folder.id != stored.id
+        await connector._save(batch)
+
+        moved = await processor.get_record_by_external_id("az-1", "docs/a.txt")
+        assert moved is not None and moved.id == stored.id, "the moved file lost its record"
+        still = await processor.get_record_by_external_id("az-1", "docs/z.txt")
+        assert still is not None and still.id == folder.id, "the folder's record was taken"
+        assert await processor.get_record_by_external_id("az-1", "docs/b.txt") is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tier", ["Hot", "Archive"])
+    async def test_a_blob_moved_after_it_left_the_archive_is_indexed(self, processor, graph_store, tier) -> None:
+        connector = self._azure(processor)
+        stored, permissions = await connector._process_azure_blob(self._blob("a.txt", blob_tier="Archive"), "docs")
+        await connector._save([(stored, permissions)])
+        doc = graph_store.get_node(CollectionNames.RECORDS.value, stored.id)
+        assert doc["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value, "the scenario did not happen"
+        processor.messaging_producer.reset_mock()
+        connector._reset_run_state()
+
+        moved, permissions = await connector._process_azure_blob(self._blob("b.txt", blob_tier=tier), "docs")
+        assert moved.id == stored.id, "the scenario did not happen: not taken for a move"
+        await connector._save([(moved, permissions)])
+
+        doc = graph_store.get_node(CollectionNames.RECORDS.value, stored.id)
+        assert doc["externalRecordId"] == "docs/b.txt"
+        off = doc["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+        published = bool({"newRecord", "updateRecord"} & set(self._events(processor)))
+        assert (off, published) == ((True, False) if tier == "Archive" else (False, True))

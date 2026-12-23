@@ -185,6 +185,23 @@ async def test_a_token_account_linked_to_somebody_else_gives_them_nothing(harnes
     assert "alice@example.com" not in grants(db, issue_key(7)), grants(db, issue_key(7))
 
 
+async def test_the_token_accounts_grant_is_withheld_while_the_members_are_unread(harness, gitlab, db) -> None:
+    """As every other author's is; the grant an earlier version gave the token's id stays, as nothing could give it back."""
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    key = issue_key(7)
+    db.record_permissions[key].append(OWNER_STUB)
+    gitlab.fail("GET", MEMBERS, 503)
+    await runs(harness, 1)
+    assert "bot@example.com" not in grants(db, key) and "owner@example.com" in grants(db, key), grants(db, key)
+    gitlab.clear_faults()
+    await runs(harness, 1)
+    assert "bot@example.com" in grants(db, key), grants(db, key)
+
+
 async def test_a_token_account_that_gave_up_the_token_and_left_loses_its_own_issue(harness, gitlab, db) -> None:
     build_acme(gitlab)
     guest_token(gitlab, "bot@example.com")

@@ -765,6 +765,8 @@ class MatrixRun:
                 )
             if self.supports(Action.DELETE):
                 deleted, before_delete = self.items[Role.DELETE], self.added[Role.DELETE]
+                # Without this, a person who never had the item passes for one who lost it.
+                await self.assert_reachable(deleted, before_delete)
                 self.deleted_footprint = await self.footprint(deleted, before_delete)
                 await self.adapter.delete_item(deleted)
 
@@ -1081,6 +1083,7 @@ class ConnectorScenarioMatrix:
         kept = [run.item(Role.KEEP)]
         # Read now, not from the add round: the full sync before this may have re-indexed it.
         before = await run.wait_indexed(excluded)
+        await run.assert_reachable(excluded, before)
 
         async def body() -> None:
             await run.adapter.apply_filters(await run.adapter.exclusion_filter(excluded, kept))

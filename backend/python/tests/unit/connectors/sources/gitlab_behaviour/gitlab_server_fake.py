@@ -598,7 +598,8 @@ class FakeGitLab:
             # A guest still sees the confidential issues they wrote or are assigned to
             # (https://docs.gitlab.com/user/project/issues/confidential_issues/#who-can-see-confidential-issues).
             me = viewer.id if viewer else None
-            items = [i for i in items if not i["confidential"] or me == i["author"]["id"] or me in [a["id"] for a in i["assignees"]]]
+            named = lambda i: me is not None and me in [p["id"] for p in (i["author"], *i["assignees"]) if p]  # noqa: E731
+            items = [i for i in items if not i["confidential"] or named(i)]
         return list(items)
 
     def remove_work_item(self, project_id: int, kind: str, iid: int) -> None:

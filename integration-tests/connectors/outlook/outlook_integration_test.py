@@ -572,7 +572,9 @@ class TestB0Baseline:
         source = next(p for p in posts if p.id == w.group_posts["group"])
         name, address = parseaddr(typed.from_email)
         assert address.lower() == ctx.p.email.lower()
-        assert name == source.from_["emailAddress"]["name"], "the author must show the sender's name"
+        sent_as = (source.from_["emailAddress"]["name"] or "").strip()
+        # A name that only repeats the address is left out.
+        assert name == ("" if sent_as.casefold() == address.casefold() else sent_as), "the author must show the sender's name"
         gmbx = await ctx.must_group(w.group_id, "seed group mailbox")
         assert await ctx.edges(_RECORDS, rec.id, _RECORD_GROUPS, gmbx.id, _INHERIT), "post must inherit the group mailbox"
         att = await ctx.must_record(w.group_attachments["group"], "group post attachment")
