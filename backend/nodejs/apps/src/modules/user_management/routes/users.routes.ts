@@ -9,6 +9,12 @@ import { userAdminOrSelfCheck } from '../middlewares/userAdminOrSelfCheck';
 // import { attachContainerMiddleware } from '../../auth/middlewares/attachContainer.middleware';
 import { accountTypeCheck } from '../middlewares/accountTypeCheck';
 import { Logger } from '../../../libs/services/logger.service';
+import type { RedisService } from '../../../libs/services/redis.service';
+import {
+  addressRateLimitPerMinute,
+  createEmailRateLimiter,
+  lazyRedisCounter,
+} from '../../../libs/middlewares/email-rate-limit.middleware';
 import { smtpConfigCheck } from '../middlewares/smtpConfigCheck';
 import {
   AuthenticatedServiceRequest,
@@ -342,6 +348,28 @@ export function createUserRouter(container: Container) {
   // Todo: Apply Rate Limiter Middleware
   // Todo: Apply Validation Middleware
   // Routes
+
+  // Both routes that change an address mail a link to it, so one address gets only so many. Counted apart from opening
+  // the link (`email-change`), which a flood of requests must not block. After `userExists`: `req.user` is the person
+  // being changed. Only a change by its owner sends mail, so nobody else's request uses up an address's allowance.
+  const emailChangeRateLimiter = createEmailRateLimiter(
+    lazyRedisCounter(() => container.get<RedisService>('RedisService')),
+    logger,
+    {
+      prefix: 'email-change-request',
+      maxPerMinute: addressRateLimitPerMinute(),
+      emailOf: (req) => {
+        const { user } = req as AuthenticatedUserRequest;
+        const email = (req.body as { email?: string } | undefined)?.email;
+        const isChange =
+          email?.toLowerCase().trim() !==
+          String(user?.email ?? '')
+            .toLowerCase()
+            .trim();
+        return user?.userId === req.params.id && isChange ? email : undefined;
+      },
+    },
+  );
 
   router.get(
     '/',
@@ -806,6 +834,7 @@ export function createUserRouter(container: Container) {
     ValidationMiddleware.validate(updateUserEmailValidationSchema),
     userAdminOrSelfCheck,
     userExists,
+    emailChangeRateLimiter,
     // Only the owner gets a mail sent; anyone else is refused, and audited, by the controller.
     (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
       if (req.user?.userId !== req.params.id) {
@@ -868,6 +897,7 @@ export function createUserRouter(container: Container) {
     ValidationMiddleware.validate(updateUserValidationSchema),
     userAdminOrSelfCheck,
     userExists,
+    emailChangeRateLimiter,
     async (
       req: AuthenticatedUserRequest,
       res: Response,
