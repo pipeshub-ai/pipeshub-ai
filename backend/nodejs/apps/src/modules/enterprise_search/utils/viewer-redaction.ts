@@ -39,6 +39,7 @@ import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-s
 import {
   madeWithin,
   parseSourcesRead,
+  readAsAgent,
 } from '../../agent-harness/domain/sources-read';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
@@ -1419,6 +1420,17 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
+  // What the asker brought to the chat themselves, with @ or as a file, counts whoever a later run read it as.
+  const brought = new Set(namedDeps.flatMap((deps) => deps.ids));
+  const readForAsker = (m: M): ReadonlySet<string> | undefined => {
+    if (judgedWhole(m)) return undefined;
+    const byLabel = readAsServiceAgent(m);
+    // The label's own check decides such an answer for a model's history (`agentReadsCount`).
+    if (byLabel !== undefined)
+      return opts.agentReadsCount === true ? undefined : byLabel;
+    const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+    return read && new Set([...read].filter((id) => !brought.has(id)));
+  };
   // An answer that says nothing of where it came from. A bare error is the product's own words.
   const namesNoSource = (m: M): boolean =>
     (m.citations ?? []).length === 0 &&
@@ -1427,13 +1439,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
-    // judged without what its label says the run read as the agent. In an agent's chat (`agentChat`), or on a service
-    // agent's answer, the viewer's own answer is judged without the agent's own knowledge in its turn's question
-    // filters. Sources the asker named with @, files, and anything else the answer names still count.
-    const agentRead =
-      opts.agentReadsCount !== true && !judgedWhole(m)
-        ? readAsServiceAgent(m)
-        : undefined;
+    // judged without what its label, or its `sourcesRead`, says the run read as the agent. In an agent's chat
+    // (`agentChat`), or on a service agent's answer, the viewer's own answer is judged without the agent's own
+    // knowledge in its turn's question filters. Sources the asker named with @, files, and anything else the answer
+    // names still count.
+    const agentRead = readForAsker(m);
     const own = usedBy(m, agentRead);
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));

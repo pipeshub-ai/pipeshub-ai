@@ -131,6 +131,32 @@ describe("the per-record view of a service agent's answer, read by its asker", (
     expect(hiddenOf(shown)).to.equal(undefined)
   })
 
+  describe('whose `sourcesRead` says the run read as the agent, with no label', () => {
+    const read = (over: Record<string, unknown> = {}) =>
+      answer({
+        provenance: undefined,
+        citations: citing(AGENT_READ),
+        sourcesRead: { recordIds: [AGENT_READ], complete: true, asAgent: true },
+        ...over,
+      })
+
+    it('shows it to its asker only', async () => {
+      const plain = question({ appliedFilters: undefined })
+
+      expect(hiddenOf(await asker([plain, read()]))).to.equal(undefined)
+      expect(hiddenOf(await asker([plain, read()], knownFor(), OTHER))).to.deep.equal(LOST)
+    })
+
+    it('hides it when the asker attached that file or named it with @, or it cites a record the run did not read so', async () => {
+      const filed = question({ appliedFilters: undefined, attachments: [{ recordId: AGENT_READ, recordName: 'plan.pdf' }] })
+      const named = question({ appliedFilters: { records: [{ id: AGENT_READ, name: 'Plan', nodeType: 'record', mentioned: true }] } })
+
+      expect(hiddenOf(await asker([filed, read()]))).to.deep.equal(LOST)
+      expect(hiddenOf(await asker([named, read()]))).to.deep.equal(LOST)
+      expect(hiddenOf(await asker([question({ appliedFilters: undefined }), read({ citations: citing(NOT_LABELLED) })]))).to.deep.equal(LOST)
+    })
+  })
+
   it('hides it when it cites a record its label does not say the agent read, and the asker cannot open', async () => {
     const out = await asker([question(), answer({ citations: citing(NOT_LABELLED), provenance: label(SERVICE, [AGENT_READ]) })])
 
