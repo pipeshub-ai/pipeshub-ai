@@ -84,7 +84,6 @@ export function createInterruptedChatsTask(
           result.deleted += 1;
           continue;
         }
-        if (ctx.signal?.aborted) break;
         try {
           const marked = await forEnumeratedOrg(
             chat.orgId,
