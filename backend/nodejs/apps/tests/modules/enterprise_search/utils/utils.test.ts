@@ -338,6 +338,9 @@ describe('Enterprise Search Utils', () => {
         'Quoted excerpt:\n"""\nonly this\n"""\n\n',
         'Quoted excerpt:\n"""\nonly this\n"""\n\n  \n',
         `${QUOTED_SELECTION_HEADER}${QUOTED_SELECTION_FOOTER}`,
+        // As stored: trimmed.
+        'Quoted excerpt:\n"""\nonly this\n"""',
+        'Quoted excerpt:\n"""\na\n"""\n\nonly this\n"""',
       ]) {
         expect(conversationTitleFromQuery(query), query).to.equal('Untitled')
       }

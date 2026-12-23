@@ -2,11 +2,16 @@
 export const QUOTED_SELECTION_HEADER = 'Quoted excerpt:\n"""\n';
 export const QUOTED_SELECTION_FOOTER = '\n"""\n\n';
 
+/** Whether `text` ends with the closing mark, with or without the blank line after it. */
+const endsWithMark = (text: string): boolean =>
+  text.trimEnd().endsWith(QUOTED_SELECTION_FOOTER.trimEnd());
+
 /**
  * A message that opens with a quoted excerpt, split as anyone but its author may read it: its own words are what
  * follows the last closing mark. An excerpt can hold the mark itself (a selected code block whose docstring closes
  * with it), so the first mark is not where the excerpt ends; a question that types the mark loses its start instead,
- * never the reverse. A quote that never closes has no words of its own. `quoted` is false for a message with no quote.
+ * never the reverse. A quote that never closes has no words of its own, nor has a message that ends with the mark: a
+ * message is stored trimmed, which takes the blank line after it. `quoted` is false for a message with no quote.
  */
 export const splitQuotedSelection = (
   text: string,
@@ -16,7 +21,9 @@ export const splitQuotedSelection = (
     return { quoted: false, question: raw };
   }
   const body = raw.slice(QUOTED_SELECTION_HEADER.length);
-  const close = body.lastIndexOf(QUOTED_SELECTION_FOOTER);
+  const close = endsWithMark(body)
+    ? -1
+    : body.lastIndexOf(QUOTED_SELECTION_FOOTER);
   return {
     quoted: true,
     question:

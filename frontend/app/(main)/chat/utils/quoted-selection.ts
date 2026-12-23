@@ -93,9 +93,9 @@ export const UNTITLED_CHAT = 'Untitled';
 /** The title a chat takes from its first question: its own words alone, which follow the last closing mark. */
 export function conversationTitleFromQuery(query: string): string {
   const quoted = query.startsWith(QUOTED_SELECTION_HEADER);
-  const close = quoted
-    ? query.lastIndexOf(QUOTED_SELECTION_FOOTER)
-    : -1;
+  // A stored question is trimmed, which takes the blank line after a mark it ends with.
+  const endsWithMark = query.trimEnd().endsWith(QUOTED_SELECTION_FOOTER.trimEnd());
+  const close = quoted && !endsWithMark ? query.lastIndexOf(QUOTED_SELECTION_FOOTER) : -1;
   const own = !quoted ? query : close < 0 ? '' : query.slice(close + QUOTED_SELECTION_FOOTER.length);
   const title = own.replace(/\s+/g, ' ').trim().slice(0, 100);
   return quoted && title === '' ? UNTITLED_CHAT : title;

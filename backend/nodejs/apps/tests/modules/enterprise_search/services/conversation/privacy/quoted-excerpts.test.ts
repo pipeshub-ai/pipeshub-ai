@@ -180,6 +180,13 @@ describe('quoted words a reader is given', () => {
       const [q] = await read(BOB, [question(`${HEADER}CANARY-HERON`)], session)
       expect(q?.content).to.equal('')
     })
+
+    it('a quote stored with nothing after it, and so trimmed, leaves nothing', async () => {
+      for (const text of ['CANARY-HERON', excerpt]) {
+        const [q] = await read(BOB, [question(`${HEADER}${text}${FOOTER}`.trim())], session)
+        expect(q?.content).to.equal('')
+      }
+    })
   })
 
   it('a reply excerpt of a question that still opens with a quote is withheld from every reader, its author included', async () => {

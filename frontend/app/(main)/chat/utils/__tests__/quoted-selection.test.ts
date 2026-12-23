@@ -70,6 +70,7 @@ describe('quoted-selection', () => {
     expect(conversationTitleFromQuery('Plain question')).toBe('Plain question');
     expect(conversationTitleFromQuery(formatQuotedSelection('only excerpt', ''))).toBe('Untitled');
     expect(conversationTitleFromQuery('Quoted excerpt:\n"""\nnever closed')).toBe('Untitled');
+    expect(conversationTitleFromQuery('Quoted excerpt:\n"""\na\n"""\n\nb\n"""')).toBe('Untitled');
     expect(conversationTitleFromQuery('Quoted excerpt:\n"""\na\n"""\n\nb\n"""\n\nWhy?')).toBe('Why?');
   });
 
