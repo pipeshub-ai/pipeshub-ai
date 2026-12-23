@@ -1233,9 +1233,15 @@ const recordsSaidRead = (m: object): string[] =>
     []
   ).filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX));
 
+/** Those of them an earlier turn had read, which a memory or a skill the run was given was learned in (`SourcesRead.told`). */
+const recordsTold = (m: object): ReadonlySet<string> =>
+  new Set(
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.told ?? [],
+  );
+
 /**
- * What an answer's own run read as a service agent, less what the chat's askers brought themselves (theirs, not the
- * agent's). A copy of another person's answer keeps no such mark: it is judged by its new owner's own access. A row of
+ * What an answer's own run read as a service agent, less what an earlier turn told it (`recordsTold`), which the agent may
+ * never have been able to open, and less what the chat's askers brought themselves (theirs, not the agent's). A copy of another person's answer keeps no such mark: it is judged by its new owner's own access. A row of
  * an agent's chat from before runs said whom they read as, or of a run that was stopped before it said what it read,
  * counts where it shows no source; where it shows one, the per-record view already judges it as its asker's.
  */
@@ -1267,8 +1273,9 @@ const ownAgentReads = (
     showsNoSource(m) &&
     !saysWhoRead(m);
   if (!said && labelled.length === 0 && !isOlder) return [];
+  const told = recordsTold(m);
   const ids = (isUntold ? recordsNamedInSteps(m) : recordsSaidRead(m)).filter(
-    (id) => !brought.has(id),
+    (id) => !brought.has(id) && !told.has(id),
   );
   if (ids.length === 0) return [];
   const chatAgent =
@@ -3776,13 +3783,9 @@ export const readAsAgentBy = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined => {
-  const stored = (m as { sourcesRead?: { asAgent?: unknown } | null })
-    .sourcesRead;
   const read =
     readAsServiceAgent(m) ??
-    (stored?.asAgent === true
-      ? parseSourcesRead(stored)?.recordIds
-      : undefined);
+    readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
   return read && new Set([...read].filter((id) => !brought.has(id)));
 };
 

@@ -245,6 +245,32 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(await seen([plain, read({ citations: [] })], agentOpening([]))).to.deep.equal(LOST)
     })
 
+    it('what a memory the run was given was learned from is not the agent’s: its asker keeps the answer, another reader must open it', async () => {
+      const given = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true, told: [NOT_LABELLED] }
+      const agent = () => agentOpening([AGENT_READ])
+      for (const over of [{ sourcesRead: given }, { sourcesRead: given, citations: [] }, { sourcesRead: { ...given, complete: false } }]) {
+        const rows = [plain, read(over)]
+        expect(await seen(rows, agent(), {}, [NOT_LABELLED])).to.equal(undefined)
+        expect(await seen(rows, agentOpening([]), {}, [NOT_LABELLED])).to.deep.equal(LOST)
+        expect(await seen(rows, agent(), {}, [AGENT_READ], OTHER)).to.deep.equal(LOST)
+      }
+      expect(await seen([plain, read({ sourcesRead: given })], agent(), {}, [AGENT_READ, NOT_LABELLED], OTHER)).to.equal(undefined)
+      // Cited, it is the asker's to open, as in any answer of theirs.
+      const cited = [plain, read({ sourcesRead: given, citations: [...citing(AGENT_READ), ...citing(NOT_LABELLED)] })]
+      expect(await seen(cited, agent(), {}, [NOT_LABELLED])).to.equal(undefined)
+      expect(await seen(cited, agent())).to.deep.equal(LOST)
+    })
+
+    it('nor is it for the answers after it: a later one is not given it as the agent’s', async () => {
+      const given = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true, told: [NOT_LABELLED] }
+      const rows = [plain, read({ sourcesRead: given })]
+      const sourcesGiven = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+      expect(sourcesGiven.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+      expect(sourcesGiven.read).to.include(NOT_LABELLED)
+      const next = [question({ seq: 3, appliedFilters: undefined }), read({ seq: 4, sourcesGiven })]
+      expect(await seen([...rows, ...next], agentOpening([AGENT_READ]), {}, [NOT_LABELLED])).to.equal(undefined)
+    })
+
     it('a deleted record counts only where the answer shows it, or shows no source', async () => {
       const both = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true }
       const deleted = (id: string) => agentOpening([AGENT_READ, NOT_LABELLED].filter((r) => r !== id), { deleted: new Set([id]) })
