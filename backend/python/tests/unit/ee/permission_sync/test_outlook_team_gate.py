@@ -218,6 +218,7 @@ async def test_a_failed_member_page_fails_the_read_instead_of_granting_part_of_t
 
     with pytest.raises(ODataError):
         await connector._shared_mailbox_grants(_exchange(FullAccess((_group("g-desk"),), ())), MAILBOX)
+    builder.with_url.assert_called_once_with("next")  # the second page is read from the first page's next link
 
 
 @pytest.mark.asyncio
