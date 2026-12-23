@@ -1,54 +1,71 @@
 import type { NextFunction, Response } from 'express';
 import type { z } from 'zod';
-import { BadRequestError } from '../../../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ServiceUnavailableError,
+} from '../../../../../libs/errors/http.errors';
 import type { AuthenticatedServiceRequest } from '../../../../../libs/middlewares/types';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { readableChatFilesSchema } from '../../../validators/es_validators';
 import type { IConversationGuards } from '../http/conversation-guards';
 
 type Asked = z.infer<typeof readableChatFilesSchema>['body'];
-type AskedFile = Asked['files'][number];
+
+/** How many of the chats that hold one file are looked at, newest first, before the answer is "try again". */
+export const CHATS_PER_FILE_MAX = 100;
+const ASKED_AT_ONCE = 8;
 
 /**
- * Of `files`, those the reader may open now through a chat: a chat of the file's owner, not deleted, that holds the file,
- * and that the reader may open by the rule its own read routes apply. Only the owner's chats count, because a message
- * names its attachments as its sender sent them: an id someone else puts in a chat of theirs opens nothing.
+ * Of `files`, those the reader may open now through a chat: a live chat that holds the file for the file's owner
+ * (`listOwnedChatsHolding`), and that the reader may open by the rule its own read routes apply. Where only the chat's
+ * owner sends messages, that is a chat of the file's owner or one handed over from them; where others may send too, a
+ * file they attach is theirs and counts in that chat. A message names its attachments as its sender sent them, so an id
+ * someone else puts in a chat opens nothing.
  */
 export async function filesReadableThroughChats(
   guards: Pick<IConversationGuards, 'readersAmong'>,
   orgId: string,
   { readerId, teamIds, files }: Asked,
 ): Promise<string[]> {
-  const byOwner = new Map<string, AskedFile[]>();
-  for (const file of files)
-    byOwner.set(file.ownerId, [...(byOwner.get(file.ownerId) ?? []), file]);
+  const chats = await getConversationRepository().listOwnedChatsHolding(
+    orgId,
+    files,
+  );
   const teams = new Map([[readerId, teamIds]]);
   const readable = new Set<string>();
-  for (const [ownerId, owned] of byOwner) {
-    const chats = await getConversationRepository().listOwnedChatsHolding(
-      orgId,
-      ownerId,
-      {
-        recordIds: owned.map((file) => file.recordId),
-        sessionIds: owned.flatMap((file) => file.conversationId ?? []),
-      },
+  const looked = new Map<string, number>();
+  const undecided = new Set<string>();
+  for (let start = 0; start < chats.length; start += ASKED_AT_ONCE) {
+    const opened = await Promise.all(
+      chats
+        .slice(start, start + ASKED_AT_ONCE)
+        .map(async ({ sessionId, agentKey, recordIds }) => {
+          const held = recordIds.filter((id) => {
+            if (readable.has(id)) return false;
+            const count = looked.get(id) ?? 0;
+            if (count >= CHATS_PER_FILE_MAX) {
+              undecided.add(id);
+              return false;
+            }
+            looked.set(id, count + 1);
+            return true;
+          });
+          if (held.length === 0) return [];
+          const readers = await guards.readersAmong?.(
+            { orgId, conversationId: sessionId, agentKey },
+            [readerId],
+            teams,
+          );
+          return readers?.includes(readerId) ? held : [];
+        }),
     );
-    for (const { sessionId, agentKey, recordIds } of chats) {
-      const held = [
-        ...recordIds,
-        ...owned
-          .filter((file) => file.conversationId === sessionId)
-          .map((file) => file.recordId),
-      ].filter((id) => !readable.has(id));
-      if (held.length === 0) continue;
-      const readers = await guards.readersAmong?.(
-        { orgId, conversationId: sessionId, agentKey },
-        [readerId],
-        teams,
-      );
-      if (readers?.includes(readerId)) held.forEach((id) => readable.add(id));
-    }
+    opened.flat().forEach((id) => readable.add(id));
   }
+  // A chat not looked at may be the one that opens the file, so "no" would be a guess.
+  if ([...undecided].some((id) => !readable.has(id)))
+    throw new ServiceUnavailableError(
+      'PipesHub could not check who may open these files. Try again.',
+    );
   return [...readable];
 }
 

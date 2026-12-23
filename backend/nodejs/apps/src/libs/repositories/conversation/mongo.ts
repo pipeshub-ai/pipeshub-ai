@@ -38,6 +38,7 @@ import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
+import { chatsHolding, HANDED_OVER, type FileRow } from './chat-files';
 import { CHAT_SOURCE_KIND } from './citation-fields';
 import { appendChanges, inChangeUnit } from './change-rows/mongo';
 import {
@@ -72,6 +73,7 @@ import type {
   AnswerRowRef,
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
+  ChatFileRef,
   ChatHoldingFiles,
   ChatSessionDto,
   CitationDto,
@@ -4210,93 +4212,120 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listOwnedChatsHolding(
     orgId: string,
-    ownerId: string,
-    files: { recordIds: readonly string[]; sessionIds: readonly string[] },
+    files: readonly ChatFileRef[],
   ): Promise<ChatHoldingFiles[]> {
-    if (!validIds(orgId, ownerId)) return [];
-    const wanted = new Set(files.recordIds);
-    const held = new Map<string, Set<string>>();
-    const hold = (sessionId: unknown, recordId?: string): void => {
-      const id = String(sessionId);
-      const records = held.get(id) ?? new Set<string>();
-      if (recordId !== undefined) records.add(recordId);
-      held.set(id, records);
-    };
-    for (const id of files.sessionIds) if (validIds(id)) hold(id);
-    if (wanted.size > 0) {
-      const attaching = await ChatSessionMessage.find(
-        { orgId: oid(orgId), 'attachments.recordId': { $in: [...wanted] } },
-        { sessionId: 1, 'attachments.recordId': 1 },
+    if (!validIds(orgId) || files.length === 0) return [];
+    const wanted = new Set(files.map((file) => file.recordId));
+    const rows: FileRow[] = [];
+    const attaching = await ChatSessionMessage.find(
+      { orgId: oid(orgId), 'attachments.recordId': { $in: [...wanted] } },
+      {
+        sessionId: 1,
+        seq: 1,
+        senderId: 1,
+        authorUserId: 1,
+        'attachments.recordId': 1,
+      },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          sessionId: mongoose.Types.ObjectId;
+          seq: number;
+          senderId?: mongoose.Types.ObjectId | null;
+          authorUserId?: mongoose.Types.ObjectId | null;
+          attachments?: Array<{ recordId: string }>;
+        }>
+      >();
+    for (const message of attaching) {
+      const author = message.senderId ?? message.authorUserId;
+      for (const { recordId } of message.attachments ?? [])
+        if (wanted.has(recordId))
+          rows.push({
+            sessionId: String(message.sessionId),
+            recordId,
+            seq: message.seq,
+            author: author ? String(author) : null,
+          });
+    }
+    const citations = await Citation.find(
+      { 'metadata.orgId': orgId, 'metadata.recordId': { $in: [...wanted] } },
+      { 'metadata.recordId': 1, 'metadata.connector': 1 },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: unknown;
+          metadata: { recordId: string; connector?: string };
+        }>
+      >();
+    const cited = new Map(
+      citations
+        .filter(
+          (c) =>
+            c.metadata.connector?.toUpperCase() === CHAT_ATTACHMENT_CONNECTOR,
+        )
+        .map((c) => [String(c._id), c.metadata.recordId]),
+    );
+    for (const page of redactPages([...cited.keys()])) {
+      const citing = await ChatSessionMessage.find(
+        { orgId: oid(orgId), 'citations.citationId': { $in: page } },
+        { sessionId: 1, seq: 1, 'citations.citationId': 1 },
       )
         .read('primary')
         .lean<
           Array<{
             sessionId: mongoose.Types.ObjectId;
-            attachments?: Array<{ recordId: string }>;
+            seq: number;
+            citations?: Array<{ citationId?: unknown }>;
           }>
         >();
-      for (const message of attaching)
-        for (const { recordId } of message.attachments ?? [])
-          if (wanted.has(recordId)) hold(message.sessionId, recordId);
-      const cited = new Map(
-        (
-          await Citation.find(
-            {
-              'metadata.orgId': orgId,
-              'metadata.recordId': { $in: [...wanted] },
-            },
-            { 'metadata.recordId': 1, 'metadata.connector': 1 },
-          )
-            .read('primary')
-            .lean<
-              Array<{
-                _id: unknown;
-                metadata: { recordId: string; connector?: string };
-              }>
-            >()
-        )
-          .filter(
-            (c) =>
-              c.metadata.connector?.toUpperCase() === CHAT_ATTACHMENT_CONNECTOR,
-          )
-          .map((c) => [String(c._id), c.metadata.recordId]),
-      );
-      for (const page of redactPages([...cited.keys()])) {
-        const citing = await ChatSessionMessage.find(
-          { orgId: oid(orgId), 'citations.citationId': { $in: page } },
-          { sessionId: 1, 'citations.citationId': 1 },
-        )
-          .read('primary')
-          .lean<
-            Array<{
-              sessionId: mongoose.Types.ObjectId;
-              citations?: Array<{ citationId?: unknown }>;
-            }>
-          >();
-        for (const message of citing)
-          for (const { citationId } of message.citations ?? []) {
-            const recordId = cited.get(String(citationId));
-            if (recordId !== undefined) hold(message.sessionId, recordId);
-          }
-      }
+      for (const message of citing)
+        for (const { citationId } of message.citations ?? []) {
+          const recordId = cited.get(String(citationId));
+          if (recordId !== undefined)
+            rows.push({
+              sessionId: String(message.sessionId),
+              recordId,
+              seq: message.seq,
+            });
+        }
     }
-    if (held.size === 0) return [];
+    const named = new Set([
+      ...rows.map((row) => row.sessionId),
+      ...files.flatMap(({ conversationId: id }) =>
+        id !== undefined && validIds(id) ? [id] : [],
+      ),
+    ]);
+    if (named.size === 0) return [];
     const chats = await ChatSession.find(
       {
-        _id: { $in: [...held.keys()].map(oid) },
+        _id: { $in: [...named].map(oid) },
         orgId: oid(orgId),
-        userId: oid(ownerId),
         isDeleted: false,
       },
-      { agentKey: 1 },
+      { agentKey: 1, userId: 1, [`metadata.${HANDED_OVER}`]: 1 },
     )
+      .sort({ _id: -1 })
       .read('primary')
-      .lean<Array<{ _id: unknown; agentKey?: string | null }>>();
-    return chats.map((chat) => ({
-      sessionId: String(chat._id),
-      ...(chat.agentKey ? { agentKey: chat.agentKey } : {}),
-      recordIds: [...(held.get(String(chat._id)) ?? [])],
-    }));
+      .lean<
+        Array<{
+          _id: unknown;
+          agentKey?: string | null;
+          userId: unknown;
+          metadata?: Record<string, unknown> | null;
+        }>
+      >();
+    return chatsHolding(
+      files,
+      rows,
+      chats.map((chat) => ({
+        sessionId: String(chat._id),
+        agentKey: chat.agentKey,
+        ownerId: String(chat.userId),
+        handedOver: chat.metadata?.[HANDED_OVER],
+      })),
+    );
   }
 
   async listTitles(
@@ -4366,11 +4395,40 @@ export class MongoConversationRepository implements ConversationRepository {
       if (ids.length === 0) return 0;
       const result = await ChatSession.updateMany(
         owned,
-        {
-          $set: { userId: to, initiator: to },
-          $pull: { sharedWith: { userId: to } },
-        },
-        opts(unit),
+        [
+          {
+            $set: {
+              userId: to,
+              initiator: to,
+              sharedWith: {
+                $filter: {
+                  input: { $ifNull: ['$sharedWith', []] },
+                  as: 'share',
+                  cond: { $ne: ['$$share.userId', to] },
+                },
+              },
+              metadata: {
+                $mergeObjects: [
+                  '$metadata',
+                  {
+                    [HANDED_OVER]: {
+                      $concatArrays: [
+                        { $ifNull: [`$metadata.${HANDED_OVER}`, []] },
+                        [
+                          {
+                            from: fromUserId,
+                            seq: { $ifNull: ['$nextSeq', 0] },
+                          },
+                        ],
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { ...opts(unit), updatePipeline: true },
       );
       await this.sessionsChanged(orgId, 'session.owner', ids, unit);
       return result.matchedCount;

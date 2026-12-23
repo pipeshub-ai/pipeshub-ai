@@ -3,9 +3,11 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { DefaultConversationGuards } from '../../../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards'
-import { readableChatFiles } from '../../../../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files'
+import { CHATS_PER_FILE_MAX, readableChatFiles } from '../../../../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files'
 import { READABLE_CHAT_FILES_MAX } from '../../../../../../src/modules/enterprise_search/validators/es_validators'
 import { setConversationRepository, type ConversationRepository } from '../../../../../../src/libs/repositories/conversation'
+import { chatsHolding, type FileRow } from '../../../../../../src/libs/repositories/conversation/chat-files'
+import type { ChatFileRef } from '../../../../../../src/libs/repositories/conversation/types'
 import { setProjectRepository, type ProjectRepository } from '../../../../../../src/libs/repositories/project'
 
 /** Which files of shared chats a person may open now, by the real read rule over stored chats and projects. */
@@ -20,7 +22,11 @@ interface Chat {
   orgId: string
   userId: string
   agentKey?: string
+  /** Attached by the chat's owner in its first message. */
   files: string[]
+  /** What later messages attach or cite. */
+  rows?: Array<Omit<FileRow, 'sessionId'>>
+  metadata?: { handedOver: Array<{ from: string; seq: number }> }
   [field: string]: unknown
 }
 
@@ -39,17 +45,23 @@ describe('files a person may open through a chat', () => {
   const project = (members: unknown[], over: Record<string, unknown> = {}) => ({
     _id: PROJECT, orgId: ORG, userId: ANN, visibility: 'private', projectChatAccess: 'viewer', aclVersion: 1, members, ...over,
   })
+  /** `chat` as a hand-over to `to` leaves it, after `seq` messages. */
+  const handedOver = (chat: Chat, to: string, seq = 2): Chat => ({
+    ...chat, userId: to, initiator: to, metadata: { handedOver: [...(chat.metadata?.handedOver ?? []), { from: chat.userId, seq }] },
+  })
   const member = (principalId: string, principalType = 'user') => ({ principalType, principalId, role: 'viewer' })
 
   beforeEach(() => {
     chats = []
     projects = []
-    holding = sinon.stub().callsFake(async (orgId: string, ownerId: string, asked: { recordIds: string[]; sessionIds: string[] }) =>
-      chats
-        .filter((c) => c.orgId === orgId && c.userId === ownerId && !c.isDeleted)
-        .map((c) => ({ sessionId: c._id, ...(c.agentKey && { agentKey: c.agentKey }), recordIds: c.files.filter((f) => asked.recordIds.includes(f)) }))
-        .filter((c) => c.recordIds.length > 0 || asked.sessionIds.includes(c.sessionId)),
-    )
+    holding = sinon.stub().callsFake(async (orgId: string, files: ChatFileRef[]) => {
+      const live = chats.filter((c) => c.orgId === orgId && !c.isDeleted)
+      return chatsHolding(
+        files,
+        live.flatMap((c) => [...c.files.map((recordId) => ({ recordId, seq: 1 })), ...(c.rows ?? [])].map((row) => ({ ...row, sessionId: c._id }))),
+        live.map((c) => ({ sessionId: c._id, agentKey: c.agentKey, ownerId: c.userId, handedOver: c.metadata?.handedOver })),
+      )
+    })
     setConversationRepository({
       listOwnedChatsHolding: holding,
       findLive: async (scope: { kind: string; agentKey?: string }, chatId: string, orgId: string) =>
@@ -71,11 +83,11 @@ describe('files a person may open through a chat', () => {
     } = {},
   ): Promise<string[]> => {
     const guards = new DefaultConversationGuards({ projects: {} } as never)
-    let failure: unknown
+    let failure: Error | undefined
     let answer: { readable: string[] } | undefined
     const res = { status: () => res, json: (body: { readable: string[] }) => ((answer = body), res) }
     const body = { readerId: reader, teamIds, files: [{ recordId, ownerId: owner, ...(conversationId && { conversationId }) }] }
-    await readableChatFiles(guards)({ tokenPayload: { orgId }, body } as never, res as never, ((e: unknown) => (failure = e)) as never)
+    await readableChatFiles(guards)({ tokenPayload: { orgId }, body } as never, res as never, ((e: Error) => (failure = e)) as never)
     if (failure) throw failure
     return answer!.readable
   }
@@ -138,6 +150,92 @@ describe('files a person may open through a chat', () => {
     expect(await ask({ recordId: 'made-1', conversationId: chat._id })).to.deep.equal(['made-1'])
     chats = [{ ...chat, sharedWith: [] }]
     expect(await ask({ recordId: 'made-1', conversationId: chat._id })).to.deep.equal([])
+  })
+
+  for (const kind of ['attached', 'made'] as const) {
+    describe(`a file ${kind} in the chat`, () => {
+      const chatId = id()
+      const file = kind === 'attached' ? { recordId: 'file-1' } : { recordId: 'made-1', conversationId: chatId }
+      const inChat = (chat: Chat): Chat => ({ ...chat, _id: chatId, files: kind === 'attached' ? ['file-1'] : [] })
+
+      it('closes when its author makes the chat private, though the reader is still in the project', async () => {
+        projects = [project([member(CAROL)])]
+        chats = [inChat(projectChat())]
+        expect(await ask(file)).to.deep.equal([file.recordId])
+        chats = [inChat(projectChat({ projectVisibility: 'private' }))]
+        expect(await ask(file)).to.deep.equal([])
+      })
+
+      it('closes when the reader is taken off the team, though the project keeps the team', async () => {
+        projects = [project([member(TEAM, 'team')])]
+        chats = [inChat(projectChat())]
+        expect(await ask({ ...file, teamIds: [TEAM] })).to.deep.equal([file.recordId])
+        expect(await ask({ ...file, teamIds: ['team-2'] })).to.deep.equal([])
+      })
+
+      it('stays open to the people of a chat handed over from its owner, and to no one else', async () => {
+        const chat = handedOver(inChat(sharedChat()), ANN)
+        chats = [chat]
+        expect(await ask(file)).to.deep.equal([file.recordId])
+        expect(await ask({ ...file, reader: ANN }), 'who has the chat now').to.deep.equal([file.recordId])
+        expect(await ask({ ...file, reader: EVE }), 'never in the chat').to.deep.equal([])
+        expect(await ask({ ...file, orgId: OTHER_ORG }), 'another org').to.deep.equal([])
+        chats = [handedOver(chat, EVE, 4)]
+        expect(await ask(file), 'handed over again').to.deep.equal([file.recordId])
+        chats = [{ ...chat, sharedWith: [] }]
+        expect(await ask(file), 'taken out of the chat').to.deep.equal([])
+        chats = [{ ...chat, isDeleted: true }]
+        expect(await ask(file), 'the chat deleted').to.deep.equal([])
+      })
+    })
+  }
+
+  it('what a chat names after it was handed over counts for its new owner alone', async () => {
+    // Ann took over Bob's chat and names another file of Bob's in it.
+    const chat = handedOver(sharedChat({ files: ['file-1'] }), ANN)
+    chats = [{ ...chat, rows: [{ recordId: 'file-2', seq: 3 }, { recordId: 'ann-1', seq: 3 }] }]
+    expect(await ask({ recordId: 'file-2' })).to.deep.equal([])
+    expect(await ask({ recordId: 'ann-1', owner: ANN })).to.deep.equal(['ann-1'])
+    expect(await ask({ recordId: 'file-1', owner: ANN }), 'what the earlier owner sent is not hers').to.deep.equal([])
+  })
+
+  it('a message that names its sender speaks for them, whoever has the chat', async () => {
+    // Taken over before the chat kept a trace of it.
+    chats = [sharedChat({ userId: ANN, initiator: ANN, files: [], rows: [{ recordId: 'file-1', seq: 1, author: BOB }] })]
+    expect(await ask()).to.deep.equal(['file-1'])
+    chats = [sharedChat({ userId: ANN, initiator: ANN })]
+    expect(await ask(), 'no trace and no sender').to.deep.equal([])
+    chats = [sharedChat({ files: [], rows: [{ recordId: 'file-1', seq: 1, author: EVE }] })]
+    expect(await ask(), "someone else's message in the owner's chat").to.deep.equal([])
+  })
+
+  it("a copy of the chat opens the file when the file's owner made it, not when a member did", async () => {
+    const cites = [{ recordId: 'file-1', seq: 2 }]
+    chats = [sharedChat({ files: [], rows: cites })]
+    expect(await ask()).to.deep.equal(['file-1'])
+    chats = [sharedChat({ userId: CAROL, initiator: CAROL, sharedWith: [], files: [], rows: cites })]
+    expect(await ask()).to.deep.equal([])
+  })
+
+  it('a second chat keeps it open, and closes it when that one is unshared too', async () => {
+    const first = sharedChat(), second = sharedChat()
+    chats = [first, second]
+    expect(await ask()).to.deep.equal(['file-1'])
+    chats = [{ ...first, sharedWith: [] }, second]
+    expect(await ask()).to.deep.equal(['file-1'])
+    chats = [{ ...first, sharedWith: [] }, { ...second, sharedWith: [] }]
+    expect(await ask()).to.deep.equal([])
+  })
+
+  it('past the number of chats it looks at, the answer is "try again", never yes or no', async () => {
+    const closed = (count: number) => Array.from({ length: count }, () => sharedChat({ sharedWith: [] }))
+    const outcome = () => ask().catch((e: { statusCode?: number }) => e.statusCode)
+    chats = closed(CHATS_PER_FILE_MAX)
+    expect(await outcome()).to.deep.equal([])
+    chats = [...closed(CHATS_PER_FILE_MAX), sharedChat()]
+    expect(await outcome()).to.equal(503)
+    chats = [sharedChat(), ...closed(CHATS_PER_FILE_MAX)]
+    expect(await outcome()).to.deep.equal(['file-1'])
   })
 
   it("a file's id in a chat of someone who does not own it opens nothing", async () => {

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.api.middlewares.auth import require_scopes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
 from app.services.artifact_registry.gallery import ArtifactGalleryService, ArtifactListQuery
@@ -21,6 +22,7 @@ from app.services.artifact_registry.sharing import (
     InvalidShareTargetError,
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,15 @@ def _actor_from_request(request: Request) -> Actor:
     return Actor(org_id=org_id, user_id=user_id)
 
 
+def _access_unknown() -> HTTPException:
+    """Whether the reader may open a file could not be checked, whatever stopped it: neither a yes nor a no."""
+    return HTTPException(
+        status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+        detail=DATABASE_UNREACHABLE,
+        headers={"Retry-After": "5"},
+    )
+
+
 @artifacts_router.get(
     "/api/v1/artifacts",
     dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))],
@@ -105,6 +116,8 @@ async def list_artifacts_gallery(
         result = await gallery.list(actor, query)
     except ArtifactNotFoundError as e:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=str(e)) from e
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     return {
         "items": [item.model_dump(by_alias=True) for item in result.items],
         "pagination": {
@@ -135,6 +148,8 @@ async def get_artifact_gallery(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail="Artifact not found",
         ) from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     return detail.model_dump(by_alias=True)
 
 
@@ -156,6 +171,8 @@ async def list_artifact_versions(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail="Artifact not found",
         ) from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     return {"versions": [v.model_dump(by_alias=True) for v in versions]}
 
 

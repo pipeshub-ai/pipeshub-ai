@@ -18,8 +18,9 @@ if TYPE_CHECKING:
 
 USERS, RECORDS, ARTIFACTS = CollectionNames.USERS.value, CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value
 PEOPLE = ("bob", "carol", "eve")
-# Bob owns the first four; carol was in a chat with `attached` and `made`, was given `given`, and owns `own`.
-FILES = ("attached", "made", "given", "unshared", "own")
+# Bob owns the first four; carol was in a chat with `attached`, `made` and `left`, was given `given`, and owns `own`.
+# The account that owned `left` is gone, and the record names it.
+FILES = ("attached", "made", "given", "unshared", "own", "left")
 
 
 class ChatFiles:
@@ -42,10 +43,11 @@ class ChatFiles:
         }], ARTIFACTS)
         chat, direct = {"direct": False, "chat": True, "now": 1}, {"direct": True, "chat": False, "now": 1}
         assert await self.graph.batch_create_edges([
-            *(self._owner("bob", name) for name in FILES if name != "own"),
+            *(self._owner("bob", name) for name in FILES if name not in ("own", "left")),
             self._owner("carol", "own"),
             reader_edge(self.id("carol"), self.id("attached"), **chat),
             reader_edge(self.id("carol"), self.id("made"), **chat),
+            reader_edge(self.id("carol"), self.id("left"), **chat),
             reader_edge(self.id("carol"), self.id("given"), **direct),
         ], CollectionNames.PERMISSION.value)
 
@@ -62,6 +64,7 @@ class ChatFiles:
             "connectorId": f"sandbox_{self.org}" if made else f"attachments_{self.org}",
             "connectorName": (Connectors.CODING_SANDBOX if made else Connectors.ATTACHMENTS).value,
             "virtualRecordId": self.id(f"v-{name}"), "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+            **({"uploaderUserId": self.id("u-gone")} if name == "left" else {}),
         }
 
     def _owner(self, who: str, name: str) -> dict[str, Any]:
@@ -90,14 +93,15 @@ async def check(world: ChatFiles, chats: SharedChats) -> None:
     assert chats.asked == []  # an owner's files need no question
     assert await world.opens("eve") == set()
 
-    chats.opens = {(org, carol, world.id("attached")), (org, carol, world.id("made")), (org, carol, world.id("unshared"))}
+    chats.opens = {(org, carol, world.id(name)) for name in ("attached", "made", "unshared", "left")}
     # `unshared` was never hers to ask about: she holds no grant on it.
-    assert await world.opens("carol") == {"attached", "made", "given", "own"}
+    assert await world.opens("carol") == {"attached", "made", "given", "own", "left"}
     asked = {file["recordId"]: file for call in chats.asked for file in call["files"]}
     bob = world.id("u-bob")
     assert asked == {
         world.id("attached"): {"recordId": world.id("attached"), "ownerId": bob},
         world.id("made"): {"recordId": world.id("made"), "ownerId": bob, "conversationId": world.id("chat")},
+        world.id("left"): {"recordId": world.id("left"), "ownerId": world.id("u-gone")},
     }
     assert {(call["orgId"], call["readerId"]) for call in chats.asked} == {(org, carol)}
 
@@ -107,7 +111,9 @@ async def check(world: ChatFiles, chats: SharedChats) -> None:
     chats.opens = {("another-org", carol, world.id("attached"))}
     assert await world.opens("carol") == {"given", "own"}
     ids = [world.id(name) for name in FILES]
-    assert await closed_chat_files(world.graph, world.id("carol"), org, ids) == {world.id("attached"), world.id("made")}
+    assert await closed_chat_files(world.graph, world.id("carol"), org, ids) == {
+        world.id("attached"), world.id("made"), world.id("left"),
+    }
 
     assert await world.opens("carol", org=f"other-{world.run}") == set()
 

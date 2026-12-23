@@ -18,7 +18,7 @@ from app.modules.authz.chat_content_access import get_chat_content_access
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable
+    from collections.abc import Awaitable, Collection, Iterable
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -68,6 +68,10 @@ async def _closed(
     graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: list[str], transaction: str | None,
 ) -> set[str]:
     from app.services.artifact_registry.access import is_direct_share
+    from app.services.chat_attachments.uploads import (
+        UPLOADER_USER_FIELD,
+        recorded_uploader,
+    )
 
     def edges_of(record_id: str) -> Awaitable[list[dict[str, Any]]]:
         return graph.get_edges_to_node(
@@ -97,14 +101,18 @@ async def _closed(
         for row in await _by_id(graph, CollectionNames.ARTIFACTS.value, owners, "conversationId", transaction)
         if row.get("conversationId")
     }
+    owner_ids = {record_id: people[owner] for record_id, owner in owners.items() if owner in people}
+    # Once a removed person's account is gone, only the record still says whose file it was.
+    for row in await _by_id(graph, _RECORDS, owners.keys() - owner_ids.keys(), UPLOADER_USER_FIELD, transaction):
+        if uploader := recorded_uploader(row):
+            owner_ids[str(row["id"])] = uploader
     files = [
         {
             "recordId": record_id,
-            "ownerId": people[owner],
+            "ownerId": owner_id,
             **({"conversationId": made_in[record_id]} if record_id in made_in else {}),
         }
-        for record_id, owner in owners.items()
-        if owner in people
+        for record_id, owner_id in owner_ids.items()
     ]
     if user_key not in people or not files:
         return set(owners)
@@ -129,8 +137,10 @@ async def _open_now(
 
 
 async def _by_id(
-    graph: IGraphDBProvider, collection: str, ids: Iterable[str], field: str, transaction: str | None,
+    graph: IGraphDBProvider, collection: str, ids: Collection[str], field: str, transaction: str | None,
 ) -> list[dict[str, Any]]:
+    if not ids:
+        return []
     rows = await graph.get_nodes_by_field_in(
         collection, "id", sorted(ids), return_fields=["id", field], transaction=transaction, raise_on_error=True,
     )

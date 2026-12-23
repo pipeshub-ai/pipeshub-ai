@@ -32,6 +32,14 @@ export type SessionScope =
 /** The connector name of a file someone attached to a chat, as records and citations carry it. */
 export const CHAT_ATTACHMENT_CONNECTOR = 'ATTACHMENTS';
 
+/** A chat attachment or a file made in a chat, as `listOwnedChatsHolding` is asked about it. */
+export interface ChatFileRef {
+  recordId: string;
+  ownerId: string;
+  /** The chat a made file was made in. */
+  conversationId?: string;
+}
+
 /** A chat that holds some of the files asked about (`listOwnedChatsHolding`). */
 export interface ChatHoldingFiles {
   sessionId: string;
@@ -1918,14 +1926,14 @@ export interface ConversationRepository {
     recordIds: readonly string[],
   ): Promise<Map<string, string>>;
   /**
-   * The chats of `ownerId`, not deleted, that hold one of the files now: a message attaches one of `recordIds` or cites
-   * it as a chat attachment (a copy of a chat keeps the citation alone), or the chat is one of `sessionIds`. Each with
-   * the files among `recordIds` it holds.
+   * The chats, not deleted, that hold one of `files` for its owner now, each with the ones it holds: the owner sent a
+   * message that attaches the file, or an answer in a chat of theirs cites it as a chat attachment (their own copy of a
+   * chat keeps the citation alone), or it was made in a chat of theirs. A chat handed over from them (`transferOwners`)
+   * counts for what it held by then. A row anyone else sent opens nothing, whatever id it names.
    */
   listOwnedChatsHolding(
     orgId: string,
-    ownerId: string,
-    files: { recordIds: readonly string[]; sessionIds: readonly string[] },
+    files: readonly ChatFileRef[],
   ): Promise<ChatHoldingFiles[]>;
   /** The titles of the org's chats among `ids` (plain and agent chats alike) that are not deleted, by id; for display only. */
   listTitles(
@@ -1939,7 +1947,7 @@ export interface ConversationRepository {
     orgId: string,
     userId: string,
   ): Promise<Array<{ sessionId: string; shared: boolean }>>;
-  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. */
+  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. Each keeps whose it was and up to which row, for its files (`listOwnedChatsHolding`). */
   transferOwners(
     orgId: string,
     ids: readonly string[],

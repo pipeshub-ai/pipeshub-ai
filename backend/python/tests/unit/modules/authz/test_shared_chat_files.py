@@ -26,7 +26,9 @@ def _edge(user_key: str, role: str = "READER", **extra: object) -> dict[str, Any
     return {"from_id": user_key, "from_collection": "users", "role": role, "type": "USER", **extra}
 
 
-def _provider(edges: dict[str, list[dict[str, Any]]], *, teams: tuple[str, ...] = ()) -> Neo4jProvider:
+def _provider(
+    edges: dict[str, list[dict[str, Any]]], *, teams: tuple[str, ...] = (), uploaders: dict[str, str] | None = None,
+) -> Neo4jProvider:
     """The real check over a graph that admits each record of ``edges`` as a file outside every App."""
     provider = Neo4jProvider.__new__(Neo4jProvider)
     provider.logger = MagicMock()
@@ -43,7 +45,7 @@ def _provider(edges: dict[str, list[dict[str, Any]]], *, teams: tuple[str, ...] 
         return edges[ref.removeprefix("records/")]
 
     async def by_field(collection: str, _field: str, ids: list[str], *, return_fields: list[str], **_: object) -> list[dict]:
-        stored = USER_IDS if collection == "users" else CONVERSATIONS
+        stored = {"users": USER_IDS, "records": uploaders or {}}.get(collection, CONVERSATIONS)
         return [{"id": i, return_fields[1]: stored[i]} for i in ids if i in stored]
 
     provider._kh_v3_accessible_rows = rows
@@ -132,13 +134,34 @@ async def test_a_malformed_answer_is_an_outage_too(chats: SharedChats, monkeypat
         await _opens(_provider(SHARED))
 
 
-@pytest.mark.parametrize("edges", [
+NO_OWNER = pytest.mark.parametrize("edges", [
     pytest.param([_edge(CAROL)], id="no owner left"),
     pytest.param([_edge("k-removed", "OWNER"), _edge(CAROL)], id="the owner's account is gone"),
 ])
-async def test_without_an_owner_no_chat_opens_it(chats: SharedChats, edges: list[dict]) -> None:
+
+
+@NO_OWNER
+async def test_a_removed_owners_file_is_asked_about_by_the_uploader_its_record_names(
+    chats: SharedChats, edges: list[dict],
+) -> None:
+    provider = _provider({FILE: edges}, uploaders={FILE: "u-removed"})
+    chats.opens = {(ORG, "u-carol", FILE)}
+    assert await _opens(provider)
+    assert chats.asked[0]["files"] == [{"recordId": FILE, "ownerId": "u-removed"}]
+    chats.opens = {(OTHER_ORG, "u-carol", FILE)}
+    assert not await _opens(provider)
+
+
+async def test_the_owner_goes_before_the_uploader_a_record_names(chats: SharedChats) -> None:
+    await _provider(SHARED, uploaders={FILE: "u-eve"}).check_access(CAROL, ORG, node_ids=[FILE])
+    assert chats.asked[0]["files"] == [{"recordId": FILE, "ownerId": "u-bob"}]
+
+
+@NO_OWNER
+async def test_a_file_that_nothing_ties_to_a_person_stays_closed(chats: SharedChats, edges: list[dict]) -> None:
     chats.opens = {(ORG, "u-carol", FILE)}
     assert not await _opens(_provider({FILE: edges}))
+    assert chats.asked == []
 
 
 async def test_an_unknown_reader_opens_nothing(chats: SharedChats) -> None:

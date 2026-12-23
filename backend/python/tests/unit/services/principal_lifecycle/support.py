@@ -40,6 +40,10 @@ class FakeGraph:
     async def get_nodes_by_filters(self, collection: str, filters: dict, **_: Any) -> list[dict]:  # noqa: ANN401
         return [dict(d) for d in self.docs.get(collection, {}).values() if all(d.get(k) == v for k, v in filters.items())]
 
+    async def get_nodes_by_field_in(self, collection: str, field_name: str, field_values: list, **_: Any) -> list[dict]:  # noqa: ANN401
+        assert field_name == "id"
+        return [dict(self.docs[collection][k]) for k in field_values if k in self.docs.get(collection, {})]
+
     async def update_nodes_fields_if_match(self, collection: str, rows: list, transaction: str | None = None) -> list[str]:
         self.calls.append(f"update_nodes_fields_if_match:{collection}")
         applied = []

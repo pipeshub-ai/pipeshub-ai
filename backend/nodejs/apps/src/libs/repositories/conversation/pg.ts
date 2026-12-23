@@ -57,11 +57,13 @@ import {
   storedModelInfo,
 } from './pg-rows';
 import { storedCitationMetadata } from './stored-shapes';
+import { chatsHolding, HANDED_OVER, type FileRow } from './chat-files';
 import { cleanCitation, logDroppedCitationFields } from './citation-fields';
 import type {
   AgentArchiveGroup,
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
+  ChatFileRef,
   ChatHoldingFiles,
   ChatSessionDto,
   CitationDto,
@@ -4864,60 +4866,80 @@ export class PgConversationRepository
 
   async listOwnedChatsHolding(
     orgId: string,
-    ownerId: string,
-    files: { recordIds: readonly string[]; sessionIds: readonly string[] },
+    files: readonly ChatFileRef[],
   ): Promise<ChatHoldingFiles[]> {
-    const owner = oidOf(ownerId);
-    if (!oidOf(orgId) || !owner) return [];
+    if (!oidOf(orgId) || files.length === 0) return [];
+    const wanted = [...new Set(files.map((file) => file.recordId))];
+    const owners = oidsOf([...new Set(files.map((file) => file.ownerId))]);
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
-      const held = new Map<string, Set<string>>(
-        oidsOf([...new Set(files.sessionIds)]).map(
-          (id): [string, Set<string>] => [id, new Set()],
-        ),
+      // One statement for all the files: under row-level security the containment operator (`@>`) cannot use the
+      // attachments index, so a statement per file would read the org's messages once for each of them.
+      const { rows: attaching } = await k.query<{
+        session_id: string;
+        record_id: string;
+        seq: number;
+        author: string | null;
+      }>(
+        `/* pipeshub:conversation.chats_attaching */ SELECT m.session_id, a->>'recordId' AS record_id, m.seq,
+             COALESCE(m.sender_id, m.author_user_id) AS author
+           FROM conversation.chat_messages m CROSS JOIN LATERAL jsonb_array_elements(
+             CASE WHEN jsonb_typeof(m.attachments) = 'array' THEN m.attachments ELSE '[]'::jsonb END) a
+          WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb AND a->>'recordId' = ANY($2::text[])`,
+        [k.orgId, wanted],
       );
-      // One record at a time keeps each on the attachments index (a containment test per value).
-      for (const recordId of new Set(files.recordIds)) {
-        const { rows } = await k.query<{ session_id: string }>(
-          `/* pipeshub:conversation.chats_attaching */ SELECT DISTINCT m.session_id FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
-              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))`,
-          [k.orgId, recordId],
-        );
-        const cited = (
-          await k.query<{ id: string }>(
-            `/* pipeshub:conversation.chat_file_citations */ SELECT c.id FROM conversation.citations c
-              WHERE c.org_id = $1 AND c.record_id = $2::text AND upper(c.metadata->>'connector') = $3`,
-            [k.orgId, recordId, CHAT_ATTACHMENT_CONNECTOR],
-          )
-        ).rows.map((r) => r.id);
-        for (const page of redactPages(cited)) {
-          const { rows: citing } = await k.query<{ session_id: string }>(
-            `/* pipeshub:conversation.chats_citing */ SELECT DISTINCT m.session_id
-              FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
-                ON m.org_id = $1 AND m.citations <> '[]'::jsonb
-               AND m.citations @> jsonb_build_array(jsonb_build_object('citationId', x.id))`,
-            [k.orgId, page],
-          );
-          rows.push(...citing);
-        }
-        for (const { session_id: id } of rows)
-          held.set(id, (held.get(id) ?? new Set<string>()).add(recordId));
-      }
-      if (held.size === 0) return [];
+      // A citation speaks for the chat's owner alone, so only their chats, and those handed over, are read.
+      const { rows: citing } = await k.query<{
+        session_id: string;
+        record_id: string;
+        seq: number;
+        author: null;
+      }>(
+        `/* pipeshub:conversation.chats_citing */ WITH cited AS MATERIALIZED (
+             SELECT c.id, c.record_id FROM conversation.citations c
+              WHERE c.org_id = $1 AND c.record_id = ANY($2::text[]) AND upper(c.metadata->>'connector') = $3)
+           SELECT m.session_id, cited.record_id, m.seq, NULL::text AS author
+             FROM conversation.chat_sessions s
+             JOIN conversation.chat_messages m ON m.org_id = s.org_id AND m.session_id = s.id
+            CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(m.citations) = 'array' THEN m.citations ELSE '[]'::jsonb END) x
+             JOIN cited ON cited.id = x->>'citationId'
+            WHERE s.org_id = $1 AND NOT s.is_deleted AND EXISTS (SELECT 1 FROM cited)
+              AND (s.user_id = ANY($4::text[]) OR s.metadata->'${HANDED_OVER}' IS NOT NULL)`,
+        [k.orgId, wanted, CHAT_ATTACHMENT_CONNECTOR, owners],
+      );
+      const rows = [...attaching, ...citing].map((row): FileRow => ({
+        sessionId: row.session_id,
+        recordId: row.record_id,
+        seq: row.seq,
+        author: row.author,
+      }));
+      const named = new Set([
+        ...rows.map((row) => row.sessionId),
+        ...oidsOf(files.flatMap((file) => file.conversationId ?? [])),
+      ]);
+      if (named.size === 0) return [];
       const { rows: chats } = await k.query<{
         id: string;
         agent_key: string | null;
+        user_id: string;
+        handed_over: unknown;
       }>(
-        `/* pipeshub:conversation.owned_chats_among */ SELECT s.id, s.agent_key FROM conversation.chat_sessions s
-          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $3 AND NOT s.is_deleted`,
-        [k.orgId, [...held.keys()], owner],
+        `/* pipeshub:conversation.chats_among */ SELECT s.id, s.agent_key, s.user_id, s.metadata->'${HANDED_OVER}' AS handed_over
+           FROM conversation.chat_sessions s
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted ORDER BY s.id DESC`,
+        [k.orgId, [...named]],
       );
-      return chats.map((chat) => ({
-        sessionId: chat.id,
-        ...(chat.agent_key ? { agentKey: chat.agent_key } : {}),
-        recordIds: [...(held.get(chat.id) ?? [])],
-      }));
+      return chatsHolding(
+        files,
+        rows,
+        chats.map((chat) => ({
+          sessionId: chat.id,
+          agentKey: chat.agent_key,
+          ownerId: chat.user_id,
+          handedOver: chat.handed_over,
+        })),
+      );
     });
   }
 
@@ -4976,7 +4998,10 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
         `/* pipeshub:conversation.transfer_owners */ UPDATE conversation.chat_sessions s
-            SET user_id = $3::text, initiator = $3::text, version = s.version + 1, updated_at = $4
+            SET user_id = $3::text, initiator = $3::text, version = s.version + 1, updated_at = $4,
+                metadata = COALESCE(s.metadata, '{}'::jsonb) || jsonb_build_object('${HANDED_OVER}',
+                  COALESCE(s.metadata->'${HANDED_OVER}', '[]'::jsonb)
+                    || jsonb_build_array(jsonb_build_object('from', $5::text, 'seq', s.next_seq)))
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $5::text RETURNING s.id`,
         [k.orgId, want, to, new Date(), from],
       );

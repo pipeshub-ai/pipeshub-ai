@@ -2919,7 +2919,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const elsewhere = fx.newId();
       const otherOrg = await open(elsewhere, user, {}, att('up-1'));
       const ask = async (orgId: string, owner: string, recordIds: string[], sessionIds: string[] = []) =>
-        (await repo.listOwnedChatsHolding(orgId, owner, { recordIds, sessionIds }))
+        (await repo.listOwnedChatsHolding(orgId, [
+          ...recordIds.map((recordId) => ({ recordId, ownerId: owner })),
+          ...sessionIds.map((conversationId, i) => ({ recordId: `made-${i}`, ownerId: owner, conversationId })),
+        ]))
           .map((c) => ({ ...c, recordIds: [...c.recordIds].sort() }))
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
       const held = (...rows: Array<[{ _id: string }, string[], string?]>) =>
@@ -2928,7 +2931,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
 
       expect(await ask(org, user, ['up-1', 'up-2', 'none'], [made._id, deleted._id, foreign._id, otherOrg._id])).to.deep.equal(
-        held([attached, ['up-1']], [again, ['up-1']], [copy, ['up-1']], [made, []], [agents, ['up-2'], 'agent-1']),
+        held([attached, ['up-1']], [again, ['up-1']], [copy, ['up-1']], [made, ['made-0']], [agents, ['up-2'], 'agent-1']),
       );
       expect(await ask(org, someone, ['up-1'])).to.deep.equal(held([foreign, ['up-1']]));
       expect(await ask(elsewhere, user, ['up-1'], [attached._id])).to.deep.equal(held([otherOrg, ['up-1']]));
@@ -2936,6 +2939,44 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await ask(org, fx.newId(), ['up-1'], [attached._id])).to.deep.equal([]);
       expect(await ask(org, user, [], [])).to.deep.equal([]);
       expect(await ask(org, user, ['none'], ['not-an-id'])).to.deep.equal([]);
+    });
+
+    it('a chat handed over keeps the files its earlier owners put in it, and opens none it names later', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
+      const att = (recordId: string, over: Record<string, unknown> = {}) =>
+        ({ ...userMsg('with file'), attachments: [{ recordId, recordName: 'f' }], ...over }) as NewMessage;
+      const citing = async (recordId: string) => {
+        const [c] = await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: org, recordId, connector: 'ATTACHMENTS', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } }]);
+        return botMsg('see', { citations: [{ citationId: c!._id }] } as Partial<NewMessage>);
+      };
+      const chat = await open(org, bob, {}, att('bob-1'));
+      await repo.appendMessages(chat._id, org, [await citing('bob-2')]);
+      const holds = async (ownerId: string, recordId: string, conversationId?: string, orgId = org): Promise<boolean> => {
+        const chats = await repo.listOwnedChatsHolding(orgId, [{ recordId, ownerId, ...(conversationId && { conversationId }) }]);
+        return chats.some((c) => c.sessionId === chat._id && c.recordIds.includes(recordId));
+      };
+
+      expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.equal(1);
+      // Ann's own messages: a file of hers, and ids of Bob's files that were never in the chat.
+      await repo.appendMessages(chat._id, org, [att('ann-1'), att('bob-3'), await citing('bob-4')]);
+      for (const again of [false, true]) {
+        if (again) expect(await repo.transferOwners(org, [chat._id], ann, eve)).to.equal(1);
+        expect(await holds(bob, 'bob-1'), 'attached').to.equal(true);
+        expect(await holds(bob, 'bob-2'), 'cited').to.equal(true);
+        expect(await holds(bob, 'made', chat._id), 'made in it').to.equal(true);
+        expect(await holds(ann, 'ann-1'), "the next owner's").to.equal(true);
+        expect(await holds(bob, 'bob-3'), 'attached by someone else').to.equal(false);
+        expect(await holds(bob, 'bob-4'), "cited in someone else's chat").to.equal(false);
+        expect(await holds(ann, 'bob-1'), "not the next owner's").to.equal(false);
+        expect(await holds(fx.newId(), 'made', chat._id), 'made by a stranger').to.equal(false);
+        expect(await holds(bob, 'bob-1', undefined, fx.newId()), 'another org').to.equal(false);
+      }
+      // A message that names its sender speaks for them.
+      await repo.appendMessages(chat._id, org, [att('bob-5', { authorUserId: bob }), att('bob-6', { authorUserId: ann })]);
+      expect(await holds(bob, 'bob-5')).to.equal(true);
+      expect(await holds(bob, 'bob-6')).to.equal(false);
+      await repo.softDelete(chat._id, actor(org, eve));
+      expect(await holds(bob, 'bob-1'), 'deleted').to.equal(false);
     });
 
     describe("a deleted record's text leaves the org's conversations", () => {
@@ -3483,6 +3524,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const moved = await repo.findById(shared._id);
       expect(moved).to.include({ userId: admin, initiator: admin });
       expect((moved!.sharedWith ?? []).map((m) => m.userId)).to.deep.equal([reader]);
+      const metadata = moved!.metadata instanceof Map ? Object.fromEntries(moved!.metadata) : moved!.metadata;
+      expect(metadata).to.deep.equal({ handedOver: [{ from: user, seq: 1 }] });
       expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.deep.equal([own._id]);
     });
 

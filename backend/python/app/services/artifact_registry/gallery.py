@@ -6,6 +6,7 @@ through ``IGraphDBProvider`` so this module stays store-agnostic.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,6 +47,9 @@ ALLOWED_GALLERY_ARTIFACT_TYPES = frozenset(
     t.value for t in ArtifactType if t is not ArtifactType.TOOL_RESULT
 )
 ALLOWED_GALLERY_OWNERSHIP = frozenset({"all", "mine", "shared"})
+# Files a listing reads from the store at a time, and how many it asks the installed chat access about at once.
+_LIST_BATCH = 500
+_LIST_CONCURRENCY = 8
 
 
 def _enum_value(value: Any) -> str | None:
@@ -162,41 +166,58 @@ class ArtifactGalleryService:
         ownership = query.ownership if query.ownership in ALLOWED_GALLERY_OWNERSHIP else "all"
         page = max(query.page, 1)
         limit = min(max(query.limit, 1), 100)
-        skip = (page - 1) * limit
-        rows, role_counts = await self._graph.list_accessible_artifacts(
-            user_id=user_key,
-            org_id=actor.org_id,
-            skip=skip,
-            limit=limit,
-            search=query.search,
-            artifact_types=artifact_types,
-            conversation_id=query.conversation_id,
-            date_from=query.date_from,
-            date_to=query.date_to,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            ownership=ownership,
-        )
-        rows = await self._still_open(user_key, actor, rows or [])
-        mine = int(role_counts.get("mine") or 0)
-        shared = int(role_counts.get("shared") or 0)
-        counts = {"all": mine + shared, "mine": mine, "shared": shared}
-        total = counts[ownership]
-        items: list[ArtifactListItem] = []
-        for row in rows:
-            newest = await self._newest_readable(actor, row)
-            if newest is None:
-                continue
-            items.append(self._to_list_item(row, at=newest))
-        total_pages = (total + limit - 1) // limit if limit else 0
+        # A file closed to the reader is in no page and no total: with the name search a total alone would tell of it.
+        # shortcut: every matching file is read for each page; ask the stores for it if one person's files run to many
+        # thousands.
+        opened: dict[str, ArtifactListItem] = {}
+        read = 0
+        while True:
+            rows, _ = await self._graph.list_accessible_artifacts(
+                user_id=user_key,
+                org_id=actor.org_id,
+                skip=read,
+                limit=_LIST_BATCH,
+                search=query.search,
+                artifact_types=artifact_types,
+                conversation_id=query.conversation_id,
+                date_from=query.date_from,
+                date_to=query.date_to,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                ownership="all",
+            )
+            for item in await self._opened(user_key, actor, rows or []):
+                # A file made while the batches are read moves the rest along: one is met twice at most.
+                _ = opened.setdefault(item.artifact_id, item)
+            read += len(rows or [])
+            if len(rows or []) < _LIST_BATCH:
+                break
+        tabs = {
+            "all": list(opened.values()),
+            "mine": [item for item in opened.values() if item.role == "OWNER"],
+            "shared": [item for item in opened.values() if item.role != "OWNER"],
+        }
+        total = len(tabs[ownership])
         return ArtifactListPage(
-            items=items,
+            items=tabs[ownership][(page - 1) * limit : page * limit],
             page=page,
             limit=limit,
             total_count=total,
-            total_pages=total_pages,
-            counts=counts,
+            total_pages=(total + limit - 1) // limit,
+            counts={tab: len(items) for tab, items in tabs.items()},
         )
+
+    async def _opened(self, user_key: str, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
+        """Those of `rows` the reader may open a version of, in order, each as of the newest one."""
+        rows = await self._still_open(user_key, actor, rows)
+        gate = asyncio.Semaphore(_LIST_CONCURRENCY)
+
+        async def newest(row: dict) -> int | None:
+            async with gate:
+                return await self._newest_readable(actor, row)
+
+        shown = await asyncio.gather(*(newest(row) for row in rows))
+        return [self._to_list_item(row, at=at) for row, at in zip(rows, shown, strict=True) if at is not None]
 
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)

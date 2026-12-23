@@ -11,6 +11,7 @@ from app.services.artifact_registry.access import (
     reader_edge,
 )
 from app.services.artifact_registry.gallery import (
+    _LIST_BATCH,
     ArtifactGalleryService,
     ArtifactListQuery,
 )
@@ -79,24 +80,41 @@ def _row(**overrides):
 def graph():
     g = AsyncMock()
     g.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1", "id": "user-key-1"})
+    g.get_edges_to_node = AsyncMock(return_value=[reader_edge("user-key-1", "art-1", direct=True, chat=False, now=1)])
     return g
 
 
 class TestGalleryList:
     @pytest.mark.asyncio
     async def test_maps_rows_and_pagination(self, graph):
-        graph.list_accessible_artifacts = AsyncMock(return_value=([_row()], {"mine": 51, "shared": 0}))
+        rows = [_row(id=f"art-{i}") for i in range(51)]
+        graph.list_accessible_artifacts = AsyncMock(return_value=(rows, {"mine": 51, "shared": 0}))
         page = await _service(graph).list(_actor(), ArtifactListQuery(page=2, limit=50))
         assert page.page == 2
         assert page.limit == 50
         assert page.total_count == 51
         assert page.total_pages == 2
-        assert page.items[0].artifact_id == "art-1"
+        assert [item.artifact_id for item in page.items] == ["art-50"]
         assert page.items[0].artifact_type == "CHART"
         graph.list_accessible_artifacts.assert_awaited_once()
         kwargs = graph.list_accessible_artifacts.await_args.kwargs
         assert kwargs["user_id"] == "user-key-1"
-        assert kwargs["skip"] == 50
+        assert kwargs["skip"] == 0
+
+    @pytest.mark.asyncio
+    async def test_reads_every_batch_once_and_counts_a_file_met_twice_once(self, graph) -> None:
+        rows = [_row(id=f"art-{i}") for i in range(_LIST_BATCH + 2)]
+
+        async def batch(*, skip: int, limit: int, **_: object) -> tuple[list[dict], dict[str, int]]:
+            # One file made in between: the second batch starts with the last of the first.
+            at = skip - 1 if skip else 0
+            return rows[at:at + limit], {"mine": len(rows), "shared": 0}
+
+        graph.list_accessible_artifacts = AsyncMock(side_effect=batch)
+        page = await _service(graph).list(_actor(), ArtifactListQuery(page=6, limit=100))
+        assert [c.kwargs["skip"] for c in graph.list_accessible_artifacts.await_args_list] == [0, _LIST_BATCH]
+        assert (page.total_count, page.total_pages) == (len(rows), 6)
+        assert [item.artifact_id for item in page.items] == ["art-500", "art-501"]
 
     @pytest.mark.asyncio
     async def test_empty(self, graph):
@@ -123,12 +141,11 @@ class TestGalleryList:
 
     @pytest.mark.asyncio
     async def test_a_tab_pages_by_its_own_count_and_reports_every_tab(self, graph) -> None:
-        graph.list_accessible_artifacts = AsyncMock(
-            return_value=([_row(permission={"role": "READER", "type": "USER"})], {"mine": 3, "shared": 51})
-        )
-        graph.get_edges_to_node = AsyncMock(return_value=[reader_edge("user-key-1", "art-1", direct=True, chat=False, now=1)])
+        rows = [_row(id=f"mine-{i}") for i in range(3)]
+        rows += [_row(id=f"shared-{i}", permission={"role": "READER", "type": "USER"}) for i in range(51)]
+        graph.list_accessible_artifacts = AsyncMock(return_value=(rows, {"mine": 3, "shared": 51}))
         page = await _service(graph).list(_actor(), ArtifactListQuery(ownership="shared", limit=50))
-        assert graph.list_accessible_artifacts.await_args.kwargs["ownership"] == "shared"
+        assert len(page.items) == 50
         assert page.total_count == 51
         assert page.total_pages == 2
         assert page.counts == {"all": 54, "mine": 3, "shared": 51}
@@ -154,7 +171,11 @@ class TestGalleryList:
         assert (await service.get(_actor(), "art-1")).artifact_id == "art-1"
 
         chats.opens = {("org-2", "auth-user-1", "art-1")}  # another organization's chat opens nothing here
-        assert (await service.list(_actor(), ArtifactListQuery())).items == []
+        # The store still matches its name, for the grant the chat left: no page and no total may tell of it.
+        for ownership in ("all", "mine", "shared"):
+            page = await service.list(_actor(), ArtifactListQuery(search="chart", ownership=ownership))
+            assert page.items == []
+            assert (page.total_count, page.total_pages, page.counts) == (0, 0, {"all": 0, "mine": 0, "shared": 0})
         with pytest.raises(ArtifactNotFoundError):
             await service.get(_actor(), "art-1")
 
@@ -166,10 +187,10 @@ class TestGalleryList:
 
     @pytest.mark.asyncio
     async def test_an_unknown_ownership_lists_everything(self, graph) -> None:
-        graph.list_accessible_artifacts = AsyncMock(return_value=([], {"mine": 2, "shared": 1}))
+        rows = [_row(id="a"), _row(id="b"), _row(id="c", permission={"role": "READER", "type": "USER"})]
+        graph.list_accessible_artifacts = AsyncMock(return_value=(rows, {"mine": 2, "shared": 1}))
         page = await _service(graph).list(_actor(), ArtifactListQuery(ownership="theirs"))
-        assert graph.list_accessible_artifacts.await_args.kwargs["ownership"] == "all"
-        assert page.total_count == 3
+        assert page.total_count == len(page.items) == 3
 
 
 class TestGalleryGet:

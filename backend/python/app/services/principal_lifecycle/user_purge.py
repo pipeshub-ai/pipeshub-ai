@@ -20,7 +20,12 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.user_access import delete_user_everywhere, prune_removals
 from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.sources.local_repo import store as local_repo_store
+from app.core.org_context import org_of
 from app.services.artifact_registry.erasure import ArtifactEraser
+from app.services.chat_attachments.uploads import (
+    UPLOADER_USER_FIELD,
+    recorded_uploader,
+)
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.principal_lifecycle.purge_results import write_user
 from app.services.principal_lifecycle.user_connectors import (
@@ -77,6 +82,27 @@ async def forget_uploader(graph: Any, org_id: str, uploader_ids: list[str | None
                 [(key, {"uploadedBy": None}, {"uploadedBy": uploader}) for key in keys[i:i + UPLOADER_BATCH]],
             ))
     return changed
+
+
+async def keep_uploader_of_chat_files(graph: Any, org_id: str, user_id: str, user_key: str) -> int:  # noqa: ANN401
+    """The person's chat attachments that are still there name them by user id, where none is named yet. Their chats may
+    have passed to an admin, and whose a file was decides which chats open it to the others in them; the OWNER edge that
+    says so goes with the graph user. Returns how many were written."""
+    records = CollectionNames.RECORDS.value
+    edges = await graph.get_edges_from_node(
+        f"{CollectionNames.USERS.value}/{user_key}", CollectionNames.PERMISSION.value, raise_on_error=True,
+    )
+    targets = [str(e.get("_to") or "").partition("/") for e in edges or [] if e.get("role") == "OWNER"]
+    owned = sorted({key for collection, _, key in targets if collection == records and key})
+    written = 0
+    for i in range(0, len(owned), UPLOADER_BATCH):
+        rows = await graph.get_nodes_by_field_in(records, "id", owned[i:i + UPLOADER_BATCH], raise_on_error=True)
+        written += len(await graph.update_nodes_fields_if_match(records, [
+            (key, {UPLOADER_USER_FIELD: user_id}, {UPLOADER_USER_FIELD: None}) for row in rows
+            if (key := _doc_key(row)) and org_of(row) == org_id and recorded_uploader(row) is None
+            and row.get("connectorName") == Connectors.ATTACHMENTS.value
+        ]))
+    return written
 
 
 async def private_items(
@@ -274,6 +300,8 @@ async def _purge(
 
     if not has_node:
         return _answer("done", counts)
+    step[0] = "chatFileUploader"
+    counts["chatFilesNamed"] = await keep_uploader_of_chat_files(graph, org_id, user_id, user_key)
     step[0] = "graph"
     await graph.delete_nodes_and_edges([user_key], CollectionNames.USERS.value)
     counts["graphUser"] = 1
