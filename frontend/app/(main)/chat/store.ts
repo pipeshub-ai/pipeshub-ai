@@ -1921,8 +1921,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return {
         projectKnowledgeScope: scope,
         projectKnowledgeScopeRestoredFor: loaded ? null : projectId,
-        // Unsaid, the loaded project's stay; another project's never carry over.
-        projectStreamTools: tools !== undefined ? tools : loaded ? state.projectStreamTools : null,
+        // Unsaid, this project's stay, loaded or handed over ahead of it; another project's never carry over.
+        projectStreamTools:
+          tools !== undefined
+            ? tools
+            : loaded || state.projectKnowledgeScopeRestoredFor === projectId
+              ? state.projectStreamTools
+              : null,
       };
     }),
 
