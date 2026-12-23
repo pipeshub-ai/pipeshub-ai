@@ -205,6 +205,7 @@ from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -7078,8 +7079,8 @@ class DataSourceEntitiesProcessor:
             if gone:
                 await self.withdraw_app_user_access(connector_id, gone)
         except Exception as e:
-            self.logger.error(f"Withdrawing accounts connector {connector_id} reported unusable failed; tried again "
-                              f"next sync: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Withdrawing accounts connector {connector_id} reported unusable failed; tried again "
+                              f"next sync: {e}")
 
     @retry_on_deadlock()
     async def withdraw_app_user_access(
