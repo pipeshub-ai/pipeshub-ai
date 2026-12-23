@@ -28,6 +28,7 @@ import {
   getSlackBotConfigs,
   getInternalSlackBotConfigs,
   createSlackBotConfig,
+  requireSlackBotAgent,
   updateSlackBotConfig,
   deleteSlackBotConfig,
   setPlatformSettings,
@@ -5998,6 +5999,39 @@ describe('ConfigurationManager Controller', () => {
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true
       }
+    })
+  })
+
+  describe('requireSlackBotAgent', () => {
+    const check = async (body: object, params: object = {}) => {
+      const configs = [{ id: 'b', name: 'B', botToken: 't', signingSecret: 's', agentId: 'linked' }]
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify({ configs }))),
+      })
+      const next = createMockNext()
+      await requireSlackBotAgent(kvs, { aiBackend: 'http://ai' } as any)(
+        createMockRequest({ body, params, headers: { authorization: 'Bearer t' } }), createMockResponse(), next,
+      )
+      expect(next.calledOnce).to.be.true
+      return next.firstCall.args[0]
+    }
+
+    it('refuses an agent the caller cannot open, on its field', async () => {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 404, data: {} } as any)
+      const error = await check({ agentId: 'gone' })
+      expect(error.statusCode).to.equal(400)
+      expect(error.errors[0].field).to.equal('body.agentId')
+      expect((await check({ agentId: 'gone' }, { configId: 'b' })).statusCode).to.equal(400)
+      execute.resolves({ statusCode: 200, data: {} } as any)
+      expect(await check({ agentId: 'there' })).to.equal(undefined)
+    })
+
+    it('asks nothing for no agent or the one already linked, and says so when it cannot ask', async () => {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').rejects(new Error('down'))
+      expect(await check({ agentId: '' })).to.equal(undefined)
+      expect(await check({ agentId: 'linked' }, { configId: 'b' })).to.equal(undefined)
+      expect(execute.called).to.be.false
+      expect((await check({ agentId: 'other' }, { configId: 'b' })).statusCode).to.equal(503)
     })
   })
 

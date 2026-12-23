@@ -44,6 +44,7 @@ import {
   safeCause,
 } from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
+import { ValidationError } from '../../../libs/errors/validation.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
   googleWorkspaceBusinessCredentialsSchema,
@@ -1127,6 +1128,71 @@ export const getInternalSlackBotConfigs =
         })
         .end();
     } catch (error: any) {
+      next(error);
+    }
+  };
+
+const SLACK_BOT_AGENT_UNVERIFIABLE =
+  "We couldn't check the selected agent, so the Slack Bot wasn't saved. Please try again in a few seconds.";
+const SLACK_BOT_AGENT_NOT_FOUND =
+  "This agent doesn't exist, or you don't have access to it. Select another agent.";
+const SLACK_BOT_AGENT_TIMEOUT_MS = 10_000;
+
+/**
+ * Refuses a bot linked to an agent the caller cannot open. The agent a bot is linked to already is not asked about:
+ * another admin, who may not open it, can still rename the bot or change its secrets.
+ */
+export const requireSlackBotAgent =
+  (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
+  async (req: AuthenticatedUserRequest, _res: Response, next: NextFunction) => {
+    try {
+      const { agentId } = req.body as { agentId?: string };
+      if (!agentId) {
+        next();
+        return;
+      }
+      const { configId } = req.params;
+      if (configId) {
+        const { configs } = await getSlackBotStore(keyValueStoreService);
+        const saved = configs.find((config) => config.id === configId);
+        if (saved?.agentId === agentId) {
+          next();
+          return;
+        }
+      }
+      const unverifiable = (cause: unknown): ServiceUnavailableError =>
+        withCause(
+          markClientSafe(
+            new ServiceUnavailableError(SLACK_BOT_AGENT_UNVERIFIABLE),
+          ),
+          cause,
+        );
+      const { statusCode } = await new AIServiceCommand({
+        uri: `${appConfig.aiBackend}/api/v1/agent/${encodeURIComponent(agentId)}`,
+        method: HttpMethod.GET,
+        headers: {
+          Authorization: req.headers.authorization ?? '',
+          'Content-Type': 'application/json',
+        },
+        timeoutMs: SLACK_BOT_AGENT_TIMEOUT_MS,
+      })
+        .execute()
+        .catch((error: unknown) => {
+          throw unverifiable(safeCause(error));
+        });
+      if (statusCode === 403 || statusCode === 404) {
+        throw new ValidationError(SLACK_BOT_AGENT_NOT_FOUND, [
+          {
+            field: 'body.agentId',
+            message: SLACK_BOT_AGENT_NOT_FOUND,
+            code: 'VALIDATION_ERROR',
+            value: '',
+          },
+        ]);
+      }
+      if (statusCode !== 200) throw unverifiable({ status: statusCode });
+      next();
+    } catch (error) {
       next(error);
     }
   };

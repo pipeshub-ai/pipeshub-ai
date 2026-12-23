@@ -52,6 +52,17 @@ const slackBotConfigBodySchema = z.object({
   agentId: z.string().trim().optional().or(z.literal('')),
 });
 
+/** The placeholder stands for a stored secret: a new bot has none, so its secrets are given. */
+const newBotSecret = (required: string) =>
+  z
+    .string()
+    .trim()
+    .min(1, required)
+    .refine(
+      (secret) => secret !== CONFIG_SECRET_PLACEHOLDER,
+      'Enter the real value: a new Slack Bot has no saved one to keep',
+    );
+
 export const s3ConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.S3),
   // Optional: omit both to use the EC2/ECS IAM role via the AWS default
@@ -427,7 +438,10 @@ export const platformSettingsSchema = z.object({
 
 
 export const createSlackBotConfigSchema = z.object({
-  body: slackBotConfigBodySchema,
+  body: slackBotConfigBodySchema.extend({
+    botToken: newBotSecret('Bot token is required'),
+    signingSecret: newBotSecret('Signing secret is required'),
+  }),
 });
 
 export const updateSlackBotConfigSchema = z.object({

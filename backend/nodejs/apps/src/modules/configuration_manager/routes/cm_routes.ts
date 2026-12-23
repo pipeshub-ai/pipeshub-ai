@@ -60,6 +60,7 @@ import {
   getSlackBotConfigs,
   getInternalSlackBotConfigs,
   createSlackBotConfig,
+  requireSlackBotAgent,
   updateSlackBotConfig,
   deleteSlackBotConfig,
   getAIModelRegistry,
@@ -625,6 +626,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(createSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     createSlackBotConfig(adminStore),
   );
 
@@ -635,6 +637,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     updateSlackBotConfig(adminStore),
   );
 
