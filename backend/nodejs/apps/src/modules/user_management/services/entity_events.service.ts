@@ -95,6 +95,16 @@ export interface UserAddedEvent {
   isDisabled?: boolean;
   /** A removed account brought back inside its grace window: the connectors service gives back what its delete handed over. */
   restored?: boolean;
+  /** With `restored`: who owned the projects that came back, and what they still are on each one's collection. */
+  heirUserId?: string;
+  returnedCollections?: ReturnedCollection[];
+}
+
+/** The hidden collection of a project that came back to a restored person. */
+export interface ReturnedCollection {
+  id: string;
+  /** The role the project gives the person who held it, as a member; null when they are none. */
+  heirRole: 'WRITER' | 'READER' | null;
 }
 
 export interface UserDeletedEvent {

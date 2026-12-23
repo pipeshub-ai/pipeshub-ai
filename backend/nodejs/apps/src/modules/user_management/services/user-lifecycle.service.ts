@@ -21,6 +21,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import {
   EventType,
   type Event,
+  type ReturnedCollection,
   type UserDeletedEvent,
 } from './entity_events.service';
 
@@ -257,7 +258,7 @@ async function removeAsOrg(
 /**
  * A restore inside the grace window: the projects the delete handed to the heir come back while the heir still owns
  * them and they are live, and the heir is a member again of those they were a member of. `purge` is the removed
- * account's, read before the restore cleared it. Returns their ids.
+ * account's, read before the restore cleared it. Returns the collections of their files, for the restore's event.
  * shortcut: a project's update time also moves with chat activity, so it is not compared; a project the heir edited
  * comes back too. Record a content version on projects if that matters.
  */
@@ -265,7 +266,7 @@ export async function giveBackProjects(
   orgId: string,
   userId: string,
   purge: UserPurgeState | undefined,
-): Promise<string[]> {
+): Promise<ReturnedCollection[]> {
   const ids = purge?.handedOverProjects ?? [];
   if (!purge?.heirUserId || ids.length === 0) return [];
   const heirUserId = purge.heirUserId;
@@ -279,7 +280,31 @@ export async function giveBackProjects(
         userId,
       );
   }
-  return back;
+  if (back.length === 0) return [];
+  // Read after the members are back: their rows say what the heir still is there.
+  const linked = await projects.listWithLinkedKb(orgId, back);
+  return linked.flatMap((p) =>
+    p.linkedKnowledgeBaseId
+      ? [
+          {
+            id: p.linkedKnowledgeBaseId,
+            heirRole: memberKbRole(p, heirUserId),
+          },
+        ]
+      : [],
+  );
+}
+
+/** The role on the project's collection that the person's own member row gives; null without one. */
+function memberKbRole(
+  p: Pick<ProjectDto, 'members'>,
+  userId: string,
+): 'WRITER' | 'READER' | null {
+  const role = p.members.find(
+    (m) => m.principalType === 'user' && m.principalId === userId,
+  )?.role;
+  if (!role) return null;
+  return role === 'editor' ? 'WRITER' : 'READER';
 }
 
 /** The `userDeleted` event of a removal; the connectors service runs its own steps by `reason`. */

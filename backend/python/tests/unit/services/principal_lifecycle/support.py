@@ -146,6 +146,18 @@ class FakeGraph:
     ) -> dict | None:
         return self.edge(collection, from_collection, from_id, to_collection, to_id)
 
+    async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None) -> str | None:
+        """The person's own role, else what a team of theirs is granted."""
+        if self.docs["apps"][kb_id].get("orgId") != org_id:
+            return None
+        own = self.edge("permission", "users", user_id, "apps", kb_id)
+        if own:
+            return own.get("role")
+        return next((
+            props.get("role") or "READER" for k, props in self.edges.items()
+            if k[:2] == ("permission", "teams") and k[3:] == ("apps", kb_id) and self.edge("permission", "users", user_id, "teams", k[2])
+        ), None)
+
     async def external_memberships_kept(self, memberships: list[tuple], transaction: str | None = None) -> list[tuple]:
         """Only the person's own grant on a live record of the app."""
         return [

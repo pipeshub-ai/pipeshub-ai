@@ -4170,6 +4170,38 @@ describe('UserController', () => {
       expect(docs[0]).to.include({ userId: 'du1', activityType: 'ACCOUNT RESTORED' });
     });
 
+    it('tells the connectors service which collections came back with the projects, for that person only', async () => {
+      req.body = { emails: ['deleted@test.com', 'other@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      const heir = '65a0000000000000000000b1';
+      const removed = [
+        { _id: 'du1', email: 'deleted@test.com', isDeleted: true, purge: { heirUserId: heir, handedOverProjects: ['p1'] } },
+        { _id: 'du2', email: 'other@test.com', isDeleted: true },
+      ];
+      sinon.stub(Users, 'find')
+        .onFirstCall().resolves(removed as any)
+        .onSecondCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
+      sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      sinon.stub(Users, 'updateMany').resolves({} as any);
+      sinon.stub(Users, 'create').resolves([] as any);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+      setProjectRepository({
+        transferOwner: sinon.stub().resolves(['p1']),
+        listWithLinkedKb: sinon.stub().resolves([{ _id: 'p1', linkedKnowledgeBaseId: 'kb1', members: [] }]),
+      } as never);
+      mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+      await controller.addManyUsers(req, res, next);
+
+      const events = mockEventService.publishEvent.getCalls().map((call: sinon.SinonSpyCall) => call.args[0].payload);
+      const of = (id: string) => events.find((p: { userId: string }) => p.userId === id);
+      expect(of('du1')).to.deep.include({ restored: true, heirUserId: heir, returnedCollections: [{ id: 'kb1', heirRole: null }] });
+      expect(of('du2')).to.include({ restored: true });
+      expect(of('du2')).to.not.have.any.keys('heirUserId', 'returnedCollections');
+    });
+
     it('refuses with 409 and restores nothing while the account is being permanently deleted', async () => {
       req.body = { emails: ['deleted@test.com'], groupIds: [] };
       stubActorAsOrgAdmin();

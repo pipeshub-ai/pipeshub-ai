@@ -126,6 +126,8 @@ export interface ProjectRepository {
     principalId: string,
     principalType: ProjectPrincipalType,
   ): Promise<ProjectDto | null>;
+  /** Live projects of this organisation, or those of them in `onlyIds`, that have a linked collection, by id. */
+  listWithLinkedKb(orgId: string, onlyIds?: string[]): Promise<ProjectDto[]>;
   /** Live projects of this organisation that list the person as a member and have a linked collection. */
   listWithLinkedKbForMember(
     orgId: string,

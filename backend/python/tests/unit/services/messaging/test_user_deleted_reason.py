@@ -100,10 +100,14 @@ async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looke
     svc._schedule_connector_link = MagicMock()
     assert await svc._handle_user_added(_event(restored=True)) is True
     assert give_back.await_args.args[2:] == ("org-1", "u1", "uk")
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": {}}
     assert order == ["give_back", "default_kb"]
     # Any other add of a known user (a rename, an invite resent) reads no record.
     assert await svc._handle_user_added(_event()) is True
     give_back.assert_awaited_once()
+    projects = [{"id": "kb-1", "heirRole": "WRITER"}, {"id": "kb-2", "heirRole": None}]
+    assert await svc._handle_user_added(_event(restored=True, heirUserId="admin1", returnedCollections=projects)) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": "admin1", "returned": {"kb-1": "WRITER", "kb-2": None}}
 
 
 async def test_delete_without_heir_erases_skills(steps: dict[str, AsyncMock]) -> None:

@@ -480,6 +480,25 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
+  async listWithLinkedKb(
+    orgId: string,
+    onlyIds?: string[],
+  ): Promise<ProjectDto[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:content.project_linked */ SELECT @{COLUMNS} WHERE p.org_id = $1 AND NOT p.is_deleted AND p.linked_knowledge_base_id IS NOT NULL
+           AND ($2::text[] IS NULL OR p.id = ANY($2::text[]))
+           ORDER BY p.id`,
+          { COLUMNS },
+        ),
+        [k.orgId, onlyIds ?? null],
+      );
+      return rows.map(dto);
+    });
+  }
+
   async listWithLinkedKbForMember(
     orgId: string,
     userId: string,

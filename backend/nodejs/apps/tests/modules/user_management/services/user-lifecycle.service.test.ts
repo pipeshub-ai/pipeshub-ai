@@ -66,6 +66,10 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
       rows: q.scope === 'mine' && q.skip === 0 ? OWNED : [],
       total: OWNED.length,
     }),
+    listWithLinkedKb: async (o: string, ids: string[]) => {
+      calls.push(`linked ${o}:${ids.join(',')}`);
+      return [];
+    },
   } as never);
   return calls;
 }
@@ -215,12 +219,37 @@ describe('user lifecycle service', () => {
 
   it('giveBackProjects hands the recorded projects back from the heir, and does nothing without a record', async () => {
     const calls = install([]);
-    expect(await giveBackProjects(ORG, U, { heirUserId: A1, handedOverProjects: ['p1', 'p2'] })).to.deep.equal(['p1', 'p2']);
-    expect(calls).to.deep.equal([`projects ${A1}->${U}:p1,p2`]);
+    expect(await giveBackProjects(ORG, U, { heirUserId: A1, handedOverProjects: ['p1', 'p2'] })).to.deep.equal([]);
+    expect(calls).to.deep.equal([`projects ${A1}->${U}:p1,p2`, `linked ${ORG}:p1,p2`]);
     expect(await giveBackProjects(ORG, U, { heirUserId: A1 })).to.deep.equal([]);
     expect(await giveBackProjects(ORG, U, { handedOverProjects: ['p1'] })).to.deep.equal([]);
     expect(await giveBackProjects(ORG, U, undefined)).to.deep.equal([]);
-    expect(calls).to.have.length(1);
+    expect(calls).to.have.length(2);
+  });
+
+  it('giveBackProjects names the collection of each project that came back, with what the heir is there as a member', async () => {
+    install([]);
+    const member = (principalId: string, role: string, principalType = 'user') => ({ principalId, principalType, role });
+    let asked: unknown[] = [];
+    setProjectRepository({
+      transferOwner: async () => ['p1', 'p2', 'p3', 'p4'],
+      upsertMembers: async () => null,
+      listWithLinkedKb: async (...args: unknown[]) => {
+        asked = args;
+        return [
+          { _id: 'p1', linkedKnowledgeBaseId: 'kb1', members: [member(A1, 'editor')] },
+          { _id: 'p2', linkedKnowledgeBaseId: 'kb2', members: [member(A2, 'editor'), member(A1, 'viewer')] },
+          { _id: 'p3', linkedKnowledgeBaseId: 'kb3', members: [member(A2, 'editor'), member(A1, 'editor', 'team')] },
+        ];
+      },
+    } as never);
+    const purge = { heirUserId: A1, handedOverProjects: ['p1', 'p2', 'p3', 'p4', 'p-passed-on'] };
+    expect(await giveBackProjects(ORG, U, purge)).to.deep.equal([
+      { id: 'kb1', heirRole: 'WRITER' },
+      { id: 'kb2', heirRole: 'READER' },
+      { id: 'kb3', heirRole: null },
+    ]);
+    expect(asked).to.deep.equal([ORG, ['p1', 'p2', 'p3', 'p4']]);
   });
 
   it('an heir who was a member of a handed-over project is that member again after the give-back', async () => {
@@ -238,6 +267,7 @@ describe('user lifecycle service', () => {
       }),
       transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[]) => onlyIds ?? ['p-member', 'p-stranger'],
       upsertMembers: async (...args: unknown[]) => void added.push(args),
+      listWithLinkedKb: async () => [],
     } as never);
     const removal = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete' });
     expect(removal.heirProjectRoles).to.deep.equal([{ projectId: 'p-member', role: 'viewer' }]);

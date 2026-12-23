@@ -78,6 +78,7 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     projects: scoped(new MongoProjectRepository(), new OrgLedger(), {
       create: 0,
       list: 0,
+      listWithLinkedKb: 0,
       listWithLinkedKbForMember: 0,
       removeUserFromAll: 0,
       listAccessibleIds: 0,

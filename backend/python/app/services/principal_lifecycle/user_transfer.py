@@ -21,6 +21,7 @@ _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
 _TEAMS = CollectionNames.TEAMS.value
 _PERMISSION = CollectionNames.PERMISSION.value
+_MEMBERSHIP = CollectionNames.USER_APP_RELATION.value
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -76,6 +77,22 @@ async def _move_owner_edge(graph: Any, user_key: str | None, heir_key: str, key:
     if user_key:
         await graph.batch_delete_edges(
             [{"from_id": user_key, "from_collection": _USERS, "to_id": key, "to_collection": collection}], _PERMISSION,
+        )
+
+
+def from_elsewhere(membership: dict[str, Any]) -> bool:
+    """Whether a source system or an outside invitation made this membership."""
+    return membership.get("isExternalUser") is True or bool(membership.get("sourceUserId"))
+
+
+async def drop_membership(graph: Any, user_key: str, app_id: str, transaction: str | None = None) -> None:  # noqa: ANN401
+    """The user is no member of the collection any more, unless their membership came from elsewhere.
+    A membership opens the whole collection by itself, and only its owner is given one: sharing writes a permission,
+    which stays and opens it alone."""
+    held = await graph.get_edge(user_key, _USERS, app_id, _APPS, _MEMBERSHIP, transaction, raise_on_error=True)
+    if held and not from_elsewhere(held):
+        await graph.batch_delete_edges(
+            [{"from_id": user_key, "from_collection": _USERS, "to_id": app_id, "to_collection": _APPS}], _MEMBERSHIP, transaction,
         )
 
 
@@ -250,7 +267,9 @@ async def transfer_user_ownership(
             {"c": c, "id": key, "at": now, "set": {
                 f: v for f in update if f != "updatedAtTimestamp"
                 if (v := doc.get(f, True if f == "isActive" else None)) is not None
-            }}
+            },
+                # What a collection is called from now on: a restore knows by it whether the heir changed it.
+                **({"name": update.get("name", doc.get("name"))} if c == _APPS else {})}
             for c, key, doc, update in planned
         ] + [
             {"c": _TEAMS, "id": team_id, "at": now, "set": {"role": (held or {}).get("role")}} for team_id, held in teams
@@ -268,6 +287,9 @@ async def transfer_user_ownership(
                 graph, user_key, heir_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
             )
             await graph.ensure_app_membership(heir_key, _USERS, key, is_external=False)
+            if user_key:
+                # A restore makes them a member again of what comes back; what the heir keeps is not theirs to read.
+                await drop_membership(graph, user_key, key)
             result.kbs += 1
         else:
             await _move_owner_edge(graph, user_key, heir_key, key, collection)

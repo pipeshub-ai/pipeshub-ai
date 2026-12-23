@@ -315,6 +315,27 @@ export class MongoProjectRepository implements ProjectRepository {
     return dto(await project.save());
   }
 
+  async listWithLinkedKb(
+    orgId: string,
+    onlyIds?: string[],
+  ): Promise<ProjectDto[]> {
+    const rows = await Project.find({
+      orgId: new Types.ObjectId(orgId),
+      isDeleted: false,
+      linkedKnowledgeBaseId: { $ne: null },
+      ...(onlyIds
+        ? {
+            _id: {
+              $in: onlyIds
+                .filter((id) => Types.ObjectId.isValid(id))
+                .map((id) => new Types.ObjectId(id)),
+            },
+          }
+        : {}),
+    }).sort({ _id: 1 });
+    return rows.map(dto);
+  }
+
   async listWithLinkedKbForMember(
     orgId: string,
     userId: string,

@@ -2,8 +2,9 @@
 until the user's purge, so a restore inside the grace window gives back what the heir has not changed since.
 
 Recorded before anything moves and merged across redeliveries; an item is given back while it still names the heir as
-its creator and carries the version it got at the hand-over. Each item goes back in one transaction, so a crashed
-give-back resumes.
+its creator and is unchanged: a collection by its name, as a start or a sync of the service also saves it, anything else
+by the version it got at the hand-over. The collection of a project that came back always comes back with it. Each item
+goes back in one transaction, so a crashed give-back resumes.
 
 The heir keeps only the access they had before: the hand-over's own edges are taken back, and what they replaced is
 put back. A role the heir was given in between stays.
@@ -21,8 +22,8 @@ from app.services.cache.invalidation_hooks import (
     notify_principals_changed,
 )
 from app.services.principal_lifecycle.user_transfer import (
-    _member,
     active_team_owner,
+    drop_membership,
     lock_team,
     team_edge,
 )
@@ -37,10 +38,7 @@ HANDOVER_DIRECTORY = "/services/janitor/userPurge/handedOver/"
 _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
 _TEAMS = CollectionNames.TEAMS.value
-_ORGS = CollectionNames.ORGS.value
 _PERMISSION = CollectionNames.PERMISSION.value
-_MEMBERSHIP = CollectionNames.USER_APP_RELATION.value
-_HEIR_FIELDS = ("heirRole", "heirMember")
 
 
 def handover_key(org_id: str, user_id: str) -> str:
@@ -48,25 +46,17 @@ def handover_key(org_id: str, user_id: str) -> str:
 
 
 async def _heir_before(graph: Any, heir_key: str, item: dict[str, Any]) -> dict[str, Any]:  # noqa: ANN401
-    """What the heir holds on an item before it moves to them: their role ("heirRole", None: none) and, on a
-    collection, whether they already had a membership of it ("heirMember")."""
-
-    async def held(edges: str) -> dict[str, Any] | None:
-        return await graph.get_edge(heir_key, _USERS, item["id"], item["c"], edges, raise_on_error=True)
-
-    before = {"heirRole": (await held(_PERMISSION) or {}).get("role")}
-    return {**before, "heirMember": await held(_MEMBERSHIP) is not None} if item["c"] == _APPS else before
+    """The role the heir has on an item before it moves to them ("heirRole", None: none)."""
+    held = await graph.get_edge(heir_key, _USERS, item["id"], item["c"], _PERMISSION, raise_on_error=True)
+    return {"heirRole": (held or {}).get("role")}
 
 
 def _merged(item: dict[str, Any], first: dict[str, Any] | None) -> dict[str, Any]:
     """``item`` as recorded again. The delivery that stored ``first`` may have moved it already: an heir who is its
-    owner by now is so by the hand-over, and ``first`` tells what they had. Any other role is what they have now, but
-    a membership they did not have at first is still the hand-over's."""
-    if first is None or "heirRole" not in item:
+    owner by now is so by the hand-over, and ``first`` tells what they had. Any other role is what they have now."""
+    if first is None or item.get("heirRole") != "OWNER":
         return item
-    if item["heirRole"] == "OWNER":
-        return {**{k: v for k, v in item.items() if k not in _HEIR_FIELDS}, **{k: first[k] for k in _HEIR_FIELDS if k in first}}
-    return {**item, "heirMember": item.get("heirMember") and first.get("heirMember")}
+    return {**{k: v for k, v in item.items() if k != "heirRole"}, **{k: v for k, v in first.items() if k == "heirRole"}}
 
 
 async def record_handover(
@@ -142,26 +132,11 @@ async def _give_back_team(
     return True
 
 
-async def has_permission_beside(graph: Any, user_key: str, app_id: str, transaction: str | None = None) -> bool:  # noqa: ANN401
-    """Whether something other than the user's own membership edge gives them the collection: a permission of theirs,
-    of a team, group or role they are in, or of the organization, or a team's membership of it."""
-    for edges in (_PERMISSION, _MEMBERSHIP):
-        for edge in await graph.get_edges_to_node(f"{_APPS}/{app_id}", edges, transaction, raise_on_error=True):
-            collection, _, holder = _member(edge).partition("/")
-            if collection == _USERS:
-                if edges == _PERMISSION and holder == user_key:
-                    return True
-            elif collection == _ORGS or await graph.get_edge(
-                user_key, _USERS, holder, collection, _PERMISSION, transaction, raise_on_error=True,
-            ):
-                return True
-    return False
-
-
-async def _give_back_item(
+async def give_back_item(
     graph: Any, user_key: str, heir_key: str, doc: dict[str, Any], item: dict[str, Any],  # noqa: ANN401
-) -> None:
-    """The item is the user's again, and the heir holds on it what they held before the hand-over."""
+) -> dict[str, Any]:
+    """The item is the user's again, and the heir has the role on it they had before the hand-over. Returns what was
+    written to the item."""
     collection, key = item["c"], str(item["id"])
     now = get_epoch_timestamp_in_ms()
     # A new save, as the hand-over was: an edit read while the heir held it is refused.
@@ -194,19 +169,28 @@ async def _give_back_item(
             [edge(user_key, externalPermissionId="", lastUpdatedTimestampAtSource=now)], _PERMISSION,
         )
         await tx_store.ensure_app_membership(user_key, _USERS, key, is_external=False)
-        # A membership alone opens the whole collection. Sharing never makes one (it writes permission edges, which
-        # open it by themselves), so the heir's is the hand-over's unless they had it before. An entry that does not
-        # say is decided by what else the heir holds: with no permission, only the hand-over can have made it.
-        member = item.get("heirMember")
-        if not (await has_permission_beside(graph, heir_key, key, txn) if member is None else member):
-            await tx_store.batch_delete_edges([edge(heir_key)], _MEMBERSHIP)
+        await drop_membership(graph, heir_key, key, txn)
 
     await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
+    return update
+
+
+def _left_alone(doc: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Whether the heir did not change the item."""
+    if item["c"] == _APPS:
+        if "name" in item:
+            return doc.get("name") == item["name"]
+        # An entry without the name says what the collection was called before; the hand-over added its owner to that.
+        before = (item.get("set") or {}).get("name")
+        if before is not None:
+            name = str(doc.get("name"))
+            return name.startswith(f"{before} (") and name.endswith(")")
+    return doc.get("updatedAtTimestamp") == item.get("at")
 
 
 async def _give_back_items(
-    graph: Any, org_id: str, user_key: str, record: dict[str, Any],  # noqa: ANN401
-) -> int:
+    graph: Any, org_id: str, user_key: str, record: dict[str, Any], returned: dict[str, str | None],  # noqa: ANN401
+) -> list[str]:
     heir_key, heir_user_id = str(record["heirKey"]), record.get("heirUserId")
     # Asked for by organization, as the hand-over does: a record cannot reach another organization's collection.
     kbs = {
@@ -214,19 +198,51 @@ async def _give_back_items(
             _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": heir_user_id}, raise_on_error=True,
         )
     } if heir_user_id else {}
-    given = 0
+    given: list[str] = []
     for item in record.get("items") or []:
         collection, key = item.get("c"), item.get("id")
         if not collection or not key:
             continue
         if collection == _TEAMS:
-            given += await _give_back_team(graph, org_id, heir_key, heir_user_id, item)
+            if await _give_back_team(graph, org_id, heir_key, heir_user_id, item):
+                given.append(key)
             continue
         doc = kbs.get(key) if collection == _APPS else await graph.get_document(key, collection, raise_on_error=True)
         held_by = heir_user_id if collection == _APPS else heir_key
-        if not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by or doc.get("updatedAtTimestamp") != item.get("at"):
+        if not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by:
             continue
-        await _give_back_item(graph, user_key, heir_key, doc, item)
+        of_project = collection == _APPS and key in returned
+        if not of_project and not _left_alone(doc, item):
+            continue
+        if of_project and item.get("heirRole", "OWNER") == "OWNER":
+            # A project has one owner: any other ownership of its files is an older one left over.
+            item = {**item, "heirRole": returned[key]}  # noqa: PLW2901 - this item only
+        await give_back_item(graph, user_key, heir_key, doc, item)
+        given.append(key)
+    return given
+
+
+async def _give_back_project_collections(
+    graph: Any, org_id: str, user_id: str, user_key: str, heir_user_id: str, returned: dict[str, str | None],  # noqa: ANN401
+) -> int:
+    """The hidden collections of the projects that came back and that no record names: made, or shared with the heir as
+    the project's owner, while the project was theirs."""
+    heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id) or {}
+    heir_key = str(heir.get("id") or heir.get("_key") or "")
+    if not heir_key:
+        graph.logger.warning("The heir has no graph user; the project collections stay", extra={"target_user_id": heir_user_id})
+        return 0
+    given = 0
+    # By organization: an id of another organization's collection is not among them.
+    for kb in await graph.get_nodes_by_filters(
+        _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "isHidden": True}, raise_on_error=True,
+    ):
+        key = str(kb.get("id") or kb.get("_key"))
+        if key not in returned or kb.get("isDeleted"):
+            continue
+        # One an editor created, as older ones were, stays created by them.
+        creator = {"createdBy": user_id} if kb.get("createdBy") == heir_user_id else {}
+        await give_back_item(graph, user_key, heir_key, kb, {"c": _APPS, "id": key, "heirRole": returned[key], "set": creator})
         given += 1
     return given
 
@@ -237,19 +253,30 @@ async def give_back_handover(
     org_id: str,
     user_id: str,
     user_key: str,
+    *,
+    heir_user_id: str | None = None,
+    returned: dict[str, str | None] | None = None,
 ) -> int:
-    """A restored user gets back each recorded item the heir still holds unchanged; the record then goes. Returns how
-    many came back."""
+    """A restored user gets back each recorded item the heir still holds unchanged; the record then goes. ``returned``
+    names the collections of the projects that came back from ``heir_user_id``, each with the role the heir has there as
+    a member of the project (None: they are none); those come back in any case. Returns how many came back."""
+    returned = returned if returned and heir_user_id else {}
     record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False, raise_on_error=True)
     if not isinstance(record, dict) or not record.get("heirKey"):
+        record = {}
+    if not record and not returned:
         return 0
     try:
-        given = await _give_back_items(graph, org_id, user_key, record)
+        done = await _give_back_items(graph, org_id, user_key, record, returned) if record else []
+        given = len(done)
+        rest = {k: role for k, role in returned.items() if k not in done}
+        if rest and heir_user_id:
+            given += await _give_back_project_collections(graph, org_id, user_id, user_key, heir_user_id, rest)
     finally:
-        # Every collection of the record, given back now or by an earlier delivery that stopped before this.
-        for item in record.get("items") or []:
-            if item.get("c") == _APPS and item.get("id"):
-                await notify_kb_records_changed(str(item["id"]), org_id)
-        await notify_principals_changed(org_id, user_ids=[u for u in [record.get("heirUserId")] if u])
-    await forget_handover(config_service, org_id, user_id)
+        # Every collection concerned, given back now or by an earlier delivery that stopped before this.
+        for key in {str(i["id"]) for i in record.get("items") or [] if i.get("c") == _APPS and i.get("id")} | set(returned):
+            await notify_kb_records_changed(key, org_id)
+        await notify_principals_changed(org_id, user_ids=sorted({u for u in (user_id, heir_user_id, record.get("heirUserId")) if u}))
+    if record:
+        await forget_handover(config_service, org_id, user_id)
     return given

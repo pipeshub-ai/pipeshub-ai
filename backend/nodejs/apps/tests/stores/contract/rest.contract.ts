@@ -458,6 +458,20 @@ export function describeRemainingContract(
       await projects.claimLinkedKb(linked._id, null, 'kb-1');
       const found = await projects.listWithLinkedKbForMember(org, u);
       expect(found.map((p) => p._id)).to.deep.equal([linked._id]);
+      const gone = await projects.create(org, owner, { ...base, name: 'G' });
+      await projects.claimLinkedKb(gone._id, null, 'kb-2');
+      const ids = async (o: string, only?: string[]) => (await projects.listWithLinkedKb(o, only)).map((p) => p._id);
+      expect(await ids(org)).to.deep.equal([linked._id, gone._id].sort());
+      expect(await ids(org, [gone._id, plain._id])).to.deep.equal([gone._id]);
+      expect(await ids(org, [])).to.deep.equal([]);
+      await projects.markDeleted(gone._id, owner);
+      const [only] = await projects.listWithLinkedKb(org);
+      expect([only?._id, only?.userId, only?.linkedKnowledgeBaseId]).to.deep.equal([linked._id, owner, 'kb-1']);
+      expect(only?.members.map((m) => [m.principalId, m.role])).to.deep.equal([[u, 'viewer']]);
+      // Another organisation finds none of them, by listing or by id.
+      const other = fx.newId();
+      expect(await ids(other)).to.deep.equal([]);
+      expect(await ids(other, [linked._id])).to.deep.equal([]);
       expect((await projects.listAccessibleIds(org, u, [])).sort()).to.deep.equal([linked._id, plain._id].sort());
       expect(await projects.listAccessibleIds(org, fx.newId(), [])).to.deep.equal([]);
       expect((await projects.removeUserFromAll(org, u)).sort()).to.deep.equal([linked._id, plain._id].sort());

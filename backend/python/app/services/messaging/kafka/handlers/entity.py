@@ -707,6 +707,8 @@ class EntityEventService(BaseEventService):
                 # user's own default is found below instead of a second one being made.
                 given = await give_back_handover(
                     self.graph_provider, self.app_container.config_service(), org_id, payload["userId"], user_key,
+                    heir_user_id=payload.get("heirUserId"),
+                    returned={c["id"]: c.get("heirRole") for c in payload.get("returnedCollections") or [] if c.get("id")},
                 )
                 if given:
                     self.logger.info("Restored user %s: %d item(s) given back by the heir", user_key, given)

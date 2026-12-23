@@ -102,6 +102,7 @@ import {
   EntitiesEventProducer,
   Event,
   EventType,
+  UserAddedEvent,
   UserUpdatedEvent,
   SyncAction,
 } from '../services/entity_events.service';
@@ -2996,9 +2997,19 @@ export class UserController {
       auditUserChange('user.restore', restored._id, 'invite');
     }
     // What the delete handed to the heir comes back; the connectors service does the same for the graph on userAdded.
+    const returned = new Map<string, Partial<UserAddedEvent>>();
     for (const removed of deletedUsers) {
-      if (restoredUsers.some((u) => u._id === removed._id))
-        await giveBackProjects(orgId, removed._id, removed.purge);
+      if (!restoredUsers.some((u) => u._id === removed._id)) continue;
+      const returnedCollections = await giveBackProjects(
+        orgId,
+        removed._id,
+        removed.purge,
+      );
+      if (returnedCollections.length > 0 && removed.purge?.heirUserId)
+        returned.set(removed._id, {
+          heirUserId: removed.purge.heirUserId,
+          returnedCollections,
+        });
     }
 
     for (let i = 0; i < existingUsers.length; ++i) {
@@ -3141,6 +3152,7 @@ export class UserController {
           email,
           syncAction: SyncAction.Immediate,
           restored: deletedUsers.some((u) => u._id === userId),
+          ...returned.get(userId),
         },
       };
       await this.eventService.start();
