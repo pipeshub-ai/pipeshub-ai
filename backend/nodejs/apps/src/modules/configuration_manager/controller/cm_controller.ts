@@ -251,9 +251,12 @@ type SlackBotStore = {
 };
 
 
-/** Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. */
-function shouldHideSecrets(): boolean {
-  return process.env.HIDE_SECRET_CONFIG !== 'false';
+/**
+ * Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. An access
+ * token or OAuth app never reads them: "false" is for the admin at the settings page.
+ */
+function shouldHideSecrets(req: AuthenticatedUserRequest): boolean {
+  return process.env.HIDE_SECRET_CONFIG !== 'false' || isDelegatedClient(req);
 }
 
 async function requesterIsOrgAdmin(
@@ -807,7 +810,7 @@ export const getSmtpConfig =
       const smtpConfig = await getParsedSmtpConfig(keyValueStoreService);
       if (smtpConfig) {
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskSmtpConfig(smtpConfig) : smtpConfig)
@@ -1773,7 +1776,7 @@ export const getMicrosoftAuthConfig =
       if (authConfig) {
         const hideSecrets =
           applyMasking &&
-          (shouldHideSecrets() || isDelegatedClient(req)) &&
+          shouldHideSecrets(req) &&
           !canRevealSecrets(req);
         res
           .status(200)
@@ -1854,7 +1857,7 @@ export const getGoogleAuthConfig =
         );
         const hideSecrets =
           applyMasking &&
-          (shouldHideSecrets() || isDelegatedClient(req)) &&
+          shouldHideSecrets(req) &&
           !canRevealSecrets(req);
         res
           .status(200)
@@ -2371,7 +2374,7 @@ export const getGoogleWorkspaceCredentials =
   ) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const hideSecrets =
-      applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+      applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
     const shown = (config: Record<string, unknown>): Record<string, unknown> =>
       hideSecrets
         ? maskConnectorSecrets(config, GOOGLE_WORKSPACE_CREDENTIAL_SECRET_KEYS)
@@ -2650,7 +2653,7 @@ export const getGoogleWorkspaceOauthConfig =
           ).decrypt(encryptedGoogleWorkSpaceConfig),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2694,7 +2697,7 @@ export const getAtlassianOauthConfig =
           ).decrypt(encryptedAtlassianConfig),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2772,7 +2775,7 @@ export const getAtlassianCredentials =
           ).decrypt(encryptedAtlassianCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2851,7 +2854,7 @@ export const getOneDriveCredentials =
           ).decrypt(encryptedOneDriveCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2930,7 +2933,7 @@ export const getSharePointCredentials =
           ).decrypt(encryptedSharePointCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -5419,7 +5422,7 @@ export const getWebSearchProviders =
       // may read their API keys or server addresses.
       const isAdmin = await requesterIsOrgAdmin(req);
       const hideSecrets =
-        !isAdmin || (shouldHideSecrets() && !canRevealSecrets(req));
+        !isAdmin || (shouldHideSecrets(req) && !canRevealSecrets(req));
       const mask = isAdmin
         ? maskWebSearchProvider
         : maskWebSearchProviderForMember;
