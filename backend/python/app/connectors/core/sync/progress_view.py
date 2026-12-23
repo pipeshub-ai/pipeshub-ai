@@ -84,11 +84,15 @@ def _live_run(doc: dict[str, Any], now: int) -> dict[str, Any] | None:
     throttled_until = run.get("throttledUntil")
     if not (isinstance(throttled_until, (int, float)) and throttled_until > now):
         throttled_until = None
-    last_activity = run.get("lastActivityAt") or run.get("startedAt") or now
+    last_activity = int(run.get("lastActivityAt") or run.get("startedAt") or now)
+    waited_until = run.get("throttledUntil")
+    if isinstance(waited_until, (int, float)):
+        # A pause the source asked for is not a stall, nor are the first minutes after it ends.
+        last_activity = max(last_activity, int(waited_until))
     return {
         **run,
         "throttledUntil": throttled_until,
-        "stalled": throttled_until is None and now - int(last_activity) > STALL_AFTER_MS,
+        "stalled": throttled_until is None and now - last_activity > STALL_AFTER_MS,
     }
 
 

@@ -41,7 +41,7 @@ export interface SyncRun {
   lastActivityAt?: number;
   stalled?: boolean;
   throttledUntil?: number | null;
-  outcome?: 'succeeded' | 'failed' | 'stopped' | 'skipped';
+  outcome?: 'succeeded' | 'partial' | 'failed' | 'stopped' | 'skipped';
   counts: SyncRunCounts;
   filteredByReason?: Record<string, number>;
   unit?: { kind: string; done: number; total?: number | null } | null;
@@ -208,6 +208,15 @@ export function describeConnectorProgress(
   if (!view.isActive) return { tone: 'off', text: t(`${K}.off`), percent: null, moving: false };
   if (view.status === 'QUEUED') return { tone: 'busy', text: t(`${K}.queued`), percent: null, moving: false };
   if (view.run) return describeRun(t, view.run, source, now);
+  if (view.status === 'SYNCING' || view.status === 'FULL_SYNCING') {
+    // Syncing with no snapshot yet (the run's first seconds) or none that could be written: still not "up to date".
+    return {
+      tone: 'busy',
+      text: t(`${K}.run.starting`, { source, found: 0, changed: 0, containers: 0 }),
+      percent: null,
+      moving: true,
+    };
+  }
 
   const { indexing, lastRun } = view;
   const backlog = indexing.waiting + indexing.inProgress;
@@ -247,18 +256,22 @@ export function describeConnectorProgress(
   if (lastRun?.outcome === 'stopped') {
     return { tone: 'warn', text: t(`${K}.stopped`), percent: null, moving: false };
   }
-  if (!lastRun) {
-    // Content synced before run history was kept is not "not synced yet".
-    return view.hasSearchableContent
-      ? { tone: 'ok', text: t(`${K}.noSyncRecorded`), percent: null, moving: false }
-      : { tone: 'off', text: t(`${K}.notSyncedYet`), percent: null, moving: false };
+  if (!lastRun && !view.hasSearchableContent) {
+    return { tone: 'off', text: t(`${K}.notSyncedYet`), percent: null, moving: false };
   }
-  const base = lastRun.finishedAt
-    ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
-    : t(`${K}.upToDate`);
+  // A run that left part of the source unread is not "up to date", however recently it ended.
+  const partial = lastRun?.outcome === 'partial';
+  const base = !lastRun
+    // Content synced before run history was kept is not "not synced yet".
+    ? t(`${K}.noSyncRecorded`)
+    : partial
+      ? t(`${K}.partial`)
+      : lastRun.finishedAt
+        ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
+        : t(`${K}.upToDate`);
   const withFailures = indexing.failed > 0 ? t(`${K}.withFailures`, { base, n: indexing.failed }) : base;
   return {
-    tone: indexing.failed > 0 ? 'warn' : 'ok',
+    tone: partial || indexing.failed > 0 ? 'warn' : 'ok',
     text: withFailures,
     percent: null,
     moving: false,

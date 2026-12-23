@@ -1141,10 +1141,10 @@ def _run_record(
         ConnectorStateKeys.SYNC_PROGRESS: None,
         ConnectorStateKeys.SYNC_RUNS: merged_run_history(stored_runs, entry),
         # A stopped or skipped run says nothing about whether the source works,
-        # so only a success clears the last failure.
+        # so only a run that reached the end clears the last failure.
         **(
             {ConnectorStateKeys.LAST_SYNC_ERROR: failure}
-            if outcome in (SyncRunOutcome.FAILED, SyncRunOutcome.SUCCEEDED)
+            if outcome in (SyncRunOutcome.FAILED, SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL)
             else {}
         ),
     }

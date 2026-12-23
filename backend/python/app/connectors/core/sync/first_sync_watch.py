@@ -85,7 +85,9 @@ async def _mark_ready(
 ) -> bool:
     if not app.get("isActive") or app.get("status") not in (None, AppStatus.IDLE.value):
         return False
-    if app.get(ConnectorStateKeys.LAST_SYNC_OUTCOME) != SyncRunOutcome.SUCCEEDED.value:
+    # A partial run read the source to the end too; waiting for a clean one would leave a source that always
+    # skips some part "still being set up" for good.
+    if app.get(ConnectorStateKeys.LAST_SYNC_OUTCOME) not in (SyncRunOutcome.SUCCEEDED.value, SyncRunOutcome.PARTIAL.value):
         return False
     pending = await graph_provider.count_connector_records_by_status(connector_id, _NOT_YET_INDEXED)
     if sum(pending.values()):

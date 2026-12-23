@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import type { TFunction } from 'i18next';
 import {
@@ -5,8 +7,10 @@ import {
   etaLabel,
   nextPollMs,
   type ConnectorProgress,
+  type ProgressLine,
   type SyncRun,
 } from '../connector-progress';
+import enUS from '@/lib/i18n/locales/en-US.json';
 
 // Echoes the key and its params, so tests read which sentence was chosen.
 const t = ((key: string, params?: Record<string, unknown>) =>
@@ -125,6 +129,107 @@ describe('describeConnectorProgress', () => {
     const line = describeIt(view({ hasSearchableContent: true }));
     expect(line.text).toBe('noSyncRecorded');
     expect(line.tone).toBe('ok');
+  });
+});
+
+describe('describeConnectorProgress, every state', () => {
+  const OUTCOMES = [undefined, 'succeeded', 'partial', 'failed', 'stopped', 'skipped'] as const;
+  const STATUSES = ['IDLE', 'QUEUED', 'SYNCING', 'FULL_SYNCING', 'DELETING'];
+  const RUNS: (SyncRun | null)[] = [
+    null,
+    run(),
+    run({ phase: 'people' }),
+    run({ unit: { kind: 'mailbox', done: 14, total: 12 } }),
+    run({ unit: { kind: 'something-new', done: 1, total: null } }),
+    run({ throttledUntil: NOW + 60_000 }),
+    run({ stalled: true, lastActivityAt: NOW - 30 * 60_000 }),
+  ];
+
+  function everyState(): ConnectorProgress[] {
+    const states: ConnectorProgress[] = [];
+    for (const status of STATUSES) for (const isActive of [true, false]) for (const live of RUNS)
+      for (const outcome of OUTCOMES) for (const failedBefore of [false, true]) for (const backlog of [0, 7])
+        for (const failed of [0, 3]) for (const hasSearchableContent of [false, true]) {
+          states.push(view({
+            status,
+            isActive,
+            run: live,
+            lastRun: outcome ? run({ outcome, finishedAt: NOW - 300_000 }) : null,
+            lastError: failedBefore ? { code: 'auth' } : null,
+            hasSearchableContent,
+            indexing: { waiting: backlog, inProgress: 0, failed, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false },
+          }));
+        }
+    return states;
+  }
+
+  // Built once, and offenders are collected instead of asserted one by one: several thousand states.
+  const lines = everyState().map((state) => ({ state, line: describeIt(state) }));
+  const offenders = (wrong: (state: ConnectorProgress, line: ProgressLine) => boolean) =>
+    lines.filter(({ state, line }) => wrong(state, line)).slice(0, 3);
+
+  it('always has a sentence that exists in English, and a bar that never reads full', () => {
+    const english = enUS.workspace.connectors.progress as Record<string, unknown>;
+    const lookup = (key: string) => key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], english);
+    expect(offenders((_, line) => typeof lookup(line.text.split(' ')[0]) !== 'string')).toEqual([]);
+    expect(offenders((_, line) => !['ok', 'busy', 'warn', 'error', 'off'].includes(line.tone))).toEqual([]);
+    expect(offenders((_, line) => line.percent != null && (line.percent < 0 || line.percent > 99))).toEqual([]);
+  });
+
+  it('says "up to date" only after a sync that read everything, with nothing left to index', () => {
+    const upToDate = (line: ProgressLine) => line.text.startsWith('upToDate') || line.text.includes('"base":"upToDate');
+    expect(lines.some(({ line }) => upToDate(line))).toBe(true);
+    expect(offenders((state, line) => upToDate(line) && !(
+      state.lastRun?.outcome === 'succeeded' && state.run === null && state.indexing.waiting === 0
+      && state.isActive && state.status === 'IDLE'
+    ))).toEqual([]);
+  });
+
+  it('is green only when nothing is wrong, running or waiting', () => {
+    expect(lines.some(({ line }) => line.tone === 'ok')).toBe(true);
+    expect(offenders((state, line) => line.tone === 'ok' && !(
+      state.indexing.failed === 0 && (state.lastRun ? state.lastRun.outcome === 'succeeded' : true)
+    ))).toEqual([]);
+  });
+
+  it('does not call a sync that left part of the source unread up to date', () => {
+    const line = describeIt(view({ lastRun: run({ outcome: 'partial', finishedAt: NOW - 300_000 }) }));
+    expect(line.tone).toBe('warn');
+    expect(line.text).toBe('partial');
+  });
+});
+
+describe('what the backend can send', () => {
+  const SYNC = resolve(process.cwd(), '../backend/python/app/connectors/core');
+  /** The string values of one Python enum, read from its source. */
+  function enumValues(file: string, name: string): string[] {
+    const body = readFileSync(resolve(SYNC, file), 'utf8').split(`class ${name}(`)[1].split(/\n(?=\S)/)[0];
+    return [...body.matchAll(/^ {4}[A-Z_]+ = "([a-z_]+)"/gm)].map((m) => m[1]);
+  }
+  const connectors = enUS.workspace.connectors;
+
+  it('has words for every outcome, and calls only a clean run up to date', () => {
+    const outcomes = enumValues('constants.py', 'SyncRunOutcome');
+    expect(outcomes).toContain('partial');
+    for (const outcome of outcomes) {
+      expect(connectors.overview.lastRun.outcome, outcome).toHaveProperty(outcome);
+      const line = describeIt(view({ lastRun: run({ outcome: outcome as SyncRun['outcome'], finishedAt: NOW }) }));
+      expect(line.text.startsWith('upToDate'), outcome).toBe(outcome === 'succeeded');
+    }
+  });
+
+  it('has words for every failure reason, trigger and phase', () => {
+    for (const code of enumValues('sync/sync_errors.py', 'SyncErrorCode')) {
+      expect(connectors.progress.error, code).toHaveProperty(`${code}.title`);
+      expect(connectors.progress.error, code).toHaveProperty(`${code}.action`);
+    }
+    for (const trigger of enumValues('sync/sync_progress.py', 'SyncTrigger')) {
+      expect(connectors.progress.trigger, trigger).toHaveProperty(trigger);
+    }
+    for (const phase of enumValues('sync/sync_progress.py', 'SyncPhase')) {
+      const line = describeIt(view({ status: 'SYNCING', run: run({ phase: phase as SyncRun['phase'] }) }));
+      expect(connectors.progress.run, phase).toHaveProperty(line.text.split(' ')[0].replace('run.', ''));
+    }
   });
 });
 

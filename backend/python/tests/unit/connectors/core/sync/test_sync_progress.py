@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -17,6 +18,8 @@ import pytest
 
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.constants import ConnectorStateKeys as Keys
+from app.connectors.core.constants import SyncRunOutcome
+from app.connectors.core.sync import sync_progress as sync_progress_module
 from app.connectors.core.sync.progress_view import (
     STALL_AFTER_MS,
     _indexing_summary,
@@ -35,7 +38,11 @@ from app.connectors.core.sync.sync_progress import (
     reset_current_sync_progress,
     set_current_sync_progress,
 )
-from app.connectors.core.sync.sync_runner import record_failed_start, run_sync_task
+from app.connectors.core.sync.sync_runner import (
+    _run_record,
+    record_failed_start,
+    run_sync_task,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _LOG = logging.getLogger("test")
@@ -579,3 +586,304 @@ def test_stats_group_unsearchable_records_by_reason() -> None:
         {"indexingStatus": "EMPTY", "reason": "Empty", "count": 1},
     ]
     assert result["stats"]["total"] == 15
+
+
+# ---- every way a run can end ----------------------------------------------
+
+
+@pytest.mark.parametrize("outcome", list(SyncRunOutcome))
+def test_every_way_a_run_can_end_is_decided(outcome: SyncRunOutcome) -> None:
+    """An outcome added later ("partial" was) must be placed on purpose, not fall through as nothing."""
+    record = _run_record(
+        _progress(), outcome, "[]", error={"code": "auth", "detail": None}, skip_code=None, started_by=None
+    )
+    entry = parse_run_history(record[Keys.SYNC_RUNS])[0]
+    assert entry["outcome"] == outcome.value
+    assert ("error" in entry) == (outcome is SyncRunOutcome.FAILED)
+    assert record[Keys.SYNC_PROGRESS] is None
+    if outcome is SyncRunOutcome.FAILED:
+        assert json.loads(record[Keys.LAST_SYNC_ERROR])["code"] == "auth"
+    elif outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL):
+        # The run reached the end, so the source works: an older failure no longer stands.
+        assert record[Keys.LAST_SYNC_ERROR] is None
+    else:
+        assert outcome in (SyncRunOutcome.STOPPED, SyncRunOutcome.SKIPPED)
+        assert Keys.LAST_SYNC_ERROR not in record
+
+
+@pytest.mark.parametrize("outcome", list(SyncRunOutcome))
+async def test_a_first_sync_is_ready_once_a_run_has_read_the_source_to_the_end(outcome: SyncRunOutcome) -> None:
+    """A source that always skips some part ends "partial" every time; it must not stay "being set up" for good."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    gp = _watch_provider(_ready_app(**{Keys.LAST_SYNC_OUTCOME: outcome.value}), {})
+    ready = await check_first_syncs(gp, AsyncMock(), _LOG)
+    assert (ready == ["c1"]) == (outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL))
+
+
+# ---- whose failure it is --------------------------------------------------
+
+
+def test_a_failure_of_our_own_store_is_not_blamed_on_the_source() -> None:
+    import redis.exceptions
+    from neo4j.exceptions import ServiceUnavailable
+
+    ours = (
+        ServiceUnavailable("Couldn't connect to neo4j:7687"),
+        redis.exceptions.ConnectionError("Error 111 connecting to redis:6379. Connection refused."),
+    )
+    for exc in ours:
+        assert classify_sync_error(exc)["code"] == "unknown"
+        try:
+            raise RuntimeError("could not save the batch") from exc
+        except RuntimeError as wrapped:
+            assert classify_sync_error(wrapped)["code"] == "unknown"
+
+
+def test_the_source_s_failure_is_still_read_when_a_store_error_follows_it() -> None:
+    from neo4j.exceptions import ServiceUnavailable
+
+    try:
+        try:
+            raise ServiceUnavailable("neo4j is down")
+        except ServiceUnavailable as inner:
+            raise _http_error(401) from inner
+    except httpx.HTTPStatusError as outer:
+        assert classify_sync_error(outer)["code"] == "auth"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Saved 500 of 900 records",
+        "Expected 401 rows, got 400",
+        "Could not write permission edges for 403 records",
+        "429 files were left out",
+    ],
+)
+def test_a_count_or_our_own_wording_is_not_read_as_a_status(message: str) -> None:
+    assert classify_sync_error(RuntimeError(message))["code"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        ("HTTP 401", "auth"),
+        ("401 Unauthorized", "auth"),
+        ("status code 403", "permission"),
+        ("The caller does not have permission", "permission"),
+        ("Insufficient Permission", "permission"),
+        ("Error 429: slow down", "rate_limit"),
+        ("Request failed with status code 500", "source_unavailable"),
+        ("503 Service Unavailable", "source_unavailable"),
+    ],
+)
+def test_a_status_the_message_names_is_read(message: str, code: str) -> None:
+    assert classify_sync_error(RuntimeError(message))["code"] == code
+
+
+def test_an_error_that_cannot_be_printed_is_still_classified() -> None:
+    class Unprintable(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("no text")
+
+    assert classify_sync_error(Unprintable()) == {"code": "unknown", "detail": None}
+
+
+def test_an_error_that_causes_itself_ends() -> None:
+    first, second = RuntimeError("a"), RuntimeError("b")
+    first.__cause__, second.__cause__ = second, first
+    assert classify_sync_error(first)["code"] == "unknown"
+
+
+# ---- several things at once -----------------------------------------------
+
+
+async def test_two_connectors_syncing_at_once_keep_their_own_counts() -> None:
+    gps = {cid: _graph_provider({"id": cid, "status": "SYNCING"}) for cid in ("c1", "c2")}
+
+    async def sync(cid: str, other: str, records: int) -> None:
+        async def run_sync() -> None:
+            for i in range(records):
+                current_sync_progress(cid).note_record(f"{cid}-{i}", ChangeKind.NEW)
+                await asyncio.sleep(0)
+            assert current_sync_progress(other) is None
+
+        await run_sync_task(_connector(run_sync), cid, gps[cid], _LOG)
+
+    await asyncio.gather(sync("c1", "c2", 3), sync("c2", "c1", 5))
+    found = {cid: parse_run_history(_idle_write(gp)[Keys.SYNC_RUNS])[0]["counts"]["new"] for cid, gp in gps.items()}
+    assert found == {"c1": 3, "c2": 5}
+
+
+async def test_work_a_connector_fans_out_counts_into_its_own_run() -> None:
+    gp = _graph_provider()
+
+    async def run_sync() -> None:
+        async def one(i: int) -> None:
+            current_sync_progress("c1").note_record(f"task-{i}", ChangeKind.NEW)
+
+        await asyncio.gather(*(one(i) for i in range(4)))
+        await asyncio.to_thread(lambda: current_sync_progress("c1").note_record("thread", ChangeKind.NEW))
+
+    await run_sync_task(_connector(run_sync), "c1", gp, _LOG)
+    assert parse_run_history(_idle_write(gp)[Keys.SYNC_RUNS])[0]["counts"]["new"] == 5
+
+
+async def test_a_task_that_outlives_its_run_reports_into_nothing() -> None:
+    gp = _graph_provider()
+    release = asyncio.Event()
+    seen: list[object] = []
+    stragglers: list[asyncio.Task] = []
+
+    async def run_sync() -> None:
+        async def straggler() -> None:
+            await release.wait()
+            seen.append(current_sync_progress("c1"))
+
+        stragglers.append(asyncio.create_task(straggler()))
+
+    await run_sync_task(_connector(run_sync), "c1", gp, _LOG)
+    release.set()
+    await stragglers[0]
+    assert seen == [None]
+
+
+async def test_a_store_that_refuses_progress_writes_does_not_fail_the_sync() -> None:
+    gp = _graph_provider()
+    gp.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("store down"))
+
+    async def run_sync() -> None:
+        current_sync_progress("c1").note_record("a", ChangeKind.NEW)
+        await asyncio.sleep(0.05)
+
+    await run_sync_task(_connector(run_sync), "c1", gp, _LOG)
+    run = parse_run_history(_idle_write(gp)[Keys.SYNC_RUNS])[0]
+    assert (run["outcome"], run["counts"]["new"]) == ("succeeded", 1)
+
+
+# ---- what is read back ----------------------------------------------------
+
+
+def _counting_provider(doc: dict) -> AsyncMock:
+    gp = _graph_provider(doc)
+    gp.count_connector_records_by_status = AsyncMock(return_value={})
+    gp.count_records_indexed_since = AsyncMock(return_value=0)
+    return gp
+
+
+async def test_garbage_left_in_the_progress_fields_does_not_break_the_answer() -> None:
+    gp = _counting_provider({
+        "id": "garbage-1", "status": "SYNCING", "isActive": True,
+        Keys.SYNC_PROGRESS: "{not json", Keys.SYNC_RUNS: '{"a": 1}', Keys.LAST_SYNC_ERROR: "[]",
+    })
+    view = await build_progress_view(gp, "org-1", "garbage-1")
+    assert (view["run"], view["recentRuns"], view["lastRun"], view["lastError"]) == (None, [], None, None)
+    assert view["status"] == "SYNCING"
+
+
+async def test_many_viewers_at_once_cost_one_count() -> None:
+    gp = _counting_provider({"id": "many-1", "status": "IDLE", "isActive": True, Keys.SYNC_RUNS: "[]"})
+    views = await asyncio.gather(*(build_progress_view(gp, "org-1", "many-1") for _ in range(25)))
+    assert len(views) == 25
+    assert gp.count_connector_records_by_status.await_count == 1
+
+
+def test_a_run_that_just_left_a_long_pause_is_not_stalled() -> None:
+    now = get_epoch_timestamp_in_ms()
+    old = now - STALL_AFTER_MS - 1000
+    run = _live_run(
+        _doc(syncProgress=json.dumps({"runId": "r1", "lastActivityAt": old, "throttledUntil": now - 5_000})), now
+    )
+    assert (run["stalled"], run["throttledUntil"]) == (False, None)
+    much_later = _live_run(
+        _doc(syncProgress=json.dumps({"runId": "r1", "lastActivityAt": old, "throttledUntil": old + 1})), now
+    )
+    assert much_later["stalled"] is True
+
+
+# ---- what a connector may hand over ---------------------------------------
+
+
+def test_past_the_dedupe_limit_counts_go_on_and_say_they_are_approximate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sync_progress_module, "_DEDUPE_LIMIT", 3)
+    p = _progress()
+    for i in range(5):
+        p.note_record(f"file-{i}", ChangeKind.NEW)
+    assert (p.new, p.approximate) == (5, True)
+    assert p.snapshot()["approximate"] is True
+
+
+def test_odd_reports_from_a_connector_are_tamed_not_raised() -> None:
+    p = _progress()
+    p.set_units("mailbox", -4, -1)
+    assert (p.units_done, p.units_total) == (0, 0)
+    p.advance_units("site")
+    assert (p.unit_kind, p.units_done, p.units_total) == ("site", 1, 0)
+    p.note_removed(0)
+    p.note_removed(-3)
+    p.note_filtered("date", 0)
+    p.note_containers(-1)
+    p.note_record(None, ChangeKind.NEW)
+    p.note_record("", ChangeKind.NEW)
+    assert p.counts() == {"found": 0, "new": 0, "changed": 0, "unchanged": 0, "removed": 0, "filtered": 0, "containers": 0}
+    json.dumps(p.snapshot())
+
+
+def test_a_connector_outside_a_run_reports_into_nothing() -> None:
+    from app.connectors.core.sync.sync_progress import (
+        NO_PROGRESS,
+        report_filtered,
+        report_throttled,
+    )
+
+    assert current_sync_progress("c1") is None
+    report_throttled(60)
+    report_filtered("date", 3)
+    NO_PROGRESS.set_units("mailbox", 1, 2)
+    NO_PROGRESS.advance_units("mailbox")
+    NO_PROGRESS.note_filtered("date")
+    NO_PROGRESS.note_throttled(60)
+
+
+def _handed_over(record_id: str = "r1", revision: str = "v1", **fields) -> SimpleNamespace:
+    return SimpleNamespace(**{
+        "id": record_id, "connector_id": "c1", "external_revision_id": revision,
+        "is_placeholder": False, "is_internal": False, "is_file": True, **fields,
+    })
+
+
+@pytest.mark.parametrize(
+    ("record", "stored", "restored", "content_changed", "counted"),
+    [
+        (_handed_over(), None, False, False, {"new": 1}),
+        (_handed_over(), _handed_over(), False, False, {"unchanged": 1}),
+        (_handed_over(revision="v2"), _handed_over(), False, False, {"changed": 1}),
+        (_handed_over(), _handed_over(), False, True, {"changed": 1}),
+        (_handed_over(), _handed_over(), True, False, {"new": 1}),
+        (_handed_over(is_file=False), None, False, False, {}),
+        (_handed_over(is_placeholder=True), None, False, False, {}),
+        (_handed_over(is_internal=True), None, False, False, {}),
+        (_handed_over(connector_id="another-connector"), None, False, False, {}),
+    ],
+    ids=["new", "unchanged", "new revision", "content update", "back from trash", "folder", "placeholder",
+         "internal", "another connector's record"],
+)
+def test_the_processor_counts_what_the_stats_count(
+    record: SimpleNamespace, stored: SimpleNamespace | None, restored: bool, content_changed: bool, counted: dict,
+) -> None:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+    progress = _progress()
+    token = set_current_sync_progress(progress)
+    try:
+        DataSourceEntitiesProcessor._note_sync_progress(
+            MagicMock(), record, stored, restored_from_trash=restored, content_changed=content_changed
+        )
+    finally:
+        reset_current_sync_progress(token)
+    expected = {"new": 0, "changed": 0, "unchanged": 0, **counted}
+    assert {k: progress.counts()[k] for k in expected} == expected
+    assert progress.counts()["found"] == sum(counted.values())

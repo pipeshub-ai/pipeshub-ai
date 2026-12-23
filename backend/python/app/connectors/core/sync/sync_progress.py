@@ -60,7 +60,7 @@ class ChangeKind(str, Enum):
 
 # Dedupe memory is bounded: past this many distinct records in one run, a record
 # seen again is counted again and the snapshot says the counts are approximate.
-# Ids are kept as hashes, about 50 bytes each, so the cap costs ~25 MB at most.
+# Ids are kept as hashes, about 70 bytes each, so the cap costs ~35 MB at most.
 _DEDUPE_LIMIT = 500_000
 
 # Pauses shorter than this are ordinary retry jitter, not worth telling anyone about.

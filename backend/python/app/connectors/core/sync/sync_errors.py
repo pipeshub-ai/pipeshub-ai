@@ -64,18 +64,30 @@ _NAME_RULES: tuple[tuple[tuple[str, ...], SyncErrorCode], ...] = (
 )
 _CAMEL_WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
+# A bare number is a status only beside a word that says so: "Saved 500 of 900 records" is not a 500.
+_STATUS_WORD = r"(?:status(?:[ _]?code)?|https?(?:[ _]?error)?|error|code|returned|responded(?: with)?)\W{0,3}"
+
 _MESSAGE_RULES: tuple[tuple[re.Pattern[str], SyncErrorCode], ...] = (
-    (re.compile(r"\brate.?limit|too many requests|\bquota|\bthrottl|\b429\b", re.I), SyncErrorCode.RATE_LIMIT),
+    (
+        re.compile(rf"\brate.?limit|too many requests|\bquota|\bthrottl|{_STATUS_WORD}429\b|\b429 too many", re.I),
+        SyncErrorCode.RATE_LIMIT,
+    ),
     (
         re.compile(
             r"invalid_grant|invalid_client|unauthori[sz]ed|token (has )?expired|expired token|"
-            r"re-?auth|invalid credentials|authentication failed|\b401\b",
+            rf"re-?auth|invalid credentials|authentication failed|{_STATUS_WORD}401\b|\b401 unauthori",
             re.I,
         ),
         SyncErrorCode.AUTH,
     ),
     (
-        re.compile(r"\bpermission|\bforbidden\b|access denied|insufficient.*scope|not authori[sz]ed to|\b403\b", re.I),
+        re.compile(
+            # "permission" alone also names what this side writes (permission edges, a permission sync).
+            r"permission[_ ]denied|\b(?:have|has|insufficient|missing|lacks?|no|without|need[s]?)\s+(?:the\s+)?"
+            r"(?:required\s+|sufficient\s+)?permissions?\b|not permitted|\bforbidden\b|access denied|"
+            rf"insufficient.*scope|not authori[sz]ed to|{_STATUS_WORD}403\b",
+            re.I,
+        ),
         SyncErrorCode.PERMISSION,
     ),
     (
@@ -86,7 +98,17 @@ _MESSAGE_RULES: tuple[tuple[re.Pattern[str], SyncErrorCode], ...] = (
         ),
         SyncErrorCode.NETWORK,
     ),
-    (re.compile(r"service unavailable|bad gateway|internal server error|\b50[0234]\b", re.I), SyncErrorCode.SOURCE_UNAVAILABLE),
+    (
+        re.compile(rf"service unavailable|bad gateway|internal server error|{_STATUS_WORD}50[0234]\b", re.I),
+        SyncErrorCode.SOURCE_UNAVAILABLE,
+    ),
+)
+
+# Where PipesHub's own stores and broker raise from. No connector reads a source through these, so a failure
+# from one is this side's, and must not be worded as the source rejecting a sign-in or being down.
+_OWN_STORE_MODULES = (
+    "neo4j", "redis", "aiokafka", "etcd3", "qdrant_client", "pymongo",
+    "app.services.graph_db", "app.services.messaging", "app.services.vector_db", "app.config",
 )
 
 _TOKENISH = re.compile(r"[A-Za-z0-9_\-+/=.]{32,}")
@@ -100,7 +122,7 @@ _SECRET_PAIR = re.compile(
 def classify_sync_error(exc: BaseException) -> dict[str, Any]:
     """``{"code": ..., "detail": ...}`` for a failed run; never raises."""
     try:
-        chain = list(_cause_chain(exc))
+        chain = _before_own_store(list(_cause_chain(exc)))
         code = (
             _by_name(chain)
             or _by_status(chain)
@@ -119,6 +141,15 @@ def _cause_chain(exc: BaseException) -> Iterator[BaseException]:
         seen.add(id(current))
         yield current
         current = current.__cause__ or current.__context__
+
+
+def _before_own_store(chain: list[BaseException]) -> list[BaseException]:
+    """The chain up to the first error one of our own stores raised: what it and its causes say is not about the source."""
+    for i, exc in enumerate(chain):
+        module = type(exc).__module__ or ""
+        if any(module == own or module.startswith(own + ".") for own in _OWN_STORE_MODULES):
+            return chain[:i]
+    return chain
 
 
 def _by_name(chain: list[BaseException]) -> SyncErrorCode | None:

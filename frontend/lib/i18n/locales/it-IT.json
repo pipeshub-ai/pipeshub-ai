@@ -5206,6 +5206,7 @@
         "lastFailed": "Ultima sincronizzazione non riuscita: {{reason}}",
         "skipped": "Ultima sincronizzazione saltata: l'app desktop non era connessa",
         "stopped": "Ultima sincronizzazione interrotta prima del termine",
+        "partial": "Ultima sincronizzazione terminata, ma non ha coperto tutto",
         "stoppedAfterFailure": "Ultima sincronizzazione interrotta. Quella precedente non è riuscita: {{reason}}",
         "approximate": "Questa sincronizzazione è molto grande, quindi alcuni elementi potrebbero essere contati più di una volta.",
         "viewRecords": "Visualizza record",

@@ -157,7 +157,8 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
   const icon =
     run.outcome === 'succeeded' ? { name: 'check_circle', color: 'var(--jade-11)' }
       : run.outcome === 'failed' ? { name: 'error', color: 'var(--red-11)' }
-        : { name: 'remove_circle_outline', color: 'var(--gray-11)' };
+        : run.outcome === 'partial' ? { name: 'warning', color: 'var(--amber-11)' }
+          : { name: 'remove_circle_outline', color: 'var(--gray-11)' };
   const duration = durationLabel(t, run);
   const changed = run.counts.new + run.counts.changed;
   return (
