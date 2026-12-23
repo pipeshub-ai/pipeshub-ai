@@ -9,6 +9,7 @@ import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import type { CitationData, CitationCallbacks, CitationOrigin, CitationMaps } from './types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
 import { loadRecordPreview } from '@/chat/record-preview';
+import { resolveWebUrl } from '@/app/components/file-preview/resolve-web-url';
 
 /**
  * Hook that provides citation interaction callbacks:
@@ -53,7 +54,8 @@ export function useCitationActions(): CitationCallbacks {
           origin = recordDetails.record.origin;
           // Re-check if it's actually a connector record
           if (origin === 'CONNECTOR') {
-            const webUrl = safeRecordUrl(recordDetails.record.webUrl);
+            // A record that hides its source link opens no external page.
+            const webUrl = resolveWebUrl(recordDetails.record);
             if (webUrl) {
               window.open(webUrl, '_blank', 'noopener,noreferrer');
             }

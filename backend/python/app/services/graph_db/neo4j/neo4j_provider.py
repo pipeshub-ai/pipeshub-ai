@@ -615,6 +615,11 @@ def _cypher_hub_origin(v: str) -> str:
             f"THEN 'COLLECTION' ELSE 'CONNECTOR' END")
 
 
+def _cypher_shown_weburl(v: str) -> str:
+    """``v``'s webUrl, or null unless ``hideWeburl`` is absent or false, as ``entities.shown_weburl`` reads a document."""
+    return f"CASE WHEN coalesce({v}.hideWeburl, false) <> false THEN null ELSE {v}.webUrl END"
+
+
 def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
     """A knowledge hub date: the source's own for a connector node, the upload's
     for a collection item (its source date is the file's, not when it was added)."""
@@ -23562,7 +23567,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "sizeInBytes": f"{node_var}.sizeInBytes",
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
-            "webUrl": f"{node_var}.webUrl",
+            "webUrl": _cypher_shown_weburl(node_var),
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"coalesce({node_var}.isInternal, false)",
             "isPlaceholder": f"coalesce({node_var}.isPlaceholder, false)",
@@ -30894,13 +30899,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WHEN n:Record THEN {
                 id: n.id, name: n.recordName,
                 nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END,
-                subType: n.recordType, connector: n.connectorName, webUrl: n.webUrl,
+                subType: n.recordType, connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
                 recordType: n.recordType, indexingStatus: n.indexingStatus}
               WHEN n:RecordGroup THEN {
                 id: n.id, name: n.groupName, nodeType: 'recordGroup',
                 subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION'
                               ELSE coalesce(n.groupType, n.connectorName) END,
-                connector: n.connectorName, webUrl: n.webUrl,
+                connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
                 recordType: null, indexingStatus: null}
               ELSE {
                 id: n.id, name: n.name, nodeType: 'app', subType: n.type,
@@ -30985,7 +30990,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
-                webUrl: v.webUrl,
+                webUrl: """ + _cypher_shown_weburl("v") + """,
                 relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,
                 userRole: null
