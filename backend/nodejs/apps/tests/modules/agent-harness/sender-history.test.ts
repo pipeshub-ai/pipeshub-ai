@@ -28,6 +28,7 @@ import { HarnessUnavailableError } from '../../../src/modules/agent-harness/doma
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
 import { PINNED_HISTORY_FEATURE, principalRefFor } from '../../../src/modules/agent-harness/domain/run-spec';
+import { principalWorkspaceId, withheldWorkspaceId } from '../../../src/modules/agent-harness/domain/workspace';
 import { agentDefinition, grantingAccess } from './support/agent-definition';
 import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
 
@@ -125,6 +126,40 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     expect(command?.run.sourcesGiven).to.equal(undefined);
   });
 
+  const RUN_LS = {
+    query: '/run ls',
+    recordIds: [],
+    filters: {},
+    attachments: [],
+    model: { chatMode: 'auto' },
+    sandboxCommand: { timeoutS: 60 },
+  } as SubmitDurableRun['input'];
+
+  it('a `/run` works on none of the files earlier turns wrote once an answer is left out, in the workspace the next turns use', async () => {
+    for (const [left, withheld] of [[LEFT_OUT, true], [{ given: GIVEN }, false]] as const) {
+      const { submit, end } = world(sinon.stub().resolves(left));
+      const first = await submit('first');
+      await end(first.run);
+      const { run } = await submit('/run ls', { sessionId: first.sessionId, input: RUN_LS });
+      expect([run.historyWithheld === true, pinsHistory(run)]).to.deep.equal([withheld, withheld]);
+      expect(run.requires?.features).to.include('sandbox_command');
+      // No model writes its answer: it says nothing of what it was given.
+      expect(run.sourcesGiven).to.equal(undefined);
+      await end(run);
+      const { run: turn } = await submit('and now?', { sessionId: first.sessionId });
+      expect(run.withheldKey).to.equal(turn.withheldKey);
+      if (withheld) expect(withheldWorkspaceId(run, run.withheldKey!)).to.not.equal(principalWorkspaceId(run));
+    }
+  });
+
+  it('a `/run` whose check fails is refused', async () => {
+    const { submit, end } = world(sinon.stub().rejects(new Error('conversation store down')));
+    const first = await submit('first');
+    await end(first.run);
+    const refused = await submit('/run ls', { sessionId: first.sessionId, input: RUN_LS }).catch((error: unknown) => error);
+    expect(refused).to.be.instanceOf(HarnessUnavailableError);
+  });
+
   it('a check that fails admits nothing', async () => {
     const check = sinon.stub().rejects(new Error('conversation store down'));
     const { store, submit, end } = world(check);
@@ -141,11 +176,12 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
   it('is told which agent the chat is of, and which answer a regenerate leaves', async () => {
     const check = sinon.stub().resolves(null);
     const { submit, end } = world(check);
-    const first = await submit('first', { agentKey: 'agent-1' });
+    const first = await submit('first', { agentKey: 'agent-1', authorization: 'Bearer token' });
     await end(first.run);
     await submit('second', {
       sessionId: first.sessionId,
       agentKey: 'agent-1',
+      authorization: 'Bearer token',
       regenerate: { messageId: 'answer-1' } as never,
     }).catch(() => undefined);
     expect(check.firstCall.args[0]).to.deep.equal({
@@ -157,14 +193,14 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     });
   });
 
-  it("a host's own pinned turns are kept as it made them, and never checked again", async () => {
+  it("a host's own pinned turns are kept as it made them; what they used is at most what the check names", async () => {
     const check = sinon.stub().resolves(LEFT_OUT);
     const { submit, end } = world(check);
     const first = await submit('first');
     await end(first.run);
     const pinned = [{ role: 'user_query', content: 'chosen by the host' }];
     const { run } = await submit('second', { sessionId: first.sessionId, pinnedHistory: pinned });
-    expect(check.called).to.equal(false);
+    expect(run.sourcesGiven).to.deep.equal(GIVEN);
     expect(run.input?.previousConversations).to.deep.equal(pinned);
     expect(run).to.not.have.property('historyWithheld');
     expect(pinnedByHost(run)).to.equal(true);
@@ -194,7 +230,7 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
       const queued = { ...command, orgId: 'org-1' } as unknown as AdmitRunCommand;
       expect(withoutWithheldHistory(queued)).to.deep.equal({ actorId: 'user-1', orgId: 'org-1' });
       const host = { actorId: 'user-1', pinnedHistory: TURNS } as unknown as AdmitRunCommand;
-      expect(withoutWithheldHistory(host)).to.equal(host);
+      expect(withoutWithheldHistory(host)).to.deep.equal(host);
     });
   });
 
