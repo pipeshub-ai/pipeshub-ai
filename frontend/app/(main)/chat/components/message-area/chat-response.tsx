@@ -170,6 +170,7 @@ import { useInlineCitationPopoverStore } from './response-tabs/citations/citatio
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
 import { useChatPageOptions } from '../../chat-page-options';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /** The question's time: the clock today, the date and the clock before today. */
 function formatQuestionTime(isoString: string): string {
@@ -177,8 +178,8 @@ function formatQuestionTime(isoString: string): string {
   if (isNaN(date.getTime())) return '';
   const time = { hour: 'numeric', minute: '2-digit' } as const;
   return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString(undefined, time)
-    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...time });
+    ? date.toLocaleTimeString(appLocale(), time)
+    : date.toLocaleDateString(appLocale(), { month: 'short', day: 'numeric', ...time });
 }
 
 // Stable empty reference — avoids creating new objects in default params

@@ -3975,20 +3975,20 @@
       "streetAddress": "Calle y número",
       "streetAddressDescription": "Dirección de la sede de la empresa",
       "streetAddressPlaceholder": "Calle y número",
-      "country": "Country",
-      "countryDescription": "Company's country",
+      "country": "País",
+      "countryDescription": "País de la empresa",
       "countryPlaceholder": "p. ej. United States",
-      "stateProvince": "State/Province",
+      "stateProvince": "Estado/provincia",
       "stateProvinceDescription": "Estado o provincia de la empresa",
       "stateProvincePlaceholder": "p. ej. California",
-      "city": "City",
-      "cityDescription": "Company's city",
+      "city": "Ciudad",
+      "cityDescription": "Ciudad de la empresa",
       "cityPlaceholder": "p. ej. San Francisco",
       "postalCode": "Código postal",
       "postalCodeDescription": "Escribe el código postal de tu empresa",
       "postalCodePlaceholder": "p. ej. 94107",
       "dataCollection": "Ajustes de recopilación de datos",
-      "enableDataCollection": "Enable",
+      "enableDataCollection": "Activar",
       "dataCollectionDescription": "PipesHub recopila y trata información personal para diversos fines empresariales.",
       "dataCollectionReason1": "Para ofrecer atención al cliente y soporte de nuestros productos",
       "dataCollectionReason2": "Para enviar comunicaciones de marketing",
@@ -4021,7 +4021,7 @@
       "discardDialog": {
         "title": "¿Descartar los cambios?",
         "message": "Si los descartas, no se guardarán tus cambios",
-        "confirm": "Discard",
+        "confirm": "Descartar",
         "cancel": "Seguir editando"
       },
       "edition": {
@@ -5780,12 +5780,12 @@
     },
     "mail": {
       "subtitle": "Configuración del servidor de correo para códigos OTP y notificaciones",
-      "serverConfiguration": "Server Configuration",
+      "serverConfiguration": "Configuración del servidor",
       "serverConfigurationDescription": "Configura el correo y otros ajustes del servidor para la autenticación",
       "smtpLabel": "SMTP",
       "badges": {
-        "configured": "Configured",
-        "notConfigured": "Not Configured"
+        "configured": "Configurado",
+        "notConfigured": "Sin configurar"
       },
       "errors": {
         "hostRequired": "El host SMTP es obligatorio",
@@ -5800,24 +5800,24 @@
         "hostLabel": "Host SMTP *",
         "hostHint": "El nombre de host de tu servidor SMTP",
         "hostPlaceholder": "email-smtp.ap-south-1.amazonaws.com",
-        "portLabel": "Port *",
+        "portLabel": "Puerto *",
         "portHint": "Puertos habituales: 25, 465, 587",
         "fromEmailLabel": "Dirección de correo del remitente *",
         "fromEmailHint": "La dirección de correo que aparecerá como remitente",
         "fromEmailPlaceholder": "noreply@yourcompany.com",
-        "usernameLabel": "Username (optional)",
+        "usernameLabel": "Usuario (opcional)",
         "usernameHint": "Usuario para la autenticación SMTP (si es necesario)",
         "usernamePlaceholder": "Introduce el usuario SMTP",
-        "passwordLabel": "Password (optional)",
+        "passwordLabel": "Contraseña (opcional)",
         "passwordHint": "Contraseña para la autenticación SMTP (si es necesaria)",
         "passwordPlaceholder": "••••••••••••••••••••"
       },
-      "title": "Mail",
-      "serverConfig": "Server Configuration",
+      "title": "Correo",
+      "serverConfig": "Configuración del servidor",
       "serverConfigDescription": "Configura el correo y otros ajustes del servidor para la autenticación",
       "smtp": "SMTP",
-      "notConfigured": "Not Configured",
-      "configured": "Configured",
+      "notConfigured": "Sin configurar",
+      "configured": "Configurado",
       "panelTitle": "Configurar ajustes SMTP",
       "infoBanner": "Se necesita la configuración SMTP para las funciones que usan correo, como la autenticación con OTP y el restablecimiento de contraseña. Introduce abajo los datos de tu servidor de correo.",
       "toasts": {
@@ -5831,14 +5831,14 @@
       "fields": {
         "host": "Host SMTP *",
         "hostHint": "El nombre de host de tu servidor SMTP",
-        "port": "Port *",
+        "port": "Puerto *",
         "portHint": "Puertos habituales: 25, 465, 587",
         "fromEmail": "Dirección de correo del remitente *",
         "fromEmailHint": "La dirección de correo que aparecerá como remitente",
-        "username": "Username (optional)",
+        "username": "Usuario (opcional)",
         "usernameHint": "Usuario para la autenticación SMTP (si es necesario)",
         "usernamePlaceholder": "Introduce el usuario SMTP",
-        "password": "Password (optional)",
+        "password": "Contraseña (opcional)",
         "passwordHint": "Contraseña para la autenticación SMTP (si es necesaria)"
       },
       "turnedOff": "Desactivado",
@@ -5992,7 +5992,7 @@
       "discardDialog": {
         "title": "¿Descartar los cambios?",
         "message": "Si los descartas, no se guardarán tus cambios",
-        "confirm": "Discard",
+        "confirm": "Descartar",
         "cancel": "Seguir editando"
       },
       "general": {
@@ -6002,7 +6002,7 @@
         "fullName": "Nombre completo",
         "fullNameDescription": "Escribe tu nombre completo",
         "fullNamePlaceholder": "p. ej. John Doe",
-        "designation": "Designation",
+        "designation": "Cargo",
         "designationDescription": "Tu cargo en la empresa",
         "designationPlaceholder": "p. ej. Co-Founder",
         "companyEmail": "Correo de empresa",
@@ -6010,7 +6010,7 @@
         "title": "General"
       },
       "passwordSecurity": {
-        "title": "Password & security",
+        "title": "Contraseña y seguridad",
         "accountPassword": "Contraseña de la cuenta",
         "changePassword": "Cambiar contraseña",
         "setPassword": "Establecer contraseña",
@@ -6020,9 +6020,9 @@
         "setPasswordDialogConfirm": "Enviar enlace para establecer contraseña"
       },
       "rolesPermissions": {
-        "title": "Roles & permissions",
-        "role": "Role",
-        "groups": "Groups",
+        "title": "Roles y permisos",
+        "role": "Rol",
+        "groups": "Grupos",
         "roleDescription": "Tu rol en PipesHub",
         "groupsDescription": "Grupos de usuarios a los que perteneces",
         "noGroups": "No se encontraron grupos de usuarios"
@@ -6033,10 +6033,10 @@
         "validityNote": "Comprueba que la nueva dirección de correo de empresa sea válida.",
         "emailLabel": "Introduce la nueva dirección de correo",
         "emailPlaceholder": "p. ej. name@company.com",
-        "validating": "Validating…",
-        "validate": "Validate",
+        "validating": "Validando…",
+        "validate": "Validar",
         "validSuccess": "{{email}} es válido. Continúa para recibir el enlace de verificación.",
-        "sending": "Sending…",
+        "sending": "Enviando…",
         "sendVerification": "Enviar enlace de verificación",
         "mailFailed": "No se pudo enviar el enlace de verificación a {{email}}. Inténtalo de nuevo en unos minutos.",
         "sendError": "No se pudo enviar el enlace de verificación. Inténtalo de nuevo."
@@ -6086,10 +6086,10 @@
       "errors": {
         "nameHtml": "El nombre completo no puede contener etiquetas HTML"
       },
-      "title": "Profile",
+      "title": "Perfil",
       "discardTitle": "¿Descartar los cambios?",
       "discardMessage": "Si los descartas, no se guardarán tus cambios",
-      "discardConfirm": "Discard",
+      "discardConfirm": "Descartar",
       "discardCancel": "Seguir editando",
       "deleteError": "No se ha podido eliminar el chat",
       "assistantChat": "Chat con el asistente",

@@ -20,6 +20,7 @@ import { AreaStep } from './area-step';
 import { DetailsStep, MIN_DESCRIPTION } from './details-step';
 import { EmailAppView, needsEmailApp, SavedView, type FinishedRequest, type MailDraft } from './result-step';
 import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
+import { appLocale } from '@/lib/utils/app-locale';
 
 type LoadState = 'loading' | 'ready' | 'error';
 type Step = 'area' | 'details';
@@ -41,7 +42,7 @@ function issueLabel(t: TFunction, area: SupportAreaKey): string {
 }
 
 function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString(appLocale(), { hour: 'numeric', minute: '2-digit' });
 }
 
 // A state's fill and its text on one line, so the contrast check reads the text against its own fill.

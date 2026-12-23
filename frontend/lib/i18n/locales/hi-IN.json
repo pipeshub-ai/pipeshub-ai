@@ -3896,7 +3896,7 @@
     "general": {
       "subtitle": "आपकी कंपनी की सामान्य जानकारी",
       "companyProfile": "कंपनी प्रोफ़ाइल",
-      "logoLabel": "Logo",
+      "logoLabel": "लोगो",
       "logoDescription": "सुझाया गया आकार 256px × 256px है",
       "registeredName": "पंजीकृत नाम",
       "registeredNameDescription": "कंपनी का कानूनी नाम",
@@ -3911,20 +3911,20 @@
       "streetAddress": "सड़क का पता",
       "streetAddressDescription": "कंपनी के स्थान का पता",
       "streetAddressPlaceholder": "सड़क का पता",
-      "country": "Country",
-      "countryDescription": "Company's country",
+      "country": "देश",
+      "countryDescription": "कंपनी का देश",
       "countryPlaceholder": "उदा. United States",
-      "stateProvince": "State/Province",
+      "stateProvince": "राज्य/प्रांत",
       "stateProvinceDescription": "कंपनी का राज्य या प्रांत",
       "stateProvincePlaceholder": "उदा. California",
-      "city": "City",
-      "cityDescription": "Company's city",
+      "city": "शहर",
+      "cityDescription": "कंपनी का शहर",
       "cityPlaceholder": "उदा. San Francisco",
       "postalCode": "ज़िप/पिन कोड",
       "postalCodeDescription": "अपनी कंपनी का पिन कोड लिखें",
       "postalCodePlaceholder": "उदा. 94107",
       "dataCollection": "डेटा संग्रह सेटिंग्स",
-      "enableDataCollection": "Enable",
+      "enableDataCollection": "चालू करें",
       "dataCollectionDescription": "PipesHub विभिन्न व्यावसायिक उद्देश्यों के लिए व्यक्तिगत जानकारी एकत्र और संसाधित करता है।",
       "dataCollectionReason1": "हमारे उत्पादों के लिए ग्राहक सेवा और सहायता देने के लिए",
       "dataCollectionReason2": "मार्केटिंग संदेश भेजने के लिए",
@@ -3957,7 +3957,7 @@
       "discardDialog": {
         "title": "बदलाव छोड़ें?",
         "message": "बदलाव छोड़ने पर आपके संपादन सहेजे नहीं जाएँगे",
-        "confirm": "Discard",
+        "confirm": "छोड़ें",
         "cancel": "संपादन जारी रखें"
       },
       "edition": {
@@ -5701,12 +5701,12 @@
     },
     "mail": {
       "subtitle": "OTP और सूचनाओं के लिए ईमेल सर्वर कॉन्फ़िगरेशन",
-      "serverConfiguration": "Server Configuration",
+      "serverConfiguration": "सर्वर कॉन्फ़िगरेशन",
       "serverConfigurationDescription": "प्रमाणीकरण के लिए ईमेल और अन्य सर्वर सेटिंग्स कॉन्फ़िगर करें",
       "smtpLabel": "SMTP",
       "badges": {
-        "configured": "Configured",
-        "notConfigured": "Not Configured"
+        "configured": "कॉन्फ़िगर किया गया",
+        "notConfigured": "कॉन्फ़िगर नहीं है"
       },
       "errors": {
         "hostRequired": "SMTP होस्ट ज़रूरी है",
@@ -5721,24 +5721,24 @@
         "hostLabel": "SMTP होस्ट *",
         "hostHint": "आपके SMTP सर्वर का होस्टनेम",
         "hostPlaceholder": "email-smtp.ap-south-1.amazonaws.com",
-        "portLabel": "Port *",
+        "portLabel": "पोर्ट *",
         "portHint": "सामान्य पोर्ट: 25, 465, 587",
         "fromEmailLabel": "भेजने वाले का ईमेल पता *",
         "fromEmailHint": "वह ईमेल पता जो प्रेषक के रूप में दिखेगा",
         "fromEmailPlaceholder": "noreply@yourcompany.com",
-        "usernameLabel": "Username (optional)",
+        "usernameLabel": "उपयोगकर्ता नाम (वैकल्पिक)",
         "usernameHint": "SMTP प्रमाणीकरण के लिए उपयोगकर्ता नाम (यदि ज़रूरी हो)",
         "usernamePlaceholder": "SMTP उपयोगकर्ता नाम दर्ज करें",
-        "passwordLabel": "Password (optional)",
+        "passwordLabel": "पासवर्ड (वैकल्पिक)",
         "passwordHint": "SMTP प्रमाणीकरण के लिए पासवर्ड (यदि ज़रूरी हो)",
         "passwordPlaceholder": "••••••••••••••••••••"
       },
-      "title": "Mail",
-      "serverConfig": "Server Configuration",
+      "title": "मेल",
+      "serverConfig": "सर्वर कॉन्फ़िगरेशन",
       "serverConfigDescription": "प्रमाणीकरण के लिए ईमेल और अन्य सर्वर सेटिंग्स कॉन्फ़िगर करें",
       "smtp": "SMTP",
-      "notConfigured": "Not Configured",
-      "configured": "Configured",
+      "notConfigured": "कॉन्फ़िगर नहीं है",
+      "configured": "कॉन्फ़िगर किया गया",
       "panelTitle": "SMTP सेटिंग्स कॉन्फ़िगर करें",
       "infoBanner": "OTP प्रमाणीकरण और पासवर्ड रीसेट जैसी ईमेल-आधारित सुविधाओं के लिए SMTP कॉन्फ़िगरेशन ज़रूरी है। कृपया नीचे अपने ईमेल सर्वर का विवरण दर्ज करें।",
       "toasts": {
@@ -5752,14 +5752,14 @@
       "fields": {
         "host": "SMTP होस्ट *",
         "hostHint": "आपके SMTP सर्वर का होस्टनेम",
-        "port": "Port *",
+        "port": "पोर्ट *",
         "portHint": "सामान्य पोर्ट: 25, 465, 587",
         "fromEmail": "भेजने वाले का ईमेल पता *",
         "fromEmailHint": "वह ईमेल पता जो प्रेषक के रूप में दिखेगा",
-        "username": "Username (optional)",
+        "username": "उपयोगकर्ता नाम (वैकल्पिक)",
         "usernameHint": "SMTP प्रमाणीकरण के लिए उपयोगकर्ता नाम (यदि ज़रूरी हो)",
         "usernamePlaceholder": "SMTP उपयोगकर्ता नाम दर्ज करें",
-        "password": "Password (optional)",
+        "password": "पासवर्ड (वैकल्पिक)",
         "passwordHint": "SMTP प्रमाणीकरण के लिए पासवर्ड (यदि ज़रूरी हो)"
       },
       "turnedOff": "बंद",
@@ -5913,7 +5913,7 @@
       "discardDialog": {
         "title": "बदलाव छोड़ें?",
         "message": "बदलाव छोड़ने पर आपके संपादन सहेजे नहीं जाएँगे",
-        "confirm": "Discard",
+        "confirm": "छोड़ें",
         "cancel": "संपादन जारी रखें"
       },
       "general": {
@@ -5923,15 +5923,15 @@
         "fullName": "पूरा नाम",
         "fullNameDescription": "कृपया अपना पूरा नाम लिखें",
         "fullNamePlaceholder": "उदा. John Doe",
-        "designation": "Designation",
+        "designation": "पदनाम",
         "designationDescription": "कंपनी में आपकी नौकरी की भूमिका",
         "designationPlaceholder": "उदा. Co-Founder",
         "companyEmail": "कंपनी ईमेल",
         "companyEmailDescription": "कंपनी का मुख्य कार्य ईमेल",
-        "title": "General"
+        "title": "सामान्य"
       },
       "passwordSecurity": {
-        "title": "Password & security",
+        "title": "पासवर्ड और सुरक्षा",
         "accountPassword": "खाते का पासवर्ड",
         "changePassword": "पासवर्ड बदलें",
         "setPassword": "पासवर्ड सेट करें",
@@ -5941,9 +5941,9 @@
         "setPasswordDialogConfirm": "पासवर्ड सेट करने का लिंक भेजें"
       },
       "rolesPermissions": {
-        "title": "Roles & permissions",
-        "role": "Role",
-        "groups": "Groups",
+        "title": "भूमिकाएँ और अनुमतियाँ",
+        "role": "भूमिका",
+        "groups": "समूह",
         "roleDescription": "PipesHub में आपकी भूमिका",
         "groupsDescription": "वे उपयोगकर्ता समूह जिनसे आप जुड़े हैं",
         "noGroups": "कोई उपयोगकर्ता समूह नहीं मिला"
@@ -5954,10 +5954,10 @@
         "validityNote": "कृपया जाँच लें कि नया कंपनी ईमेल पता मान्य है।",
         "emailLabel": "नया ईमेल पता दर्ज करें",
         "emailPlaceholder": "उदा. name@company.com",
-        "validating": "Validating…",
-        "validate": "Validate",
+        "validating": "जाँच हो रही है…",
+        "validate": "जाँचें",
         "validSuccess": "{{email}} मान्य है। सत्यापन लिंक पाने के लिए आगे बढ़ें।",
-        "sending": "Sending…",
+        "sending": "भेजा जा रहा है…",
         "sendVerification": "सत्यापन लिंक भेजें",
         "mailFailed": "{{email}} पर सत्यापन लिंक नहीं भेजा जा सका। कुछ मिनट बाद फिर से कोशिश करें।",
         "sendError": "सत्यापन लिंक नहीं भेजा जा सका। कृपया फिर से कोशिश करें।"
@@ -6007,10 +6007,10 @@
       "errors": {
         "nameHtml": "पूरे नाम में HTML टैग नहीं हो सकते"
       },
-      "title": "Profile",
+      "title": "प्रोफ़ाइल",
       "discardTitle": "बदलाव छोड़ें?",
       "discardMessage": "बदलाव छोड़ने पर आपके संपादन सहेजे नहीं जाएँगे",
-      "discardConfirm": "Discard",
+      "discardConfirm": "छोड़ें",
       "discardCancel": "संपादन जारी रखें",
       "deleteError": "चैट हटाई नहीं जा सकी",
       "assistantChat": "असिस्टेंट चैट",
