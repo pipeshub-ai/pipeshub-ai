@@ -10274,6 +10274,7 @@
         "reason": {
           "noEngine": "Benötigt eine Coding-Engine. Wählen Sie zuerst eine aus.",
           "orgOff": "Ihre Organisation hat keine Coding-Engines aktiviert.",
+          "actionsOff": "Aktionen sind für Ihre Organisation deaktiviert.",
           "hasRepository": "Dieser Chat arbeitet bereits an {{repo}}. Starten Sie für ein anderes Repository einen neuen Chat."
         }
       }

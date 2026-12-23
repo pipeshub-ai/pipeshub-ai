@@ -10477,6 +10477,7 @@
         "reason": {
           "noEngine": "Richiede un motore di programmazione. Scegline prima uno.",
           "orgOff": "La tua organizzazione non ha attivato i motori di programmazione.",
+          "actionsOff": "Le azioni sono disattivate per la tua organizzazione.",
           "hasRepository": "Questa chat lavora già su {{repo}}. Avvia una nuova chat per un altro repository."
         }
       }

@@ -10411,6 +10411,7 @@
         "reason": {
           "noEngine": "Necesita un motor de código. Elige uno primero.",
           "orgOff": "Tu organización no ha activado los motores de código.",
+          "actionsOff": "Las acciones están desactivadas en tu organización.",
           "hasRepository": "Este chat ya trabaja en {{repo}}. Inicia un chat nuevo para otro repositorio."
         }
       }

@@ -328,13 +328,16 @@ async def is_api_toolsets_enabled(
     )
 
 
-async def is_actions_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:
+async def is_actions_enabled(
+    config_service: Optional["ConfigurationService"] = None, *, on_unreadable: OnUnreadable = "safe",
+) -> bool:
     """Deployment-level gate for Actions: agents may only load/use toolset
     (connector) tools when this is true. Source of truth is the
     ``ENABLE_ACTIONS`` platform feature flag. Defaults to ENABLED; admins
     may opt out from Labs, and an outage of the store never undoes that.
+    ``on_unreadable="raise"`` is the toolset routes' gate, as for API Toolsets.
     """
-    return await _platform_flag(config_service, CONFIG.ENABLE_ACTIONS)
+    return await _platform_flag(config_service, CONFIG.ENABLE_ACTIONS, on_unreadable=on_unreadable)
 
 
 async def is_mcp_enabled(

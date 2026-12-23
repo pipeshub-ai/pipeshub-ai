@@ -85,6 +85,8 @@ export function builtinReasonText(
   switch (reason) {
     case 'repoOrgOff':
       return t('slashCommands.builtin.repo.reason.orgOff');
+    case 'repoActionsOff':
+      return t('slashCommands.builtin.repo.reason.actionsOff');
     case 'repoNoEngine':
       return t('slashCommands.builtin.repo.reason.noEngine');
     case 'repoTaken':

@@ -3,10 +3,10 @@
 import { useEffect, useMemo } from 'react';
 import useSWR, { type SWRResponse } from 'swr';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
-import { ToolsetsApi, MAX_TOOLSETS_LIST_LIMIT } from '@/app/(main)/toolsets/api';
+import { ToolsetsApi, MAX_TOOLSETS_LIST_LIMIT, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types';
-import { useFeatureFlagsStore, selectMcpEnabled } from '@/lib/store/feature-flags-store';
+import { useFeatureFlagsStore, selectActionsEnabled, selectMcpEnabled } from '@/lib/store/feature-flags-store';
 import { useChatStore, type ProjectChatScope } from '@/chat/store';
 import type { ProjectDetail } from '@/chat/project-types';
 import { checkedSince } from '@/chat/project-api';
@@ -26,12 +26,15 @@ export interface ToolCatalog {
 
 const EMPTY_CATALOG: ToolCatalog = { toolGroups: [], mcpGroups: [] };
 
-type ToolCatalogKey = readonly [typeof SWR_NS.myToolCatalog, { mcpEnabled: boolean }];
+type ToolCatalogKey = readonly [typeof SWR_NS.myToolCatalog, { mcpEnabled: boolean; actionsEnabled: boolean }];
 
 /** The caller's authenticated toolsets + MCP servers. Not cached here: read it through `useToolCatalog`. */
-export async function fetchToolCatalog(mcpEnabled: boolean): Promise<ToolCatalog> {
+export async function fetchToolCatalog(mcpEnabled: boolean, actionsEnabled: boolean): Promise<ToolCatalog> {
+  // With Actions (or MCP) off its API answers 403, which would lose the other half too.
   const [toolsetsRes, mcpRes] = await Promise.all([
-    ToolsetsApi.getAllMyToolsets({ limitPerPage: MAX_TOOLSETS_LIST_LIMIT, authStatus: 'authenticated' }),
+    actionsEnabled
+      ? ToolsetsApi.getAllMyToolsets({ limitPerPage: MAX_TOOLSETS_LIST_LIMIT, authStatus: 'authenticated' })
+      : Promise.resolve({ toolsets: [] as BuilderSidebarToolset[] }),
     mcpEnabled ? McpServersApi.getMyMcpServers(true) : Promise.resolve({ instances: [] as McpMyServerEntry[] }),
   ]);
   const authenticatedMcp = (mcpRes.instances || []).filter((e) => e.isAuthenticated);
@@ -46,8 +49,13 @@ export async function fetchToolCatalog(mcpEnabled: boolean): Promise<ToolCatalog
  * for both, reused for five minutes, so opening a project and then its chat is one round trip.
  */
 export function useToolCatalog(mcpEnabled: boolean, enabled = true): SWRResponse<ToolCatalog> {
-  const key: ToolCatalogKey | null = enabled ? [SWR_NS.myToolCatalog, { mcpEnabled }] : null;
-  return useSWR(key, ([, params]: ToolCatalogKey) => fetchToolCatalog(params.mcpEnabled), SWR_POLICY.list5m);
+  const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
+  const key: ToolCatalogKey | null = enabled ? [SWR_NS.myToolCatalog, { mcpEnabled, actionsEnabled }] : null;
+  return useSWR(
+    key,
+    ([, params]: ToolCatalogKey) => fetchToolCatalog(params.mcpEnabled, params.actionsEnabled),
+    SWR_POLICY.list5m,
+  );
 }
 
 const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;

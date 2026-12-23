@@ -141,7 +141,26 @@ async def _status(call: Awaitable[Any]) -> int:
     return exc.status_code if isinstance(exc, HTTPException) else 200
 
 
-# ---- The router-level gates: every /api/v1/mcp-servers/* and /api/v1/api-toolsets/* route
+# ---- The router-level gates: every /api/v1/mcp-servers/*, /api/v1/api-toolsets/* and /api/v1/toolsets/* route
+
+async def test_the_actions_gate_covers_every_toolset_route() -> None:
+    assert toolsets.router.routes
+    for route in toolsets.router.routes:
+        assert toolsets._require_actions_enabled in [d.dependency for d in route.dependencies], route.path
+
+
+async def test_actions_gate_saved_off_is_403_and_never_saved_is_on(config: ConfigurationService) -> None:
+    assert await _status(toolsets._require_actions_enabled(config)) == 200
+    await config.set_config(PLATFORM_SETTINGS_KEY, {"featureFlags": {"ENABLE_ACTIONS": False}})
+    assert await _status(toolsets._require_actions_enabled(config)) == 403
+
+
+async def test_actions_gate_with_the_settings_unreadable_is_503_not_disabled(config: ConfigurationService) -> None:
+    await config.set_config(PLATFORM_SETTINGS_KEY, {"featureFlags": {"ENABLE_ACTIONS": True}})
+    _down(config, PLATFORM_SETTINGS_KEY)
+    config.clear_cache()
+    await _assert_503(toolsets._require_actions_enabled(config))
+
 
 async def test_mcp_gate_with_the_settings_unreadable_is_503_not_disabled(config: ConfigurationService) -> None:
     await config.set_config(PLATFORM_SETTINGS_KEY, {"featureFlags": {"ENABLE_MCP": True}})
