@@ -32,7 +32,8 @@ INSERT INTO migration.capture_control DEFAULT VALUES;
 
 -- One row per live process that writes the graph. A process writes only rows of its own service role, and seen_at only as the
 -- database's clock, so no process can keep another alive, remove it, or look fresher than it is. floor_seq: the lowest position the
--- process has not settled yet.
+-- process has not settled yet (the next position when it has nothing open). Every live writer always reports a floor; the feed holds
+-- at the lowest.
 CREATE TABLE migration.capture_heartbeat (
   pod        text NOT NULL,
   owner_role name NOT NULL DEFAULT current_user,
@@ -42,7 +43,7 @@ CREATE TABLE migration.capture_heartbeat (
   pid        int NOT NULL,
   epoch      int NOT NULL,
   armed_at   timestamptz,
-  floor_seq  bigint,
+  floor_seq  bigint NOT NULL CHECK (floor_seq >= 0),
   started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   seen_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (owner_role, pod)      -- per role, so one role cannot hold a pod name another role needs
