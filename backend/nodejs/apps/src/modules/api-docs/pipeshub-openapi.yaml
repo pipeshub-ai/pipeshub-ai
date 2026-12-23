@@ -64497,11 +64497,11 @@ paths:
             and was stopped ("This search took too long, so it was stopped and
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
-            requests: try again later. Also returned when that provider refused
+            requests, or the model took too long to respond: try again later. Also returned when that provider refused
             the request: the message says what to check.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the model took too long to respond; other 503s may also carry it.
               schema:
                 type: integer
           content:
@@ -64708,11 +64708,11 @@ paths:
             When the service could not check what the caller may read, the usual error envelope
             also carries `accessNotices` with the code `check_unavailable`, and no results are shown.
 
-            Also returned when the embedding model's provider is limiting requests: try again later.
+            Also returned when the embedding model's provider is limiting requests, or the model took too long to respond: try again later.
             Also returned when that provider refused the request: the message says what to check.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the model took too long to respond; other 503s may also carry it.
               schema:
                 type: integer
           content:

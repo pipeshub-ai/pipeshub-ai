@@ -142,7 +142,9 @@ async def test_the_wait_is_fixed_whatever_the_provider_says(provider: _Provider,
     assert "gateway-key" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("status", [s for s in Status if s is not Status.EMBEDDING_RATE_LIMITED])
+@pytest.mark.parametrize("status", [
+    s for s in Status if s not in {Status.EMBEDDING_RATE_LIMITED, Status.EMBEDDING_TIMED_OUT}
+])
 def test_no_other_failed_search_names_a_wait(status: Status) -> None:
     assert _failed_search_headers({"status": status.value, "retryAfter": 12}) is None
 
@@ -315,9 +317,43 @@ def test_chat_treats_it_as_a_search_that_failed_not_one_that_found_nothing(statu
     assert status.value in prefetch._SEARCH_FAILED_STATUSES
 
 
-@pytest.mark.parametrize("message", [retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE])
+@pytest.mark.parametrize("message", [
+    retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE, retrieval.EMBEDDING_TIMED_OUT_MESSAGE,
+])
 def test_the_gateway_repeats_the_message_word_for_word(message: str) -> None:
     gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
     if not gateway.exists():
         pytest.skip("the Node sources are not in this checkout")
     assert message in gateway.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("local", [False, True])
+async def test_a_query_embedding_that_takes_too_long_answers_503_try_again(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, local: bool,
+) -> None:
+    monkeypatch.setattr(retrieval, "QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(retrieval, "LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS", 0.05)
+
+    async def never_answers(_text: str) -> None:
+        await asyncio.Event().wait()
+
+    hanging = MagicMock(aembed_query=never_answers)
+    service = search_world._service(search_world._FakeStore())
+    service.get_embedding_model_instance = AsyncMock(return_value=hanging)
+    service._cached_embedding_is_local = local
+    retrieval._user_cache.clear()
+
+    with patch.object(retrieval, "describe_search_records", AsyncMock()), patch.object(asyncio, "sleep", AsyncMock()):
+        slow = await service.search_with_filters(["quarterly plan"], "alice", search_world.ORG, limit=5)
+
+    assert (slow["status"], slow["status_code"]) == (Status.EMBEDDING_TIMED_OUT.value, 503)
+    assert slow["message"] == retrieval.EMBEDDING_TIMED_OUT_MESSAGE
+    assert slow["status"] in prefetch._SEARCH_FAILED_STATUSES
+
+    response = await search(
+        request=_route_request(), body=SearchQuery(query="q", rewriteQuery=False),
+        retrieval_service=_retrieval_answering(slow), graph_provider=MagicMock(),
+    )
+    assert response.status_code == 503
+    assert response.headers.get("retry-after") == "60"
+    assert json.loads(response.body)["message"] == retrieval.EMBEDDING_TIMED_OUT_MESSAGE

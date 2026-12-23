@@ -218,6 +218,7 @@ describe('what this module writes reaches the client', () => {
     "Search can't run because the embedding model's provider account is out of credit. An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models.",
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. Please try again in a minute.",
     "Search can't run because the embedding model's provider refused the request. If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in Workspace > AI Models.",
+    'The embedding model took too long to respond, so no results are shown. Please try again in a minute.',
   ]) {
     it(`passes search's sentence for a vector store that did not answer: ${message}`, () => {
       // Search sends it as `message` in its own body, not as `detail`.

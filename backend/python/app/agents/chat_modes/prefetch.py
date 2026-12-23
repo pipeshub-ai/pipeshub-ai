@@ -68,6 +68,7 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.EMBEDDING_OUT_OF_CREDIT.value,
     Status.EMBEDDING_RATE_LIMITED.value,
     Status.EMBEDDING_REFUSED.value,
+    Status.EMBEDDING_TIMED_OUT.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
     # A record filter that ran out of time: what it found so far is not the answer.
