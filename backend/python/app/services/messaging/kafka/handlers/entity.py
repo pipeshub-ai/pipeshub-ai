@@ -8,7 +8,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5
 
 from app import platform_events
-from app.agents.agent_loop.cancellation import stop_user_runs
+from app.agents.agent_loop.cancellation import allow_user_runs, stop_user_runs
 from app.agents.agent_loop.skills.graph_store import (
     erase_skill_author,
     transfer_skill_author,
@@ -706,6 +706,7 @@ class EntityEventService(BaseEventService):
             await self._adopt_existing_person(payload["email"], user_key, payload["orgId"])
 
             if existed and payload.get("restored") is True:
+                await self._allow_answers(org_id, payload["userId"])
                 # A restore inside the grace window: what the delete passed to the heir comes back first, so the
                 # user's own default is found below instead of a second one being made.
                 given = await give_back_handover(
@@ -921,6 +922,8 @@ class EntityEventService(BaseEventService):
                     self.graph_provider, self.app_container.messaging_producer, org_id, payload["userId"],
                 )
                 self.logger.info("Deactivated user %s: %d personal connector(s) turned off", payload["userId"], stopped)
+            elif payload.get("isDisabled") is False:
+                await self._allow_answers(org_id, payload["userId"])
 
             self.logger.info("Updated user %s", payload["userId"])
             return True
@@ -1021,6 +1024,16 @@ class EntityEventService(BaseEventService):
         except Exception as e:
             error_class.log_failure(
                 self.logger, "entity_event.step_failed", e, step="stop_user_runs", target_user_id=user_id,
+            )
+
+    async def _allow_answers(self, org_id: str, user_id: str) -> None:
+        """An account switched on again asks at once: the stop of its deactivation must not end the new answer. A failure
+        is only logged: the stop mark runs out by itself within seconds."""
+        try:
+            await allow_user_runs(org_id, user_id)
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "entity_event.step_failed", e, step="allow_user_runs", target_user_id=user_id,
             )
 
     async def _unlink_source_accounts(self, user_key: str) -> None:
