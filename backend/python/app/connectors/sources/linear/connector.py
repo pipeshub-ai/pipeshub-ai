@@ -1404,7 +1404,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self.logger.warning(f"⚠️ Skipping team {team_key}: missing external_group_id")
                     continue
 
-                self.logger.info(f"📋 Starting issue sync for team: {team_key}")
+                self.logger.debug(f"📋 Starting issue sync for team: {team_key}")
 
                 checkpoint = self._team_issue_checkpoint(team_id)
                 run = await checkpoint.begin()
@@ -4344,12 +4344,12 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if modified_after_ts and last_sync_time:
             original_filter_ts = modified_after_ts
             modified_after_ts = max(modified_after_ts, last_sync_time)
-            self.logger.info(f"🔄 Using latest modified_after: {modified_after_ts} (filter: {original_filter_ts}, checkpoint: {last_sync_time})")
+            self.logger.debug(f"🔄 Using latest modified_after: {modified_after_ts} (filter: {original_filter_ts}, checkpoint: {last_sync_time})")
         elif modified_after_ts:
-            self.logger.info(f"🔍 Using filter: Fetching issues modified after {modified_after_ts}")
+            self.logger.debug(f"🔍 Using filter: Fetching issues modified after {modified_after_ts}")
         elif last_sync_time:
             modified_after_ts = last_sync_time
-            self.logger.info(f"🔄 Incremental sync: Fetching issues updated after {modified_after_ts}")
+            self.logger.debug(f"🔄 Incremental sync: Fetching issues updated after {modified_after_ts}")
 
         # Apply modified date filters
         for key, after_ts, before_ts in (

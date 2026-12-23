@@ -716,7 +716,7 @@ class GCSConnector(BaseConnector):
             if not bucket_name:
                 continue
             try:
-                self.logger.info(f"Syncing bucket: {bucket_name}")
+                self.logger.debug(f"Syncing bucket: {bucket_name}")
                 await self._sync_bucket(bucket_name)
             except Exception as e:
                 # The text of a Google or network error can name the project, the account or a URL.
@@ -889,11 +889,11 @@ class GCSConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
@@ -901,11 +901,11 @@ class GCSConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 created_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: after {after_dt}")
+                self.logger.debug(f"Applying created date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 created_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: before {before_dt}")
+                self.logger.debug(f"Applying created date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
 

@@ -764,7 +764,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         async def sync_one(bucket_name: str) -> None:
             async with semaphore:
                 try:
-                    self.logger.info(f"Syncing bucket: {bucket_name}")
+                    self.logger.debug(f"Syncing bucket: {bucket_name}")
                     await self._sync_bucket(bucket_name)
                 except Exception as e:
                     self._skipped_part_of_a_bucket = True
@@ -834,11 +834,11 @@ class S3CompatibleBaseConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms
 

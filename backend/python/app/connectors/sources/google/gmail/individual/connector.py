@@ -1049,7 +1049,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         async def build_records(message: Dict, thread_id: str) -> list[tuple[Record, list[Permission]]]:
             return await self._records_for_message(user_email, message, thread_id)
 
-        self.logger.info(f"Starting sync for user {user_email}")
+        self.logger.debug(f"Starting sync for user {user_email}")
         mailbox = GmailMailboxSync(
             mailbox=user_email,
             api=GmailMailboxApi(datasource, "me", self._call_policy),

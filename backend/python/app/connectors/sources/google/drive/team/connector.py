@@ -4977,7 +4977,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # 6. If pageToken doesn't exist (full sync)
         if not page_token:
             self._sync_ledger.note_full_listing()
-            self.logger.info(f"🆕 Starting full sync for user {user.email}")
+            self.logger.debug(f"🆕 Starting full sync for user {user.email}")
 
             # Get start page token for future incremental syncs
             start_token_response = await user_drive_data_source.changes_get_start_page_token()
@@ -5110,7 +5110,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # 7. If pageToken exists (incremental sync)
         else:
             self._sync_ledger.note_incremental()
-            self.logger.info(f"🔄 Starting incremental sync for user {user.email}")
+            self.logger.debug(f"🔄 Starting incremental sync for user {user.email}")
 
             current_page_token = page_token
             total_changes = 0
@@ -5271,7 +5271,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 elif new_start_page_token:
                     # Sync complete, save the new start token for next sync
                     current_page_token = new_start_page_token
-                    self.logger.info(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
+                    self.logger.debug(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
                     break
                 else:
                     self.logger.warning("⚠️ No nextPageToken or newStartPageToken found")
@@ -5354,7 +5354,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             # Update sync point with latest page token
             if current_page_token and current_page_token != page_token:
-                self.logger.info(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
+                self.logger.debug(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
                 checkpoint: dict[str, object] = {"pageToken": current_page_token, **reseeded, **released(sync_point)}
                 # Counts at the limit were kept until now, so a replay gave up again at once.
                 if held_removals.folder_ids():
@@ -5707,7 +5707,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if not all_user_drives:
                 self.logger.debug(f"No shared drives found for user {user.email}")
             else:
-                self.logger.info(f"Found {len(all_user_drives)} shared drives for user {user.email}")
+                self.logger.debug(f"Found {len(all_user_drives)} shared drives for user {user.email}")
 
                 # Process each shared drive
                 for drive in all_user_drives:

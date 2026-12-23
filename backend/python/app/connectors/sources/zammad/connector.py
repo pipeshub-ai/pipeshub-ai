@@ -1183,7 +1183,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     self.logger.warning(f"⚠️ Skipping group {group_name}: missing group_id")
                     continue
 
-                self.logger.info(f"📋 Starting ticket sync for group: {group_name}")
+                self.logger.debug(f"📋 Starting ticket sync for group: {group_name}")
 
                 self._written_attachments = {}
                 # Read group-level sync point (using group name as key)

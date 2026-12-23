@@ -1804,7 +1804,7 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
 - **Levels**: ERROR = our fault, needs a human. WARNING = degraded, retried, or an upstream 4xx. INFO = lifecycle, about one line
   per unit of work. DEBUG = per item.
   In a sync, a unit of work is the run, or one container the run syncs as a whole (a project, a space, a mailbox, a channel, a
-  bucket): one INFO line each. A record, file, message, folder or attachment inside one is an item. So is a container that had
+  bucket): one INFO line each, the finish line with its counts where there is one (its start line is then DEBUG). A record, file, message, folder or attachment inside one is an item. So is a container that had
   nothing to do, a container that was removed, a line that only adds detail about a container (its filters, its sync mode,
   its checkpoint, the query it sends), and one handled change event.
 - **Never log** secrets, tokens, request or response bodies, prompts, document content, emails or names. Log ids, sizes, counts and

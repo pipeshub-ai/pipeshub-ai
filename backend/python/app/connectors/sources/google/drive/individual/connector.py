@@ -1671,7 +1671,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             elif new_start_page_token:
                 # Sync complete, save the new start token for next sync
                 current_page_token = new_start_page_token
-                self.logger.info(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
+                self.logger.debug(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
                 break
             else:
                 self.logger.warning("⚠️ No nextPageToken or newStartPageToken found")
@@ -1679,7 +1679,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
 
         # Process remaining records
         if batch_records:
-            self.logger.info(f"💾 Processing final batch of {len(batch_records)} records")
+            self.logger.debug(f"💾 Processing final batch of {len(batch_records)} records")
             await self.data_entities_processor.on_new_records(batch_records)
 
         stored_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
@@ -1695,7 +1695,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             )
         # Update sync point with latest page token
         if current_page_token and current_page_token != page_token:
-            self.logger.info(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
+            self.logger.debug(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
             await self.drive_delta_sync_point.update_sync_point(
                 sync_point_key,
                 {"pageToken": current_page_token, **released(stored_point)}

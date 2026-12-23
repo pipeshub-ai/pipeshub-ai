@@ -999,10 +999,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -1010,10 +1010,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 
@@ -1497,7 +1497,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         listed: set[str] = set()
         held = restart = False
         entries_read = 0
-        self.logger.info(f"Starting sync loop for: {sync_log_name} (cursor: {bool(cursor)})")
+        self.logger.debug(f"Starting sync loop for: {sync_log_name} (cursor: {bool(cursor)})")
         while True:
             try:
                 async with self.rate_limiter:

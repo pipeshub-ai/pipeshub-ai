@@ -2219,7 +2219,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             last_sync_data = await self.pages_sync_point.read_sync_point(sync_point_key)
             last_sync_time = last_sync_data.get("last_sync_time") if last_sync_data else None
             if last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching folders modified after {last_sync_time}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching folders modified after {last_sync_time}")
 
             # Build date filter parameters from sync filters
             modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
@@ -2239,13 +2239,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             filter_modified_after = modified_after
             modified_after = listing_modified_after(filter_modified_after, last_sync_time, TIME_OFFSET_HOURS)
             if filter_modified_after and last_sync_time:
-                self.logger.info(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
+                self.logger.debug(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
             elif filter_modified_after:
-                self.logger.info(f"🔍 Using filter: Fetching folders modified after {modified_after}")
+                self.logger.debug(f"🔍 Using filter: Fetching folders modified after {modified_after}")
             elif last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching folders modified after {modified_after}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching folders modified after {modified_after}")
             else:
-                self.logger.info(f"🆕 Full sync: Fetching all folders (first time)")
+                self.logger.debug(f"🆕 Full sync: Fetching all folders (first time)")
 
             # Pagination variables — v1 content/search may use start (offset) or cursor
             batch_size = 50
@@ -2388,7 +2388,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             elif total_synced > 0:
                 current_sync_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                 await self.pages_sync_point.update_sync_point(sync_point_key, {"last_sync_time": current_sync_time})
-                self.logger.info(f"Updated folders sync checkpoint to {current_sync_time}")
+                self.logger.debug(f"Updated folders sync checkpoint to {current_sync_time}")
 
             self.logger.info(f"✅ Folder sync complete. Folders: {total_synced}, Permissions: {total_permissions_synced}")
             return saved
@@ -2448,7 +2448,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 content_ids_operator_str = content_ids_operator.value if hasattr(content_ids_operator, 'value') else str(content_ids_operator)
                 if content_ids:
                     action = "Excluding" if content_ids_operator_str == "not_in" else "Including"
-                    self.logger.info(f"🔍 Filter: {action} {content_type}s by IDs: {content_ids}")
+                    self.logger.debug(f"🔍 Filter: {action} {content_type}s by IDs: {content_ids}")
 
             # Get last sync checkpoint (use content_type as suffix)
             sync_point_key = generate_record_sync_point_key(
@@ -2459,11 +2459,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Where an unfinished full listing stopped; a full listing keeps no checkpoint until it ends.
             full_resume_after = None if last_sync_time else (last_sync_data or {}).get("full_resume_after")
             if full_resume_after:
-                self.logger.info(f"🔁 Resuming the full {content_type} listing after {full_resume_after}")
+                self.logger.debug(f"🔁 Resuming the full {content_type} listing after {full_resume_after}")
                 # What the earlier part read is not seen by this run, so a full sync must not unlink it.
                 self._sync_read_incomplete = True
             if last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {last_sync_time}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching {content_type}s modified after {last_sync_time}")
 
             # Build date filter parameters from sync filters
             # Get modified filter
@@ -2487,21 +2487,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 filter_modified_after, last_sync_time or full_resume_after, TIME_OFFSET_HOURS
             )
             if filter_modified_after and last_sync_time:
-                self.logger.info(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
+                self.logger.debug(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
             elif filter_modified_after:
-                self.logger.info(f"🔍 Using filter: Fetching {content_type}s modified after {modified_after}")
+                self.logger.debug(f"🔍 Using filter: Fetching {content_type}s modified after {modified_after}")
             elif last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {modified_after}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching {content_type}s modified after {modified_after}")
             else:
-                self.logger.info(f"🆕 Full sync: Fetching all {content_type}s (first time)")
+                self.logger.debug(f"🆕 Full sync: Fetching all {content_type}s (first time)")
 
             # Log other filters if set
             if modified_before:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s modified before {modified_before}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s modified before {modified_before}")
             if created_after:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s created after {created_after}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s created after {created_after}")
             if created_before:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s created before {created_before}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s created before {created_before}")
 
             # Pagination variables
             # v1 content/search may use offset (start) or cursor depending on Confluence version
@@ -2945,7 +2945,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     await self.pages_sync_point.update_sync_point(
                         sync_point_key, {"last_sync_time": current_sync_time, "full_resume_after": ""}
                     )
-                    self.logger.info(f"Updated {content_type}s sync checkpoint to {current_sync_time}")
+                    self.logger.debug(f"Updated {content_type}s sync checkpoint to {current_sync_time}")
 
             self.logger.info(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Permissions: {total_permissions_synced}")
             return ContentListing(
@@ -3177,7 +3177,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """One space's folders, pages and blog posts, then what left it."""
         space_key = space.short_name
 
-        self.logger.info(f"Syncing folders for space: {space.name} ({space_key})")
+        self.logger.debug(f"Syncing folders for space: {space.name} ({space_key})")
         await self._remove_folders_gone(space, await self._sync_folders(space_key))
 
         try:
@@ -3192,7 +3192,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
-            self.logger.info(f"Syncing {record_type.value} records for space: {space.name} ({space_key})")
+            self.logger.debug(f"Syncing {record_type.value} records for space: {space.name} ({space_key})")
             listing = await self._sync_content(space_key, record_type, defer_checkpoint=True)
             settled = await self._remove_content_gone_from_source(space, record_type, listing)
             if settled:

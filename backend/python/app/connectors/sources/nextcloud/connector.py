@@ -1167,7 +1167,7 @@ class NextcloudConnector(BaseConnector):
         Returns True only when the drive was listed, apart from ``unread``, and every change saved.
         """
         try:
-            self.logger.info(f"Syncing files for user: {user_email}")
+            self.logger.debug(f"Syncing files for user: {user_email}")
 
             try:
                 entries, unreadable = await self._list_tree(user_id, "")
@@ -1183,7 +1183,7 @@ class NextcloudConnector(BaseConnector):
             if returned is not None:
                 returned.update(str(e['file_id']) for e in entries if e.get('file_id'))
 
-            self.logger.info(f"Found {len(entries)} entries for {user_email}")
+            self.logger.debug(f"Found {len(entries)} entries for {user_email}")
 
             stored_records = await self._stored_records() if entries or unreadable else {}
             if unreadable:
@@ -2746,10 +2746,10 @@ class NextcloudConnector(BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         return modified_after, modified_before
 
