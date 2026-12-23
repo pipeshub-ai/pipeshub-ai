@@ -320,7 +320,6 @@ export function ServiceAccountTokensPanel({
       closeBlockedReason={
         isMinting ? t('workspace.serviceAccounts.tokens.closeWhileMinting') : undefined
       }
-      trapFocus={isMinting}
     >
       <Flex direction="column" gap="4">
         {account && (
