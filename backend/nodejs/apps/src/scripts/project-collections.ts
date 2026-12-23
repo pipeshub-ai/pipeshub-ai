@@ -10,6 +10,7 @@ import {
 import { MongoService } from '../libs/services/mongo.service';
 import { forEnumeratedOrg } from '../libs/context/orgContext';
 import { initDocStore } from '../libs/repositories/doc-store';
+import { getOrgRepository } from '../libs/repositories/org';
 import { getProjectRepository } from '../libs/repositories/project';
 import { usesMongo } from '../libs/repositories/store-select';
 import { loadAppConfig } from '../modules/tokens_manager/config/config';
@@ -30,8 +31,16 @@ export async function projectCollections(
   orgId: string,
 ): Promise<ProjectCollections> {
   const at = Date.now();
-  const linked = await forEnumeratedOrg(orgId, 'project-collections', () =>
-    getProjectRepository().listWithLinkedKb(orgId),
+  const linked = await forEnumeratedOrg(
+    orgId,
+    'project-collections',
+    async () => {
+      if (!(await getOrgRepository().getLive(orgId)))
+        throw new Error(
+          'The organization does not exist. No file was written.',
+        );
+      return getProjectRepository().listWithLinkedKb(orgId);
+    },
   );
   return {
     org: orgId,
@@ -61,6 +70,7 @@ export const USAGE =
 export async function main(
   args: string[],
   err: (line: string) => void = console.error,
+  out: (line: string) => void = console.log,
 ): Promise<number> {
   const [orgId, file] = args;
   if (!orgId || !file || args.length > 2) {
@@ -74,9 +84,9 @@ export async function main(
   await initDocStore(process.env.APP_VERSION ?? 'dev', { jobs: false });
   try {
     // A file, not the output: log lines go there too.
-    writeFileSync(file, JSON.stringify(await projectCollections(orgId)), {
-      mode: 0o600,
-    });
+    const found = await projectCollections(orgId);
+    writeFileSync(file, JSON.stringify(found), { mode: 0o600 });
+    out(`Wrote ${found.projects.length} project collection(s) to ${file}.`);
     return 0;
   } catch (error) {
     err(error instanceof Error ? error.message : String(error));

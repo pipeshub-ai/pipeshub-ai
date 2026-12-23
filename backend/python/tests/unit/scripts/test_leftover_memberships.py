@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.containers import indexing
 from app.scripts import leftover_memberships
 from app.scripts.leftover_memberships import (
     ProjectsFileError,
@@ -130,8 +132,57 @@ async def test_a_restored_person_is_no_member_of_what_the_heir_kept() -> None:
 async def test_the_creator_of_a_projects_collection_without_a_role_is_no_member() -> None:
     g = _world()
     g.docs["apps"]["kb-1"].update(isHidden=True, createdBy="admin1")
-    await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
-    assert not _is_member(g)
+    # Without the projects they may be a member who only lacks the role.
+    result = await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
+    assert _is_member(g) and {"collection": "kb-1", "user": "hk", "why": "project_not_checked"} in result["unclear"]
+    result = await remove_leftover_memberships(g, ORG, apply=True, projects=_projects())  # type: ignore[arg-type]
+    assert not _is_member(g) and result["project_collections_not_checked"] == []
+
+
+@pytest.mark.parametrize("creator", ["admin1", "u1"])
+@pytest.mark.parametrize(("member", "role"), [("viewer", "READER"), ("editor", "WRITER")])
+async def test_a_project_member_with_only_a_membership_gets_the_projects_role(creator: str, member: str, role: str) -> None:
+    g = _project_world(creator)
+    del g.edges[("permission", "users", "hk", "apps", "kb-1")]
+    await remove_leftover_memberships(g, ORG, apply=True, projects=_projects({"type": "user", "id": "admin1", "role": member}))  # type: ignore[arg-type]
+    assert (_role(g, "hk"), _is_member(g)) == (role, False) and _role(g, "uk") == "OWNER"
+
+
+async def test_a_viewer_who_edits_through_a_team_is_only_listed() -> None:
+    g = _project_world()
+    g.link("permission", "users", "hk", "teams", "t")
+    before = dict(g.edges)
+    projects = _projects({"type": "user", "id": "admin1", "role": "viewer"}, {"type": "team", "id": "t", "role": "editor"})
+    result = await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
+    assert {"collection": "kb-1", "user": "hk", "why": "may_edit_through_a_team"} in result["unclear"] and g.edges == before
+
+
+async def test_collections_of_projects_that_were_not_looked_at_are_named() -> None:
+    g = _project_world()
+    g.put("apps", "kb-2", orgId=ORG, type="KB", isHidden=True, createdBy="admin1")
+    g.put("apps", "kb-3", orgId=ORG, type="KB", createdBy="u1")
+    for projects, left in ((None, ["kb-1", "kb-2"]), (_projects(), ["kb-2"])):
+        result = await remove_leftover_memberships(g, ORG, projects=projects)  # type: ignore[arg-type]
+        assert (result["collections_checked"], result["project_collections_not_checked"]) == (3, left)
+
+
+@pytest.mark.parametrize(("known", "hidden", "code", "says"), [
+    (True, False, 0, ""), (False, False, 2, "the organization does not exist"), (True, True, 3, "NOT CHECKED: 1 "),
+])
+async def test_the_exit_code_tells_nothing_found_from_not_looked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], known: bool, hidden: bool, code: int, says: str,
+) -> None:
+    g = FakeGraph()
+    if known:
+        g.put("organizations", ORG)
+    g.put("apps", "kb-1", orgId=ORG, type="KB", isHidden=hidden, createdBy="u1")
+    g.disconnect = AsyncMock()  # type: ignore[attr-defined]
+    container = MagicMock()
+    container.graph_provider = AsyncMock(return_value=g)
+    monkeypatch.setattr(indexing.IndexingAppContainer, "init", MagicMock(return_value=container))
+    assert await leftover_memberships._main(["--org", ORG]) == code
+    out, err = capsys.readouterr()
+    assert says in err and bool(err) is bool(says) and bool(out) is known
 
 
 def _project_world(creator: str = "admin1") -> FakeGraph:
@@ -164,7 +215,7 @@ async def test_a_projects_collection_goes_to_the_projects_owner(creator: str, me
     before = dict(g.edges)
     dry = await remove_leftover_memberships(g, ORG, projects=projects)  # type: ignore[arg-type]
     assert g.edges == before and g.docs["apps"]["kb-1"]["createdBy"] == creator
-    assert {"collection": "kb-1", "from": "hk", "to": "uk"} in dry["given_to_project_owner"]
+    assert {"collection": "kb-1", "from": "hk", "to": "uk", "role": role} in dry["given_to_project_owner"]
 
     await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
     assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"

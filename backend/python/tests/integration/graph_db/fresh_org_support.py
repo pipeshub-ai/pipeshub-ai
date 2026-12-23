@@ -27,6 +27,7 @@ from app.services.principal_lifecycle.user_transfer import (
     transfer_user_ownership,
 )
 from app.utils import user_lookup
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.unit.services.principal_lifecycle.support import FakeKv
 
 logger = logging.getLogger("fresh-org-first-call-it")
@@ -505,7 +506,7 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(
             await graph.update_node(kb, apps, {"updatedAtTimestamp": 2})  # a start or a sync of the service saves it
 
             projects = {"heir_user_id": uid["heir"], "returned": {kb: role_before}} if hidden else {}
-            for came in (1, 1 if hidden else 0):  # delivered twice: a project's collection is only made sure of again
+            for came in (1, 0):  # delivered twice
                 assert await give_back_handover(graph, kv, org_id, uid["gone"], keys["gone"], **projects) == came
             await add_file(new)
 
@@ -518,15 +519,19 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(
                 assert (await edge_of("gone", permission) or {}).get("role") == "OWNER"
 
             await as_it_should_be()
+            member = {"READER": "viewer", "WRITER": "editor"}.get(role_before or "")
+            listed = read_projects(org_id, json.dumps({"org": org_id, "at": get_epoch_timestamp_in_ms() + 1000, "projects": [{
+                "collection": kb, "owner": uid["gone"], "members": [{"type": "user", "id": uid["heir"], "role": member}] if member else [],
+            }]})) if hidden else None
 
             # The operator command on what an earlier version left: the heir's membership beside whatever role they have.
             await graph.ensure_app_membership(keys["heir"], users, kb, is_external=False)
             for apply in (False, True):
                 assert await reads("heir", files, page=False)
-                result = await remove_leftover_memberships(graph, org_id, apply=apply)
+                result = await remove_leftover_memberships(graph, org_id, apply=apply, projects=listed)
                 assert result["found"] == [{"collection": kb, "user": keys["heir"]}], result
             await as_it_should_be()
-            assert (await remove_leftover_memberships(graph, org_id, apply=True))["found"] == []
+            assert (await remove_leftover_memberships(graph, org_id, apply=True, projects=listed))["found"] == []
 
             if hidden:
                 # And on a project's collection that stayed with the heir.
@@ -535,15 +540,54 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(
                 await graph.batch_delete_edges([share("gone", "OWNER")], membership)
                 await graph.batch_create_edges([share("heir", "OWNER")], permission)
                 await graph.ensure_app_membership(keys["heir"], users, kb, is_external=False)
-                member = {"READER": "viewer", "WRITER": "editor"}.get(role_before or "")
-                listed = read_projects(org_id, json.dumps({"org": org_id, "at": 4, "projects": [{
-                    "collection": kb, "owner": uid["gone"], "members": [{"type": "user", "id": uid["heir"], "role": member}] if member else [],
-                }]}))
                 for apply in (False, True):
                     assert (await reads("heir", files), await reads("gone", files)) == (True, False)
                     result = await remove_leftover_memberships(graph, org_id, apply=apply, projects=listed)
-                    assert result["given_to_project_owner"] == [{"collection": kb, "from": keys["heir"], "to": keys["gone"]}], result
+                    assert result["given_to_project_owner"] == [
+                        {"collection": kb, "from": keys["heir"], "to": keys["gone"], "role": role_before},
+                    ], result
                 await as_it_should_be()
         finally:
             await graph.delete_nodes_and_edges([old, new], records)
             await graph.delete_nodes_and_edges([kb], apps)
+
+
+async def a_collection_that_does_not_come_back_is_closed_to_the_restored_person(graph: Any, org_id: str) -> None:  # noqa: ANN401
+    """A hand-over by an earlier version left the removed person a membership, and the heir renamed the collection. A
+    restore takes the membership; one of what did come back stays, also when the event is delivered again."""
+    run = uuid.uuid4().hex[:10]
+    users, apps, membership = CollectionNames.USERS.value, CollectionNames.APPS.value, CollectionNames.USER_APP_RELATION.value
+    gone, heir, kept, back = f"gone-{run}", f"heir-{run}", f"kept-{run}", f"back-{run}"
+    kv = FakeKv({})
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(graph, kv, org_id, f"uid-{gone}", heir_user_id=f"uid-{heir}", heir_key=heir, items=items)
+
+    with bind(OrgContext(org_id, None, "job", "job:test", "t")):
+        await graph.batch_upsert_nodes([{
+            "id": key, "userId": f"uid-{key}", "orgId": org_id, "email": f"{key}@example.com", "fullName": key, "firstName": "",
+            "middleName": "", "lastName": "", "designation": "", "businessPhones": [], "isActive": True, "kind": "human",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        } for key in (gone, heir)], users)
+        await graph.batch_upsert_nodes([{
+            "id": kb, "name": kb, "type": Connectors.KNOWLEDGE_BASE.value, "orgId": org_id, "appGroup": "Local Storage", "scope": "personal",
+            "isActive": True, "createdBy": f"uid-{gone}", "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        } for kb in (kept, back)], apps)
+        try:
+            moved = await transfer_user_ownership(
+                graph, org_id, user_key=gone, user_id=f"uid-{gone}", heir_user_id=f"uid-{heir}", record=record,
+            )
+            assert moved.kbs == 2
+            for kb in (kept, back):
+                await graph.ensure_app_membership(gone, users, kb, is_external=False)
+            await graph.update_node(kept, apps, {"name": "Mine now"})
+            stored = dict(kv.keys)
+            for came in (1, 0):
+                assert await give_back_handover(graph, kv, org_id, f"uid-{gone}", gone) == came
+                kv.keys.update(stored)
+                gate = (await graph.get_knowledge_hub_access_v3(gone, org_id))["gated_app_ids"]
+                assert (kept in gate, back in gate) == (False, True)
+                assert await graph.get_edge(gone, users, kept, apps, membership, raise_on_error=True) is None
+            assert kept in (await graph.get_knowledge_hub_access_v3(heir, org_id))["gated_app_ids"]
+        finally:
+            await graph.delete_nodes_and_edges([kept, back], apps)
