@@ -2840,7 +2840,33 @@ export class UserController {
     inviterName: string | undefined,
     org: { registeredName?: string; shortName?: string } | null,
     inviteRole: 'admin' | 'member' = 'member',
-    retries = 3,
+  ): Promise<InviteResult> {
+    for (let retries = 3; ; retries--) {
+      try {
+        return await this.inviteOnce(
+          emails,
+          groupIds,
+          orgId,
+          inviterName,
+          org,
+          inviteRole,
+        );
+      } catch (error) {
+        // Somebody else invited one of these addresses meanwhile: read the list again, it is a pending account now.
+        if (retries === 0 || !(error instanceof UniqueConstraintError)) {
+          throw error;
+        }
+      }
+    }
+  }
+
+  private async inviteOnce(
+    emails: string[],
+    groupIds: string[] | undefined,
+    orgId: string,
+    inviterName: string | undefined,
+    org: { registeredName?: string; shortName?: string } | null,
+    inviteRole: 'admin' | 'member',
   ): Promise<InviteResult> {
     // Service-account addresses are not invitable, and are dropped before
     // anything is derived from the list. They belong to machine identities
@@ -2850,7 +2876,6 @@ export class UserController {
     // account screen then could not use. They must not count toward the
     // administrator limit either.
     emails = emails.filter((email) => !isServiceAccountEmail(email));
-    const asked = emails;
 
     const users = getUserRepository();
     const groups = getGroupRepository();
@@ -2984,33 +3009,15 @@ export class UserController {
         await users.markDeleted(orgId, user._id);
       }
     };
-    let granted: InviteGrant;
-    try {
-      granted =
-        additionalAdmins > 0
-          ? await writeEnsuringAdminCap(
-              orgId,
-              this.config.rsAvailable === 'true',
-              grant,
-              undoGrant,
-            )
-          : await grant();
-    } catch (error) {
-      // Somebody else invited one of these addresses meanwhile: read the list again, it is a pending account now.
-      if (retries > 0 && error instanceof UniqueConstraintError) {
-        return this.processInvites(
-          asked,
-          groupIds,
-          orgId,
-          inviterName,
-          org,
-          inviteRole,
-          retries - 1,
-        );
-      }
-      throw error;
-    }
-    const { restoredUsers, newUsers } = granted;
+    const { restoredUsers, newUsers } =
+      additionalAdmins > 0
+        ? await writeEnsuringAdminCap(
+            orgId,
+            this.config.rsAvailable === 'true',
+            grant,
+            undoGrant,
+          )
+        : await grant();
 
     // shortcut: the audit lines and mails below use what was read before the grant, so an account removed
     // meanwhile (or, on standalone Mongo, created by this invite and removed before the grant) still gets its
