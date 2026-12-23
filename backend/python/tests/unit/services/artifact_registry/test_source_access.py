@@ -476,7 +476,6 @@ async def _ways(world: World, artifact_id: str, who: Actor) -> dict[str, bool]:
         "the chat's files": artifact_id in {made.artifact_id for made in in_chat},
         "a tool's record read": await found(authorized()),
         "many records at once": artifact_id in await TieredRecordAuthorizer(world.graph).readable(who, [artifact_id]),
-        "a shared chat's files": (await world.viewer.decide(who, [artifact_id]))[artifact_id] == "readable",
     }
 
 
@@ -506,6 +505,24 @@ async def test_every_way_to_a_file_gives_one_answer(world: World, *, read_as_age
     world.lose()
     assert await _given(world, report, MAKER) is read_as_agent
     assert await _given(world, report, READER)
+
+
+async def test_the_check_of_a_shared_chat_s_files_answers_about_their_sources_alone(world: World) -> None:
+    """It is no way to a file: who is in the chat is its callers' to know, and nothing is given on its answer alone."""
+    report, unknown = await world.make(["src"]), await world.make(None, name="unknown.md")
+
+    async def says(artifact_id: str, who: Actor = READER) -> str:
+        return (await world.viewer.decide(who, [artifact_id]))[artifact_id]
+
+    assert (await says(report), await _given(world, report, READER)) == ("readable", False)
+    await world.give(report)
+    assert (await says(report), await _given(world, report, READER)) == ("readable", True)
+    world.lose(user_id="reader")
+    assert (await says(report), await _given(world, report, READER)) == ("denied", False)
+    assert (await says(report, MAKER), await says(unknown, MAKER)) == ("readable", "readable")
+    # Another organization's file is answered as one that is not there.
+    elsewhere = Actor(org_id="org-2", user_id="reader")
+    assert await says(unknown) == await says("made-up") == await says(report, elsewhere) == "unresolved"
 
 
 async def test_an_admin_is_given_a_file_as_any_other_reader(world: World) -> None:
