@@ -463,9 +463,9 @@ export const withheldWorkspaceId = (
   key: string,
 ): string => `${ownWorkspaceId(principal)}${FORK}withheld-${key}`;
 
-/** A skill bundle of the session, stored at its digest: files of a skill, never of a run. */
-const isSkillBundle = (sessionId: string, workspaceId: string): boolean => {
-  const skills = `${sessionWorkspaceId(sessionId)}:skills:`;
+/** A skill bundle under `root`, stored at its digest: files of a skill, never of a run. */
+const isSkillBundle = (root: string, workspaceId: string): boolean => {
+  const skills = `${root}:skills:`;
   return (
     workspaceId.startsWith(skills) &&
     /^[0-9a-f]{64}$/.test(workspaceId.slice(skills.length))
@@ -490,8 +490,9 @@ export const workspaceOfPrincipal = (
       (principal.withheldKey !== undefined &&
         workspaceId ===
           withheldWorkspaceId(principal, principal.withheldKey)) ||
+      isSkillBundle(own, workspaceId) ||
       (principal.sessionRole !== 'collaborator' &&
-        isSkillBundle(principal.sessionId, workspaceId))
+        isSkillBundle(sessionWorkspaceId(principal.sessionId), workspaceId))
     );
   }
   if (workspaceId === own || workspaceId.startsWith(`${own}:`)) return true;
@@ -539,7 +540,8 @@ export function workspaceWritableBy(
 ): boolean {
   if (run.parent === undefined || run.parent === null) return true;
   // Its controller stores the skills it runs with before its engine starts; a bundle is write-once at its digest.
-  if (seed && isSkillBundle(run.sessionId, workspaceId)) return true;
+  if (seed && isSkillBundle(sessionWorkspaceId(run.sessionId), workspaceId))
+    return true;
   // A principal's own workspace (no fork in its id) is never a child's; a fork only when it is this child's, of
   // whichever of its principal's workspaces its parent worked in (a pinned parent's is its own, `principalWorkspaceId`).
   if (!workspaceId.includes(FORK)) return false;

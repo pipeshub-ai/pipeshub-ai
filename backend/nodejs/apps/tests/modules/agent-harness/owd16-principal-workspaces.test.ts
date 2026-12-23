@@ -172,6 +172,10 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
       expect(workspaceOfPrincipal(principal, workspace)).to.equal(true);
       for (const other of [OWNER_WS, ownId, `${ownId}:fork:c1`, `${ownId}:fork:withheld-${'b'.repeat(32)}`, 'ws:s1:p:u9', 'ws:s1:fork:c1', `ws:s1:p:u9:fork:withheld-${KEY}`, 'ws:s2'])
         expect(workspaceOfPrincipal(principal, other), other).to.equal(false);
+      // The skills it runs with may be kept under its person's workspace, whatever it leaves out.
+      expect(workspaceOfPrincipal(principal, `${ownId}:skills:${'ab'.repeat(32)}`)).to.equal(true);
+      for (const other of [`${ownId}:skills:notahex`, `ws:s1:p:u9:skills:${'ab'.repeat(32)}`])
+        expect(workspaceOfPrincipal(principal, other), other).to.equal(false);
     }
   });
 
