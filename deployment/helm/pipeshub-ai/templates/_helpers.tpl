@@ -2247,8 +2247,8 @@ it lists no ports, or a TCP port entry (an omitted protocol is TCP) with no port
 other than the app's other ports (a named port matches the selected pod's port of that name: `backend` is 3001, and a name
 the chart does not declare may be a sidecar's); a UDP or SCTP entry does not reach the app's TCP port.
 It admits the range when it has no `from`, or a peer with only empty selectors, or an ipBlock that overlaps a trusted CIDR
-(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers, which the app policy admits on 3001,
-are read the same way. Empty when there is none.
+(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers and, with the route on, httpRoute.proxies
+peers, which the app policy admits on 3001, are read the same way. Empty when there is none.
 */}}
 {{- define "pipeshub-ai.openAppIngressRule" -}}
 {{- $trusted := list -}}
@@ -2313,15 +2313,21 @@ are read the same way. Empty when there is none.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* networkPolicy.ingressControllers render as peers on 3001 and 8088: read them as sources the same way. */ -}}
-{{- range $i, $peer := (.Values.networkPolicy.ingressControllers | default list) -}}
+{{- /* networkPolicy.ingressControllers, and httpRoute.proxies while the route is on, render as peers on 3001 and 8088: read
+them as sources the same way. */ -}}
+{{- $peerLists := list (dict "name" "networkPolicy.ingressControllers" "peers" .Values.networkPolicy.ingressControllers) -}}
+{{- if (.Values.httpRoute).enabled -}}
+{{- $peerLists = append $peerLists (dict "name" "httpRoute.proxies" "peers" .Values.httpRoute.proxies) -}}
+{{- end -}}
+{{- range $list := $peerLists -}}
+{{- range $i, $peer := ($list.peers | default list) -}}
 {{- if not $found -}}
 {{- if not (kindIs "map" $peer) -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- else if $peer.ipBlock -}}
 {{- $block := include "pipeshub-ai.cidrBits" (toString (dig "cidr" "" $peer.ipBlock)) -}}
 {{- if not $block -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- else -}}
 {{- $b := splitList "/" $block -}}
 {{- range $trusted -}}
@@ -2329,13 +2335,14 @@ are read the same way. Empty when there is none.
 {{- if eq (len (first $t)) (len (first $b)) -}}
 {{- $m := min (atoi (last $t)) (atoi (last $b)) -}}
 {{- if eq (substr 0 (int $m) (first $t)) (substr 0 (int $m) (first $b)) -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- else if eq (include "pipeshub-ai.peerSelectsAll" $peer) "true" -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -2695,6 +2702,23 @@ main app pod and the parsing pod): ports, stores, queues, secrets. Lines carry
 their final indentation (12 spaces), so include it directly after `env:` on the same line. The caller
 adds what is specific to its role after it (the main pod: Node and the agent harness).
 */}}
+{{- /* The reranker's key, for the app pods only: search runs there, and the parsing pods (which share appEnv) never call it.
+An extraEnv entry of the same name wins. */}}
+{{- define "pipeshub-ai.rerankerKeyEnv" }}
+{{- $extraNames := list }}
+{{- range .Values.extraEnv }}
+{{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+{{- end }}
+{{- $secret := (.Values.config.reranker | default dict).apiKeySecret | default dict }}
+{{- if and (or $secret.name $secret.key) (not (has "RERANKER_API_KEY" $extraNames)) }}
+            - name: RERANKER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "config.reranker.apiKeySecret.name is required with its key" $secret.name | quote }}
+                  key: {{ required "config.reranker.apiKeySecret.key is required with its name" $secret.key | quote }}
+{{- end }}
+{{- end }}
+
 {{- define "pipeshub-ai.appEnv" }}
             # Core environment settings
             - name: PORT
@@ -3292,6 +3316,26 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ toString $value | quote }}
             {{- end }}
             {{- end }}
+            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
+            {{- $extraNames := list }}
+            {{- range .Values.extraEnv }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+            {{- end }}
+            {{- $reranker := .Values.config.reranker | default dict }}
+            {{- $composeEnv := dict
+                  "HIDE_EMAIL" .Values.config.hideEmail
+                  "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
+                  "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
+                  "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
+                  "RERANKER_URL" $reranker.url
+                  "RERANKER_MODEL" $reranker.model
+                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat }}
+            {{- range $name, $value := $composeEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") (not (has $name $extraNames)) }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
 
             - name: HOME
               value: /home/user
@@ -3302,11 +3346,6 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /data/pipeshub/local-repos
             # Files kept with Local storage (uploads, record copies, skills) must
             # outlive the pod; under HOME they went with it.
-            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
-            {{- $extraNames := list }}
-            {{- range .Values.extraEnv }}
-            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
-            {{- end }}
             {{- if not (has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames) }}
             - name: PIPESHUB_LOCAL_STORAGE_DIR
               value: /data/pipeshub/local-storage
@@ -3326,6 +3365,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /root/.cache/ms-playwright
 
             {{- $trustProxy := .Values.trustProxy | default (ternary "1" "" .Values.ingress.enabled) }}
+            {{- /* An explicit 0 or false trusts no proxy: only an unset value falls back to the route's. */}}
+            {{- if and (.Values.httpRoute).enabled (not $trustProxy) (or (kindIs "invalid" .Values.trustProxy) (eq (toString .Values.trustProxy) "")) }}
+            {{- $trustProxy = .Values.httpRoute.trustProxy }}
+            {{- end }}
             {{- if $trustProxy }}
             - name: TRUST_PROXY
               value: {{ $trustProxy | quote }}
