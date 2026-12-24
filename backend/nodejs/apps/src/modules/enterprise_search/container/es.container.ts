@@ -86,7 +86,11 @@ import { ConnectorRepositoryToolsets } from '../../agent-harness/adapters/connec
 import { ConnectorToolRuleWriter } from '../../agent-harness/adapters/connector-tool-rule-writer';
 import { QueryPublicationAuthority } from '../../agent-harness/adapters/query-publication-authority';
 import { recordEventStreams } from '../../agent-harness/adapters/messaging/broker-trigger-source';
-import { createDedicatedMessageConsumer } from '../../../libs/services/message-broker.factory';
+import { IDLE_GROUP_S } from '../../../libs/services/pg-queue.service';
+import {
+  createCitationVerifyMessageConsumer,
+  createDedicatedMessageConsumer,
+} from '../../../libs/services/message-broker.factory';
 import { isRedisBroker, laneCount } from '../../../libs/utils/lane.utils';
 import {
   createGatewayTokenStores,
@@ -110,10 +114,19 @@ import { preparePolicyStore } from '../../agent-harness/adapters/configuration/p
 import { HarnessApproverDirectory } from '../../../libs/repositories/agent-harness/approver-directory/mongo';
 import { createApproverPeople } from '../../../libs/repositories/agent-harness/approver-directory';
 import {
+  agentHarnessSwitchedOn,
   isAgentHarnessInfrastructureReady,
   recordOrgHarnessReader,
   recordOrgSchedulesReader,
 } from '../../agent-harness/config';
+import { classifyError } from '../../../libs/utils/error-class';
+import { QueryCitationVerifier } from '../adapters/query-citation-verifier';
+import {
+  configureCitationTriggers,
+  dropCitationVerifyGroup,
+  KeyValueParkedRecords,
+  RecordIndexedSubscriber,
+} from '../services/citation-verification-triggers';
 import { sandboxBrokerEndpoint } from '../../agent-harness/adapters/configuration/sandbox-broker-endpoint';
 import { RedisLiveBus } from '../../agent-harness/adapters/redis/redis-live-bus';
 import {
@@ -171,6 +184,8 @@ const loggerConfig = {
 export class EnterpriseSearchAgentContainer {
   protected static instance: Container | null = null;
   protected static logger: Logger = Logger.getInstance(loggerConfig);
+  /** MEM-V2-CIT-3b: re-checks a record's memory citations once it is indexed; null with the harness switched off. */
+  protected static citationEvents: RecordIndexedSubscriber | null = null;
 
   static async initialize(
     configurationManagerConfig: ConfigurationManagerConfig,
@@ -320,6 +335,40 @@ export class EnterpriseSearchAgentContainer {
         jwtSecret: appConfig.jwtSecret,
         scopedJwtSecret: appConfig.scopedJwtSecret,
       }));
+      // MEM-V2-CIT-3b: citation checks ask the query service's verifier; they run only for orgs with the harness and memory on.
+      const citationVerifier = new QueryCitationVerifier(() => ({
+        aiBackend: appConfig.aiBackend,
+        jwtSecret: appConfig.jwtSecret,
+        scopedJwtSecret: appConfig.scopedJwtSecret,
+      }));
+      configureCitationTriggers({
+        verifier: citationVerifier,
+        // MEM-V2-CIT-5: the backfill of older answer citations' block references reads through the same client.
+        locator: citationVerifier,
+        parking: new KeyValueParkedRecords(keyValueStoreService),
+      });
+      if (agentHarnessSwitchedOn()) {
+        const citationEvents = new RecordIndexedSubscriber(() =>
+          createCitationVerifyMessageConsumer(
+            appConfig,
+            container.get<Logger>('Logger'),
+          ),
+        );
+        this.citationEvents = citationEvents;
+        void citationEvents.startWithRetry();
+      } else {
+        // Switched off, no consumer here reads the group: on PostgreSQL its durable rows would keep collecting a delivery
+        // per event. Dropped once idle; tried again after the idle window, when a process just stopped may have left it.
+        const drop = (): void => {
+          dropCitationVerifyGroup().catch((error: unknown) => {
+            this.logger.warn('citation_verify.group_not_dropped', {
+              error_class: classifyError(error),
+            });
+          });
+        };
+        drop();
+        setTimeout(drop, (IDLE_GROUP_S + 60) * 1000).unref();
+      }
       const modelAccountVault = createModelAccountVault(keyValueStoreService);
       const queryServiceEraser = new HarnessArtifactEraser(() => ({
         aiBackend: appConfig.aiBackend,
@@ -633,12 +682,16 @@ export class EnterpriseSearchAgentContainer {
 
   /** Stops the background loops and gives up their leader leases, ahead of the disposal that closes the stores. */
   static async quiesce(): Promise<void> {
+    await this.citationEvents?.stop();
+    this.citationEvents = null;
     if (this.instance) await stopAgentHarnessBackgroundServices(this.instance);
   }
 
   static async dispose(): Promise<void> {
     if (!this.instance) return;
     try {
+      await this.citationEvents?.stop();
+      this.citationEvents = null;
       await stopAgentHarnessBackgroundServices(this.instance);
       // Get only services that need to be disconnected
       const keyValueStoreService = this.instance.isBound('KeyValueStoreService')
