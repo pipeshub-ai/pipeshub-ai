@@ -9,6 +9,7 @@ import {
   createLegacyConversationDropTask,
   defaultPurgeSteps,
 } from './janitor-tasks';
+import { createInterruptedChatsTask } from './interrupted-chats-task';
 import { createTemporaryChatSweepTask } from './temporary-chat-task';
 
 /** Which legacy collections the chat sessions migration finished copying; a read that fails throws (nothing is dropped). */
@@ -34,10 +35,12 @@ export function createChatJanitorTasks(deps: {
     scopedJwtSecret: deps.appConfig.scopedJwtSecret,
     storageEndpoint: deps.appConfig.storage.endpoint,
   });
+  const steps = defaultPurgeSteps(config);
   return [
-    createConversationPurgeTask(defaultPurgeSteps(config)),
+    createConversationPurgeTask(steps),
     createDeletedAtBackfillTask(),
     createLegacyConversationDropTask(() => legacyCopiesMigrated(deps.kv)),
-    createTemporaryChatSweepTask(deps.appConfig),
+    createTemporaryChatSweepTask(deps.appConfig, steps),
+    createInterruptedChatsTask(),
   ];
 }

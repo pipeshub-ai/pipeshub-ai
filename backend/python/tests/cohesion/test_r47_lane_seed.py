@@ -57,6 +57,15 @@ def _load_seed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     return module
 
 
+def test_no_test_folder_is_imported_under_the_name_of_a_lane_module() -> None:
+    """pytest names a test folder's package from its highest ancestor with an ``__init__.py``. Without one in
+    ``tests/unit/harness``, its ``engines`` folder was imported as ``engines``, and the seed's ``import engines`` got it."""
+    tests = REPO_ROOT / "backend" / "python" / "tests"
+    top_level = {p.parent.name for p in tests.rglob("__init__.py") if not (p.parent.parent / "__init__.py").exists()}
+    assert "unit" in top_level
+    assert sorted(top_level & {p.stem for p in E2E.glob("*.py")}) == []
+
+
 def test_r46lane_fu2_the_projects_flag_is_off_by_default_so_the_lane_must_turn_it_on() -> None:
     flag = _projects_flag()
     text = FLAG_DEFS.read_text(encoding="utf-8")

@@ -11,6 +11,7 @@ methods; without a licence key a company-wide connector reads none of this (the 
 """
 
 import json
+import re
 from typing import (
     Any,
     Optional,
@@ -21,6 +22,7 @@ from app.config.constants.arangodb import (
     AccessRule,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.source_accounts import NOT_SOURCE_ACCOUNTS
 from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
 )
@@ -33,6 +35,7 @@ from app.ee.permission_sync.jira_comment_access import (
 from app.ee.permission_sync.jira_issue_security import (
     BROWSE_ISSUE_HOLDER_TYPES,
     HOLDER_GROUP,
+    HOLDER_GROUP_FIELD,
     HOLDER_USER,
     UNREADABLE_REASONS,
     IssueSecurityContext,
@@ -41,12 +44,17 @@ from app.ee.permission_sync.jira_issue_security import (
     classify_scheme_response,
     collect_paged_values,
     custom_field_ids_from_members,
+    field_group_entries,
+    field_group_ids,
+    group_members_digest,
     http_status_is_transient,
     index_members,
     level_group_external_id,
     level_group_grants,
     level_readers,
+    picker_group_external_id,
     plan_level_reread,
+    read_security_level,
     refuses_a_scope,
     roles_for_levels,
     scheme_has_no_levels,
@@ -67,9 +75,12 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import (
+    NotificationOutcome,
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.error_class import error_text
+from app.utils.log_redaction import redact_error_for_log
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 GROUP_PAGE_SIZE: int = 50
@@ -98,6 +109,11 @@ HOLDER_TYPE_SD_PORTAL_CUSTOMER: str = "sd.customer.portal.only"
 # App-only project role: its members are Atlassian apps, not people, so it grants nobody.
 ATLASSIAN_ADDONS_PROJECT_ROLE: str = "atlassian-addons-project-access"
 
+
+def _is_app_group(name: object) -> bool:
+    """An ``atlassian-addons`` group, whose members are app accounts: left out of every group read, on sync and reindex."""
+    return str(name or "").startswith("atlassian-addons")
+
 # Synthetic ORG-scope external ids for grants not tied to a concrete group or user.
 ORG_SCOPE_ANYONE_AUTHENTICATED: str = "anyone_authenticated"
 
@@ -109,6 +125,19 @@ ROLE_ACTOR_TYPE_GROUP: str = "atlassian-group-role-actor"
 
 # Marks a group a level names by a name no read resolved to an id: it names no group read, so its members are unknown.
 _UNRESOLVED_GROUP: str = "unresolved-group-name:"
+# Syncs in a row a group's members, or a role's group, may stay unread while their stored members are kept. A read that
+# fails for longer is not passing: the stored members may hold someone Jira has since removed, so the group is written
+# with no members and the role with the members read (``_unread_streaks``).
+UNREAD_SYNCS_BEFORE_CLOSE: int = 5
+UNREAD_STREAKS_KEY: str = "unread_streaks"
+# An address in a vendor's error message, masked before it is logged.
+_EMAIL_IN_TEXT = re.compile(r"[^\s@]+@[^\s@]+")
+
+
+def _holds_anyone(grants: list[Permission]) -> bool:
+    """A level's grants include ``anyone`` (``level_group_grants`` writes it as the organisation)."""
+    return any(g.entity_type == EntityType.ORG for g in grants)
+
 
 # Groups a reindex reads again per project to apply its issues' levels (``_reindex_level_readers``).
 REINDEX_GROUP_READS: int = 20
@@ -339,16 +368,19 @@ class JiraCloudPermissionsMixin:
                     )
                 except Exception as e:
                     self.logger.warning(
-                        f"{project_key}: skipping a malformed permission grant: {e}", exc_info=True
+                        f"{project_key}: skipping a malformed permission grant: {error_text(e)}", exc_info=True
                     )
                     continue
 
+            # A user list cut short still grants a licensed account it did not show (``_permissions_for_browse_grant``):
+            # an account outside the listing, so its address goes through the account check here.
+            await self._check_unlisted_holders(permissions, user_by_account_id or {})
             return permissions
 
         except Exception as e:
             # Couldn't determine the scheme (transport exhaustion / parse error): the caller
             # keeps the project's stored access.
-            self.logger.error(f"Error fetching permission scheme for project {project_key}: {e}", exc_info=True)
+            self.logger.error(f"Error fetching permission scheme for project {project_key}: {error_text(e)}", exc_info=True)
             return None
 
     async def _attach_browse_holders(
@@ -377,7 +409,7 @@ class JiraCloudPermissionsMixin:
             if stored not in ("", "?"):
                 await self._update_project_sync_checkpoint(project_key, browse_holders="?")
         except Exception as e:
-            self.logger.warning("Could not mark the Browse holders of %s unread: %s", project_key, e)
+            self.logger.warning("Could not mark the Browse holders of %s unread: %s", project_key, error_text(e))
 
     async def _read_browse_issue_holders(self, project_key: str) -> list[dict[str, Any]] | None:
         try:
@@ -396,7 +428,7 @@ class JiraCloudPermissionsMixin:
                 return None
             return browse_issue_holders(grants.json().get("permissions", []))
         except Exception as e:
-            self.logger.warning("Could not read the permission scheme of %s: %s", project_key, e)
+            self.logger.warning("Could not read the permission scheme of %s: %s", project_key, error_text(e))
             return None
 
     def _keeps_stored_grants(self, record: Record) -> bool:
@@ -407,6 +439,21 @@ class JiraCloudPermissionsMixin:
             context is not None and context.enforce
             and isinstance(record, TicketRecord) and not getattr(record, "rewrite_permissions", False)
         )
+
+    async def _check_unlisted_holders(self, permissions: list[Permission], listed: dict[str, "AppUser"]) -> None:
+        """A holder the user listing does not hold goes through the account check before its grant is written, so its
+        address passing to another account takes the earlier account's grants away. A listed person is checked by the
+        listing, under the id it lists them by. Raises when the stored users cannot be read: the caller then keeps the
+        project's stored access."""
+        if self.connector_name in NOT_SOURCE_ACCOUNTS:
+            return      # a personal connector links the person who set it up: its addresses are not checked
+        listed_emails = {(getattr(u, "email", None) or "").lower() for u in listed.values()}
+        pairs = [(p.email, p.external_id) for p in permissions
+                 if p.entity_type == EntityType.USER and p.email and p.external_id
+                 and p.external_id not in listed and p.email.lower() not in listed_emails]
+        accounts = self.data_entities_processor.source_accounts(self.connector_id)
+        if pairs and not await accounts.before_grants(pairs):
+            raise RuntimeError("The stored users could not be read; the project's grants are not written this run")
 
     def _permissions_for_browse_grant(
         self,
@@ -615,7 +662,7 @@ class JiraCloudPermissionsMixin:
             if not group_id or not group_name:
                 return None
 
-            if group_name.startswith("atlassian-addons"):
+            if _is_app_group(group_name):
                 self.logger.debug("Skipping system group: %s", group_name)
                 return None
 
@@ -664,7 +711,7 @@ class JiraCloudPermissionsMixin:
             return (group_id, group_name, user_group, app_users)
 
         except Exception as group_error:
-            self.logger.error(f"Failed to process group {group.get('name')}: {group_error}")
+            self.logger.error(f"Failed to process group {group.get('name')}: {error_text(group_error)}")
             # Unknown members, not no members: roles that include this group keep what is stored.
             self._kept_unread_access = True
             return (group.get("groupId"), group.get("name"), None, None)
@@ -679,6 +726,7 @@ class JiraCloudPermissionsMixin:
         self._group_ids_by_name = {}
         # A group this read leaves unread is unknown to level readers, though the graph keeps its stored members.
         self._group_members = {}
+        self._groups_complete = False
         if await self._copies_no_source_access():
             return {}
         try:
@@ -705,6 +753,7 @@ class JiraCloudPermissionsMixin:
                 return None
             if not groups:
                 self.logger.info("No groups found in Jira")
+                self._groups_complete = True  # read in full: no name resolves because there is no group
                 return {}
 
             self.logger.info(f"Found {len(groups)} groups. Fetching members...")
@@ -736,10 +785,28 @@ class JiraCloudPermissionsMixin:
                 # Add group to batch (with or without members)
                 user_groups_batch.append((user_group, _listed(app_users, listed)))
 
-            self._group_members = {k: v for k, v in groups_members_map.items() if v is not None}
+            # None for a group listed whose members were not read: unknown, never "no member" (``groups_complete``).
+            self._group_members = groups_members_map
+            unread = {group_id: (user_group, group_name) for group_id, group_name, user_group, app_users in
+                      (r for r in results if r is not None) if group_id and app_users is None}
+            closed_groups: list[tuple[AppUserGroup, list[AppUser]]] = []
+            closing = await self._unread_streaks(
+                "user_group", set(unread), {k for k, v in groups_members_map.items() if v is not None})
+            for group_id in closing:
+                user_group, group_name = unread[group_id]
+                self.logger.error(
+                    f"Group {group_name}: its members could not be read for {UNREAD_SYNCS_BEFORE_CLOSE} syncs in a row; "
+                    "writing it with no members, so no one Jira removed keeps access"
+                )
+                closed_groups.append((user_group or AppUserGroup(
+                    app_name=self.connector_name, connector_id=self.connector_id, source_user_group_id=group_id,
+                    name=group_name or group_id, org_id=self.data_entities_processor.org_id,
+                    description=f"Jira user group: {group_name or group_id}"), []))
 
             if self._user_read_unfinished:
                 user_groups_batch = await self._without_stored_members("user_group", user_groups_batch)
+            # After the short-read filter: the stored members it would keep are what the bound drops.
+            user_groups_batch.extend(closed_groups)
 
             # One transaction per group, as the Confluence connector writes them: a large
             # site's groups in a single transaction (one user lookup per membership) outlive
@@ -749,15 +816,21 @@ class JiraCloudPermissionsMixin:
                     await self.data_entities_processor.on_new_user_groups([entry])
             else:
                 self.logger.info("No groups with valid members to sync")
+            # After the writes: the owner is told only what was saved.
+            await self._tell_unread_closed(
+                "user_group", {g.source_user_group_id: g.name for g, _ in closed_groups if not closing[g.source_user_group_id]},
+                NotificationType.CONNECTOR_GROUP_SYNC_ERROR, "groups",
+                "Their stored members were removed and they were saved with none, until a sync reads them in full.")
 
             # A list cut short may miss a group that took a name since: no name resolves then.
             self._group_ids_by_name = {} if fetch_failed else group_ids_by_name
+            self._groups_complete = not fetch_failed
             return None if fetch_failed else groups_members_map
 
         except StoredAccessReadError:
             raise
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}")
+            self.logger.error(f"Error syncing user groups: {error_text(e)}")
             self._note_unread(None)
             await self._notify_group_sync_failed()
             return None
@@ -840,7 +913,7 @@ class JiraCloudPermissionsMixin:
                 start_at += len(batch_groups)
 
             except Exception as e:
-                self.logger.error(f"Error fetching groups at offset {start_at}: {e}")
+                self.logger.error(f"Error fetching groups at offset {start_at}: {error_text(e)}")
                 fetch_failed = True
                 self._note_unread(None)
                 break
@@ -858,8 +931,9 @@ class JiraCloudPermissionsMixin:
         """Fetch a project's roles + actors and build ``(AppRole, members)`` tuples.
 
         Returns ``(project_key, roles, failed)``. A role that includes a group whose
-        members could not be read is left out (keeping its stored members) and marks
-        the project as failed.
+        members could not be read is left out (keeping its stored members) and held in
+        ``_roles_unread``: the caller marks its project as failed unless the unread bound
+        closes it.
         """
         project_roles: list[tuple[AppRole, list[AppUser]]] = []
         role_skipped = False
@@ -923,53 +997,8 @@ class JiraCloudPermissionsMixin:
                         source_updated_at=None,
                     )
 
-                    member_users: list[AppUser] = []
-                    unreadable_group: Optional[str] = None
-
-                    for actor in actors:
-                        actor_type = actor.get("type", "")
-
-                        if actor_type == ROLE_ACTOR_TYPE_USER:
-                            actor_user = actor.get("actorUser", {})
-                            account_id = actor_user.get("accountId")
-                            email = actor_user.get("emailAddress")
-
-                            user = None
-                            if account_id:
-                                user = user_by_account_id.get(account_id)
-                            if not user and email:
-                                user = user_by_email.get(email.lower())
-
-                            if user:
-                                member_users.append(user)
-                            else:
-                                self.logger.debug(
-                                    f"  {project_key}/{role_name}: User not found - "
-                                    f"accountId={account_id}"
-                                )
-
-                        elif actor_type == ROLE_ACTOR_TYPE_GROUP:
-                            group_name = actor.get("name") or actor.get("displayName")
-                            group_id = actor.get("groupId") or self._group_ids_by_name.get(group_name or "")
-
-                            group_members: Optional[list[AppUser]] = []
-                            if group_id and group_id in groups_members_map:
-                                group_members = groups_members_map[group_id]
-                            else:
-                                self.logger.debug(
-                                    f"  {project_key}/{role_name}: Group actor '{group_name}' "
-                                    f"(id: {group_id}) not found in synced groups"
-                                )
-
-                            if group_members is None:
-                                unreadable_group = group_name or group_id
-                                break
-
-                            self.logger.debug(
-                                f"  {project_key}/{role_name}: Group actor '{group_name}' (id: {group_id}) "
-                                f"found {len(group_members)} members"
-                            )
-                            member_users.extend(group_members)
+                    member_users, unreadable_group = self._role_actor_members(
+                        f"{project_key}/{role_name}", actors, user_by_email, user_by_account_id, groups_members_map)
 
                     if unreadable_group:
                         # Saving the role now would drop that group's members from it. The group
@@ -980,14 +1009,14 @@ class JiraCloudPermissionsMixin:
                             f"members of group '{unreadable_group}' could not be read"
                         )
                         self._kept_after_refusal.append(("role", f"{project_key}_{role_id}"))
-                        role_skipped = True
+                        self._roles_unread.append((project_key, app_role, member_users, unreadable_group))
                         continue
 
                     project_roles.append((app_role, member_users))
 
                 except Exception as role_error:
                     self.logger.error(
-                        f"  {project_key}: Error processing role {role_name}: {role_error}"
+                        f"  {project_key}: Error processing role {role_name}: {error_text(role_error)}"
                     )
                     self._note_unread(None)
                     role_skipped = True
@@ -996,9 +1025,120 @@ class JiraCloudPermissionsMixin:
             return project_key, project_roles, role_skipped
 
         except Exception as project_error:
-            self.logger.error(f"Error syncing roles for project {project_key}: {project_error}")
+            self.logger.error(f"Error syncing roles for project {project_key}: {error_text(project_error)}")
             self._note_unread(None)
             return project_key, project_roles, True
+
+    async def _unread_streaks(self, kind: str, unread: set[str], read: set[str]) -> dict[str, bool]:
+        """Count, per ``kind`` (``user_group`` or ``role``), the syncs in a row that left each one unread, saved across
+        syncs; one read in full starts again at none and is told again if it closes later. Returns those unread for
+        ``UNREAD_SYNCS_BEFORE_CLOSE`` syncs or more, each with whether the owner was told (``_tell_unread_closed``): a
+        transient failure keeps the stored members, a lasting one does not. When the count cannot be read or saved, nothing
+        is closed this sync and the group and role sync goes on."""
+        try:
+            state = (await self.issues_sync_point.read_sync_point(UNREAD_STREAKS_KEY)) or {}
+            try:
+                streaks = json.loads(state.get(kind) or "{}")
+            except (TypeError, ValueError):
+                streaks = {}
+            if not isinstance(streaks, dict):
+                streaks = {}
+            told = set(self._told_unread_closed(state, kind))
+            now = {k: v for k, v in streaks.items() if k not in read and isinstance(v, int)}
+            now.update({k: now.get(k, 0) + 1 for k in unread})
+            told_now = told - read
+            if now != streaks or told_now != told:
+                await self.issues_sync_point.update_sync_point(UNREAD_STREAKS_KEY, {
+                    **state, kind: json.dumps(now, sort_keys=True), f"{kind}_told": json.dumps(sorted(told_now))})
+        except Exception as e:
+            self.logger.warning(f"Could not count the syncs that left a {kind} unread: {error_text(e)}")
+            return {}
+        return {k: k in told_now for k in unread if now[k] >= UNREAD_SYNCS_BEFORE_CLOSE}
+
+    @staticmethod
+    def _told_unread_closed(state: dict[str, Any], kind: str) -> list[str]:
+        try:
+            told = json.loads(state.get(f"{kind}_told") or "[]")
+        except (TypeError, ValueError):
+            told = []
+        return [str(t) for t in told] if isinstance(told, list) else []
+
+    async def _tell_unread_closed(
+        self, kind: str, names: dict[str, str], notification_type: NotificationType, what: str, outcome_text: str,
+    ) -> None:
+        """Tell the connector's owner which groups or roles a sync closed (``_unread_streaks``), once each: an id is marked
+        told only after the notice was sent, so a notice that was not sent goes out with the next close."""
+        if not names:
+            return
+        listed = sorted(names.values())
+        preview = ", ".join(listed[:10]) + (f", and {len(listed) - 10} more" if len(listed) > 10 else "")
+        outcome = await self.notify_and_wait(
+            type=notification_type,
+            severity=NotificationSeverity.WARNING,
+            title=self._notification_title(f"stopped keeping the stored members of {what} it could not read"),
+            message=(
+                f"Jira {what} whose members could not be read for {UNREAD_SYNCS_BEFORE_CLOSE} syncs in a row: {preview}. "
+                f"{outcome_text} So no one Jira removed from them keeps access through them."
+            ),
+        )
+        if outcome is not NotificationOutcome.SENT:
+            self.logger.info("The notice of closed %s was not delivered (%s); the next close sends it", what, outcome.value)
+            return
+        try:
+            state = (await self.issues_sync_point.read_sync_point(UNREAD_STREAKS_KEY)) or {}
+            told = sorted({*self._told_unread_closed(state, kind), *names})
+            await self.issues_sync_point.update_sync_point(UNREAD_STREAKS_KEY, {**state, f"{kind}_told": json.dumps(told)})
+        except Exception as e:
+            self.logger.warning(f"Could not record that the closed {what} were notified: {error_text(e)}")
+
+    @staticmethod
+    def _role_actor_group_name(actor: dict[str, Any]) -> Optional[str]:
+        group = actor.get("actorGroup") if isinstance(actor.get("actorGroup"), dict) else {}
+        return group.get("name") or actor.get("name") or actor.get("displayName")
+
+    def _role_actor_group_id(self, actor: dict[str, Any]) -> Optional[str]:
+        """A group actor's id: ``actorGroup.groupId``, where Get project role for project documents it ("As a group's name can
+        change, use of `groupId` is recommended to identify the group.",
+        https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-project-roles/), else one given beside it or the
+        id its name resolves to."""
+        group = actor.get("actorGroup") if isinstance(actor.get("actorGroup"), dict) else {}
+        return group.get("groupId") or actor.get("groupId") or self._group_ids_by_name.get(self._role_actor_group_name(actor) or "")
+
+    def _role_actor_members(
+        self, where: str, actors: list[dict[str, Any]], user_by_email: dict[str, AppUser],
+        user_by_account_id: dict[str, AppUser], groups_members_map: dict[str, Optional[list[AppUser]]],
+    ) -> tuple[list[AppUser], Optional[str]]:
+        """A project role's members from its actors: users by account, then email; groups from ``groups_members_map``.
+        Returns ``(members, the first group whose members are not known)``: one not read, without an id, or outside
+        ``groups_members_map``. With a group named, the members are the others' only and the caller treats the role as
+        unread."""
+        member_users: list[AppUser] = []
+        unknown: Optional[str] = None
+        for actor in actors:
+            actor_type = actor.get("type", "")
+            if actor_type == ROLE_ACTOR_TYPE_USER:
+                actor_user = actor.get("actorUser", {})
+                account_id = actor_user.get("accountId")
+                email = actor_user.get("emailAddress")
+                user = user_by_account_id.get(account_id) if account_id else None
+                if not user and email:
+                    user = user_by_email.get(email.lower())
+                if user:
+                    member_users.append(user)
+                else:
+                    self.logger.debug(f"  {where}: User not found - accountId={account_id}")
+            elif actor_type == ROLE_ACTOR_TYPE_GROUP:
+                if _is_app_group(self._role_actor_group_name(actor)):
+                    continue  # left out of the group read on purpose (``_process_group``): app accounts, not people
+                # ProjectRoleGroup requires no field: a group with no id, or one outside the groups read, has members
+                # unknown, which is never "no members".
+                group_id = self._role_actor_group_id(actor)
+                group_members = groups_members_map.get(group_id) if group_id else None
+                if group_members is None:
+                    unknown = unknown or group_id or actor.get("name") or actor.get("displayName") or "a group with no id"
+                    continue
+                member_users.extend(group_members)
+        return member_users, unknown
 
     async def _sync_project_roles(
         self,
@@ -1038,6 +1178,7 @@ class JiraCloudPermissionsMixin:
         total_roles = 0
         total_members = 0
         failed_project_keys: list[str] = []
+        self._roles_unread = []
 
         # Fetch each project's roles concurrently (read-only); batch the single write below.
         role_fetch_results = await self._map_bounded(
@@ -1054,6 +1195,21 @@ class JiraCloudPermissionsMixin:
             self._role_members.update({role.source_role_id: members for role, members in project_roles})
             total_roles += len(project_roles)
             total_members += sum(len(members) for _, members in project_roles)
+        closed = await self._unread_streaks(
+            "role", {role.source_role_id for _, role, _, _ in self._roles_unread}, {role.source_role_id for role, _ in roles_to_sync})
+        closed_roles: list[tuple[AppRole, list[AppUser]]] = []
+        for project_key, role, members, group in self._roles_unread:
+            if role.source_role_id not in closed:
+                # Its stored members are kept this sync, as the failure notice says.
+                if project_key not in failed_project_keys:
+                    failed_project_keys.append(project_key)
+                continue
+            # Its level readers stay unknown (no ``_role_members`` entry): issues that read through it wait.
+            self.logger.error(
+                f"Role {role.name}: the members of its group '{group}' could not be read for {UNREAD_SYNCS_BEFORE_CLOSE} "
+                "syncs in a row; writing it with the members that were read, so no one Jira removed keeps access"
+            )
+            closed_roles.append((role, members))
 
         if failed_project_keys:
             preview = ", ".join(failed_project_keys[:10])
@@ -1077,6 +1233,8 @@ class JiraCloudPermissionsMixin:
 
         if self._user_read_unfinished:
             roles_to_sync = await self._without_stored_members("role", roles_to_sync)
+        # After the short-read filter: the stored members it would keep are what the bound drops.
+        roles_to_sync.extend(closed_roles)
 
         # Step 4: Sync all roles in batch
         if roles_to_sync:
@@ -1086,6 +1244,12 @@ class JiraCloudPermissionsMixin:
             )
         else:
             self.logger.info("No project roles to sync")
+        # After the write: the owner is told only what was saved.
+        await self._tell_unread_closed(
+            "role", {role.source_role_id: role.name for role, _ in closed_roles if not closed[role.source_role_id]},
+            NotificationType.CONNECTOR_ROLE_SYNC_ERROR, "project roles",
+            "They were saved with the members read this sync; the members of the group that could not be read stay out "
+            "until a sync reads it in full.")
 
     async def _sync_project_lead_roles(
         self,
@@ -1153,7 +1317,7 @@ class JiraCloudPermissionsMixin:
 
             except Exception as lead_error:
                 self._kept_unread_access = True
-                self.logger.error(f"Error processing lead for project {project.get('key')}: {lead_error}")
+                self.logger.error(f"Error processing lead for project {project.get('key')}: {error_text(lead_error)}")
                 continue
 
         # A lead not read (its project failed, or the short user list lacks them) is unknown to level readers.
@@ -1195,6 +1359,7 @@ class JiraCloudPermissionsMixin:
         context = IssueSecurityContext(
             knowledge=knowledge,
             scheme_id=scheme_id,
+            group_names_are_ids=False,  # GroupName.groupId "uniquely identifies the group"; a name may be another's id
             scheme_forbidden=response.status == HttpStatusCode.FORBIDDEN.value,
             defer_checkpoint=http_status_is_transient(response.status),
             read_status=response.status if knowledge == SchemeKnowledge.UNKNOWN else None,
@@ -1234,7 +1399,10 @@ class JiraCloudPermissionsMixin:
             members = (True, index_members(values))
             if cached:
                 self._scheme_members[scheme_id] = members
-        context.members_readable, context.members_by_level = members
+        # A group holder is "`parameter` : group name, `value` : group ID" (api-group-permission-schemes): one with no id is
+        # resolved by name to the group listed with it, or to no group, never granted by its name (``_by_group_id``).
+        context.members_readable = members[0]
+        context.members_by_level = {lid: self._by_group_id(holders) for lid, holders in members[1].items()}
         context.custom_field_ids = custom_field_ids_from_members(context.members_by_level)
         return context
 
@@ -1283,63 +1451,179 @@ class JiraCloudPermissionsMixin:
             grants, skipped = level_group_grants(
                 self._by_group_id(holders), project_key=project_key, user_by_id=users, app_roles_mapping=self._level_roles_by_id())
             # A user holder outside the directory reads nothing, so it leaves the others known; any other holder skipped
-            # (an unmapped application role) may hold anyone.
-            out[level_id] = None if set(skipped) - {HOLDER_USER} else level_readers(
+            # (an unmapped application role) may hold anyone, which a level that holds ``anyone`` already does.
+            out[level_id] = None if set(skipped) - {HOLDER_USER} and not _holds_anyone(grants) else level_readers(
                 grants, self._group_members, self._role_members)
         return out
 
-    def _by_group_id(self, holders: list[Any]) -> list[Any]:
-        """A level's holders with each group named only by its name resolved to its id (``_group_ids_by_name``): members are
-        held by group id, and a name may equal another group's id. One that does not resolve names no group read."""
+    @staticmethod
+    def _field_group_levels(security: IssueSecurityContext) -> list[str]:
+        """The levels where a group picker can make someone Browse names on an issue read it alone (``_reads_alone``): a
+        ``groupCustomField`` holder, in a project whose Browse holders name people on each issue."""
+        if not security.browse_holders:
+            return []
+        return sorted(lid for lid, holders in security.members_by_level.items()
+                      if any(isinstance(h, dict) and h.get("type") == HOLDER_GROUP_FIELD for h in holders))
+
+    async def _save_field_groups(
+        self, project_key: str, field_levels: list[str], stored: dict[str, Any], *, every_issue: bool, reread_levels: set[str],
+    ) -> None:
+        """Save, per level of ``field_levels``, the groups the group pickers of its issues select with a digest of their
+        members, so the next sync reads the level's issues again when one of those groups changes (and only then).
+        A level whose every stored issue was read this sync holds only the groups seen; any other adds them to those
+        saved. After a failed issue the saved digests stay and a group first seen is saved unread, so the next sync
+        reads the level again."""
+        to_save: dict[str, dict[str, str]] = {}
+        for lid in field_levels:
+            kept = stored.get(lid) if isinstance(stored.get(lid), dict) else {}
+            seen = self._field_groups_seen.get(lid, set())
+            if self._issue_build_failures:
+                to_save[lid] = {**dict.fromkeys(seen, "?"), **kept}
+                continue
+            groups = seen if every_issue or lid in reread_levels else {*kept, *seen}
+            to_save[lid] = {gid: group_members_digest(self._group_members.get(gid, [] if self._groups_complete else None))
+                            for gid in sorted(groups)}
+        if to_save != stored:
+            await self._update_project_sync_checkpoint(project_key, level_field_groups=json.dumps(to_save, sort_keys=True))
+
+    def _by_group_id(self, holders: list[Any], names: dict[str, str] | None = None) -> list[Any]:
+        """A level's holders with each group named only by its name resolved to its id (``names``, by default this sync's
+        ``_group_ids_by_name``): members are held by group id, and a name may equal another group's id. One that does not
+        resolve names no group read."""
+        names = self._group_ids_by_name if names is None else names
         out = []
         for holder in holders:
             if isinstance(holder, dict) and holder.get("type") == HOLDER_GROUP and not holder.get("value"):
                 name = str(holder.get("parameter") or "")
-                out.append({**holder, "value": self._group_ids_by_name.get(name) or f"{_UNRESOLVED_GROUP}{name}"})
+                out.append({**holder, "value": names.get(name) or f"{_UNRESOLVED_GROUP}{name}"})
             else:
                 out.append(holder)
         return out
 
-    def _level_roles_by_id(self) -> dict[str, list[dict[str, Any]]]:
+    def _level_roles_by_id(self, names: dict[str, str] | None = None) -> dict[str, list[dict[str, Any]]]:
         """``_level_roles`` with each group named only by its name resolved to its id, as ``_by_group_id``."""
-        return {key: [g if g.get("groupId") else {**g, "groupId": self._group_ids_by_name.get(str(g.get("name") or ""))
+        names = self._group_ids_by_name if names is None else names
+        return {key: [g if g.get("groupId") else {**g, "groupId": names.get(str(g.get("name") or ""))
                                                   or f"{_UNRESOLVED_GROUP}{g.get('name')}"} for g in groups]
                 for key, groups in self._level_roles.items()}
 
     async def _reindex_level_readers(
-        self, security: IssueSecurityContext, project_key: str, synced: dict[str, AppUser],
-    ) -> dict[str, frozenset[tuple[str, str]] | None]:
-        """``_level_readers`` for a reindex, from members read now: the sync's are as old as the last sync, and a person Jira
-        removed since must not read an issue alone through them. The groups the levels name are read again, at most
-        ``REINDEX_GROUP_READS`` per project, from the accounts a sync would hold (``_member_directory``). A role or a project
-        lead, one not read in full, or one past the cap is unknown: its level grants no one alone (``LEVEL_MEMBERS_UNREAD``),
-        and the issue waits for the next sync. The sync's member maps are left as they are."""
+        self, security: IssueSecurityContext, project_key: str, synced: dict[str, AppUser], level_id: str | None,
+        fields: dict[str, Any] | None = None,
+    ) -> set[str]:
+        """Add the readers of ``level_id`` (``_level_readers``) to ``security`` for a reindex, from members read now: the
+        sync's are as old as the last sync, and a person Jira removed since must not read an issue alone through them.
+
+        Only the level of the issue being reindexed, and only while Browse names people on each issue: level readers are read
+        by nothing else (``_reads_alone``, which returns at once without such holders), so any other read changes no access.
+        The groups, project roles and project lead the level names are read again, each once per reindex, from the accounts
+        a sync would hold (``_member_directory``) and as the sync resolves them (``_role_actor_members``, the lead's account),
+        groups at most ``REINDEX_GROUP_READS`` per project. One not read in full, or a group past the cap (a role's too), is
+        unknown: its level grants no one alone (``LEVEL_MEMBERS_UNREAD``), and the issue waits for the next sync, as is a group
+        named only by its name: the names held are the last sync's, and Jira may have given that name to another group since.
+        The sync's member maps are left as they are. The groups the issue's group pickers select for the level are read the same way
+        (``group_members``); returns their ids."""
+        if not security.browse_holders or level_id not in security.members_by_level:
+            return set()
         users = {**{u.source_user_id: u for u in self._listed_without_email() if u.source_user_id}, **synced}
-        groups: dict[str, list[AppUser]] = {}
-        tried: set[str] = set()
-        out: dict[str, frozenset[tuple[str, str]] | None] = {}
-        for level_id, holders in security.members_by_level.items():
-            grants, skipped = level_group_grants(
-                self._by_group_id(holders), project_key=project_key, user_by_id=self._grant_directory(synced),
-                app_roles_mapping=self._level_roles_by_id())
-            if set(skipped) - {HOLDER_USER}:
-                out[level_id] = None
-                continue
-            for grant in grants:
-                group_id = str(grant.external_id)
-                if (grant.entity_type != EntityType.GROUP or group_id in tried or len(tried) >= REINDEX_GROUP_READS
-                        or group_id.startswith(_UNRESOLVED_GROUP)):
-                    continue
-                tried.add(group_id)
-                try:
-                    ids, ok = await self._fetch_group_members(group_id, group_id, note=False)
-                except Exception as e:
-                    self.logger.warning(f"Could not read the members of group {group_id} for a reindex: {e}")
-                    ok = False
-                if ok:
-                    groups[group_id] = [users[i] for i in ids if i in users]
-            out[level_id] = level_readers(grants, groups, {})
-        return out
+        for entry in field_group_entries(security.members_by_level[level_id], fields or {}):
+            if _is_app_group(entry.get("name")) and isinstance(entry.get("groupId"), str) and entry["groupId"]:
+                # As the sync leaves it out of every group read: no member, and nothing read.
+                security.reindex_groups.setdefault(entry["groupId"], [])
+        picked, _ = field_group_ids(security.members_by_level[level_id], fields or {})
+        for group_id in sorted(picked):
+            await self._reindex_group_members(security, group_id, users)
+        security.group_members = security.reindex_groups
+        if security.level_readers is None:
+            security.level_readers = {}
+        if level_id in security.level_readers:
+            return picked
+        grants, skipped = level_group_grants(
+            self._by_group_id(security.members_by_level[level_id], {}), project_key=project_key,
+            user_by_id=self._grant_directory(synced), app_roles_mapping=self._level_roles_by_id({}))
+        if set(skipped) - {HOLDER_USER} and not _holds_anyone(grants):
+            security.level_readers[level_id] = None
+            return picked
+        for grant in grants:
+            if grant.entity_type == EntityType.GROUP:
+                await self._reindex_group_members(security, str(grant.external_id), users)
+            elif grant.entity_type == EntityType.ROLE and str(grant.external_id) not in security.reindex_roles:
+                security.reindex_roles[str(grant.external_id)] = await self._reindex_role_members(
+                    security, project_key, str(grant.external_id), users)
+        security.level_readers[level_id] = level_readers(grants, security.reindex_groups, security.reindex_roles)
+        return picked
+
+    async def _reindex_group_members(
+        self, security: IssueSecurityContext, group_id: str, users: dict[str, AppUser],
+    ) -> list[AppUser] | None:
+        """A group's members for a reindex, read once (``reindex_groups``). None when not read in full or past the cap."""
+        groups = security.reindex_groups
+        if group_id not in groups:
+            if len(groups) >= REINDEX_GROUP_READS or group_id.startswith(_UNRESOLVED_GROUP):
+                return None
+            try:
+                ids, ok = await self._fetch_group_members(group_id, group_id, note=False)
+            except Exception as e:
+                self.logger.warning(f"Could not read the members of group {group_id} for a reindex: {error_text(e)}")
+                ok = False
+            groups[group_id] = [users[i] for i in ids if i in users] if ok else None
+        return groups[group_id]
+
+    async def _reindex_role_members(
+        self, security: IssueSecurityContext, project_key: str, role_id: str, users: dict[str, AppUser],
+    ) -> list[AppUser] | None:
+        """The members of a level's role (``<key>_<role id>``) or project lead (``<key>_projectLead``) for a reindex, as
+        ``_fetch_project_roles`` and ``_sync_project_lead_roles`` read them. None when not read in full. Get project: "the
+        project description, issue types, and project lead are included in all responses by default"; Get project role for
+        project returns "a project role's details and actors associated with the project"
+        (https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/, .../api-group-project-roles/)."""
+        try:
+            if role_id == f"{project_key}_projectLead":
+                response = await self._call_with_retry(
+                    lambda ds: ds.get_project(projectIdOrKey=project_key, expand="lead"), ctx=f"lead of project {project_key}")
+                body = response.json() if response.status == HttpStatusCode.OK.value else None
+                if not isinstance(body, dict):
+                    self._warn_reindex_read_failed(f"Get project {project_key}", response)
+                    return None
+                lead = body.get("lead") if isinstance(body.get("lead"), dict) else {}
+                return [users[lead["accountId"]]] if lead.get("accountId") in users else []
+            response = await self._call_with_retry(
+                lambda ds: ds.get_project_role(
+                    projectIdOrKey=project_key, id=int(role_id.removeprefix(f"{project_key}_")), excludeInactiveUsers=True),
+                ctx=f"role {role_id} for a reindex")
+            body = response.json() if response.status == HttpStatusCode.OK.value else None
+            actors = body.get("actors") if isinstance(body, dict) else None
+            if not isinstance(actors, list):
+                self._warn_reindex_read_failed(f"Get project role {role_id}", response)
+                return None
+            actor_groups = {gid: await self._reindex_group_members(security, gid, users) for actor in actors
+                            if isinstance(actor, dict) and actor.get("type") == ROLE_ACTOR_TYPE_GROUP
+                            and not _is_app_group(self._role_actor_group_name(actor))
+                            and (gid := self._role_actor_group_id(actor))}
+            members, unread = self._role_actor_members(
+                f"{project_key}/{role_id}", [a for a in actors if isinstance(a, dict)],
+                {u.email.lower(): u for u in users.values() if u.email}, users, actor_groups)
+            if unread:
+                self.logger.warning(f"Role {role_id} for a reindex: the members of its group {unread} are not known")
+                return None
+            return members
+        except Exception as e:
+            self.logger.warning(f"Could not read the members of {role_id} for a reindex: {error_text(e)}")
+            return None
+
+    def _warn_reindex_read_failed(self, operation: str, response: Any) -> None:  # noqa: ANN401
+        """Log a read a reindex could not use: the operation, its HTTP status and Jira's own error messages
+        (ErrorCollection.errorMessages, https://developer.atlassian.com/cloud/jira/platform/rest/v3/intro/#status-codes),
+        masked (``redact_error_for_log``) with any address in them replaced. ``errors`` is left out: it echoes input values."""
+        try:
+            messages = response.json().get("errorMessages")
+        except Exception:
+            messages = None
+        text = "; ".join(m for m in messages if isinstance(m, str)) if isinstance(messages, list) else ""
+        self.logger.warning(
+            "%s for a reindex: HTTP %s %s; its level grants no one alone until the next sync", operation,
+            getattr(response, "status", None), _EMAIL_IN_TEXT.sub("[email]", redact_error_for_log(text, max_len=300)),
+        )
 
     def _plan_level_reread(
         self, security: IssueSecurityContext, stored: dict[str, str] | None, *, is_new_project: bool,
@@ -1355,16 +1639,39 @@ class JiraCloudPermissionsMixin:
         """Write the record group of each level: its holders that name the same people on every
         issue, once (``level_group_grants``). A level the scheme no longer lists is written with
         none, so its issues close at once. One write per level, whatever the number of its issues."""
+        groups = await self._level_group_entries(project_id, project_key, security, [(lid, None) for lid in level_ids],
+                                                 user_by_account_id)
+        if groups:
+            await self.data_entities_processor.on_new_record_groups(groups)
+
+    async def _level_group_entries(
+        self, project_id: str, project_key: str, security: IssueSecurityContext, levels: list[tuple[str, set[str] | None]],
+        user_by_account_id: dict[str, AppUser],
+    ) -> list[tuple[RecordGroup, list[Permission]]]:
+        """The record groups ``_write_level_groups`` writes, one per ``(level, picked)``. With ``picked``, the record group
+        of the level's issues whose group pickers select those groups (``picker_group_external_id``): the same holders, and
+        those groups."""
         groups: list[tuple[RecordGroup, list[Permission]]] = []
-        for level_id in level_ids:
+        for level_id, picked in levels:
+            # As the readers resolve them (``_level_readers``), so the group grants the people they match.
             grants, skipped = level_group_grants(
-                security.members_by_level.get(level_id, []), project_key=project_key,
-                user_by_id=user_by_account_id, app_roles_mapping=self._level_roles,
+                self._by_group_id(security.members_by_level.get(level_id, [])), project_key=project_key,
+                user_by_id=user_by_account_id, app_roles_mapping=self._level_roles_by_id(),
             )
+            external_id = picker_group_external_id(project_id, level_id, picked) if picked \
+                else level_group_external_id(project_id, level_id)
+            if not self._groups_complete and any(
+                    g.entity_type == EntityType.GROUP and str(g.external_id).startswith(_UNRESOLVED_GROUP) for g in grants) and \
+                    await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, external_id) is not None:
+                # A group named only by its name, with the group list not read in full: unknown, not gone. The stored group
+                # keeps its grants until a sync reads the list.
+                await self.data_entities_processor.note_kept_record_group(self.connector_id, external_id)
+                continue
+            grants += [Permission(entity_type=EntityType.GROUP, external_id=gid, type=PermissionType.READ)
+                       for gid in sorted(picked or ()) if gid not in {g.external_id for g in grants}]
             if skipped:
                 self.logger.warning(
                     f"Security level {level_id} of {project_key}: holders of type {skipped} were not granted")
-                external_id = level_group_external_id(project_id, level_id)
                 # Only an unfinished user read leaves a user holder unknown; a role holder resolves (or not) from the role
                 # list the levels apply (``roles_for_levels``), so past its bound the group drops the roles' groups.
                 if self._user_read_unfinished and HOLDER_USER in skipped and await \
@@ -1375,7 +1682,7 @@ class JiraCloudPermissionsMixin:
             groups.append((RecordGroup(
                 id=str(uuid4()),
                 org_id=self.data_entities_processor.org_id,
-                external_group_id=level_group_external_id(project_id, level_id),
+                external_group_id=external_id,
                 parent_external_group_id=project_id,
                 connector_id=self.connector_id,
                 connector_name=self.connector_name,
@@ -1386,8 +1693,7 @@ class JiraCloudPermissionsMixin:
                 access_rule=AccessRule.RESTRICTED,
                 access_only=True,  # its issues are listed where they are filed, not under it
             ), grants))
-        if groups:
-            await self.data_entities_processor.on_new_record_groups(groups)
+        return groups
 
     async def _ensure_level_group(
         self, project_id: str, project_key: str, security: IssueSecurityContext, level_id: str | None,
@@ -1396,14 +1702,75 @@ class JiraCloudPermissionsMixin:
         """Outside a sync: write the level's record group with the holders read now, as a sync does (a level added
         since, or holders changed since: the issue inherits the group). Returns the holder types its grants would
         skip, so the caller keeps the stored record rather than write a partial audience (application roles are
-        read by the sync)."""
-        _, skipped = level_group_grants(
-            security.members_by_level.get(level_id or "", []), project_key=project_key,
-            user_by_id=user_by_account_id, app_roles_mapping=self._level_roles,
+        read by the sync). A group named only by its name is left to the sync too: the names held are the last sync's."""
+        grants, skipped = level_group_grants(
+            self._by_group_id(security.members_by_level.get(level_id or "", []), {}), project_key=project_key,
+            user_by_id=user_by_account_id, app_roles_mapping=self._level_roles_by_id({}),
         )
+        if any(g.entity_type == EntityType.GROUP and str(g.external_id).startswith(_UNRESOLVED_GROUP) for g in grants):
+            skipped = [*skipped, HOLDER_GROUP]
         if not skipped and level_id:
             await self._write_level_groups(project_id, project_key, security, [level_id], user_by_account_id)
         return skipped
+
+    async def _ensure_picker_group(
+        self, record: Record, project_id: str, project_key: str, security: IssueSecurityContext, fields: dict[str, Any],
+        user_by_account_id: dict[str, AppUser], *, once: bool = True,
+    ) -> None:
+        """Write the record group a leveled issue inherits when its group pickers select groups (``picker_group_external_id``)
+        before the issue is written; ``once`` per project sync."""
+        level_id = read_security_level(fields)[1]
+        picked, _ = field_group_ids(security.members_by_level.get(level_id or "", []), fields)
+        if not level_id or not picked or record.access_group_external_id != picker_group_external_id(project_id, level_id, picked):
+            return
+        self._picker_groups_used.add(record.access_group_external_id)
+        if once and record.access_group_external_id in self._picker_groups_written:
+            return
+        await self._write_picker_groups(project_id, project_key, security, [(level_id, sorted(picked))], user_by_account_id)
+
+    async def _write_picker_groups(
+        self, project_id: str, project_key: str, security: IssueSecurityContext, picks: list[tuple[str, list[str]]],
+        user_by_account_id: dict[str, AppUser],
+    ) -> None:
+        """Write the record group of each ``(level, picked groups)`` (``picker_group_external_id``), one write per level: the
+        level's holders that name the same people on every issue and those groups, or no grant when the level no longer
+        gives one (``_field_group_levels``)."""
+        field_levels = self._field_group_levels(security)
+        by_level: dict[str, list[list[str]]] = {}
+        for level_id, group_ids in picks:
+            by_level.setdefault(level_id, []).append(list(group_ids))
+        for level_id, picked in by_level.items():
+            if level_id in field_levels:
+                groups = await self._level_group_entries(
+                    project_id, project_key, security, [(level_id, set(gids)) for gids in picked], user_by_account_id)
+            else:
+                groups = [(RecordGroup(
+                    id=str(uuid4()), org_id=self.data_entities_processor.org_id,
+                    external_group_id=picker_group_external_id(project_id, level_id, set(gids)),
+                    parent_external_group_id=project_id, connector_id=self.connector_id, connector_name=self.connector_name,
+                    name=f"Security level: {security.level_names.get(level_id, level_id)}", group_type=RecordGroupType.PROJECT,
+                    inherit_permissions=True, access_rule=AccessRule.RESTRICTED, access_only=True,
+                ), []) for gids in picked]
+            if groups:
+                await self.data_entities_processor.on_new_record_groups(groups)
+            if level_id in field_levels:
+                for gids in picked:
+                    self._picker_groups_written[picker_group_external_id(project_id, level_id, set(gids))] = (level_id, gids)
+
+    async def _save_picker_groups(
+        self, project_key: str, stored: list[tuple[str, list[str]]], *, every_issue: bool, reread_levels: set[str],
+    ) -> None:
+        """Save the record groups of picked groups the next sync writes before any issue (``_write_picker_groups``): those
+        written with grants this sync, less one no issue inherits now when every stored issue of its level was written. After
+        a failed issue every saved one stays, so one a failed issue may still inherit is written again (or closed)."""
+        keep = {(lid, tuple(gids)) for ext, (lid, gids) in self._picker_groups_written.items()
+                if ext in self._picker_groups_used or not (every_issue or lid in reread_levels)}
+        if self._issue_build_failures:
+            keep |= {(lid, tuple(gids)) for lid, gids in stored}
+            keep |= {(lid, tuple(gids)) for lid, gids in self._picker_groups_written.values()}
+        to_save = sorted([lid, list(gids)] for lid, gids in keep)
+        if to_save != sorted([lid, gids] for lid, gids in stored):
+            await self._update_project_sync_checkpoint(project_key, picker_groups=json.dumps(to_save))
 
     async def _record_security_levels(
         self, project_key: str, levels: dict[str, str], *, force: bool = False,

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections import OrderedDict
 from contextvars import ContextVar
-from functools import cache
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional
 
 from app import edition
@@ -20,6 +20,7 @@ from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_flags import AGENT_HARNESS_WORKER_ENABLED, env_flag
 from app.utils.env_utils import high_accuracy_mode
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
+    CONFIG.ENABLE_SEARCH_RERANK: False,
 }
 
 # Flags read here that the Labs page does not list (set in the platform settings directly), so Node's registry
@@ -282,9 +284,9 @@ async def _platform_flag(
     Resolution order (first hit wins):
     0. the stages a pinned run is bound to (``bind_pinned_stages``)
     1. ``config_service`` — live read of the platform settings the Labs UI writes,
-       via the shared ``read_platform_feature_flag`` helper (``use_cache=False``,
-       so flipping the flag in Labs takes effect on the next request instead of
-       after a service restart)
+       via the shared ``read_platform_feature_flag`` helper, from the config cache:
+       a save in Labs invalidates the key in every process, so a flip still takes
+       effect on the next request (uncached, a chat read the settings about a dozen times)
     2. ``FeatureFlagService`` — only reachable in services that wire an
        ``EtcdProvider`` (the connectors service); the query service does not, which
        is why the ``config_service`` read above is the primary path
@@ -294,7 +296,9 @@ async def _platform_flag(
     if pinned is not None:
         return pinned
     if config_service is not None:
-        return await read_platform_feature_flag(
+        # An admin page's gate ("raise") asks the store itself: it answers 503 when the store cannot, never from the cache.
+        read = partial(read_platform_feature_flag, use_cache=on_unreadable != "raise")
+        return await read(
             flag, config_service, fail_closed=fail_closed, on_unreadable=on_unreadable
         )
 
@@ -304,7 +308,7 @@ async def _platform_flag(
         service = FeatureFlagService.get_service()
     except Exception as e:
         fallback = False if fail_closed else platform_flag_default(flag)
-        logger.warning(f"FeatureFlagService unavailable for {flag}, treating it as {fallback}: {e}")
+        logger.warning(f"FeatureFlagService unavailable for {flag}, treating it as {fallback}: {error_text(e)}")
         return fallback
     if not service.flags_known() and flag_safe_value(flag) == "refuse":
         # The settings have never been read in this process: refused, as when they cannot be read.
@@ -326,13 +330,16 @@ async def is_api_toolsets_enabled(
     )
 
 
-async def is_actions_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:
+async def is_actions_enabled(
+    config_service: Optional["ConfigurationService"] = None, *, on_unreadable: OnUnreadable = "safe",
+) -> bool:
     """Deployment-level gate for Actions: agents may only load/use toolset
     (connector) tools when this is true. Source of truth is the
     ``ENABLE_ACTIONS`` platform feature flag. Defaults to ENABLED; admins
     may opt out from Labs, and an outage of the store never undoes that.
+    ``on_unreadable="raise"`` is the toolset routes' gate, as for API Toolsets.
     """
-    return await _platform_flag(config_service, CONFIG.ENABLE_ACTIONS)
+    return await _platform_flag(config_service, CONFIG.ENABLE_ACTIONS, on_unreadable=on_unreadable)
 
 
 async def is_mcp_enabled(
@@ -472,7 +479,7 @@ async def knowledge_graph_flags(
         else:
             try:
                 settings = await config_service.get_config(
-                    PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True,
+                    PLATFORM_SETTINGS_KEY, default={}, use_cache=True, raise_on_error=True,
                 )
             except Exception as e:
                 error_class.log_failure(
@@ -692,6 +699,16 @@ async def is_kh_scope_listing_enabled(config_service: Optional["ConfigurationSer
     if config_service is None:
         return False
     return await read_platform_feature_flag(CONFIG.ENABLE_KH_SCOPE_LISTING, config_service, use_cache=True)
+
+
+async def is_search_rerank_enabled(config_service: ConfigurationService | None = None) -> bool:
+    """Whether chat and agent searches outside a Private mode rerank with the deployment's
+    rerank service (``ENABLE_SEARCH_RERANK``). Read on every such search, through the config
+    cache; a save in Labs invalidates it everywhere. Defaults to DISABLED, and settings that
+    cannot be read answer disabled too: nothing is sent."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(CONFIG.ENABLE_SEARCH_RERANK, config_service, use_cache=True)
 
 
 PARSE_NOW_DEFAULT_WAIT_SECONDS = 55

@@ -262,6 +262,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     notFound: { type: Schema.Types.Mixed, default: undefined },
     // R32REPO-FU-1: what the run tried and could not do (a declined clone); worded the same way, its `line` left out.
     limits: { type: Schema.Types.Mixed, default: undefined },
+    // The answer used a deleted record and was removed whole (`rowWithoutRecords`), worded by the web app.
+    sourceRemoved: { type: Boolean, default: undefined },
     // A durable run's answer (P2.5a): the turn's confidentiality label. It names
     // records and live items, so it is never read unless asked for by name.
     label: { type: Schema.Types.Mixed, select: false },
@@ -274,6 +276,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       processingTimeMs: { type: Number },
       modelVersion: { type: String },
       aiTransactionId: { type: String },
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      partAuthorId: { type: String },
     },
     modelInfo: {
       modelKey: { type: String },

@@ -84,7 +84,7 @@ from app.agents.agent_loop.skills.manager_factory import build_runtime_skill_man
 from app.utils.env_flags import PIPESHUB_ENABLE_SKILLS, env_flag
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, MutableMapping
+    from collections.abc import Callable, Collection, MutableMapping
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
@@ -180,7 +180,7 @@ def skills_enabled() -> bool:
 
 async def build_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
-    *, provenance: "Callable[[], SkillProvenance] | None" = None,
+    *, provenance: "Callable[[], SkillProvenance] | None" = None, pinned: "Collection[str]" = (),
 ) -> SkillManager | None:
     """Composition (store/index/tracker/governor assembly, builtin-pack
     seeding) lives in `manager_factory.py`'s `build_runtime_skill_manager`,
@@ -208,9 +208,10 @@ async def build_skill_manager(
     from app.modules.agents.chat_extension import get_chat_extension
 
     origins = SkillOrigins()
+    held_back: dict[str, str] = {}
     built = await build_runtime_skill_manager(
         context, transport_registry, provenance=provenance, origins=origins,
-        own_skills=get_chat_extension().reads_own_skills(context),
+        own_skills=get_chat_extension().reads_own_skills(context), pinned=pinned, held_back=held_back,
     )
     if built is None:
         return None
@@ -222,7 +223,7 @@ async def build_skill_manager(
     if agent_skill_names is not None:
         from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 
-        manager = ScopedSkillManager(manager, set(agent_skill_names))
+        manager = ScopedSkillManager(manager, set(agent_skill_names), held_back=held_back)
     return LedgerSkillManager(manager, origins, agent_key=_saved_agent_key(context))
 
 

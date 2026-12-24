@@ -126,6 +126,8 @@ const CHAT_OTHER: Record<string, Mark | null> = {
   'POST /internal/records/cited': null,
   'POST /internal/records/read': null,
   'POST /internal/records/redacted': null,
+  'POST /internal/records/unfinished': null,
+  'POST /internal/records/finish': null,
   // Service-to-service: a CONVERSATION_ATTACHMENT_REFS scoped token, no user to authorize.
   'POST /internal/attachments/carried': null,
 }
@@ -266,14 +268,14 @@ describe('conversation routers: guard mounting', () => {
     )
   })
 
-  it('projects router: the project list (for its chat counts) and the conversation list are the only guarded routes and use listScope', () => {
+  it('projects router: the project list (for its chat counts) and the conversation list are the only guarded routes and list plain chats only', () => {
     const rows = rowsOf(createProjectsRouter(container()))
     const guarded = rows.filter((r) => guardsOf(r).length > 0)
     expect(guarded.map((r) => [r.key, guardsOf(r)])).to.deep.equal([
-      ['GET /', [list('any')]],
-      ['GET /:projectId/conversations', [list('any')]],
+      ['GET /', [list('chat')]],
+      ['GET /:projectId/conversations', [list('chat')]],
     ])
-    for (const r of guarded) expect(r.marks[r.length - 2]).to.deep.equal(list('any'))
+    for (const r of guarded) expect(r.marks[r.length - 2]).to.deep.equal(list('chat'))
     expect(rows.some((r) => r.path.includes(':conversationId'))).to.equal(false)
   })
 

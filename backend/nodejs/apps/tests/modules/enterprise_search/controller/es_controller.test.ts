@@ -9201,12 +9201,21 @@ describe('Enterprise Search Controller', () => {
       expect(sent.query).to.equal(query)
     })
 
-    it('still refuses format specifiers in the query', async () => {
+    it('passes a query with %s, %d and %x to the search service unchanged, as chat does', async () => {
       const handler = search(createMockAppConfig())
-      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute')
+      const query = 'raise ValueError("bad %s at %d (0x%x)" % (name, line, addr))'
+
+      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { searchResults: [], records: [] },
+      } as any)
+      sinon.stub(Citation, 'insertMany').resolves([] as any)
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').resolves({
+        _id: new mongoose.Types.ObjectId(),
+      } as any)
 
       const req = createMockRequest({
-        body: { query: 'show %n records' },
+        body: { query, limit: 5 },
         user: { userId: VALID_OID, orgId: VALID_OID2 },
       })
       const res = createMockResponse()
@@ -9214,9 +9223,10 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
-      expect(executeStub.called).to.be.false
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      const sent = JSON.parse((executeStub.firstCall.thisValue as any).body)
+      expect(sent.query).to.equal(query)
     })
   })
 

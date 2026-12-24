@@ -20,6 +20,7 @@ from app.config.constants.arangodb import (
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import MessageBrokerType
 from app.services.messaging.worker_loop import WorkerLoop
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support.settle import settle
 
@@ -1326,6 +1327,38 @@ class TestStartKafkaConsumers:
         # The first consumer is the record consumer; the stage consumers follow it.
         assert create_consumer.call_args_list[0].kwargs["connector_off_filter"] is connector_off_filter
 
+    async def test_the_vector_store_can_queue_a_membership_sync_before_records_are_read(self) -> None:
+        """Unbound, a membership resync that a store outage stopped is dropped."""
+        from app.indexing_main import start_kafka_consumers
+        from app.modules.transformers.vectorstore import VectorStore
+
+        VectorStore.membership_sync_publisher = None
+        producer = MagicMock(initialize=AsyncMock(), send_event=AsyncMock(return_value=True))
+        bound_at_start: list[bool] = []
+
+        async def start(_handler: object) -> None:
+            publisher = VectorStore.membership_sync_publisher
+            bound_at_start.append(publisher is not None and publisher.bound)
+
+        with (
+            patch("app.indexing_main.get_message_broker_type", return_value=MessageBrokerType.REDIS),
+            patch("app.indexing_main.MessagingUtils._get_redis_config", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.indexing_main.MessagingFactory.create_retry_manager", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.indexing_main.MessagingUtils.create_producer_config_from_service", new_callable=AsyncMock, return_value={}),
+            patch("app.indexing_main.MessagingFactory.create_producer", return_value=producer),
+            patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
+            patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.indexing_main.MessagingFactory.create_consumer", return_value=MagicMock(start=start)),
+            patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.indexing_main.MessagingFactory.create_admin", return_value=MagicMock(ensure_topics_exist=AsyncMock())),
+        ):
+            await start_kafka_consumers(_make_container())
+
+        assert bound_at_start[0] is True
+        assert VectorStore.membership_sync_publisher is not None
+        await VectorStore.membership_sync_publisher.send_event("record-events", "syncVectorMembership", {}, "vr-1")
+        producer.send_event.assert_awaited_once_with("record-events", "syncVectorMembership", {}, "vr-1")
+
     async def test_the_precision_filter_reaches_the_record_and_priority_consumers(self) -> None:
         """Built but not passed, the check hands nothing back: the record and priority consumers must get it."""
         from app.indexing_main import start_kafka_consumers
@@ -2394,8 +2427,8 @@ class TestIndexingHealthCheck:
             "openCircuits": [],
         }
         assert [c.args for c in mock_container.logger.return_value.warning.call_args_list] == [
-            ("Resource governor stats failed: %s", governor_error),
-            ("Dispatch stats failed for %s: %s", "record", dispatch_error),
+            ("Resource governor stats failed: %s", error_text(governor_error)),
+            ("Dispatch stats failed for %s: %s", "record", error_text(dispatch_error)),
         ]
 
     async def test_health_check_includes_pipeline_stages(self) -> None:

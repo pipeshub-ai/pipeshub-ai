@@ -20,6 +20,7 @@ from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
     is_jira_ticket_record,
 )
@@ -51,7 +52,15 @@ from app.models.entities import (
     clean_edition_fields,
     edition_fields_of,
 )
-from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
+from app.models.source_dates import (
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    SOURCE_VERSION_PENDING_FIELD,
+    SOURCE_VERSION_REVISION_FIELD,
+    SOURCE_VERSION_TIME_FIELD,
+    STATED_DOCUMENT_TIMESTAMP_FIELD,
+    epoch_ms,
+    stated_day_ms,
+)
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
@@ -93,6 +102,7 @@ valid_group_labels = [
         GroupType.CONVERSATION.value
     ]
 
+from app.utils.error_class import error_text  # noqa: E402
 from app.utils.record_block_selection import (  # noqa: E402
     API_READ_HINTS,
     FETCH_RECORD_HINTS,
@@ -209,7 +219,7 @@ def _safe_stringify_content(value: Any) -> str:  # noqa: ANN401
     try:
         return str(value)
     except Exception as exc:
-        logger.warning("Failed to cast citation content to string: %s", exc)
+        logger.warning("Failed to cast citation content to string: %s", error_text(exc))
         return ""
 
 
@@ -686,7 +696,7 @@ async def build_multimodal_user_content(
         except Exception as exc:
             _multimodal_logger.warning(
                 "Failed to fetch image attachment vrid=%s for conversation history: %s",
-                vrid, exc,
+                vrid, error_text(exc),
             )
 
     if not image_urls:
@@ -967,7 +977,16 @@ _GRAPH_DATE_FIELDS: dict[str, str] = {
     "sourceCreatedAtTimestamp": "source_created_at",
     "sourceLastModifiedTimestamp": "source_updated_at",
     SOURCE_TIMESTAMP_ORIGIN_FIELD: "source_timestamp_origin",
+    # The version time is valid only for the revision it was read for, so the revisions come with it.
+    "externalRevisionId": "external_revision_id",
+    SOURCE_VERSION_TIME_FIELD: "source_version_at",
+    SOURCE_VERSION_REVISION_FIELD: "source_version_revision",
+    SOURCE_VERSION_PENDING_FIELD: "source_version_pending_at",
+    STATED_DOCUMENT_TIMESTAMP_FIELD: "stated_document_at",
 }
+
+
+_GRAPH_OWNED_FIELDS = ("source_version_at", "source_version_revision", "source_version_pending_at", "stated_document_at")
 
 
 def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
@@ -985,6 +1004,11 @@ def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_o
     if copy_of_another:
         for name in _GRAPH_DATE_FIELDS.values():
             record.pop(name, None)
+    else:
+        # Written by the graph after the blob was stored (a read lands, a marker goes, a stated day changes): the graph's
+        # value or nothing, never the blob's.
+        for name in _GRAPH_OWNED_FIELDS:
+            record.pop(name, None)
     record.update(graph_record_dates(base_doc))
 
 
@@ -993,7 +1017,13 @@ def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
         "source_created_at": record_dict.get("source_created_at") or None,
         "source_updated_at": record_dict.get("source_updated_at") or None,
         "source_timestamp_origin": record_dict.get("source_timestamp_origin") or None,
+        "source_version_at": epoch_ms(record_dict.get("source_version_at")),
+        "source_version_revision": record_dict.get("source_version_revision") or None,
+        "source_version_pending_at": epoch_ms(record_dict.get("source_version_pending_at")),
+        "stated_document_at": stated_day_ms(record_dict.get("stated_document_at")),
     }
+    if isinstance(record_dict.get("external_revision_id"), str):
+        args["external_revision_id"] = record_dict["external_revision_id"]
     # Left unset when unknown: the model's default is the time it is built.
     created_at = epoch_ms(record_dict.get("created_at"))
     if created_at is not None:
@@ -1068,7 +1098,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
             )
         except Exception as e:
             # One malformed record must not fail the whole search; it just loses its header.
-            logger.error(f"Error creating record instance: {str(e)}")
+            logger.error(f"Error creating record instance: {error_text(e)}")
             return None
 
     record_type = record_dict.get("record_type")
@@ -1206,7 +1236,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
         else:
             return None
     except Exception as e:
-        logger.error(f"Error creating record instance: {str(e)}")
+        logger.error(f"Error creating record instance: {error_text(e)}")
         return None
 
 
@@ -1505,7 +1535,7 @@ async def _build_linked_record_context_metadata(
             except Exception as e:
                 logger.debug(
                     "Linked record context: blob fetch failed for %s (vrid=%s): %s",
-                    record_id, vrid, e,
+                    record_id, vrid, error_text(e),
                 )
 
         if blob_record and isinstance(blob_record, dict):
@@ -1525,7 +1555,7 @@ async def _build_linked_record_context_metadata(
         return _base_record_context_metadata_from_graph(base_doc, frontend_url=frontend_url)
     except Exception as e:
         logger.warning(
-            "Linked record context: failed for %s: %s", record_id, str(e),
+            "Linked record context: failed for %s: %s", record_id, error_text(e),
         )
         return None
 
@@ -1611,7 +1641,7 @@ async def _fetch_edges_for_records(
         # and lost only the failing pair, so fall back to it rather than
         # degrading the whole turn on one bad batch.
         logger.warning(
-            "Graph context enrichment: batch edge query failed, per-record fallback: %s", e
+            "Graph context enrichment: batch edge query failed, per-record fallback: %s", error_text(e)
         )
         relations = await _relations_per_record(graph_provider, record_ids, list(by_value))
 
@@ -1753,7 +1783,7 @@ async def _resolve_target_metadata(
                     or []
                 )
         except Exception as e:
-            logger.warning("Linked record context: batch doc fetch failed, per-id fallback: %s", e)
+            logger.warning("Linked record context: batch doc fetch failed, per-id fallback: %s", error_text(e))
             nodes = []
 
         resolved: dict[str, dict[str, Any]] = {}
@@ -1814,7 +1844,7 @@ async def _resolve_target_metadata(
                 if isinstance(vrid_result, dict):
                     id_to_vrid.update(vrid_result)
             except Exception as e:
-                logger.warning("Linked record context: virtual record id lookup failed: %s", e)
+                logger.warning("Linked record context: virtual record id lookup failed: %s", error_text(e))
 
         # Resolve both per-record lookups once for the whole batch. Each linked
         # record otherwise pays its own virtual-record mapping query inside
@@ -1836,7 +1866,7 @@ async def _resolve_target_metadata(
             except Exception as e:
                 logger.warning(
                     "Linked record context: batch virtual-record lookup failed, "
-                    "resolving per record: %s", e,
+                    "resolving per record: %s", error_text(e),
                 )
         type_docs = await _fetch_type_specific_docs_batched(
             graph_provider, out_of_context_ids, doc_index
@@ -2009,7 +2039,7 @@ async def accessible_node_ids_for_enrichment(
     try:
         return await accessible_node_ids(graph_provider, node_ids, user_id, org_id, with_placeholders=True)
     except PermissionVerificationUnavailableError as exc:
-        logger.warning("Enrichment access check unavailable; naming no neighbours: %s", exc)
+        logger.warning("Enrichment access check unavailable; naming no neighbours: %s", error_text(exc))
         return set()
 
 
@@ -2102,7 +2132,7 @@ async def enrich_records_with_graph_context(
             readable_ids |= await graph_provider.filter_accessible_record_ids(list(to_check), user_id, org_id)
         except Exception as exc:
             # Fail closed: without a verdict a related record may be one the user cannot open.
-            logger.warning("Graph context enrichment skipped: access check unavailable: %s", exc)
+            logger.warning("Graph context enrichment skipped: access check unavailable: %s", error_text(exc))
             return
     if connection_sources is not None:
         from app.modules.retrieval.selection_scope import outside_connection
@@ -2114,13 +2144,13 @@ async def enrich_records_with_graph_context(
                 graph_provider, user_id, org_id, readable_ids - in_context_ids, connection_sources,
             )
         except Exception as exc:
-            logger.warning("Graph context enrichment skipped: limit check unavailable: %s", exc)
+            logger.warning("Graph context enrichment skipped: limit check unavailable: %s", error_text(exc))
             return
     if admit_ids is not None:
         try:
             readable_ids -= await _not_admitted(admit_ids, readable_ids - in_context_ids)
         except Exception as exc:
-            logger.warning("Graph context enrichment skipped: people check unavailable: %s", exc)
+            logger.warning("Graph context enrichment skipped: people check unavailable: %s", error_text(exc))
             return
 
     # Keep each hit's first MAX_RELATED_RECORDS_PER_HIT readable relations (parents
@@ -2250,7 +2280,7 @@ async def status_summaries_by_id(
     try:
         type_docs = await _fetch_type_specific_docs_batched(graph_provider, wanted, base_docs)
     except Exception as e:
-        logger.warning("Record status read skipped: %s", e)
+        logger.warning("Record status read skipped: %s", error_text(e))
         return {}
     summaries: dict[str, str] = {}
     for rid in wanted:
@@ -2300,7 +2330,7 @@ async def enrich_records_with_address_links(
         # user cannot open never takes the place of one they can.
         links = await graph_provider.get_address_links_batch(list(hits), org_id)
     except Exception as e:
-        logger.warning("Address link enrichment skipped: %s", e)
+        logger.warning("Address link enrichment skipped: %s", error_text(e))
         return
     if not isinstance(links, dict):
         return
@@ -2350,7 +2380,7 @@ async def enrich_records_with_address_links(
             ) or [])
     except Exception as e:
         # Fail closed: without a verdict a linked record may be one the user cannot open.
-        logger.warning("Address link enrichment skipped: access check unavailable: %s", e)
+        logger.warning("Address link enrichment skipped: access check unavailable: %s", error_text(e))
         return
     by_id = {
         (doc.get("id") or doc.get("_key")): doc for doc in docs or [] if isinstance(doc, dict)
@@ -2576,7 +2606,7 @@ async def live_record_ids(
             ids, org_id, visibility=RecordVisibility.LIVE
         )
     except Exception as e:
-        logger.warning("FK enrichment: live-record check failed, leaving related tables out: %s", e)
+        logger.warning("FK enrichment: live-record check failed, leaving related tables out: %s", error_text(e))
         return set()
     return {
         key for doc in docs or [] if isinstance(doc, dict) and (key := doc.get("_key") or doc.get("id"))
@@ -2632,7 +2662,7 @@ async def _keep_named_records_admitted(
     try:
         inside = named - await _not_admitted(admit_ids, named)
     except Exception as exc:
-        logger.warning("Record text people check skipped: %s", exc)
+        logger.warning("Record text people check skipped: %s", error_text(exc))
         inside = set()
     for rec in held:
         rec["context_metadata"] = "\n".join(
@@ -2713,7 +2743,7 @@ async def keep_record_text_inside_connection(
                 inside -= await _not_admitted(admit_ids, inside)
     except Exception as exc:
         # Lose the names, never show them unchecked.
-        logger.warning("Record text limit check skipped: %s", exc)
+        logger.warning("Record text limit check skipped: %s", error_text(exc))
         named = [rec for rec in recs if app_of(rec) not in whole_apps]
         inside = set()
     for rec in named:
@@ -2785,7 +2815,7 @@ async def keep_graph_docs_inside_connection(
         try:
             inside = parents - await outside_connection(graph_provider, user_id, org_id, parents, connection_sources)
         except Exception as exc:
-            logger.warning("Graph doc limit check skipped: %s", exc)
+            logger.warning("Graph doc limit check skipped: %s", error_text(exc))
     for doc in named:
         if doc.get("parentNodeId") not in inside:
             doc["externalParentId"] = None
@@ -2856,7 +2886,7 @@ async def attach_connector_instance_names(
             )
         except Exception as e:
             # Labels only: results stay correct, the UI shows the type code.
-            logger.warning("Could not resolve connector names for citations: %s", e)
+            logger.warning("Could not resolve connector names for citations: %s", error_text(e))
             apps = []
         found = dict(zip(to_fetch, apps))
         for cid in to_fetch:
@@ -2943,7 +2973,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
             try:
                 relations[key] = list(await fetch(record_id, RecordRelations.FOREIGN_KEY.value))
             except Exception as e:
-                logger.warning("Could not fetch FK %s of %s: %s", key, record_id, str(e))
+                logger.warning("Could not fetch FK %s of %s: %s", key, record_id, error_text(e))
         return relations
 
     def named_ids() -> set[str]:
@@ -3000,13 +3030,13 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
             allowed -= await outside_connection(graph_provider, user_id, org_id, allowed, connection_sources)
         except Exception as exc:
             # The related tables are extra context: name none, and the turn goes on.
-            logger.warning("FK enrichment: limit check unavailable, naming no related table: %s", exc)
+            logger.warning("FK enrichment: limit check unavailable, naming no related table: %s", error_text(exc))
             allowed = set()
     if admit_ids is not None and allowed:
         try:
             allowed -= await _not_admitted(admit_ids, allowed)
         except Exception as exc:
-            logger.warning("FK enrichment: people check unavailable, naming no related table: %s", exc)
+            logger.warning("FK enrichment: people check unavailable, naming no related table: %s", error_text(exc))
             allowed = set()
     for relations in record_id_to_fk_relations.values():
         for key in ("children", "parents"):
@@ -3086,11 +3116,11 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                         _put_graph_dates(rec, graph_rec, copy_of_another=copy_of_another)
 
                 except Exception as graph_e:
-                    logger.debug("FK enrichment: could not fetch graph metadata for record_id=%s: %s", record_id, graph_e)
+                    logger.debug("FK enrichment: could not fetch graph metadata for record_id=%s: %s", record_id, error_text(graph_e))
                 virtual_record_id_to_result[vrid] = rec
                 logger.debug("FK enrichment: fetched blob for %s (record_id=%s)", rec.get("record_name"), record_id)
             except Exception as e:
-                logger.debug("Could not fetch blob for FK related vrid %s: %s", vrid, str(e))
+                logger.debug("Could not fetch blob for FK related vrid %s: %s", vrid, error_text(e))
                 virtual_record_id_to_result[vrid] = None
                 continue
 
@@ -3365,7 +3395,7 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     except SecretUnavailable:
         raise
     except Exception as e:
-        logger.warning(f"Failed to fetch frontend URL from config service: {str(e)}")
+        logger.warning(f"Failed to fetch frontend URL from config service: {error_text(e)}")
 
     # One mapping query for the whole batch instead of one (plus a fallback) per
     # record; each get_record then goes straight to the download.
@@ -3376,7 +3406,7 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
                 list(records_to_fetch)
             )
         except Exception as e:
-            logger.warning("Batch virtual-record lookup failed, resolving per record: %s", str(e))
+            logger.warning("Batch virtual-record lookup failed, resolving per record: %s", error_text(e))
 
     # Type-specific metadata (ticket status, mail sender, ...) is one graph query
     # per record inside get_record. The record type is already known here, so
@@ -3403,7 +3433,7 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         try:
             await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs)
         except Exception as e:
-            logger.warning("Skipping record %s: fetch failed: %s", virtual_record_id, e)
+            logger.warning("Skipping record %s: fetch failed: %s", virtual_record_id, error_text(e))
             virtual_record_id_to_result[virtual_record_id] = None
 
     await asyncio.gather(*[_fetch_record(virtual_record_id) for virtual_record_id in records_to_fetch])
@@ -3433,7 +3463,7 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
             recon = await blob_store.get_reconciliation_metadata(vrid, org_id)
             virtual_record_id_to_recon_metadata[vrid] = recon
         except Exception as e:
-            logger.warning("Failed to prefetch reconciliation metadata for %s: %s", vrid, str(e))
+            logger.warning("Failed to prefetch reconciliation metadata for %s: %s", vrid, error_text(e))
             virtual_record_id_to_recon_metadata[vrid] = None
 
     if vrids_needing_recon:
@@ -4106,21 +4136,17 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             # An .xlsm's rows are cited as an .xlsx's are, a .docm's text as a .docx's.
             cited_as = file_types.blocks_like(extension)
 
+            # A passage with no real place (a record summary, a sheet's table, a row without its number) names none:
+            # a default row 1 would open a row that does not hold the cited text.
+            row_number = data.get("row_number") if isinstance(data, dict) else None
             block_num = meta.get("blockNum")
-            if block_num is None:
+            if block_num is None and block:
                 if cited_as == "xlsx" or cited_as == "tsv":
-                    # Guard against non-dict data
-                    if isinstance(data, dict):
-                        block_num = [data.get("row_number", 1)]
-                    else:
-                        block_num = [1]
+                    block_num = [row_number] if row_number is not None else None
                 elif cited_as == "csv":
-                    if isinstance(data, dict):
-                        block_num = [data.get("row_number", 1)-1]
-                    else:
-                        block_num = [0]
+                    block_num = [row_number - 1] if row_number is not None else None
                 else:
-                    block_num = [block.get("index", 0) + 1] if block else None
+                    block_num = [block.get("index", 0) + 1]
 
             preview_renderable = meta.get("previewRenderable")
             if preview_renderable is None:
@@ -4192,16 +4218,17 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
+            slide_number = (citation_metadata or {}).get("slide_number") or meta.get("slideNumber")
+            if slide_number:
+                enhanced_metadata["slideNumber"] = slide_number
             if cited_as == "xlsx" or meta.get("sheetName"):
                 if isinstance(data, dict):
                     enhanced_metadata["sheetName"] = data.get("sheet_name", "")
                 else:
                     enhanced_metadata["sheetName"] = meta.get("sheetName", "")
-            if cited_as == "xlsx" or meta.get("sheetNum"):
-                if isinstance(data, dict):
-                    enhanced_metadata["sheetNum"] = data.get("sheet_number", 1)
-                else:
-                    enhanced_metadata["sheetNum"] = meta.get("sheetNum", 1)
+            sheet_num = data.get("sheet_number") if isinstance(data, dict) else meta.get("sheetNum")
+            if sheet_num:
+                enhanced_metadata["sheetNum"] = sheet_num
             return enhanced_metadata
         except Exception as e:
             raise e
@@ -4259,6 +4286,8 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)
+                # Put in front of the model while its version time is still owed: read first by its connector's next run.
+                await note_version_time_demand([graphDb_record])
                 if graphDb_record.get("location"):
                     record["location"] = graphDb_record["location"]
                 if graphDb_record.get("publicationId"):
@@ -4284,7 +4313,7 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                             )
                     except Exception as e:
                         # Log but don't fail - graceful degradation
-                        logger.error(f"Error fetching type-specific metadata for record {record_key}: {str(e)}")
+                        logger.error(f"Error fetching type-specific metadata for record {record_key}: {error_text(e)}")
 
                 record_instance = create_record_instance_from_dict(record, graph_doc)
                 if isinstance(record_instance, MessageRecord):
@@ -4425,7 +4454,7 @@ async def create_record_from_vector_metadata(
                         virtual_record_id,
                         collection_name,
                         len(points),
-                        e,
+                        error_text(e),
                     )
                     break
                 points.extend(result.points)
@@ -4717,7 +4746,7 @@ def get_group_label_n_first_child(block_groups: list[dict[str, Any]], parent_ind
     first_child_block_index = _find_first_block_index_recursive(block_groups, children)
     if first_child_block_index is None:
         logger.warning(
-            "⚠️ get_group_label_n_first_child: first_child_block_index is None for parent_index=%s",
+            "get_group_label_n_first_child: first_child_block_index is None for parent_index=%s",
             parent_index
         )
         return None

@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
+import { outsideUnit } from '../../../libs/db/uow';
 import {
   CITED_RECORDS_MAX,
+  UNFINISHED_RECORDS_MAX,
   READ_RECORD_ROWS_MAX,
   withServedAssistantMode,
 } from '../validators/es_validators';
@@ -81,6 +84,10 @@ import { upstreamFetch } from '../../../libs/http/upstream-call';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
 import { mapAgentHandleError } from '../utils/agent-handle-error';
 import {
+  announceProjectMove,
+  announceToReaders,
+} from '../utils/chat-section-change';
+import {
   AIServiceResponse,
   AiSearchResponse,
   IAgentConversation,
@@ -119,6 +126,7 @@ import {
   withoutErrorStacks,
   withoutErasureMarker,
   savePartialConversation,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   type RunReservation,
@@ -200,6 +208,10 @@ import {
   INDEX_STREAMS_MAX,
   type JournalRecordRedaction,
 } from '../../agent-harness/application/journal-record-redaction';
+import type {
+  RecordApprovalExpiry,
+  RunHistoryRecordRedaction,
+} from '../../agent-harness/application/run-history-record-redaction';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   harnessSessionView,
@@ -212,13 +224,14 @@ import {
   IConversationSharing,
 } from '../services/conversation/sharing/conversation-sharing';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
+  agentChatNotInProjectError,
   applyProjectScope,
   loadProjectForSession,
   projectCallerFromRequest,
   projectSearchFilters,
   resolveProjectLink,
+  resolveMovedChatProjectVisibility,
 } from '../utils/project-context';
 import { buildFilterLogMetadata } from '../utils/ai-request-log';
 import { ownerProjectOptions } from '../utils/follow-up-turn';
@@ -706,6 +719,7 @@ import {
   SEARCH_UNSHARED,
   notifyAccess,
 } from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
 import { tellSharedUsersOfArchive } from '../services/conversation/sharing/shared-chat-archive-notice';
 
 export { startAIStream };
@@ -1952,16 +1966,14 @@ export const purgeTemporaryConversation =
       if (!isTemporarySession(existing)) {
         throw new BadRequestError('Not a temporary chat');
       }
-      // Artifacts first (strict); then this chat's attachment recordIds only
-      // (best-effort). A normal chat that uploaded the same file has a different
-      // recordId, so that copy is not touched.
+      // Its files first: if they cannot be deleted the chat stays, since its
+      // messages are what the expiry sweep finds them by.
       await purgeTemporaryChatSideEffects(appConfig, conversationId, {
         authorization:
           typeof req.headers.authorization === 'string'
             ? req.headers.authorization
             : '',
-        orgId: orgId ?? '',
-        userId: userId ?? '',
+        ...actor,
       });
       const result = await unitOfWork.run((tx) =>
         convRepo().hardDeleteTemporary(conversationId, actor, tx),
@@ -2243,7 +2255,8 @@ export const unshareAgentConversation = unshareConversationById;
  * PUT /api/v1/agents/:agentKey/conversations/:conversationId/project
  * @desc Link or unlink a chat/agent session to a project. Authorized by the
  * route's `linkProject` guard (owner only; a shared recipient cannot move
- * someone else's conversation between projects). `projectId: null` unlinks. `ProjectService.assertAccess`
+ * someone else's conversation between projects). `projectId: null` unlinks.
+ * An agent chat can only be unlinked: linking one is refused (403). `ProjectService.assertAccess`
  * enforces the caller has at least viewer access to the target project
  * (cross-org / no-access -> 404, never a leak of the project's existence).
  */
@@ -2259,6 +2272,10 @@ export const setConversationProject = async (
     const orgId = req.user?.orgId;
     const { agentKey } = req.params;
     const { projectId } = req.body as { projectId: string | null };
+    // An agent chat can leave a project (unlink), never go in one.
+    if (agentKey && projectId !== null) {
+      throw agentChatNotInProjectError();
+    }
 
     const scope: SessionScope = agentKey
       ? { kind: 'agent', agentKey }
@@ -2295,12 +2312,12 @@ export const setConversationProject = async (
         appConfig ? await resolveCallerTeamIds(req, appConfig) : [],
       );
       ProjectService.assertNotArchived(project);
-      const projectVisibility =
-        conversation.projectVisibility === 'project'
-          ? 'project'
-          : project.chatSharing === 'members'
-            ? 'project'
-            : 'private';
+      // A move keeps the chat's visibility setting (project readers become the target's members); the target's
+      // default applies to new chats only.
+      const projectVisibility = await resolveMovedChatProjectVisibility(
+        String(orgId),
+        conversation,
+      );
       const placed = placementChange(placementOf(conversation), {
         projectId,
         visibility: projectVisibility,
@@ -2335,6 +2352,16 @@ export const setConversationProject = async (
         'Failed to update conversation project link',
       );
     }
+    await announceProjectMove({
+      chat: {
+        orgId: String(orgId),
+        conversationId: String(conversationGrantOf(req).session._id),
+        ...(agentKey && { agentKey }),
+      },
+      ownerId: conversation.userId,
+      before: conversation,
+      after: updated,
+    });
 
     // Explicit nulls: an unlinked session has no projectId, and JSON would drop the key.
     res.status(200).json({
@@ -2354,6 +2381,7 @@ export const setConversationProject = async (
  * members of its project ('project') or stays visible only to its owner
  * ('private', the default — see plan's "Chats in shared projects are
  * private by default"). Requires the session already be linked to a project.
+ * Refused (403) on the agent route: agent chats are never in a project.
  */
 export const setConversationProjectVisibility = async (
   req: AuthenticatedUserRequest,
@@ -2364,6 +2392,10 @@ export const setConversationProjectVisibility = async (
     const orgId = req.user?.orgId;
     const { agentKey } = req.params;
     const { visibility } = req.body as { visibility: 'private' | 'project' };
+    // An agent chat is never in a project, so it has no visibility to one to set.
+    if (agentKey) {
+      throw agentChatNotInProjectError();
+    }
 
     const scope: SessionScope = agentKey
       ? { kind: 'agent', agentKey }
@@ -2400,6 +2432,21 @@ export const setConversationProjectVisibility = async (
       : await convRepo().setProjectVisibility(scope, grantedId, visibility);
     if (!updated) {
       throw new InternalServerError('Failed to update conversation visibility');
+    }
+    // Readable by the project or not decides which section of its owner's project sidebar the chat is in.
+    if (
+      (conversation.projectVisibility === 'project') !==
+      (visibility === 'project')
+    ) {
+      await announceToReaders(
+        {
+          orgId: String(orgId),
+          conversationId: String(conversationGrantOf(req).session._id),
+          ...(agentKey && { agentKey }),
+        },
+        conversation.projectId,
+        [conversation.userId],
+      );
     }
 
     res.status(200).json({
@@ -3385,12 +3432,17 @@ async function regenerateAnswersInternal(
     /** True when the AI backend already sent a terminal error we forwarded and saved */
     let upstreamAiErrorEventForwarded = false;
 
-    const stream = await streamRun.open(() =>
-      startAIStream(
-        aiCommandOptions,
-        'Regenerate Answers Stream',
-        upstreamAbort.signal,
+    const stream = await aliveDuring(
+      streamRun.open(() =>
+        startAIStream(
+          aiCommandOptions,
+          'Regenerate Answers Stream',
+          upstreamAbort.signal,
+        ),
       ),
+      existingConversation._id,
+      reservation?.runId,
+      gate.lease,
     );
 
     if (!stream) {
@@ -4074,7 +4126,12 @@ const runFork = async (
 
     const fields: ForkSessionFields = {
       ...target.fields,
-      projectId: await resolveForkProjectId(source, orgId, userId),
+      // The route names the kind: an agent chat's fork stays out of every project.
+      projectId: await resolveForkProjectId(
+        { projectId: source.projectId, sessionType: target.fields.sessionType },
+        orgId,
+        userId,
+      ),
     };
     // A room's notes are its people's conversation with each other, not the chat being forked; and no row the forker is
     // given none of is in it, the fork point included.
@@ -4806,13 +4863,14 @@ export const listAllArchivesConversation =
           userId,
           { asStored: true },
         );
-        const conversationWithComputedFields = addComputedFields(
-          listViews().redactRecipients(
-            ctx,
-            conversationWithMessages,
-          ) as IConversation,
-          userId,
-          views.get(String(conversation._id)),
+        // Redacted last: the computed fields read the caller's own access level from `sharedWith`.
+        const conversationWithComputedFields = listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            conversationWithMessages as IConversation,
+            userId,
+            views.get(String(conversation._id)),
+          ),
         );
 
         return {
@@ -4957,10 +5015,13 @@ export const searchArchivedConversations =
       // ── Tag and apply computed fields (bounded to `limit` docs) ──────
       const views = await listViews().accessViews(ctx, aggregateResult);
       const paginatedResults = aggregateResult.map((c: any) => ({
-        ...addComputedFields(
-          listViews().redactRecipients(ctx, c) as IConversation,
-          userId,
-          views.get(String(c._id)),
+        ...listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            c as IConversation,
+            userId,
+            views.get(String(c._id)),
+          ),
         ),
         archivedAt: c.updatedAt,
         archivedBy: c.archivedBy,
@@ -5025,20 +5086,19 @@ export const search =
         if (typeof value === 'string') dateBounds[key] = value;
       }
 
-      // The query is free text, like a chat question, so text in angle
-      // brackets such as "<id>" is allowed here as it is in chat. It is not
-      // rendered as HTML; see findQuestionField in
-      // libs/middlewares/xss-sanitization.middleware.ts.
-      if (query && typeof query === 'string') {
-        validateNoFormatSpecifiers(query, 'search query');
-      }
+      // The query is free text, like a chat question: "<id>" and "%s" are
+      // allowed here as they are in chat. It is not rendered as HTML (see
+      // findQuestionField in libs/middlewares/xss-sanitization.middleware.ts)
+      // and never used as a format string.
 
       // A search run inside a project reaches only the project's sources, as a
       // chat in the project does: the same access check (and the same errors)
       // as starting a chat there, then the project's scope, which the request's
       // filters can only narrow. Without a projectId the search is unchanged.
       if (typeof body.projectId === 'string') {
+        // A search is never an agent's chat, so the agent refusal never applies here.
         const { project } = await resolveProjectLink(
+          { kind: 'assistant' },
           String(orgId),
           String(userId),
           { projectId: body.projectId },
@@ -5246,9 +5306,6 @@ export const retrieve =
     const requestId = req.context?.requestId;
     try {
       const body = req.body as Record<string, unknown>;
-      if (typeof body.query === 'string') {
-        validateNoFormatSpecifiers(body.query, 'retrieve query');
-      }
       // Only the fields the caller set, so the AI service's defaults apply.
       const forwarded: Record<string, unknown> = {};
       for (const key of [
@@ -6321,6 +6378,7 @@ export const deleteAgent =
       const told = {
         subjectId: agentKey,
         name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
       };
       notifyAccess(AGENT_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
       void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
@@ -6526,11 +6584,133 @@ export type JournalRecords = Pick<
   'redact' | 'recordIds' | 'indexOlderStreams'
 >;
 
+/** The run histories and memories side of a record delete (`RunHistoryRecordRedaction`); absent where no harness is composed. */
+export type RunHistoryRecords = Pick<
+  RunHistoryRecordRedaction<unknown>,
+  'redact'
+>;
+
+/** The pending approvals side of a record delete (`RecordApprovalExpiry`); absent where no harness is composed. */
+export type RecordApprovals = Pick<RecordApprovalExpiry, 'expire'>;
+
+/** The artifacts side of a record delete (the query service's artifacts a run that read the record published). */
+export interface RecordArtifacts {
+  redactRecords(
+    orgId: string,
+    recordIds: readonly string[],
+    runIds: readonly string[],
+  ): Promise<{ artifacts: number }>;
+}
+
+/** The steps of a record delete beside the conversations' own; the harness's are absent where none is composed. */
+export interface RecordDeleteSteps {
+  journal?: JournalRecords;
+  runHistory?: RunHistoryRecords;
+  approvals?: RecordApprovals;
+  artifacts?: RecordArtifacts;
+}
+
+/**
+ * Every step of a record delete, for the redact route and for a run admitted while one was unfinished: the records'
+ * text leaves the journal, the saved searches, the conversations, the run histories and memories, and the pending
+ * approvals of the runs that read them. Marked finished (`finishRedaction`) only once every step ran: a failure raises
+ * and leaves the records unfinished, so the deleted-record sweep runs them again. What changed.
+ */
+export async function redactRecordsEverywhere(
+  orgId: string,
+  recordIds: string[],
+  steps: RecordDeleteSteps,
+): Promise<Record<string, unknown>> {
+  const { journal, runHistory, approvals, artifacts } = steps;
+  // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
+  // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
+  // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
+  // among the citations about to be marked, which the sweep then no longer lists.
+  // One request of this call: `finishRedaction` marks the records finished only while no later request replaced it.
+  const request = randomUUID();
+  // Requested before any step reads a store: a delete of another source of the same answer counts this one as gone
+  // in its journal pass, and a run admitted meanwhile finds the records requested (`admittedHistoryCheck`).
+  await convRepo().requestRedaction(orgId, recordIds, request);
+  // The journal's refs stay until the steps below have used the runs they name (memories, approvals): a failure leaves
+  // them, so a retry finds those runs again.
+  const journalChanged: { events: number; forget?: () => Promise<void> } =
+    journal
+      ? await journal.redact(orgId, recordIds, { keepRefs: true })
+      : { events: 0 };
+  let searchesChanged = await searches().dropRecords(orgId, recordIds);
+  const changed = await convRepo().redactRecordText(orgId, recordIds, {
+    request,
+    beforeMarking: async () => {
+      // The histories runs of these conversations were admitted with, and the memories their turns proposed: a
+      // failure leaves the citations unmarked, so the sweep runs the redaction again. Outside the redaction's own unit
+      // (PostgreSQL): these steps run their own transactions, which cannot start inside it, and are idempotent.
+      const runIds = runHistory
+        ? (await outsideUnit(() => runHistory.redact(orgId, recordIds))).runIds
+        : [];
+      // A pending approval of such a run may quote the record: nobody can decide it any more.
+      if (approvals) await outsideUnit(() => approvals.expire(orgId, runIds));
+      // The artifacts such a run published, or whose label names the record: their content goes, a tombstone stays.
+      if (artifacts) await artifacts.redactRecords(orgId, recordIds, runIds);
+      searchesChanged += await searches().dropRecords(orgId, recordIds);
+    },
+  });
+  await journalChanged.forget?.();
+  // A saved call of a card this redaction expired is settled by the caller (it keeps those calls), which then finishes
+  // the records (`/internal/records/finish`): until then they stay unfinished, so the sweep runs them again.
+  const claims = (changed.approvals ?? []).some(
+    (a) => typeof a.approvalId === 'string',
+  );
+  if (!claims) await convRepo().finishRedaction(orgId, recordIds, request);
+  return {
+    ...changed,
+    searches: searchesChanged,
+    journalEvents: journalChanged.events,
+    ...(claims ? { finish: request } : {}),
+  };
+}
+
+/** Clock skew between this process and the stores' stamps a run's admission start is compared with. */
+const ADMISSION_CLOCK_MARGIN_MS = 60_000;
+
+/**
+ * The check of a newly admitted run (`AdmittedHistoryCheck`): when a redaction of the org is unfinished, or finished
+ * since the admission started, the records the conversation's rows name that a redaction was requested for are
+ * redacted again everywhere (`redactRecordsEverywhere`), which rewrites the history the run was just given. Any other
+ * time it reads one flag. Raises when a store cannot answer; the harness then cancels the run.
+ */
+export const admittedHistoryCheck =
+  (steps: RecordDeleteSteps) =>
+  async (admitted: {
+    orgId: string;
+    sessionId: string;
+    runId: string;
+    sinceMs: number;
+  }): Promise<void> => {
+    if (
+      !(await convRepo().redactionsSince(
+        admitted.orgId,
+        admitted.sinceMs - ADMISSION_CLOCK_MARGIN_MS,
+      ))
+    )
+      return;
+    await redactMarkedCitationRows(
+      admitted.sessionId,
+      admitted.orgId,
+      convRepo(),
+      (orgId, recordIds) => redactRecordsEverywhere(orgId, recordIds, steps),
+    );
+  };
+
 /**
  * A record delete: the records' text leaves the journal and the conversations of the token's org; what changed.
  */
 export const redactRecordsInternal =
-  (journal?: JournalRecords) =>
+  (
+    journal?: JournalRecords,
+    runHistory?: RunHistoryRecords,
+    approvals?: RecordApprovals,
+    artifacts?: RecordArtifacts,
+  ) =>
   async (
     req: AuthenticatedServiceRequest,
     res: Response,
@@ -6540,28 +6720,71 @@ export const redactRecordsInternal =
       const orgId = req.tokenPayload?.orgId as string | undefined;
       if (!orgId) throw new BadRequestError('Organization ID is required');
       const { recordIds } = req.body as { recordIds: string[] };
-      // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
-      // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
-      // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
-      // among the citations about to be marked, which the sweep then no longer lists.
-      const journalChanged = journal
-        ? await journal.redact(orgId, recordIds)
-        : { events: 0 };
-      let searchesChanged = await searches().dropRecords(orgId, recordIds);
-      const changed = await convRepo().redactRecordText(orgId, recordIds, {
-        beforeMarking: async () => {
-          searchesChanged += await searches().dropRecords(orgId, recordIds);
-        },
-      });
-      res.status(HTTP_STATUS.OK).json({
-        ...changed,
-        searches: searchesChanged,
-        journalEvents: journalChanged.events,
-      });
+      res.status(HTTP_STATUS.OK).json(
+        await redactRecordsEverywhere(orgId, recordIds, {
+          journal,
+          runHistory,
+          approvals,
+          artifacts,
+        }),
+      );
     } catch (error) {
       next(error);
     }
   };
+
+/**
+ * A record delete whose redaction expired approval cards (`finish` in its answer): once the caller settled their saved
+ * calls, the records are marked finished for that request, in the token's org.
+ */
+export const finishRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { recordIds, request } = req.body as {
+      recordIds: string[];
+      request: string;
+    };
+    await convRepo().finishRedaction(orgId, recordIds, request);
+    res.status(HTTP_STATUS.OK).json({ finished: recordIds.length });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: a page of the records whose redaction a request left unfinished, or an older release
+ * finished, in the token's org; it runs them again (`redactRecordsEverywhere`).
+ */
+export const unfinishedRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listUnfinishedRedactions(
+          orgId,
+          after ?? null,
+          limit ?? UNFINISHED_RECORDS_MAX,
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
 
 /**
  * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked
@@ -7351,10 +7574,13 @@ export const listAllArchivesAgentConversation =
       const views = await listViews().accessViews(ctx, conversations);
       // A shared agent chat lists here for its members too: who else is in it is its owner's to see, as on every list.
       const processedConversations = conversations.map((conversation: any) => ({
-        ...addComputedFields(
-          listViews().redactRecipients(ctx, conversation) as IAgentConversation,
-          userId,
-          views.get(String(conversation._id)),
+        ...listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            conversation as IAgentConversation,
+            userId,
+            views.get(String(conversation._id)),
+          ),
         ),
         archivedAt: conversation.updatedAt,
         archivedBy: conversation.archivedBy,

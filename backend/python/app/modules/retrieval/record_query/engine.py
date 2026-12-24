@@ -20,7 +20,6 @@ open, so nothing below one counts and nothing about it is said.
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import logging
 import time
 import uuid
@@ -82,6 +81,7 @@ from app.modules.retrieval.record_query.paging import page
 from app.modules.retrieval.record_query.pushdown import Pushdown, pushdown
 from app.modules.retrieval.selection_scope import candidate_filters
 from app.services.graph_db.common.record_query_rows import classification_pending
+from app.utils.time_conversion import utc_day
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -647,7 +647,7 @@ def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]
 
 
 def _day(epoch_ms: int | None) -> str | None:
-    return None if epoch_ms is None else dt.datetime.fromtimestamp(epoch_ms / 1000, tz=dt.UTC).date().isoformat()
+    return None if epoch_ms is None else utc_day(epoch_ms)
 
 
 def _state_category_view(row: Row, app_names: Mapping[str, str]) -> str | None:

@@ -11,6 +11,7 @@ import {
   sha256Hex,
   writePlan,
 } from '../import';
+import { cleanStoredCitation } from './citation-fields';
 import { shapeHarnessFields } from './pg-schema';
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -212,7 +213,9 @@ export function messageRow(d: NeutralDoc): Row | null {
 }
 
 /** The organisation of a citation is the one inside its metadata (the document has no other). */
-export function citationRow(d: NeutralDoc): Row | null {
+export function citationRow(raw: NeutralDoc): Row | null {
+  // The rules every citation write keeps: a row a raw MongoDB write left unclean is not copied so.
+  const d = cleanStoredCitation(raw).doc;
   const id = idText(d._id);
   const meta = obj(d.metadata);
   const org = idText(meta?.orgId);
@@ -238,7 +241,16 @@ export function redactedRecordRow(d: NeutralDoc): Row | null {
   const recordId = str(d.recordId);
   if (org === null || recordId === null || d._id !== `${org}/${recordId}`)
     return null;
-  return { org_id: org, id: d._id, record_id: recordId, at: d.at };
+  return {
+    org_id: org,
+    id: d._id,
+    record_id: recordId,
+    at: d.at,
+    // Absent while its redaction is unfinished (the sweep runs it again).
+    version: typeof d.version === 'number' ? d.version : null,
+    done_at: d.doneAt ?? null,
+    request: typeof d.request === 'string' ? d.request : null,
+  };
 }
 
 export async function importConversationDocs(

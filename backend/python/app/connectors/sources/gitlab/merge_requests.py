@@ -116,7 +116,7 @@ class MergeRequestsSync:
             created_before=created_before,
         )
         if not prs_res.success:
-            self.logger.error("Error fetching merge requests for project %s: %s", project_id, prs_res.error)
+            self.logger.warning("Error fetching merge requests for project %s: %s", project_id, prs_res.error)
             if getattr(prs_res, "status_code", None) == 403:
                 c.note_sync_problem(
                     f"the connected account cannot read the merge requests of project {project_id} (it needs "
@@ -509,7 +509,7 @@ class MergeRequestsSync:
         if record.record_type == RecordType.TICKET:
             issue_res = await c.runtime.ds_call(c.data_source.get_issue, project_id=project_id, issue_iid=iid)
             if not issue_res.success or not issue_res.data:
-                self.logger.error("Failed to fetch GitLab issue for reindex %s: %s", record.id, issue_res.error)
+                self.logger.warning("Failed to fetch GitLab issue for reindex %s: %s", record.id, issue_res.error)
                 return None
             issue = issue_res.data
             new_rev = str(parse_timestamp(issue.updated_at))
@@ -524,7 +524,7 @@ class MergeRequestsSync:
         if record.record_type == RecordType.PULL_REQUEST:
             mr_res = await c.runtime.ds_call(c.data_source.get_merge_request, project_id=project_id, mr_iid=iid)
             if not mr_res.success or not mr_res.data:
-                self.logger.error("Failed to fetch GitLab merge request for reindex %s: %s", record.id, mr_res.error)
+                self.logger.warning("Failed to fetch GitLab merge request for reindex %s: %s", record.id, mr_res.error)
                 return None
             mr = mr_res.data
             new_rev = str(parse_timestamp(mr.updated_at))

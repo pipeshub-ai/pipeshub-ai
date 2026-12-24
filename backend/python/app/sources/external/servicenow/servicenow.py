@@ -18,6 +18,7 @@ from app.sources.external.servicenow.models import (
     ServiceNowAPIError,
     TableAPIResponse,
 )
+from app.utils.error_class import error_text
 from app.utils.url_redaction import redact_urls_in_text
 
 _FIRST_REDIRECT_STATUS = 300
@@ -139,7 +140,7 @@ class ServiceNowDataSource:
             data = response.json()
             return TableAPIResponse(**{**data, "total_count": total_count})
         except Exception as e:
-            self.logger.error(f"Failed to parse ServiceNow Table API response: {e}")
+            self.logger.error(f"Failed to parse ServiceNow Table API response: {error_text(e)}")
             raise ServiceNowAPIError(
                 status_code=500,
                 message=PARSE_ERROR_MESSAGE,

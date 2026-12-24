@@ -59,6 +59,7 @@ import {
   updateConnectorInstanceFiltersSyncConfig,
   deleteConnectorInstance,
   updateConnectorInstanceName,
+  updateConnectorRecordsWhenOff,
   getOAuthAuthorizationUrl,
   handleOAuthCallback,
   getConnectorInstanceFilterOptions,
@@ -85,6 +86,7 @@ import {
   setMyConnectorReminders,
   proxyUserAccessLink,
   getRecordContent,
+  getRecordBlockPosition,
   navigateKnowledgeGraph,
   lookupRecord,
   cleanupVectorStore,
@@ -539,6 +541,8 @@ const connectorToggleSchema = z.object({
     // state, which a retried request undoes.
     enabled: z.boolean().optional(),
     fullSync: z.boolean().optional(),
+    // A temporary off before a configuration save: it hides the connector's records only after 30 minutes.
+    forConfigSave: z.boolean().optional(),
     deviceId: z.string().min(1).max(255).optional(),
     deviceName: z.string().max(255).optional(),
   }),
@@ -635,6 +639,20 @@ export const reindexConnectorSchema = z.object({
  */
 const getConnectorStatsSchema = z.object({
   params: z.object({ connectorId: z.string().min(1) }),
+});
+
+/** A block index is a signed 32-bit integer wherever it is stored or linked. */
+const MAX_BLOCK_INDEX = 2 ** 31 - 1;
+
+/** A block of a record, by its index: where a citation link points (`#blockIndex=N`). */
+export const getRecordBlockPositionSchema = z.object({
+  params: z.object({
+    recordId: z.string().min(1),
+    blockIndex: z.preprocess(
+      (arg) => (arg === '' ? undefined : Number(arg)),
+      z.number().check(integerCheck()).min(0).max(MAX_BLOCK_INDEX),
+    ),
+  }),
 });
 
 /**
@@ -1231,6 +1249,19 @@ export function createConnectorRouter(
   );
 
   /**
+   * GET /record/:recordId/blocks/:blockIndex
+   * Where a block is in its record's file (page, slide, sheet and row, box), so a citation link opens at it
+   */
+  router.get(
+    '/record/:recordId/blocks/:blockIndex',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(getRecordBlockPositionSchema),
+    getRecordBlockPosition(config),
+  );
+
+  /**
    * POST /vector-store/cleanup
    * Drop and recreate the shared records vector collection. Admin only.
    */
@@ -1368,6 +1399,26 @@ export function createConnectorRouter(
       })
     ),
     updateConnectorInstanceName(config)
+  );
+
+  /**
+   * PUT /instances/:connectorId/records-when-off
+   * Whether the connector's records stay searchable ('keep') or are hidden ('hide') while it is off
+   */
+  router.put(
+    '/:connectorId/records-when-off',
+    authMiddleware.authenticate.bind(authMiddleware),
+    // The toggle's scope: whoever may turn the connector off decides what that off hides.
+    requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    ValidationMiddleware.validate(
+      z.object({
+        body: z.object({ recordsWhenOff: z.enum(['keep', 'hide']) }).strict(),
+        params: z.object({
+          connectorId: z.string().min(1, 'Connector ID is required'),
+        }),
+      }),
+    ),
+    updateConnectorRecordsWhenOff(config),
   );
 
   // ============================================================================

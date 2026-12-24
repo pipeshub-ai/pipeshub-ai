@@ -123,11 +123,28 @@ def extra_feature_flag_safe_values() -> dict[str, dict]:
     return {}
 
 
+def extra_unencrypted_keys() -> tuple[str, ...]:
+    """Configuration keys this build stores as plain JSON beyond the shared registry's ``unencryptedKeys`` (exact unscoped
+    paths). Merged into ``app.config.secret_keys.UNENCRYPTED_KEYS``; a key the shared registry already classifies is refused
+    there. Here there are none."""
+    return ()
+
+
 def kv_key_org(key: str) -> str | None:
     """The org a key-value entry belongs to, or ``None`` for an entry of the whole install. Tools that copy or rewrite entries
     outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to
     the whole install, so none."""
     return None
+
+
+def migration_scope(arg: str | None) -> object:
+    """The ``MigrationScope`` a store move (``app.migrations.store_migrate``) covers, from its ``--scope`` value (``None``: none
+    given). This build moves the whole install, so any value is refused. Typed ``object`` so this module stays import-free."""
+    from app.migrations.store_migrate.scope import INSTALL, ScopeNotSupported
+
+    if arg is not None:
+        raise ScopeNotSupported("this build moves the whole install: --scope takes no value here")
+    return INSTALL
 
 
 async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) -> list[str]:
@@ -164,6 +181,16 @@ def worker_config_service(base: object) -> object:
     returns a service that reads the requesting org's. Typed ``object`` so this module stays import-free. Here settings
     belong to the whole install, so it is ``base``."""
     return base
+
+
+def container_utils() -> object:
+    """The ``ContainerUtils`` the agent-harness worker opens its stores with: the class the service containers in
+    ``app.edition_containers`` build with. The worker imports none of those containers (each pulls in its whole
+    service), so it asks here. Typed ``object`` so this module stays import-free."""
+    # Lazy: the module imports every parser and the indexing pipeline, which a worker pays for on its first run.
+    from app.containers.utils.utils import ContainerUtils
+
+    return ContainerUtils()
 
 
 def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:

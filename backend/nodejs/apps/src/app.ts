@@ -17,6 +17,7 @@ import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
 import { useNotificationExtensions } from './modules/notification/registry/extensions';
 import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
+import { useRunClaims } from './modules/enterprise_search/utils/run-claim';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import { setHeldRecordGuard } from './libs/utils/session-ended-marker';
@@ -53,9 +54,13 @@ import {
 } from './modules/data_explorer/routes/data-explorer.routes';
 import { ErrorMiddleware } from './libs/middlewares/error.middleware';
 import { OAuthTokenService } from './modules/oauth_provider/services/oauth_token.service';
-import { registerOAuthTokenService } from './libs/services/oauth-token-service.provider';
+import {
+  registerOAuthTokenService,
+  resolveOAuthTokenService,
+} from './libs/services/oauth-token-service.provider';
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
+import { precompressedStatic } from './libs/middlewares/precompressed-static.middleware';
 import {
   HEADER_CHANNEL,
   HEADER_REQUEST_ID,
@@ -78,7 +83,10 @@ import {
 import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
 import { useRunTokenMinter } from './libs/services/token-class';
-import { OutboxDispatcher } from './libs/services/outbox/outbox.dispatcher';
+import {
+  OutboxDispatcher,
+  startOutboxDispatchers,
+} from './libs/services/outbox/outbox.dispatcher';
 import {
   JanitorRunner,
   buildJanitorTasks,
@@ -172,6 +180,7 @@ import { registerDesktopPresence } from './libs/services/desktop-presence.provid
 import { createInternalRouteGuardFromEnv } from './libs/middlewares/internal-route-guard.middleware';
 import {
   createGlobalRateLimiter,
+  useCallerKeys,
   createSlackEventsRateLimiter,
   slackEventsRateLimitPerMinute,
 } from './libs/middlewares/rate-limit.middleware';
@@ -391,6 +400,7 @@ export class Application {
   private notificationContainer!: Container;
   private desktopProxyContainer!: Container;
   private outboxDispatcher: OutboxDispatcher | null = null;
+  private changeRowsDispatcher: OutboxDispatcher | null = null;
   private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private serviceWatchTimer: NodeJS.Timeout | null = null;
@@ -529,6 +539,7 @@ export class Application {
           this.tokenManagerContainer.get<ICacheService>('RedisService');
         useRateLimitCache(cache);
         useClientAssertionReplayStore(cache);
+        useRunClaims(cache);
         useNotificationExtensions({ cache: () => cache });
       }
 
@@ -668,13 +679,12 @@ export class Application {
       // this is what actually delivers them. Without it running, events queue
       // durably and nothing reaches the permission graph, so it starts with
       // the application rather than on first use.
-      this.outboxDispatcher = new OutboxDispatcher(
-        this.entityManagerContainer.get<IMessageProducer>('MessageProducer'),
-        this.logger,
-        undefined,
-        () => dependencyHealth.report('broker'),
-      );
-      this.outboxDispatcher.start();
+      [this.outboxDispatcher, this.changeRowsDispatcher] =
+        startOutboxDispatchers(
+          this.entityManagerContainer.get<IMessageProducer>('MessageProducer'),
+          this.logger,
+          () => dependencyHealth.report('broker'),
+        );
 
       // Mongo expires old notifications by itself; on PostgreSQL the janitor's ttlSweep task does it (as the jobs role).
       // The consumer inbox needs it too: it prunes the inbox past the replay window.
@@ -704,6 +714,7 @@ export class Application {
       // Serve static frontend files\
       const publicDir = path.join(__dirname, 'public');
       const staticAssetPrefix = `${path.sep}_next${path.sep}static${path.sep}`;
+      this.app.use(precompressedStatic(publicDir));
       this.app.use(
         express.static(publicDir, {
           setHeaders: (res, filePath) => {
@@ -739,6 +750,17 @@ export class Application {
         });
       };
 
+      const isApiRequest = (req: Request): boolean =>
+        /^\/(?:api|\.well-known|mcp)(?:\/|$)/i.test(req.path);
+      const answerUnknownApiPath = (req: Request, res: Response): void => {
+        res.status(404).json({
+          error: {
+            code: 'NOT_FOUND',
+            message: `Cannot ${req.method} ${req.path}`,
+          },
+        });
+      };
+
       // SPA fallback route\
       this.app.get('*', (_req, res) => {
         // The Next.js static export emits a single index.html for the
@@ -771,10 +793,8 @@ export class Application {
 
         // API and discovery clients parse JSON; an HTML shell with 200 reads
         // as success to them, so an unknown path here must be a JSON 404.
-        if (/^\/(?:api|\.well-known|mcp)(?:\/|$)/i.test(_req.path)) {
-          res.status(404).json({
-            error: { code: 'NOT_FOUND', message: `Cannot GET ${_req.path}` },
-          });
+        if (isApiRequest(_req)) {
+          answerUnknownApiPath(_req, res);
           return;
         }
 
@@ -798,6 +818,20 @@ export class Application {
 
         sendShell(_req, res);
       });
+
+      // The fallback above answers GET only. Without these, Express answers an API client in HTML: any other method on
+      // an unknown path, and a path it cannot decode (`/api/v1/%`), which fails after the error middleware's place.
+      this.app.use((req: Request, res: Response, next: NextFunction) => {
+        if (isApiRequest(req)) answerUnknownApiPath(req, res);
+        else next();
+      });
+      const answerApiError = ErrorMiddleware.handleError();
+      this.app.use(
+        (error: Error, req: Request, res: Response, next: NextFunction) => {
+          if (isApiRequest(req)) answerApiError(error, req, res, next);
+          else next(error);
+        },
+      );
 
       const leaseStore = KeyValueStoreService.getInstance(
         loadConfigurationManagerConfig(),
@@ -923,7 +957,12 @@ export class Application {
       readinessHandler(createReadinessGate(localServices(appConfig))),
     );
 
-    // Global rate limiter - applies to all routes
+    // Global rate limiter - applies to all routes. It runs before any route signs the caller in, so it checks the
+    // token's signature itself to count each person apart.
+    useCallerKeys([
+      appConfig.jwtSecret,
+      resolveOAuthTokenService()?.getPublicKey(),
+    ]);
     this.app.use(
       createGlobalRateLimiter(
         this.logger,
@@ -1596,8 +1635,12 @@ export class Application {
       // producer one of them owns.
       // Awaited: a pass in flight is publishing through a producer the
       // containers below are about to disconnect.
-      await this.outboxDispatcher?.stop();
+      await Promise.all([
+        this.outboxDispatcher?.stop(),
+        this.changeRowsDispatcher?.stop(),
+      ]);
       this.outboxDispatcher = null;
+      this.changeRowsDispatcher = null;
       await this.janitor?.stop();
       this.janitor = null;
 

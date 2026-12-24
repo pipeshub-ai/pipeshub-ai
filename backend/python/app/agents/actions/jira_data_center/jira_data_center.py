@@ -20,11 +20,14 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.agents.actions.jira.attachments import JiraIssueAttachments
-from app.agents.actions.response_transformer import ResponseTransformer
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
-from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
+from app.agents.actions.jira.attachments import JiraIssueAttachments
+from app.agents.actions.response_transformer import ResponseTransformer
+from app.agents.actions.util.attachment_delivery import (
+    attachment_display_parameter,
+    has_text,
+)
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
 from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.tool_summaries import (
@@ -46,6 +49,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils import error_class
+from app.utils.error_class import error_text as _error_text
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -438,7 +442,7 @@ class JiraDataCenter:
                 data = response.json() if response.status != HttpStatusCode.NO_CONTENT.value else {}
                 return True, json.dumps({"message": success_message, "data": data})
             except Exception as e:
-                logger.error(f"Error parsing response: {e}")
+                logger.error(f"Error parsing response: {_error_text(e)}")
                 return True, json.dumps({"message": success_message, "data": {}})
 
         error_text = ""
@@ -470,7 +474,7 @@ class JiraDataCenter:
             else:
                 error_text = response.text() if hasattr(response, "text") else str(response)
         except Exception as e:
-            logger.debug(f"Error parsing error response: {e}")
+            logger.debug(f"Error parsing error response: {_error_text(e)}")
             error_text = response.text() if hasattr(response, "text") else str(response)
 
         error_response: dict[str, object] = {
@@ -584,7 +588,7 @@ class JiraDataCenter:
                     self._site_url = base_url.rstrip("/")
                     return self._site_url
         except Exception as e:
-            logger.warning("Could not get site URL: %s", e)
+            logger.warning("Could not get site URL: %s", _error_text(e))
         return None
 
     def _normalize_field_name(self, field_name: str) -> str:
@@ -618,7 +622,7 @@ class JiraDataCenter:
                 return self._field_schema_cache
             logger.warning(f"Failed to fetch field schema: HTTP {response.status}")
         except Exception as e:
-            logger.error(f"Error fetching field schema: {e}")
+            logger.error(f"Error fetching field schema: {_error_text(e)}")
         self._field_schema_cache = {}
         return self._field_schema_cache
 
@@ -653,7 +657,7 @@ class JiraDataCenter:
                     projectIdOrKey=project_key, startAt=start_at, maxResults=page_size,
                 )
             except Exception as e:
-                logger.warning(f"Error fetching issue types for {project_key}: {e}")
+                logger.warning(f"Error fetching issue types for {project_key}: {_error_text(e)}")
                 break
             if r.status != HttpStatusCode.SUCCESS.value:
                 logger.warning(f"createmeta issue types HTTP {r.status} for {project_key}")
@@ -719,7 +723,7 @@ class JiraDataCenter:
                     maxResults=page_size,
                 )
             except Exception as e:
-                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {e}")
+                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {_error_text(e)}")
                 break
             if response.status != HttpStatusCode.SUCCESS.value:
                 logger.warning(f"createmeta HTTP {response.status} for {project_key}/{issue_type_name}")
@@ -1010,7 +1014,7 @@ class JiraDataCenter:
                 })
             return self._handle_response(response, "Connection validated", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error validating Jira DC connection: {e}")
+            logger.error(f"Error validating Jira DC connection: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1039,7 +1043,7 @@ class JiraDataCenter:
                 })
             return self._handle_response(response, "Current user fetched", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting current user: {e}")
+            logger.error(f"Error getting current user: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1151,7 +1155,7 @@ class JiraDataCenter:
                 "optional_fields": [clean_field(f) for f in optional_fields],
             })
         except Exception as e:
-            logger.error(f"Error getting create issue fields: {e}")
+            logger.error(f"Error getting create issue fields: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1330,7 +1334,7 @@ class JiraDataCenter:
                     pass
             return self._handle_response(response, "Issue created successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error creating issue: {e}")
+            logger.error(f"Error creating issue: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1471,7 +1475,7 @@ class JiraDataCenter:
                 if existing.status == HttpStatusCode.SUCCESS.value:
                     project_key = existing.json().get("fields", {}).get("project", {}).get("key", "")
             except Exception as e:
-                logger.warning(f"Could not fetch issue {issue_key} for project key: {e}")
+                logger.warning(f"Could not fetch issue {issue_key} for project key: {_error_text(e)}")
 
             fields: dict[str, object] = {}
             if summary:
@@ -1535,7 +1539,7 @@ class JiraDataCenter:
                     else:
                         status_warning = f"Could not fetch transitions (HTTP {tr.status}); status not changed."
                 except Exception as e:
-                    logger.warning(f"Could not get transitions for {issue_key}: {e}")
+                    logger.warning(f"Could not get transitions for {issue_key}: {_error_text(e)}")
                     status_warning = f"Could not fetch transitions ({e}); status not changed."
                 if not transition and status_warning is None:
                     status_warning = (
@@ -1645,7 +1649,7 @@ class JiraDataCenter:
                 result["warnings"] = warnings
             return True, json.dumps(result)
         except Exception as e:
-            logger.error(f"Error updating issue: {e}")
+            logger.error(f"Error updating issue: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1675,7 +1679,7 @@ class JiraDataCenter:
                 return True, json.dumps({"message": "Projects fetched successfully", "data": cleaned_data})
             return self._handle_response(response, "Projects fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting projects: {e}")
+            logger.error(f"Error getting projects: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1708,7 +1712,7 @@ class JiraDataCenter:
                 return True, json.dumps({"message": "Project fetched successfully", "data": cleaned_data})
             return self._handle_response(response, "Project fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting project: {e}")
+            logger.error(f"Error getting project: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1755,7 +1759,7 @@ class JiraDataCenter:
                 return True, json.dumps({"message": "Issue fetched successfully", "data": cleaned_data})
             return self._handle_response(response, "Issue fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting issue: {e}")
+            logger.error(f"Error getting issue: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1897,7 +1901,7 @@ class JiraDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Comment added successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error adding comment: {e}")
+            logger.error(f"Error adding comment: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1932,7 +1936,7 @@ class JiraDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Comments fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting comments: {e}")
+            logger.error(f"Error getting comments: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1948,7 +1952,7 @@ class JiraDataCenter:
             ToolParameter(name="query", type=ParameterType.STRING, description="Search query (name or email)", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max results (default 20)", required=False),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Jira users: "{query}"', "query"),
         result_summary=list_summary(("data", "results"), _jira_dc_user_label, "user"),
     )
@@ -1990,7 +1994,7 @@ class JiraDataCenter:
                 })
             return self._handle_response(response, "Users fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error searching users: {e}")
+            logger.error(f"Error searching users: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2034,5 +2038,5 @@ class JiraDataCenter:
             }
             return True, json.dumps({"message": "Project metadata fetched successfully", "metadata": metadata})
         except Exception as e:
-            logger.error(f"Error getting project metadata: {e}")
+            logger.error(f"Error getting project metadata: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})

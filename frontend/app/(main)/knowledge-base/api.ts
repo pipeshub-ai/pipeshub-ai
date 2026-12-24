@@ -7,6 +7,7 @@ import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hu
 import { asArray } from '@/lib/utils/safe';
 import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 import { apiClient, type ProcessedError } from '@/lib/api';
+import { onSessionEnd } from '@/lib/api/session-cache';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
   KnowledgeHubApiResponse,
@@ -16,6 +17,7 @@ import type {
   RecordDetailsResponse,
 } from './types';
 import { getOrgIdFromToken, getUserIdFromToken } from '@/lib/utils/jwt';
+import { useAuthStore } from '@/config';
 import { selectRecordPreviewCacheEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { evictRecordContent } from '@/lib/record-content';
 import { mintGrant, connectorLabel, type Grant } from '@/lib/record-content/grant';
@@ -45,6 +47,8 @@ function quietListingRefusals(cursor: string | null | undefined, quietBadRequest
 export const BUSY_RETRIES = 3;
 const DEFAULT_BUSY_WAIT_S = 5;
 const DOWNLOAD_LINK_TIMEOUT_MS = 15_000;
+/** Every delete is a transaction of its own: a large selection sent at once would keep everyone else waiting. */
+const BULK_DELETE_CONCURRENCY = 5;
 
 /**
  * A Knowledge Hub read that the server answers 503 is asked again by itself, after the seconds its Retry-After asked for,
@@ -100,6 +104,9 @@ const pendingGetNodeChildren = new Map<string, Promise<KnowledgeHubApiResponse>>
 export function forgetPendingNodeChildrenRequests(): void {
   pendingGetNodeChildren.clear();
 }
+// Here and not only with the Collections pages: a session that only opened chats asks for node places too, and a
+// request of the ended session never settles.
+onSessionEnd(forgetPendingNodeChildrenRequests);
 
 function getNodeChildrenCacheKey(
   nodeType: NodeType,
@@ -115,13 +122,15 @@ function getNodeChildrenCacheKey(
   }
 ) {
   const viewer = params?.viewer?.id ?? '';
+  // Shared only by callers of the same person and org: a request still out for the last person is never the next one's.
+  const asker = `${getOrgIdFromToken() ?? ''}|${getUserIdFromToken() ?? useAuthStore.getState().user?.id ?? ''}`;
   const cursor = params?.cursor ?? '';
   const limit = params?.limit ?? 50;
   const include = params?.include ?? '';
   const sortBy = params?.sortBy ?? '';
   const sortOrder = params?.sortOrder ?? '';
   const onlyContainers = params?.onlyContainers !== false;
-  return `${viewer}\0${nodeType}\0${nodeId}\0${cursor}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
+  return `${asker}\0${viewer}\0${nodeType}\0${nodeId}\0${cursor}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
 }
 
 function filterSidebarItems(items: KnowledgeHubApiResponse['items']) {
@@ -216,7 +225,7 @@ export const KnowledgeHubApi = {
     nodeId: string,
     params?: Partial<KnowledgeHubQueryParams>,
     /** `background`: a refresh nobody asked for; it shows no error and is not retried here (its caller asks again later). */
-    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; quietBadRequest?: boolean; background?: boolean; signal?: AbortSignal }
+    options?: { quietRefusals?: boolean; quietBadRequest?: boolean; background?: boolean; signal?: AbortSignal }
   ) {
     const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
@@ -228,9 +237,9 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast: options?.background ||
-          (options?.suppressErrorToast ||
-          options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor)),
+        // A 404 (deleted, or access removed) is told by the page in its own words.
+        suppressErrorToast: options?.background || ((e: ProcessedError) => e.statusCode === 404 ||
+          (options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor))(e)),
       },
       // The All Records table counts a 503 down on screen and asks again itself.
       options?.quietRefusals || options?.background ? 0 : BUSY_RETRIES
@@ -390,7 +399,11 @@ export const KnowledgeHubApi = {
     viewer?: KnowledgeHubViewer | null;
     /** Only these node types (e.g. 'record'). The server filters before the limit. */
     nodeTypes?: string;
+    /** Without `parent`: only under these apps (connectors and collections), in one request. */
+    connectorIds?: readonly string[];
   }): Promise<KnowledgeHubApiResponse> {
+    // An empty list would search everything the user can reach, not nothing.
+    if (params.connectorIds && params.connectorIds.length === 0) throw new Error('searchNodes: connectorIds is empty');
     const route = knowledgeHubBrowseRoute(params.viewer);
     const path = params.parent
       ? `${route.base}/knowledge-hub/nodes/${params.parent.nodeType}/${params.parent.id}`
@@ -406,6 +419,7 @@ export const KnowledgeHubApi = {
         sortOrder: 'asc',
         ...(params.origins ? { origins: params.origins } : {}),
         ...(params.nodeTypes ? { nodeTypes: params.nodeTypes } : {}),
+        ...(params.connectorIds ? { connectorIds: params.connectorIds.join(',') } : {}),
         ...(params.cursor ? { cursor: params.cursor } : {}),
       },
       signal: params.signal,
@@ -515,6 +529,19 @@ export const KnowledgeHubApi = {
 // ============================================================================
 // ACTION OPERATIONS - KB CRUD APIs (Create, Update, Delete)
 // ============================================================================
+
+/** `GET /api/v1/connectors/record/{recordId}/blocks/{blockIndex}`: absent fields do not apply to the file type. */
+export interface RecordBlockPosition {
+  recordId: string;
+  blockIndex: number;
+  pageNum?: number[];
+  slideNumber?: number;
+  blockNum?: number[];
+  sheetName?: string;
+  sheetNum?: number;
+  boundingBox?: Array<{ x: number; y: number }>;
+  text?: string;
+}
 
 /**
  * Knowledge Base Action Operations
@@ -978,6 +1005,18 @@ export const KnowledgeBaseApi = {
   },
 
   /**
+   * Where one block of a record is in its file (page or slide, box, sheet and row), for a citation link
+   * (`/record/{id}/preview#blockIndex=N`) to open the preview at it. Quiet: the record still opens without it.
+   */
+  async getRecordBlockPosition(recordId: string, blockIndex: number): Promise<RecordBlockPosition> {
+    const { data } = await apiClient.get<RecordBlockPosition>(
+      `/api/v1/connectors/record/${encodeURIComponent(recordId)}/blocks/${blockIndex}`,
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
+
+  /**
    * Stream record file using recordId
    * Returns blob that can be converted to object URL
    * Works for both UPLOAD (collection) and CONNECTOR (external) sources
@@ -1038,22 +1077,23 @@ export const KnowledgeBaseApi = {
   },
 
   /**
-   * Bulk delete multiple items
+   * Bulk delete multiple items, at most BULK_DELETE_CONCURRENCY at a time
    * @param items - Array of items with id, nodeType, and optional kbId
    * @returns Promise.allSettled results for each delete operation
    */
   async bulkDelete(
     items: Array<{ id: string; nodeType: 'kb' | 'app' | 'folder' | 'record'; kbId?: string }>
   ) {
-    const results = await Promise.allSettled(
-      items.map(item =>
-        this.deleteNode({
-          nodeId: item.id,
-          nodeType: item.nodeType,
-          rootKbId: item.kbId,
-        })
-      )
-    );
+    const results: PromiseSettledResult<unknown>[] = [];
+    let next = 0;
+    const deleteTheRest = async () => {
+      while (next < items.length) {
+        const index = next++;
+        const { id: nodeId, nodeType, kbId: rootKbId } = items[index];
+        [results[index]] = await Promise.allSettled([this.deleteNode({ nodeId, nodeType, rootKbId })]);
+      }
+    };
+    await Promise.all(Array.from({ length: BULK_DELETE_CONCURRENCY }, deleteTheRest));
     return results;
   },
 
@@ -1062,8 +1102,8 @@ export const KnowledgeBaseApi = {
    * @param kbId - Knowledge base collection ID
    * @returns Promise with connector stats response
    */
-  async getCollectionStats(kbId: string) {
-    return ConnectorsApi.getConnectorStats(kbId);
+  async getCollectionStats(kbId: string, options?: { suppressErrorToast?: boolean }) {
+    return ConnectorsApi.getConnectorStats(kbId, options);
   },
 };
 

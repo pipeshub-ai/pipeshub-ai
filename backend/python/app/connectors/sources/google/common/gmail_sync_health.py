@@ -8,6 +8,7 @@ but does not fail the run.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -37,6 +38,14 @@ class GmailSyncHealth:
     problems: list[GmailProblem] = field(default_factory=list)
     #: Groups whose members could not be read: their stored members stay, the run still succeeds.
     unread_groups: list[str] = field(default_factory=list)
+    #: Whether this run already said that linked Google Drive files are skipped for lack of Drive access.
+    drive_skip_logged: bool = False
+
+    def drive_skip_level(self) -> int:
+        """INFO for the run's first linked Drive file it may not open, DEBUG for the rest."""
+        level = logging.DEBUG if self.drive_skip_logged else logging.INFO
+        self.drive_skip_logged = True
+        return level
 
     def record(self, mailbox: str, error: BaseException, what: str) -> GmailFailure:
         failure = classify(error)
