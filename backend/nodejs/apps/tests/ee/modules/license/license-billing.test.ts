@@ -34,9 +34,11 @@ import {
 } from '../../../../src/ee/modules/license/license-codec';
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
+  CLOCK_KEY,
   installedLicenses,
   installId,
   LICENSE_FILES_KEY,
+  licenseNow,
   setInstallId,
   type LicenseStore,
 } from '../../../../src/ee/modules/license/license.service';
@@ -709,6 +711,21 @@ describe('licence: trial, development key, purchase and renewal through the bill
       const refused = await route('checkout', order);
       expect(refused.status).to.equal(409);
       expect(refused.json.reasonCode).to.equal('already_licensed');
+      // Nor does a server clock that jumped past the key's end let one through: the key still runs by licence time.
+      const mark = new Date().toISOString();
+      await store.write(CLOCK_KEY, { at: mark, clock: mark });
+      await licenseNow(store);
+      let error: unknown;
+      await startCheckout(
+        store,
+        store.updateStored,
+        order,
+        async () => 2,
+        new Date(Date.now() + 40 * DAY_MS),
+      ).catch((jumped: unknown) => (error = jumped));
+      expect((error as BaseError).metadata?.reasonCode).to.equal(
+        'already_licensed',
+      );
       expect(calls).to.deep.equal([]);
       const day = (n: number) =>
         new Date(Date.now() + n * DAY_MS).toISOString().replace(/\.\d+Z$/, 'Z');
@@ -901,17 +918,18 @@ describe('licence: trial, development key, purchase and renewal through the bill
         seats: 30,
         issuedAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
       });
+      replies['GET /v1/subscription'] = subscriptionAnswer(current);
       replies['POST /v1/subscription/seats'] = subscriptionAnswer(more, 30);
       replies['POST /v1/licenses/activate'] = { status: 200, body: {} };
       const answer = await route('subscription/seats', { seats: 30 });
       expect(answer.status).to.equal(200);
       expect(answer.json.subscription.seats).to.equal(30);
       expect(answer.json.status.license.seats).to.equal(30);
-      expect(calls[0]?.body).to.deep.equal({
+      expect(calls[1]?.body).to.deep.equal({
         registrationToken: REGISTRATION_TOKEN,
         seats: 30,
       });
-      expect(keyIn(calls[0]?.authorization)).to.deep.equal(current);
+      expect(keyIn(calls[1]?.authorization)).to.deep.equal(current);
     });
 
     it('answers when fewer seats start; the key and its seats stay until then', async () => {
@@ -947,8 +965,10 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(await installId(store)).to.equal(INSTALL);
     });
 
-    it('refuses fewer seats than people already hold, without calling the billing service', async () => {
-      await installed(signed());
+    it('refuses fewer seats than people already hold, and changes nothing', async () => {
+      const current = signed();
+      await installed(current);
+      replies['GET /v1/subscription'] = subscriptionAnswer(current);
       let error: unknown;
       try {
         await changeSeats(store, { seats: 3 }, async () => 4);
@@ -958,7 +978,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect((error as BaseError).metadata?.reasonCode).to.equal(
         'seats_in_use',
       );
-      expect(calls).to.deep.equal([]);
+      expect(calls.map((c) => c.method)).to.deep.equal(['GET']);
     });
 
     it('refuses fewer seats on a cancelled subscription, and still sells more', async () => {
@@ -979,9 +999,10 @@ describe('licence: trial, development key, purchase and renewal through the bill
         ...read,
         body: { ...(read.body as object), cancelAtPeriodEnd: true, seats: 10 },
       };
-      expect(
-        (await route('subscription/seats', { seats: 20 })).status,
-      ).to.equal(200);
+      // With 22 people it is still let through, as any seats added are.
+      calls = [];
+      await changeSeats(store, { seats: 20 }, async () => 22);
+      expect(calls.map((c) => c.method)).to.deep.equal(['GET', 'POST']);
       expect(
         (await route('subscription/seats', { seats: 30 })).status,
       ).to.equal(200);
@@ -989,15 +1010,18 @@ describe('licence: trial, development key, purchase and renewal through the bill
 
     it('keeps the seats paid for, to take a decrease back, with more people here than seats', async () => {
       await installed(signed());
+      replies['GET /v1/subscription'] = subscriptionAnswer(signed());
       replies['POST /v1/subscription/seats'] = subscriptionAnswer(signed());
       await changeSeats(store, { seats: 25 }, async () => 30);
-      expect(calls.map((c) => c.body)).to.deep.equal([
-        { registrationToken: REGISTRATION_TOKEN, seats: 25 },
-      ]);
+      expect(calls[1]?.body).to.deep.equal({
+        registrationToken: REGISTRATION_TOKEN,
+        seats: 25,
+      });
     });
 
     it('passes on a declined pro-rata charge', async () => {
       await installed(signed());
+      replies['GET /v1/subscription'] = subscriptionAnswer(signed());
       replies['POST /v1/subscription/seats'] = refusal(402, 'PAYMENT_FAILED');
       const answer = await route('subscription/seats', { seats: 30 });
       expect(answer.status).to.equal(402);

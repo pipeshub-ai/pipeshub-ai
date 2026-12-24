@@ -24,6 +24,7 @@ import {
   installedLicenses,
   installId,
   LICENSE_FILES_KEY,
+  licenseNow,
   setInstallId,
   type LicenseStore,
 } from './license.service';
@@ -512,7 +513,8 @@ export async function startCheckout(
     body,
   );
   const held = await subscriptionKey(store, now);
-  if (held && Date.parse(held.license.endDate) > now.getTime())
+  const at = await licenseNow(store, now);
+  if (held && Date.parse(held.license.endDate) > at.getTime())
     throw new ConflictError(
       'This installation already has a purchased license key. Change its seats on the License page instead.',
       { reasonCode: ALREADY_LICENSED },
@@ -762,12 +764,15 @@ export async function changeSeats(
 ): Promise<SubscriptionAnswer> {
   const { seats: count } = parse(z.object({ seats }), body);
   const key = await requireSubscriptionKey(store);
+  const registration = await heldToken(store);
+  // The subscription's own seats: the key held can be from before a change that has since started.
+  const { view } = subscriptionOf(
+    await call('GET', '/v1/subscription', { bearer: bearerOf(key) }),
+  );
   // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
-  if (count < Number(key.license.seats)) {
+  if (count < view.seats) {
     await refuseBelowPeople(count, peopleHoldingSeats);
-    // Against the subscription's own seats: the key held can be from before a decrease that has since started.
-    const current = (await fetchSubscription(store))?.view;
-    if (current?.cancelAtPeriodEnd && count < current.seats)
+    if (view.cancelAtPeriodEnd)
       throw new ConflictError(
         'This subscription is cancelled, so there is no renewal for a lower number to start at.',
         { reasonCode: SUBSCRIPTION_CANCELLED },
@@ -776,7 +781,7 @@ export async function changeSeats(
   return subscriptionOf(
     await call('POST', '/v1/subscription/seats', {
       bearer: bearerOf(key),
-      body: { registrationToken: await heldToken(store), seats: count },
+      body: { registrationToken: registration, seats: count },
     }),
   );
 }
