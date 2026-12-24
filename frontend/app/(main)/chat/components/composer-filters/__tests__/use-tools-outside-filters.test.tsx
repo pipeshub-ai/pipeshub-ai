@@ -62,6 +62,29 @@ describe('useToolsOutsideFilters', () => {
     expect(shown('agent-1')).toBe(true);
   });
 
+  it('goes by the tools left on for the next question', () => {
+    const both = { toolGroups: APP.toolGroups, mcpGroups: SERVER.mcpGroups };
+    catalog.use.mockReturnValue({ data: both });
+    useChatStore.setState({ agentChatToolGroups: both.toolGroups, agentChatMcpGroups: both.mcpGroups } as never);
+    const pick = (tools: string[] | null) =>
+      useChatStore.setState({ agentStreamTools: tools, universalAgentStreamTools: tools, projectStreamTools: tools });
+    const expectShown = (on: boolean) => {
+      expect(shown('agent-1')).toBe(on);
+      expect(shown()).toBe(on);
+      useChatStore.setState({ projectScope: { projectId: 'p1', ...both } } as never);
+      expect(shown()).toBe(on);
+      useChatStore.setState({ projectScope: null });
+    };
+    pick([]);
+    expectShown(false);
+    pick(['mcp.docs.search']);
+    expectShown(true);
+    flags(true, false);
+    expectShown(false);
+    pick(null);
+    expectShown(true);
+  });
+
   it("goes by the project's own tools, and its own Actions switch", () => {
     catalog.use.mockReturnValue({ data: SERVER });
     useChatStore.setState({ projectScope: { projectId: 'p1', ...NOTHING } } as never);

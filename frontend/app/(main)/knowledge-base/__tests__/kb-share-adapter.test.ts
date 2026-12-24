@@ -70,6 +70,6 @@ describe('KB share adapter: locked rows', () => {
   });
 });
 
-it('KB share adapter: says that team members get their role in the team', () => {
-  expect(createKBShareAdapter('kb1').teamNotice).toMatch(/role they have in the team/);
+it('KB share adapter: says who in a team can edit the collection, and that the others can view it', () => {
+  expect(createKBShareAdapter('kb1').teamNotice).toMatch(/own or can edit the team can edit.*Other team members can view/);
 });

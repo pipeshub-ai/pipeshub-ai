@@ -8657,7 +8657,7 @@
     },
     "team": "팀",
     "teamsNoRoles": "팀에는 역할이 없습니다",
-    "teamRolesNote": "팀 구성원은 팀에서 맡은 역할을 그대로 갖습니다. 팀에서 편집할 수 있는 사람은 이 컬렉션도 편집할 수 있습니다.",
+    "teamRolesNote": "팀의 소유자이거나 팀을 편집할 수 있는 사람은 이 컬렉션도 편집할 수 있습니다. 다른 팀 구성원은 볼 수 있습니다.",
     "invite": "Pipeshub에 초대",
     "searchPlaceholderTeams": "이메일, 팀 또는 이름(쉼표로 구분)",
     "searchPlaceholderUsers": "이메일 또는 이름(쉼표로 구분)",

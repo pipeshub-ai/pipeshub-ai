@@ -8657,7 +8657,7 @@
     },
     "team": "团队",
     "teamsNoRoles": "团队没有角色",
-    "teamRolesNote": "团队成员沿用其在团队中的角色。在团队中可以编辑的人也可以编辑此合集。",
+    "teamRolesNote": "团队所有者和可编辑团队的人也可以编辑此合集。其他团队成员可以查看。",
     "invite": "邀请加入 Pipeshub",
     "searchPlaceholderTeams": "邮箱、团队或姓名（用逗号分隔）",
     "searchPlaceholderUsers": "邮箱或姓名（用逗号分隔）",

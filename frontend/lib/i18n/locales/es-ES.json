@@ -8815,7 +8815,7 @@
     },
     "team": "Equipo",
     "teamsNoRoles": "Los equipos no tienen roles",
-    "teamRolesNote": "Los miembros del equipo reciben el rol que tienen en el equipo. Quien puede editar allí también puede editar esta colección.",
+    "teamRolesNote": "Quien es propietario del equipo o puede editarlo también puede editar esta colección. Los demás miembros del equipo pueden verla.",
     "invite": "Invitar a Pipeshub",
     "memberCount_many": "{{count}} de miembros",
     "searchPlaceholderTeams": "Correos, equipos o nombres (separados por comas)",

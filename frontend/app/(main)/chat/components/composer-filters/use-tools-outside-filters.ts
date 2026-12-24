@@ -1,4 +1,5 @@
 import { useToolCatalog } from '@/chat/hooks/use-project-scope-hydration';
+import { bareToolFullName } from '@/chat/tool-groups';
 import { projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { selectActionsEnabled, selectMcpEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
@@ -17,13 +18,20 @@ export function useToolsOutsideFilters(agentKey?: string | null): boolean {
       (Boolean(agentKey) || s.settings.queryMode === 'agent') &&
       ((capsKey ? s.scopedAgentCapabilities[capsKey] : s.settings.agentCapabilities)?.actions ?? true),
   );
-  const agentHasApps = useChatStore((s) => s.agentChatToolGroups.some((g) => g.toolsetSlug !== 'web_search'));
-  const agentHasMcp = useChatStore((s) => s.agentChatMcpGroups.length > 0);
+  const agentApps = useChatStore((s) => s.agentChatToolGroups);
+  const agentMcp = useChatStore((s) => s.agentChatMcpGroups);
+  // The tools left on for the next question; null when none was taken off.
+  const picked = useChatStore((s) =>
+    agentKey ? s.agentStreamTools : s.projectScope ? s.projectStreamTools : s.universalAgentStreamTools,
+  );
   const { data } = useToolCatalog(mcpOn, usesTools && !agentKey && !projectScope && (actionsOn || mcpOn), true);
 
   if (!usesTools) return false;
+  const left = picked && new Set(picked.map(bareToolFullName));
+  const anyOn = (groups: ReadonlyArray<{ fullNames: string[] }> = []) =>
+    groups.some((g) => !left || g.fullNames.some((name) => left.has(bareToolFullName(name))));
   const [apps, mcp] = agentKey
-    ? [agentHasApps, agentHasMcp]
-    : [(projectScope ?? data)?.toolGroups.length, (projectScope ?? data)?.mcpGroups.length];
-  return Boolean((actionsOn && apps) || (mcpOn && mcp));
+    ? [agentApps.filter((g) => g.toolsetSlug !== 'web_search'), agentMcp]
+    : [(projectScope ?? data)?.toolGroups, (projectScope ?? data)?.mcpGroups];
+  return (actionsOn && anyOn(apps)) || (mcpOn && anyOn(mcp));
 }
