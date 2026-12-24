@@ -818,6 +818,7 @@ class TestNextcloudSaysWhyItsAddressWasRefused:
         assert status == 400
         assert "it must be a public address" in text and "Check the server URL" in text
         assert "password" not in text, "the password was never tried"
+        assert "team connector" not in text, "Nextcloud has personal connectors only"
         assert connects == []
 
     async def test_a_name_that_does_not_exist_reads_like_a_private_one(self, monkeypatch: pytest.MonkeyPatch, connects: list) -> None:
