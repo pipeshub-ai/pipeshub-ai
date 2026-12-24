@@ -5079,6 +5079,7 @@
           "found": "Gefunden",
           "changed": "Neu oder geändert",
           "unchanged": "Unverändert",
+          "removed": "Entfernt",
           "filtered": "Durch Filter ausgeschlossen",
           "containers": "Ordner, Laufwerke und Bereiche",
           "waiting": "Wartend",
@@ -5146,7 +5147,8 @@
           "full": "Vollständige Synchronisierung",
           "quick": "Synchronisierung",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}}"
+          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
+          "removed": "entfernt: {{removed, number}}"
         },
         "trigger": {
           "manual": "manuell gestartet",

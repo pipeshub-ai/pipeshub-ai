@@ -5154,6 +5154,7 @@
           "found": "찾음",
           "changed": "신규 또는 변경",
           "unchanged": "변경 없음",
+          "removed": "제거됨",
           "filtered": "필터로 제외됨",
           "containers": "폴더, 드라이브, 스페이스",
           "waiting": "대기 중",
@@ -5221,7 +5222,8 @@
           "full": "전체 동기화",
           "quick": "동기화",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "{{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개"
+          "counts": "{{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개",
+          "removed": "{{removed, number}}개 제거됨"
         },
         "trigger": {
           "manual": "수동으로 시작됨",

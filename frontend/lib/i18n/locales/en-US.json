@@ -5193,6 +5193,7 @@
           "found": "Found",
           "changed": "New or changed",
           "unchanged": "Unchanged",
+          "removed": "Removed",
           "filtered": "Left out by filters",
           "containers": "Folders, drives and spaces",
           "waiting": "Waiting",
@@ -5260,7 +5261,8 @@
           "full": "Full sync",
           "quick": "Sync",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "{{found, number}} found · {{changed, number}} new or changed"
+          "counts": "{{found, number}} found · {{changed, number}} new or changed",
+          "removed": "{{removed, number}} removed"
         },
         "trigger": {
           "manual": "started by hand",
