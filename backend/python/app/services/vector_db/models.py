@@ -583,7 +583,7 @@ class CollectionMemoryFootprint:
     cold_hot_path: tuple[str, ...] = ()
     # Bytes of those cold structures, counted per dense vector.
     cold_hot_path_bytes: int = 0
-    # Bytes on Qdrant's heap (pinned quantized copies and pinned payload indexes), in its allocator's figure.
+    # Bytes on Qdrant's heap (every pinned structure: copies, graphs, sparse and payload indexes), in its allocator's figure.
     heap_bytes: int = 0
     # The part of the collection the busiest node holds (1 on a single node): the bytes above are the whole collection.
     node_share: float = 1.0

@@ -30,8 +30,6 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.qdrant.memory_sizing import (
     HEADROOM,
-    SOURCE_CONFIGURED,
-    SOURCE_REPORTED,
     STATUS_INSUFFICIENT,
 )
 
@@ -53,7 +51,6 @@ UPGRADE_MARGIN = 1.1
 TIERS_SINCE = (1, 19, 0)
 WRITE_INDEX_TIER_SINCE = (1, 11, 0)
 TURBO_1BIT = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS1, memory=MemoryTier.PINNED)
-_BUDGET_SOURCES = (SOURCE_CONFIGURED, SOURCE_REPORTED)
 _HOT = (MemoryTier.PINNED, MemoryTier.CACHED)
 LOSSY_HINT = ("1-bit codes (VECTOR_TURBO_BITS=1) would halve the 2-bit copy for about 2 points of recall@10; "
               "never applied automatically")
@@ -107,7 +104,7 @@ _CODES_RANK = {MemoryTier.PINNED: 0, MemoryTier.CACHED: 1, MemoryTier.COLD: 2}
 
 
 def _codes_rank(snapshot: LayoutSnapshot) -> int:
-    """How much memory the copy holds now, heaviest first; an untiered copy without always_ram is cold."""
+    """How much memory the copy holds now, heaviest first; one without a placement (unquantized) is cold."""
     memory = snapshot.quantization.memory if snapshot.quantization is not None else None
     return _CODES_RANK.get(memory, _CODES_RANK[MemoryTier.COLD])  # type: ignore[arg-type]
 
@@ -129,9 +126,14 @@ def _dense_done(snapshot: LayoutSnapshot, tier: Tier, target: DenseQuantization)
     return codes == MemoryTier.COLD or (current.kind, current.encoding) == (target.kind, target.encoding)
 
 
-def moves_lighter(snapshot: LayoutSnapshot, codes: MemoryTier) -> bool:
-    """Whether placing the copy at ``codes`` holds less of it in memory than ``snapshot`` does."""
-    return _CODES_RANK[codes] > _codes_rank(snapshot)
+def moves_lighter(snapshot: LayoutSnapshot, codes: MemoryTier, target: DenseQuantization | None) -> bool:
+    """Whether placing the copy at ``codes`` and ``target``'s depth holds less of it in memory than ``snapshot`` does."""
+    rank, now = _CODES_RANK[codes], _codes_rank(snapshot)
+    if rank != now:
+        return rank > now
+    # Same placement at fewer bits: the opted-in 1-bit step on a pinned copy frees memory too.
+    current = snapshot.quantization
+    return target is not None and current is not None and target.bits_per_dimension < current.bits_per_dimension
 
 
 def _codes_bytes(fp: CollectionMemoryFootprint, snapshot: LayoutSnapshot, target: DenseQuantization) -> int:
@@ -250,9 +252,10 @@ def plan_next_step(
         return Decision("off")
     if settings.operator_owned:
         return Decision("operator_owned")
-    if not settings.memory_limit_set or report.available_source not in _BUDGET_SOURCES or not report.available_bytes:
-        # The host's RAM is not a budget: Qdrant may be capped well below it, and from 1.20 it reports the host's RAM
-        # as its own figure when it runs without a container limit.
+    if not settings.memory_limit_set or not report.available_bytes:
+        # Without QDRANT_MEMORY_LIMIT, Qdrant's own figure is not a budget: Qdrant may be capped well below it, and from
+        # 1.20 it reports the host's RAM when it runs without a container limit. With the limit set, the report's
+        # figure is that limit, or the lower RAM Qdrant reports (labelled host before 1.20): a real ceiling either way.
         return Decision("no_budget")
 
     candidate, projection, over = choose_tier(report, snapshots, settings, report.available_bytes, base_swing_bytes)
@@ -285,7 +288,7 @@ def plan_next_step(
     codes, graph = PLACEMENT[tier]
     # Moves that free memory first: one that adds memory then waits for their rebuilds (rebuild_running below), so it
     # never runs while another collection still holds what the projection counts as released.
-    for snapshot in sorted(snapshots, key=lambda s: not moves_lighter(s, codes)):
+    for snapshot in sorted(snapshots, key=lambda s: not moves_lighter(s, codes, projection.targets.get(s.collection))):
         target = projection.targets.get(snapshot.collection)
         if target is None:
             skipped.append(f"{Rung.DENSE_LAYOUT.value}:{snapshot.collection}:left_alone")
@@ -297,7 +300,7 @@ def plan_next_step(
             continue
         # A move toward less pinned memory is never held back: pinned memory keeps growing with the points, and a
         # rewrite already queued is re-targeted by Qdrant to the newest config. One that is itself this move is done.
-        lighter = moves_lighter(snapshot, codes)
+        lighter = moves_lighter(snapshot, codes, target)
         if not lighter:
             if any(running is not False for running in rebuild_running.values()):
                 return decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))

@@ -13,7 +13,10 @@ from qdrant_client.http.models import HnswConfigDiff, VectorParamsDiff
 
 from app.services.vector_db.layout_autotune.model import LayoutSnapshot, ServerVersion
 from app.services.vector_db.models import DenseQuantization, MemoryTier
-from app.services.vector_db.qdrant.memory_sizing import payload_index_cold
+from app.services.vector_db.qdrant.memory_sizing import (
+    payload_index_cold,
+    untiered_copy_tier,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -42,15 +45,17 @@ def snapshot_from_info(name: str, info: object, server_version: ServerVersion | 
 
     config = getattr(info, "config", None)
     current = _current_quantization(_dense_quantization_config(config)[0])
+    dense = _named(getattr(getattr(config, "params", None), "vectors", None), "dense")
     # No quantization reads as NONE, as everywhere else, so the planner sees an unquantized collection as one.
     quantization = _dense_quantization_of(current)
-    if current is not None and quantization.memory is None and current.always_ram:
-        # Legacy always_ram resolves to pinned (Memory tiers page).
-        quantization = replace(quantization, memory=MemoryTier.PINNED)
+    if current is not None and quantization.memory is None:
+        # Where Qdrant holds an untiered copy: always_ram pins it, else it follows the originals (Memory tiers page).
+        tier = MemoryTier.PINNED if current.always_ram else MemoryTier(untiered_copy_tier(
+            _text(getattr(dense, "memory", None)) or None, getattr(dense, "on_disk", None)))
+        quantization = replace(quantization, memory=tier)
     hnsw = getattr(config, "hnsw_config", None)
     hnsw_memory = _text(getattr(hnsw, "memory", None))
     schema = getattr(info, "payload_schema", None) or {}
-    dense = _named(getattr(getattr(config, "params", None), "vectors", None), "dense")
     return LayoutSnapshot(
         collection=name,
         points=int(getattr(info, "points_count", 0) or 0),

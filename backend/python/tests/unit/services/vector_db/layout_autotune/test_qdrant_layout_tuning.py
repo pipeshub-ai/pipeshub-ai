@@ -11,6 +11,7 @@ from app.services.vector_db.layout_autotune.model import (
     BALANCED_HNSW_MEMORY,
     BALANCED_QUANTIZATION,
 )
+from app.services.vector_db.layout_autotune.planner import moves_lighter
 from app.services.vector_db.layout_autotune.port import LayoutTunable
 from app.services.vector_db.models import (
     BinaryEncoding,
@@ -70,6 +71,21 @@ class TestSnapshot:
         info = _info(None)
         info.config.params.vectors["dense"].datatype = "float16"
         assert layout_tuning.snapshot_from_info("r", info, None).original_bits_per_dimension == 16.0
+
+    @pytest.mark.parametrize("originals, memory", [
+        ({"memory": "cached"}, MemoryTier.PINNED), ({}, MemoryTier.PINNED), ({"on_disk": False}, MemoryTier.PINNED),
+        ({"memory": "cold"}, MemoryTier.COLD), ({"on_disk": True}, MemoryTier.COLD),
+    ])
+    def test_a_copy_without_a_tier_follows_the_original_vectors(self, originals, memory) -> None:
+        """Qdrant pins an untiered copy whose originals are cached and keeps it cold with cold originals, so moving a
+        pinned-in-effect copy to cached is a release, and pinning it needs no rewrite."""
+        info = _info(SimpleNamespace(turbo=SimpleNamespace(bits="bits2", memory=None, always_ram=False)),
+                     hnsw_memory="cached")
+        info.config.params.vectors["dense"].__dict__.update(originals)
+        snap = layout_tuning.snapshot_from_info("r", info, (1, 20, 2))
+        assert snap.quantization.memory == memory
+        if memory == MemoryTier.PINNED:
+            assert moves_lighter(snap, MemoryTier.CACHED, snap.quantization)
 
     def test_cold_payload_indexes_include_the_legacy_on_disk_flag(self) -> None:
         schema = {"metadata.blockId": _index(memory="cold"), "metadata.embedKey": _index(on_disk=True),

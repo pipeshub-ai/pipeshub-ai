@@ -771,6 +771,28 @@ class TestMeasuredBase:
                                + 700 * self.MIB)
         assert report.base_bytes == 700 * self.MIB
 
+    def test_a_pinned_graph_and_sparse_index_are_subtracted(self) -> None:
+        """Pinned means on Qdrant's heap for the graph and the sparse index too (default for a sparse index), so the
+        allocator's figure holds them; a cached graph and a cold sparse index are not."""
+        info = self._pinned_site(750_000)
+        info["config"]["hnsw_config"]["memory"] = "pinned"
+        info["config"]["params"]["sparse_vectors"] = {"sparse": {"index": {}}, "cold": {"index": {"on_disk": True}}}
+        fp = collection_footprint("records", info)
+        heap = fp.quantized_vectors_bytes + fp.payload_index_bytes + fp.hnsw_bytes + 750_000 * 50
+        assert fp.heap_bytes == heap
+        report = assess_memory({"records": info}, configured_limit_bytes=6 * GIB, host_ram_bytes=None,
+                               process_resident_bytes=heap + 700 * self.MIB)
+        assert report.base_bytes == 700 * self.MIB
+
+    def test_an_untiered_copy_next_to_cached_originals_is_on_the_heap(self) -> None:
+        """Without a tier or always_ram, Qdrant pins the copy when the originals are cached."""
+        info = self._pinned_site(750_000)
+        info["config"]["quantization_config"]["turbo"] = {"bits": "bits2", "always_ram": False}
+        info["config"]["params"]["vectors"]["dense"] = {"size": 1536, "distance": "Cosine", "memory": "cached"}
+        fp = collection_footprint("records", info)
+        assert fp.heap_bytes == fp.quantized_vectors_bytes + fp.payload_index_bytes
+        assert "quantized" not in fp.cold_hot_path
+
     def test_without_telemetry_the_constant_stays(self) -> None:
         report = assess_memory({"records": self._pinned_site(750_000)}, configured_limit_bytes=2400 * self.MIB,
                                host_ram_bytes=None)

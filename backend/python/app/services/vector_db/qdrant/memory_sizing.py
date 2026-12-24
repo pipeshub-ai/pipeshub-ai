@@ -80,6 +80,7 @@ _BINARY_BITS = {"one_bit": 1.0, "one_and_half_bits": 1.5, "two_bits": 2.0}
 _TURBO_BITS = {"bits1": 1.0, "bits1_5": 1.5, "bits2": 2.0, "bits4": 4.0, "bits8": 8.0}
 _DEFAULT_TURBO_BITS = "bits4"
 _COLD = "cold"
+_CACHED = "cached"
 _PINNED = "pinned"
 _HOT_TIERS = ("pinned", "cached")
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)(i?)(b?)\s*$", re.IGNORECASE)
@@ -147,6 +148,13 @@ def _legacy_tier(structure: Any) -> str:  # noqa: ANN401
     """The tier of a structure without one: Qdrant maps ``on_disk: true`` (PipesHub's default) to cold, and
     ``on_disk`` false or absent (Qdrant's default) to RAM."""
     return _COLD if isinstance(structure, Mapping) and structure.get("on_disk") else _PINNED
+
+
+def untiered_copy_tier(originals_memory: str | None, originals_on_disk: object) -> str:
+    """Where Qdrant holds a quantized copy with neither a tier nor ``always_ram``: pinned when its original vectors
+    are cached (their default), cold when they are cold (Memory tiers, legacy settings)."""
+    originals = originals_memory or (_COLD if originals_on_disk else _CACHED)
+    return _COLD if originals == _COLD else _PINNED
 
 
 def _pinned(cfg: Mapping[str, Any]) -> bool:
@@ -245,12 +253,13 @@ def collection_footprint(
         elif originals_tier in _HOT_TIERS:
             originals += points * dimension * per_dimension
         full_vectors += held * dimension * per_dimension
-        # Quantized vectors without a tier inherit the originals' placement (Memory tiers, legacy mapping).
-        if (tier or (_PINNED if pinned else originals_tier or _legacy_tier(vector))) == _COLD and held:
+        copy_tier = tier or (_PINNED if pinned else untiered_copy_tier(originals_tier, vector.get("on_disk")))
+        if copy_tier == _COLD and held:
             cold.add(COLD_QUANTIZED)
             cold_bytes += held * per_point
         quantized += held * per_point
-        heap += held * per_point if pinned else 0
+        # Pinned is on Qdrant's heap; unquantized originals are only ever memory-mapped.
+        heap += held * per_point if copy_tier == _PINNED and kind != "none" else 0
         m = (vector.get("hnsw_config") or {}).get("m", collection_m)
         hnsw_config = {**(config.get("hnsw_config") or {}), **(vector.get("hnsw_config") or {})}
         hnsw_tier = _memory(hnsw_config) or _legacy_tier(hnsw_config)
@@ -259,13 +268,17 @@ def collection_footprint(
             cold.add(COLD_HNSW)
             cold_bytes += graph
         hnsw += graph
+        # Only an explicit pinned graph is on the heap: an untiered one not on disk is cached (Memory tiers).
+        heap += graph if _memory(hnsw_config) == _PINNED else 0
 
     sparse_vectors = params.get("sparse_vectors") or {}
-    hot_sparse = [
-        v for v in sparse_vectors.values()
-        if _memory((v or {}).get("index") if isinstance(v, Mapping) else None) != _COLD
-    ]
+    sparse_indexes = [v.get("index") if isinstance(v, Mapping) else None for v in sparse_vectors.values()]
+    hot_sparse = [index for index in sparse_indexes if _memory(index) != _COLD]
     sparse = points * SPARSE_INDEX_BYTES_PER_POINT * len(hot_sparse)
+    # A sparse index is pinned (on the heap) by default, and cold with the legacy on_disk.
+    heap += points * SPARSE_INDEX_BYTES_PER_POINT * sum(
+        1 for index in hot_sparse if (_memory(index) or _legacy_tier(index)) == _PINNED
+    )
 
     payload_schema = info.get("payload_schema") or {}
     tiers = {name: payload_index_tier((schema or {}).get("params")) for name, schema in payload_schema.items()}
@@ -351,7 +364,7 @@ def assess_memory(
     which is as good as a configured limit.
 
     ``process_resident_bytes`` is Qdrant's allocator-resident memory (telemetry ``memory.resident_bytes``). The base
-    is then what it holds beyond the heap structures counted here (pinned quantized copies and pinned payload indexes),
+    is then what it holds beyond the heap structures counted here (every pinned structure),
     floored at ``MIN_BASE_BYTES``; without it the base is ``BASE_BYTES``, sized for a large collection.
 
     Writing is judged on its own (``write_status``): search plus the page cache the largest merge reads

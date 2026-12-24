@@ -68,10 +68,19 @@ class TestWhenNothingRuns:
         decision = plan([snapshot(**SITE)], settings=AutotuneSettings(operator_owned=True))
         assert decision.reason == "operator_owned" and not decision.acts
 
-    @pytest.mark.parametrize("source,budget", [("host", 64 * GIB), ("configured", None)])
-    def test_without_a_stated_limit_there_is_no_budget(self, source, budget) -> None:
+    @pytest.mark.parametrize("source,budget,limit_set", [("host", 64 * GIB, False), ("configured", None, True)])
+    def test_without_a_stated_limit_there_is_no_budget(self, source, budget, limit_set) -> None:
         rep = report(source=source, budget=budget, bytes_per_code=384)
-        assert plan([snapshot(**SITE)], rep=rep).reason == "no_budget"
+        settings = AutotuneSettings(memory_limit_set=limit_set)
+        assert plan([snapshot(**SITE)], rep=rep, settings=settings).reason == "no_budget"
+
+    def test_a_stated_limit_lowered_to_the_hosts_ram_is_still_the_budget(self) -> None:
+        """Before 1.20 Qdrant reports the host's RAM; QDRANT_MEMORY_LIMIT above it is lowered to it (labelled host).
+        That is still a budget: a store past it must still be moved to a lighter tier."""
+        info = _bench_collection(3_000_000)
+        rep = assess_memory({"records": info}, configured_limit_bytes=64 * GIB, host_ram_bytes=2400 << 20)
+        assert rep.available_source == "host" and rep.available_bytes == 2400 << 20
+        assert plan([snapshot(**AT_TIER_1)], rep=rep).reason == "apply"
 
     def test_a_collection_at_the_tier_that_fits_is_left_alone(self) -> None:
         decision = plan([snapshot(**AT_TIER_1)])
@@ -365,3 +374,22 @@ class TestReviewedProjection:
         decision = plan(snaps, rep=rep)
         assert decision.tier == Tier.CACHED
         assert decision.collection == "entities" and decision.rung.lighter
+
+    def test_a_1bit_step_on_a_pinned_copy_frees_memory_before_a_cold_one_is_warmed(self) -> None:
+        """Both 4-bit with the lossy opt-in: the larger is cold, the smaller pinned. The tier counts both at 1 bit pinned,
+        so warming the larger while the smaller still held 4 bits would run over the budget."""
+        turbo4 = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS4)
+        rep = _report_of(footprint("a", 2_000_000, bytes_per_code=768), footprint("b", 1_500_000, bytes_per_code=768),
+                         budget=5_500_000_000)
+        snaps = [snapshot("a", quantization=replace(turbo4, memory=MemoryTier.COLD), hnsw=MemoryTier.COLD),
+                 snapshot("b", quantization=replace(turbo4, memory=MemoryTier.PINNED), hnsw=MemoryTier.CACHED)]
+        lossy = AutotuneSettings(allow_lossy=True)
+        decision = plan(snaps, rep=rep, settings=lossy)
+        assert decision.tier == Tier.PINNED and decision.rung.lossy
+        assert decision.collection == "b" and decision.rung.lighter
+        # Once b is at 1 bit and its rewrite still runs, warming a waits for it.
+        rep = _report_of(footprint("a", 2_000_000, bytes_per_code=768), footprint("b", 1_500_000, bytes_per_code=192),
+                         budget=5_500_000_000)
+        snaps[1] = snapshot("b", quantization=TURBO_1BIT_PINNED, hnsw=MemoryTier.CACHED)
+        waiting = plan(snaps, rep=rep, settings=lossy, running={"a": False, "b": True})
+        assert waiting.reason == "rebuild_running" and waiting.collection == "a"

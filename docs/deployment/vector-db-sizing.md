@@ -17,7 +17,9 @@ Each query walks four structures:
 
 The full-precision vectors are not part of this working set. A query reads only
 the few dozen it rescores (see [tuning Qdrant search accuracy](qdrant-search-tuning.md)),
-so they stay on disk in every layout PipesHub creates.
+so PipesHub creates them cold (on disk) unless `VECTOR_MEMORY_ORIGINALS` sets a tier.
+With `VECTOR_MEMORY_ORIGINALS=cached` they are preloaded as well, and the report counts
+them in memory: add their bytes (`dimensions × 2` a point at float16) to the figures below.
 
 Qdrant 1.19+ places each structure in a memory tier
 ([Memory tiers](https://qdrant.tech/documentation/ops-configuration/memory-tiers/)):
@@ -34,11 +36,12 @@ the same: "Explicitly setting the quantized vectors to `pinned` keeps them in RA
 even when the originals are `cold`", and "avoid moving [the HNSW graph] to `cold`
 if you can, since graph traversal does many small random reads"
 ([Capacity planning](https://qdrant.tech/documentation/capacity-planning/)). Setting
-only `VECTOR_QUANTIZATION` or `VECTOR_TURBO_BITS` no longer changes that: when no
-`VECTOR_MEMORY_QUANTIZED` or `VECTOR_MEMORY_HNSW` is set, the copy is pinned and the
-graph cached whatever the quantization. Before, a quantization setting alone left
-both cold, because Qdrant places a quantized copy without a tier where the
-on-disk originals are.
+only `VECTOR_QUANTIZATION` or `VECTOR_TURBO_BITS` no longer leaves them cold: when no
+`VECTOR_MEMORY_QUANTIZED` or `VECTOR_MEMORY_HNSW` is set, the graph is cached and a
+TurboQuant or binary copy is pinned. An int8 or product copy is cached instead: preloaded,
+but the kernel can reclaim it under memory pressure, since the autotuner never moves that
+copy out of memory. Before, a quantization setting alone left the copy and the graph
+cold, because Qdrant places a quantized copy without a tier where the on-disk originals are.
 
 ## How much memory
 
@@ -58,7 +61,7 @@ memory needed ≈ 1.2 × points × (dimensions × bits / 8 + 80 + 50 + 33 × ind
   segments in it.
 - **2 GiB** is Qdrant's own process memory on a large collection, for planning. The report and the autotuner
   measure it instead: the memory Qdrant's allocator holds (`memory.resident_bytes` in its telemetry) less the
-  pinned copies and payload indexes counted above, and at least 256 MiB. A fresh Qdrant 1.20 holds about 160 MiB.
+  pinned structures counted above (copies, payload indexes, and a pinned graph or sparse index), and at least 256 MiB. A fresh Qdrant 1.20 holds about 160 MiB.
   Only when the telemetry cannot be read do they use the 2 GiB.
 
 ### RAM per million points
@@ -74,7 +77,7 @@ the layout autotuner picks from (below):
 | 4. Everything cold | the search filter indexes | 0.15 GiB | 27.1M | 94.9M |
 
 The full-precision vectors are not in these figures: a query reads only the few it
-rescores. New collections store them as float16 by default, half the disk of float32 (see
+rescores, and they are cold unless `VECTOR_MEMORY_ORIGINALS` places them (above). New collections store them as float16 by default, half the disk of float32 (see
 [dense vector datatype](#dense-vector-datatype)).
 
 Tier 1 by corpus size:
@@ -89,15 +92,19 @@ Tier 1 by corpus size:
 
 1-bit codes (`VECTOR_TURBO_BITS=1`) halve the 2-bit copy (192 bytes a point at
 1536 dimensions) for about two points of recall@10
-([vector-storage-autotune.md](./vector-storage-autotune.md)). PipesHub never switches
-to them by itself; the autotuner names them in its log when a smaller tier is chosen.
+([vector-storage-autotune.md](./vector-storage-autotune.md)). PipesHub switches to them
+only with `VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY=true` and no quantization setting of your own:
+the autotuner then tries 1-bit pinned codes before a smaller tier. Without that opt-in it
+only names them in its log when a smaller tier is chosen.
 
 ### The memory budget
 
 `QDRANT_MEMORY_LIMIT` is the budget. With the autotuner on (the default), it
 reconciles the layout with the budget after each memory report (hourly by
 default): it keeps the heaviest tier whose part of the working set fit at that
-report, and moves to the next one as points are added. It counts one segment
+report, and moves toward the tier that fits as points are added. It can skip tiers: from
+tier 1 to tier 4 it first moves the write-path indexes cold, then the copy and the graph
+straight to cold. It counts one segment
 being rewritten next to its old copy, so a move planned from a report fits the
 budget at that report's size, and it moves back up only with 10% to spare. This
 is best effort, not a hard bound: points ingested between reports, and while a
@@ -230,13 +237,17 @@ so small installs never see one.
 **A cold working set is never "ok".** When a collection's quantized copy or graph
 sits in the cold tier, every query reads it from disk, and a container that is
 reclaiming page cache evicts exactly those pages. The report then counts them all
-the same, and its status is `layout_cold` (or `insufficient` if they do not fit),
-with `coldHotPathBytes` giving their size. The indexing log says so once, at
+the same, with `coldHotPathBytes` giving their size. Its status is `insufficient` when
+the working set does not fit (for an index of 1 GiB or more), `unknown` when the memory
+Qdrant has is not known (or only the host's RAM is, before 1.20), and `layout_cold`
+otherwise. `layout_cold` warns about placement; it does not prove the working set fits:
+below 1 GiB of index it is shown even when `neededBytes` exceeds `availableBytes`. The indexing log says so once, at
 start-up, as `vector_db.layout_cold_hot_path` (WARNING), naming each collection, the
 bytes that pinning would add, and the fix. On Qdrant 1.19+, with
 `QDRANT_MEMORY_LIMIT` set, the autotuner on and no tier or preset chosen, the
 autotuner pins a TurboQuant or binary copy and caches the graph once the budget
-holds them (below); their quantization is never changed. To place them yourself on
+holds them (below); their quantization is kept unless
+`VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY=true` opts in to 1-bit codes. To place them yourself on
 1.19+, set `VECTOR_MEMORY_QUANTIZED=pinned`, `VECTOR_MEMORY_HNSW=cached` and
 `VECTOR_STORAGE_RECONCILE_ENABLED=true`. An older Qdrant has no tiers: upgrade it
 first.
