@@ -227,7 +227,6 @@ import {
   IConversationSharing,
 } from '../services/conversation/sharing/conversation-sharing';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
   agentChatNotInProjectError,
   applyProjectScope,
@@ -874,7 +873,7 @@ const redactForViewer = async <M extends object>(
   ownerOf: (message: M) => string | undefined,
   chats: ReadonlyMap<
     string,
-    { userId?: string; initiator?: string }
+    { userId?: string; initiator?: string; agentKey?: string }
   > = new Map(),
   /** Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut). */
   sharedWithOf: (sessionId: string) => unknown = () => undefined,
@@ -898,6 +897,7 @@ const redactForViewer = async <M extends object>(
         _id: sid,
         orgId: String(req.user?.orgId),
         ...(chat?.userId !== undefined && { userId: chat.userId }),
+        ...(chat?.agentKey != null && { agentKey: chat.agentKey }),
         ...(sharedWithOf(sid) !== undefined && {
           sharedWith: sharedWithOf(sid),
         }),
@@ -913,7 +913,7 @@ const redactForViewer = async <M extends object>(
           list: R[],
           settled: Readable,
           _appConfig: AppConfig | undefined,
-          chat: { agentChat: boolean },
+          chat: { agentChat: boolean; agentKey?: string },
         ) =>
           redactWithTurns(
             appConfig,
@@ -1020,7 +1020,7 @@ const redactPageForViewer = async <M extends object>(
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         pickFrom(
           list,
@@ -2790,6 +2790,7 @@ async function regenerateAnswersInternal(
           replaceMessageId: messageId,
           run,
           parts,
+          sourcesRead: contentAccumulator.getSourcesRead(),
         });
         await live.dropReplacedTurn?.();
       }
@@ -3156,6 +3157,11 @@ async function regenerateAnswersInternal(
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
+    const ofAgent =
+      typeof existingConversation.agentKey === 'string' &&
+      existingConversation.agentKey !== ''
+        ? { agentKey: existingConversation.agentKey }
+        : {};
     // The history filter first (it reads what each answer names), then only what the reader check lets reach
     // the asker's model, sealed with each row's version.
     const regenGiven = await includableRows(
@@ -3171,6 +3177,7 @@ async function regenerateAnswersInternal(
         viewerOf(userId, orgId),
         regenHistory,
         accessMemo,
+        { ...ofAgent, ownerId: String(existingConversation.userId) },
       ),
       {
         appConfig,
@@ -3229,6 +3236,7 @@ async function regenerateAnswersInternal(
         askedQuestion.appliedFilters,
         sourcesGivenBy(viewerOf(userId, orgId), regenHistory, regenGiven, {
           ownerId: String(existingConversation.userId),
+          ...ofAgent,
           ...(agentChat && { agentChat }),
         }),
         { agentChat },
@@ -4886,7 +4894,11 @@ export const listAllArchivesConversation =
             new Map(
               conversations.map((c) => [
                 c._id,
-                { userId: c.userId, initiator: c.initiator },
+                {
+                  userId: c.userId,
+                  initiator: c.initiator,
+                  agentKey: c.agentKey,
+                },
               ]),
             ),
             (sid) => sharedWithBySession.get(sid),
@@ -5142,13 +5154,10 @@ export const search =
         if (typeof value === 'string') dateBounds[key] = value;
       }
 
-      // The query is free text, like a chat question, so text in angle
-      // brackets such as "<id>" is allowed here as it is in chat. It is not
-      // rendered as HTML; see findQuestionField in
-      // libs/middlewares/xss-sanitization.middleware.ts.
-      if (query && typeof query === 'string') {
-        validateNoFormatSpecifiers(query, 'search query');
-      }
+      // The query is free text, like a chat question: "<id>" and "%s" are
+      // allowed here as they are in chat. It is not rendered as HTML (see
+      // findQuestionField in libs/middlewares/xss-sanitization.middleware.ts)
+      // and never used as a format string.
 
       // A search run inside a project reaches only the project's sources, as a
       // chat in the project does: the same access check (and the same errors)
@@ -5266,9 +5275,10 @@ export const search =
           // `linkedRecords` was filtered for the user who ran this search. A
           // saved search can be shared, and its records are returned as
           // stored, so the links are kept out of what is saved.
-          const stored: Record<string, unknown> = apiRecord({
-            ...(record as Record<string, unknown>),
-          });
+          // Provenance (the searcher's own trail among it) is worked out per reader; a saved copy never stores it.
+          const stored: Record<string, unknown> = withoutProvenance(
+            apiRecord({ ...(record as Record<string, unknown>) }),
+          );
           delete stored.linkedRecords;
           // Convert the record object to a string since your schema expects Map<string, string>
           recordsMap.set(key, JSON.stringify(stored));
@@ -5365,9 +5375,6 @@ export const retrieve =
     const requestId = req.context?.requestId;
     try {
       const body = req.body as Record<string, unknown>;
-      if (typeof body.query === 'string') {
-        validateNoFormatSpecifiers(body.query, 'retrieve query');
-      }
       // Only the fields the caller set, so the AI service's defaults apply.
       const forwarded: Record<string, unknown> = {};
       for (const key of [

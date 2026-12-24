@@ -83,6 +83,8 @@ describe("the harness's checks of a person's own answers", () => {
   let trashed: string[]
   let accessStatus: number
   let backend: FakeAIBackend
+  /** What the agent `agent-1` can open as itself. */
+  let agentOpens: string[]
   /** The chat's own fields beside its owner. */
   let chat: Record<string, unknown>
   let chatId: string
@@ -95,6 +97,7 @@ describe("the harness's checks of a person's own answers", () => {
     removed = []
     trashed = []
     accessStatus = 200
+    agentOpens = ['rec-agent']
     accessCheckBreakers.reset()
     registerAppUpstreams(appConfig)
     backend = new FakeAIBackend()
@@ -102,7 +105,10 @@ describe("the harness's checks of a person's own answers", () => {
     backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
       status: accessStatus,
       body: {
-        accessible: (body.recordIds as string[]).filter((id) => readable.includes(id)),
+        ...(body.agentKey !== undefined && { agentKey: body.agentKey }),
+        accessible: (body.recordIds as string[]).filter((id) =>
+          (body.agentKey === undefined ? readable : body.agentKey === 'agent-1' ? agentOpens : []).includes(id),
+        ),
         deleted: (body.recordIds as string[]).filter((id) => trashed.includes(id)),
         published: (body.recordIds as string[]).filter((id) => published.includes(id)),
         accessibleUrls: [],
@@ -220,6 +226,54 @@ describe("the harness's checks of a person's own answers", () => {
       for (const leak of ["Dana's question", "Dana's answer", '4.2M']) expect(text).to.not.include(leak)
       expect(text).to.include('budget?')
       expect(turns.every((t) => t.sender === turns[0]!.sender && t.sender !== undefined)).to.equal(true)
+    })
+
+    describe('a question of another person that no sender names, in a history an answer is left out of', () => {
+      const EXCERPT = 'The merger closes in May'
+      const lost = [ask(1, 'budget?', { authorUserId: DANA }), answer(2, FACT, { requestedBy: DANA, citations: [cite('rec-1')] })]
+      /** CAROL's turn, whose source is open to everyone here. */
+      const carols = (names: { asked: Record<string, unknown>; answered: Record<string, unknown> }) => [
+        ask(3, `Quoted excerpt:\n"""\n${EXCERPT}\n"""\n\nIs that settled?`, names.asked),
+        answer(4, 'It is settled.', { ...names.answered, citations: [cite('rec-2')] }),
+      ]
+      const named = { asked: { authorUserId: CAROL }, answered: { requestedBy: CAROL } }
+      const expectNoneOf = (turns: Array<Record<string, unknown>> | null, hidden: string[]) => {
+        expect(turns).to.not.equal(null)
+        for (const text of hidden) expect(JSON.stringify(turns)).to.not.include(text)
+      }
+      const CAROLS = [EXCERPT, 'Is that settled?', 'It is settled.']
+
+      beforeEach(() => {
+        readable = ['rec-2']
+      })
+
+      it("a shared chat: its owner's run is given a stub in place of the whole turn", async () => {
+        rows = [...lost, ...carols(named), ask(5, 'hello', { authorUserId: DANA }), answer(6, 'Hello Dana.', { requestedBy: DANA })]
+        const turns = await history()
+        expectNoneOf(turns, [...CAROLS, '4.2M'])
+        expect(contents(turns)).to.include.members(['budget?', 'hello'])
+      })
+
+      it("a shared chat: a participant's run is given none of the others' turns, and their own", async () => {
+        const EVE = 'e00000000000000000000003'
+        rows = [
+          ...lost,
+          ...carols(named),
+          ask(5, 'and the launch?', { senderId: EVE }),
+          answer(6, 'The launch is on 3 May.', { senderId: EVE, citations: [cite('rec-1')] }),
+        ]
+        const turns = await history({ actorId: EVE })
+        expectNoneOf(turns, [...CAROLS, 'budget?', '4.2M', '3 May'])
+        expect(contents(turns)).to.include('and the launch?')
+      })
+
+      it('where the closed source is that of the turn itself: a stub too, and the rest of the chat as it is', async () => {
+        readable = ['rec-1']
+        rows = [...lost, ...carols(named)]
+        const turns = await history()
+        expectNoneOf(turns, CAROLS)
+        expect(contents(turns)).to.include('budget?')
+      })
     })
 
     describe('a new question the harness runs, after the source of the first answer was closed', () => {
@@ -377,6 +431,39 @@ describe("the harness's checks of a person's own answers", () => {
       // The next answer is not judged by it for its asker; for anyone else it counts.
       expect(checked?.given.recordIds).to.deep.equal([])
       expect(checked?.given.read ?? checked?.given.readCut).to.not.equal(undefined)
+    })
+
+    it('once the agent itself can no longer open it, the answer and its repeat go with nothing; back with the access', async () => {
+      const read = { recordIds: ['rec-agent'], complete: true, asAgent: true }
+      const used = { recordIds: [], read: ['rec-agent'], asAgents: [{ agentKey: 'agent-1', recordIds: ['rec-agent'] }], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { sourcesRead: read, sourcesGiven: { recordIds: [], complete: true } }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: used }),
+      ]
+      expect((await check({ agentKey: 'agent-1' }))?.given).to.deep.equal(used)
+      agentOpens = []
+      expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', '', 'again', ''])
+      agentOpens = ['rec-agent']
+      expect(await history({ agentKey: 'agent-1' })).to.equal(null)
+    })
+
+    it('an older stopped answer that kept only its steps, results included, goes while the agent can open what they name', async () => {
+      const parts = [{ type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultPreview: 'Record ID: rec-agent\nBudget' }]
+      rows = [ask(1, 'budget?'), answer(2, FACT, { status: 'stopped', sourcesGiven: { recordIds: [], complete: true }, parts })]
+      expect(await history({ agentKey: 'agent-1' })).to.equal(null)
+      agentOpens = []
+      expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', ''])
+    })
+
+    it('an answer cut off before its end goes while the agent can open what its run had read', async () => {
+      const parts = [{ type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultSummary: '3 blocks' }]
+      const sourcesRead = { recordIds: ['rec-agent'], complete: false, asAgent: true }
+      rows = [ask(1, 'budget?'), answer(2, FACT, { status: 'stopped', sourcesRead, sourcesGiven: { recordIds: [], complete: true }, parts })]
+      expect(await history({ agentKey: 'agent-1' })).to.equal(null)
+      agentOpens = []
+      expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', ''])
     })
 
     describe('what its question picks', () => {
@@ -582,7 +669,7 @@ describe("the harness's checks of a person's own answers", () => {
       ownAnswerCheck(() => appConfig)({
         orgId: ORG,
         userId: DANA,
-        answers: runIds.map((runId) => ({ sessionId: CHAT, runId, agentChat: false })),
+        answers: runIds.map((runId) => ({ sessionId: CHAT, runId })),
         ...over,
       })
     const shown = async (runIds: string[], over: Record<string, unknown> = {}) => [...(await verdicts(runIds, over)).shown]
@@ -639,6 +726,16 @@ describe("the harness's checks of a person's own answers", () => {
       expect([await viewsHidden('run-2'), await viewsHidden('run-4'), await viewsHidden('run-6')]).to.deep.equal([true, true, false])
       readable = ['rec-1', 'kb-1']
       expect(await shown(['run-2', 'run-4', 'run-6'])).to.have.length(3)
+    })
+
+    it('not a service agent’s once the agent can no longer open what the run read; its views follow', async () => {
+      rows = [ask(1, 'budget?'), answer(2, FACT, { sourcesRead: { recordIds: ['rec-agent'], complete: true, asAgent: true }, sourcesGiven: NONE })]
+      const ofAgent = { answers: [{ sessionId: CHAT, runId: 'run-2', agentKey: 'agent-1' }] }
+      expect(await shown(['run-2'], ofAgent)).to.deep.equal(['run-2'])
+      agentOpens = []
+      expect(await shown(['run-2'], ofAgent)).to.deep.equal([])
+      const run = { runId: 'run-2', orgId: ORG, sessionId: CHAT, actorId: DANA, agentKey: 'agent-1', status: 'completed' } as HarnessRun
+      expect(await new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)).hidden(run)).to.equal(true)
     })
 
     it('not a run with no answer in the chat, one removed from it, or one of another org', async () => {

@@ -37,7 +37,7 @@ const settled = (over: Partial<Readable> = {}): Readable => ({
   ...over,
 })
 const published = (): Readable => settled({ published: new Set(['rec-1']) })
-const cite = (recordId: string) => ({ citationId: `c-${recordId}`, citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId } } })
+const cite = (recordId: string) => ({ citationId: `c-${recordId}`, citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId, connector: 'CONFLUENCE' } } })
 const ask = (seq: number, over: Record<string, unknown> = {}): Row => ({ _id: `q${seq}`, sessionId: ROOM, seq, messageType: 'user_query', content: 'q', authorUserId: DANA, ...over })
 const answer = (seq: number, over: Record<string, unknown> = {}): Row => ({
   _id: `a${seq}`, sessionId: ROOM, seq, messageType: 'bot_response', content: `answer ${seq}`, requestedBy: DANA, citations: [], ...over,
@@ -100,6 +100,17 @@ describe('an answer made from a record published to its asker', () => {
     expect(await told(published())).to.deep.equal(['q', 'answer 2', 'q', ''])
     expect(await told(settled())).to.deep.equal(['q', '', 'q', ''])
     expect(await told(settled({ publishedUnread: new Set(['rec-1']) }))).to.deep.equal(['q', '', 'q', ''])
+  })
+
+  it('an answer that names nobody is the chat owner’s: told to their model, not to another person’s', async () => {
+    const rows = [ask(1, { authorUserId: undefined }), answer(2, { ...cited, requestedBy: undefined })]
+    const told = async (who: string, known: Readable) => (await historyForModel(undefined as never, viewerOf(who, ORG), rows, known, { ownerId: DANA }))[1]?.content
+    expect(await told(DANA, published())).to.equal('answer 2')
+    expect(await told(CAROL, published())).to.equal('')
+    // A copy that names nobody does not say whose it was, to its owner neither.
+    rows[1] = { ...rows[1]!, copied: true }
+    expect(await told(DANA, published())).to.equal('')
+    expect(await told(CAROL, settled({ ids: new Set(['rec-1']) }))).to.equal('answer 2')
   })
 
   it('the check keeps what is published apart from what the reader can open', async () => {

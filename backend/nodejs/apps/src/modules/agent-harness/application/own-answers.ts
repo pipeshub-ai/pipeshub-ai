@@ -14,8 +14,8 @@ export interface OwnAnswers {
   answers: ReadonlyArray<{
     sessionId: string;
     runId: string;
-    /** The chat is an agent's: its answers are judged as that chat judges them. */
-    agentChat: boolean;
+    /** The agent whose chat it is, if any: its answers are judged as that chat judges them. */
+    agentKey?: string;
   }>;
 }
 
@@ -137,8 +137,8 @@ export class OwnRunViews {
                 {
                   sessionId: root.sessionId,
                   runId: root.runId,
-                  agentChat:
-                    root.agentKey !== undefined && root.agentKey !== '',
+                  ...(root.agentKey !== undefined &&
+                    root.agentKey !== '' && { agentKey: root.agentKey }),
                 },
               ] as const,
             ],

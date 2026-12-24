@@ -75,12 +75,15 @@ class AGUIEventEmitter(EventEmitter):
     def __init__(
         self, event_sink: "EventSink", *, thread_id: str,
         text_filter: "Callable[[str, bool], str] | None" = None,
+        read_so_far: "Callable[[], dict[str, Any] | None] | None" = None,
     ) -> None:
         self._event_sink = event_sink
         self._thread_id = thread_id
         # (text so far, whether the message ended) -> what of it may be sent; it must only ever extend what it
         # gave before, as the frames are append-only.
         self._text_filter = text_filter
+        # What the run's tools have read by now (`sources_read_of_state`), sub-agents' included.
+        self._read_so_far = read_so_far
         # (run_id, kind) -> open messageId, kind in {"text", "reasoning"}
         self._open_messages: dict[tuple[str, str], str] = {}
         # run_id -> the text messageId of its latest model call, open or ended.
@@ -95,6 +98,13 @@ class AGUIEventEmitter(EventEmitter):
     async def emit(self, event: "AgentEvent") -> None:
         for sse_event in self._translate(event):
             await self._event_sink.write(sse_event)
+
+    def _sources_read(self) -> dict[str, Any]:
+        """What the run has read as a service agent by now; nothing for any other run. A run cut off before its answer
+        never says what it read, and a result's `content` is cut short: Node keeps this for the answer it then saves,
+        and never forwards it. On a text's start too, since a run can read before its first tool call."""
+        read = self._read_so_far() if self._read_so_far is not None else None
+        return {"sourcesRead": read} if read is not None and read.get("asAgent") is True else {}
 
     @staticmethod
     def _message_discarded(message_id: str, run_id: str) -> dict:
@@ -209,6 +219,7 @@ class AGUIEventEmitter(EventEmitter):
                 result_fields["approval"] = approval
             if result_view:
                 result_fields["resultView"] = result_view
+            result_fields.update(self._sources_read())
             return [
                 frame(AGUIEventType.TOOL_CALL_END, toolCallId=tool_call_id, runId=run_id),
                 frame(
@@ -223,7 +234,10 @@ class AGUIEventEmitter(EventEmitter):
             self._model_call_messages[run_id] = message_id
             self._text_buffers[run_id] = ""
             self._emitted_len[run_id] = 0
-            return [frame(AGUIEventType.TEXT_MESSAGE_START, messageId=message_id, role="assistant", runId=run_id)]
+            return [frame(
+                AGUIEventType.TEXT_MESSAGE_START, messageId=message_id, role="assistant", runId=run_id,
+                **self._sources_read(),
+            )]
 
         if event.event_type == EventType.TEXT_MESSAGE_CONTENT:
             message_id = self._open_messages.get((run_id, "text"))

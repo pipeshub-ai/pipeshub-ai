@@ -46,7 +46,7 @@ import {
 } from '../domain/errors';
 import { listedEngines } from '../domain/coding-engines';
 import { AgentAccessPolicy } from '../ports/agent-access';
-import { workspaceRefusal } from './workspace-controller';
+import { workspaceRefusal } from './errors';
 import {
   identityString,
   KNOWLEDGE_LIMITED_MESSAGE,

@@ -72,12 +72,16 @@ async def input_listing(
     if not refs:
         return ""
     from app.agents.agent_loop.artifact_provenance import note_listed_files
+    from app.modules.agents.context.told_files import told_files_in
 
+    told = told_files_in(state)
+    untold = await registry.untold_versions(told, [ref.artifact_id for ref in refs]) if told is not None else {}
     lines: list[str] = []
     named: list[ArtifactMetadata] = []
     for ref in refs:
         found = await readable_input(registry, actor, ref, conversation_id)
-        if found is None:
+        hidden = untold.get(ref.artifact_id, ())
+        if found is None or found[1] in hidden or 1 in hidden:
             lines.append(f"- {ref.artifact_id}: not available to you")
             continue
         metadata, version = found

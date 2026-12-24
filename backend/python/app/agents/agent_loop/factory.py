@@ -256,6 +256,7 @@ from app.modules.agents.privacy.ledger import (
     note_tool_finished,
     note_tool_started,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.privacy.transport import with_ledger
 from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
@@ -527,6 +528,16 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 
 
+def cache_scope_for(context: "AgentContext") -> CacheScope:
+    """Whose provider prompt caches this run may share: its org and the
+    authenticated caller (`AgentContext.cache_principal_id`), never `user_id`,
+    which for a service agent is the identity it runs as and is shared by every caller."""
+    return CacheScope(
+        context.org_id, context.conversation_id,
+        principal_id=context.cache_principal_id or f"user:{context.user_id}",
+    )
+
+
 def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
     if not profile.private:
         return configured
@@ -591,7 +602,7 @@ class PipesHubAgentFactory:
 
         output_cap = max_turn_output_chars()
         cache_settings = PromptCacheSettings.from_env()
-        cache_scope = CacheScope(context.org_id, context.conversation_id)
+        cache_scope = cache_scope_for(context)
 
         chat_profile = turn_profile(context)
         # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the
@@ -1256,6 +1267,7 @@ class PipesHubAgentFactory:
             emitter = AGUIEventEmitter(
                 context.event_sink, thread_id=context.conversation_id or "",
                 text_filter=lambda text, final: private_stream_text(context, text, final=final),
+                read_so_far=lambda: sources_read_of_state(context.tool_state),
             )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector

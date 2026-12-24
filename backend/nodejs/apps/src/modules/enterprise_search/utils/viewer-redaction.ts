@@ -56,7 +56,11 @@ import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import { Logger } from '../../../libs/services/logger.service';
-import { apiStoredRecords } from './internal-record-fields';
+import {
+  apiStoredRecords,
+  ownPageLink,
+  PROVENANCE_FIELDS,
+} from './internal-record-fields';
 import {
   accessCheckBreakers,
   CheckOutcome,
@@ -244,6 +248,8 @@ export type Viewer = {
   userId: string;
   orgId: string;
   connectionLimit?: ConnectionLimit | null;
+  /** Ask for what this agent reads its knowledge as now, not for the viewer (`readableAsAgents`). */
+  asAgent?: string;
 };
 
 export const viewerOf = (
@@ -314,20 +320,15 @@ export interface Readable {
   provenance: Map<string, Provenance>;
   /** Records whose provenance was already put to the query service. */
   provenanceAsked: Set<string>;
+  /** What each service agent, by key, can open now of what its runs read (`readableAsAgents`). */
+  asAgents?: Map<string, Readable>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
 
 /** What a result's metadata gains when it is read: worked out per viewer, never stored. */
 export type Provenance = Record<string, unknown>;
-/** The metadata keys provenance sets; they are left out of anything stored. */
-export const PROVENANCE_FIELDS = [
-  'sourceCreatedAtTimestamp',
-  'sourceLastModifiedTimestamp',
-  'location',
-  'author',
-  'lastModifiedBy',
-] as const;
+export { PROVENANCE_FIELDS };
 
 /** `meta` without the per-viewer provenance keys, for storing a hit or citation. */
 export const withoutProvenance = <T extends Record<string, unknown>>(
@@ -387,6 +388,7 @@ const askAccess = async (
     knowledgeLimit?: KnowledgeLimitClaim;
     include?: ['provenance'];
     connectionLimit?: ConnectionLimit;
+    agentKey?: string;
   },
   deadline: number,
 ): Promise<AccessAnswer> => {
@@ -408,6 +410,7 @@ const askAccess = async (
     publishedUnread?: string[];
     validUntil?: number;
     provenance?: unknown;
+    agentKey?: unknown;
   }>({
     uri: `${appConfig.aiBackend}/api/v1/chat/records/access`,
     method: HttpMethod.POST,
@@ -433,6 +436,12 @@ const askAccess = async (
   if (response.statusCode !== 200) {
     throw new Error(`record access returned ${String(response.statusCode)}`);
   }
+  // A service that knows no agents answers for the viewer: no answer for the agent.
+  if (
+    chunk.agentKey !== undefined &&
+    response.data?.agentKey !== chunk.agentKey
+  )
+    throw new Error('record access did not answer for the agent');
   const accessible: unknown = response.data?.accessible ?? [];
   const accessibleUrls: unknown = response.data?.accessibleUrls ?? [];
   // Node and the query service ship in one image, so this is not version skew in practice; a
@@ -646,13 +655,18 @@ const askReadable = async (
     );
     // A read made with a token limited to some sources (the viewer's own request) is held to them: the query
     // service counts what lies outside as unreadable, as it does for every other read by that token.
-    const knowledgeLimit = knowledgeLimitOf(viewer.userId);
+    // An agent's own access has no such limit.
+    const knowledgeLimit =
+      viewer.asAgent === undefined
+        ? knowledgeLimitOf(viewer.userId)
+        : undefined;
     const chunks: Array<{
       recordIds: string[];
       webUrls: string[];
       knowledgeLimit?: KnowledgeLimitClaim;
       include?: ['provenance'];
       connectionLimit?: ConnectionLimit;
+      agentKey?: string;
     }> = [];
     const count = Math.max(
       Math.ceil(askIds.length / ACCESS_CHECK_BATCH),
@@ -669,6 +683,7 @@ const askReadable = async (
           (n + 1) * ACCESS_CHECK_URL_BATCH,
         ),
         ...(knowledgeLimit !== undefined && { knowledgeLimit }),
+        ...(viewer.asAgent !== undefined && { agentKey: viewer.asAgent }),
         ...(opts.provenance === true && {
           include: ['provenance'] as ['provenance'],
           ...(viewer.connectionLimit && {
@@ -810,6 +825,9 @@ interface PartEntry {
   runId?: string;
   parentRunId?: string;
   parts?: unknown[];
+  /** `user_input`: the files the message named, and whether the run took it. */
+  attachments?: Array<AttachmentEntry | null>;
+  consumed?: boolean;
 }
 /**
  * A background job's card: a durable child run, named by its parent. A viewer
@@ -964,6 +982,8 @@ export interface RedactOptions<M> {
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
   agentChat?: boolean;
+  /** The agent whose chat the rows are: what a service agent's run read as itself is asked about for it (`agentReadsCheck`). */
+  agentKey?: string;
   /** The rows are every row of their chat up to the last of them: none before them is read back (`builtOnHidden`). */
   whole?: boolean;
   /** The chat of rows that don't name theirs. */
@@ -1002,13 +1022,24 @@ const withCitationProvenance = <C extends CitationEntry | null>(
     typeof meta.recordId === 'string'
       ? provenance.get(meta.recordId)
       : undefined;
-  if (entry === undefined && !PROVENANCE_FIELDS.some((k) => k in meta))
+  // A stored citation of a source whose link spells folders is answered with the record's own page. A public page
+  // has no record: its recordId is its address, so it keeps the address it was cited with.
+  const link = isPage(meta as CitedMeta) ? null : ownPageLink(meta.recordId, meta.connector);
+  if (
+    entry === undefined &&
+    link === null &&
+    !PROVENANCE_FIELDS.some((k) => k in meta)
+  )
     return c;
   return {
     ...c,
     [key]: {
       ...plainDoc,
-      metadata: { ...withoutProvenance(meta), ...(entry ?? {}) },
+      metadata: {
+        ...withoutProvenance(meta),
+        ...(entry ?? {}),
+        ...(link ?? {}),
+      },
     },
   };
 };
@@ -1167,6 +1198,411 @@ const hiddenAnswer = (
   answerHidden: { ...marker },
 });
 
+/** One set of records an answer rests on that a service agent's run read as the agent's own identity. */
+interface AgentReads {
+  /** The agents, any of which may have read them; none when the row and its chat name none. */
+  agents: readonly string[];
+  ids: readonly string[];
+  /** Those the answer shows, or all of them where it shows no source. */
+  named: ReadonlySet<string>;
+  /** The run did not say whom it read as (a label or the chat does): one the reader can open is not lost either. */
+  unsaid: boolean;
+}
+
+/** The chat a list of rows is of, as far as `ownAgentReads` needs it. */
+interface AgentChatOf {
+  agentChat?: boolean;
+  agentKey?: string;
+}
+
+/** The records and chat files an answer's label names as shown to its run, which every reader it decides for must open. */
+const askedByLabel = (m: ViewerMessage): ReadonlySet<string> => {
+  const direct = (
+    m as {
+      provenance?: { direct?: { records?: unknown; chat?: unknown } } | null;
+    }
+  ).provenance?.direct;
+  const listed = (list: unknown): unknown[] =>
+    Array.isArray(list) ? (list as unknown[]) : [];
+  return new Set(
+    [
+      ...listed(direct?.records),
+      ...listed(direct?.chat).map(
+        (file) => (file as { recordId?: unknown } | null)?.recordId,
+      ),
+    ].filter((id): id is string => typeof id === 'string'),
+  );
+};
+
+/** The records a run says it read, live items left out: no record check decides those. */
+const recordsSaidRead = (m: object): string[] =>
+  (
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.recordIds ??
+    []
+  ).filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX));
+
+/** Those of them an earlier turn had read, which a memory or a skill the run was given was learned in (`SourcesRead.told`). */
+const recordsTold = (m: object): ReadonlySet<string> =>
+  new Set(
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.told ?? [],
+  );
+
+/**
+ * What an answer's own run read as a service agent, less what an earlier turn told it (`recordsTold`), which the agent may
+ * never have been able to open, and less what the chat's askers brought themselves (theirs, not the agent's). A copy of another person's answer keeps no such mark: it is judged by its new owner's own access. A row of
+ * an agent's chat from before runs said whom they read as, or of a run that was stopped before it said what it read,
+ * counts where it shows no source; where it shows one, the per-record view already judges it as its asker's.
+ */
+const ownAgentReads = (
+  m: ViewerMessage,
+  brought: ReadonlySet<string>,
+  chat: AgentChatOf,
+): AgentReads[] => {
+  if (!isAnswer(m)) return [];
+  const row = m as ViewerMessage & {
+    respondingAgentKey?: unknown;
+    provenance?: { direct?: { agents?: unknown } } | null;
+  };
+  const said =
+    readAsAgent((m as { sourcesRead?: unknown }).sourcesRead) !== undefined;
+  const agents = row.provenance?.direct?.agents;
+  const labelled = (Array.isArray(agents) ? (agents as unknown[]) : []).flatMap(
+    (agent) => {
+      const { key, kind } = (agent ?? {}) as { key?: unknown; kind?: unknown };
+      return kind === 'service' && typeof key === 'string' && key !== ''
+        ? [key]
+        : [];
+    },
+  );
+  const isUntold = tellsNoReads(m);
+  const isOlder =
+    (chat.agentChat === true || isUntold) &&
+    chat.agentKey !== undefined &&
+    showsNoSource(m) &&
+    !saysWhoRead(m);
+  if (!said && labelled.length === 0 && !isOlder) return [];
+  const told = recordsTold(m);
+  const ids = (isUntold ? recordsNamedInSteps(m) : recordsSaidRead(m)).filter(
+    (id) => !brought.has(id) && !told.has(id),
+  );
+  if (ids.length === 0) return [];
+  const chatAgent =
+    typeof row.respondingAgentKey === 'string' && row.respondingAgentKey !== ''
+      ? row.respondingAgentKey
+      : chat.agentKey;
+  return [
+    {
+      agents:
+        labelled.length > 0
+          ? labelled
+          : chatAgent === undefined
+            ? []
+            : [chatAgent],
+      ids,
+      // A citation read as a bare id says nothing of its record: any of them may be the one shown.
+      named:
+        showsNoSource(m) ||
+        (m.citations ?? []).some((c) => typeof citedDoc(c) === 'string')
+          ? new Set(ids)
+          : recordsShown(m),
+      unsaid: !said,
+    },
+  ];
+};
+
+/** `ownAgentReads`, and what the earlier answers its run was given read so (`SourcesGiven.asAgents`). */
+const agentReadsOf = (
+  m: ViewerMessage,
+  brought: ReadonlySet<string>,
+  chat: AgentChatOf,
+): AgentReads[] => [
+  ...ownAgentReads(m, brought, chat),
+  ...(isAnswer(m)
+    ? (parseSourcesGiven((m as { sourcesGiven?: unknown }).sourcesGiven)
+        ?.asAgents ?? [])
+    : []
+  ).map((part) => ({
+    agents: [part.agentKey],
+    ids: [...part.recordIds, ...(part.read ?? [])].filter(
+      (id) => !brought.has(id),
+    ),
+    named: new Set(part.recordIds),
+    unsaid: false,
+  })),
+];
+
+const idsByAgent = (
+  reads: readonly AgentReads[],
+): Map<string, ReadonlySet<string>> => {
+  const out = new Map<string, Set<string>>();
+  for (const { agents, ids } of reads)
+    for (const key of agents) {
+      const all = out.get(key) ?? new Set<string>();
+      for (const id of ids) all.add(id);
+      out.set(key, all);
+    }
+  return out;
+};
+
+/** What each agent can open now of `wanted`, asked for what it reads as, kept in `known` beside the viewer's own. */
+const readableAsAgents = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  wanted: ReadonlyMap<string, ReadonlySet<string>>,
+  known: Readable,
+  timeoutMs: number | undefined,
+): Promise<ReadonlyMap<string, Readable>> => {
+  const asAgents = known.asAgents ?? new Map<string, Readable>();
+  known.asAgents = asAgents;
+  await Promise.all(
+    [...wanted].map(async ([key, ids]) => {
+      const mine = asAgents.get(key) ?? newReadable();
+      asAgents.set(key, mine);
+      if (known.deadline !== undefined) mine.deadline = known.deadline;
+      if (known.askNoOne === true) mine.askNoOne = true;
+      await readableRecordIds(
+        appConfig,
+        { userId: viewer.userId, orgId: viewer.orgId, asAgent: key },
+        [...ids],
+        [],
+        mine,
+        timeoutMs,
+      );
+    }),
+  );
+  return asAgents;
+};
+
+/** What a chat was brought (`broughtByAsker`), each with the first place it was brought at. */
+interface Brought {
+  /** By anyone who wrote in it. */
+  byAny: Map<string, number>;
+  /** By the viewer. */
+  byViewer: Map<string, number>;
+}
+
+const broughtPlaces = (
+  rows: readonly ViewerMessage[],
+  userId: string,
+  out: Brought = { byAny: new Map(), byViewer: new Map() },
+): Brought => {
+  for (const row of rows) {
+    const place = seqOf(row) ?? Number.NEGATIVE_INFINITY;
+    for (const [ids, places] of [
+      [broughtByAsker([row]), out.byAny],
+      [broughtByAsker([row], userId), out.byViewer],
+    ] as const)
+      for (const id of ids)
+        places.set(id, Math.min(places.get(id) ?? place, place));
+  }
+  return out;
+};
+
+/** Everything the askers of a chat brought to it before place `before`, with its place; undefined when it can't be read. */
+const broughtBefore = async (
+  sessionId: string,
+  before: number,
+  userId: string,
+  rowsBefore: RowsBefore,
+  deadline: number,
+): Promise<Brought | undefined> => {
+  const out: Brought = { byAny: new Map(), byViewer: new Map() };
+  let at = before;
+  try {
+    for (let step = 0; step < CHAT_READ_STEPS; step += 1) {
+      const batch = await beforeDeadline(
+        deadline,
+        rowsBefore(sessionId, at, CHAT_READ_ROWS),
+      );
+      broughtPlaces(batch, userId, out);
+      if (batch.length < CHAT_READ_ROWS) return out;
+      at = Math.min(at, ...batch.map((row) => seqOf(row) ?? at));
+    }
+  } catch (error) {
+    logger.warn('Could not read what a chat was asked with', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return undefined;
+};
+
+/**
+ * The answers that rest on something a service agent read as itself and can't open now, each with its marker: lost, or
+ * unconfirmed while that can't be told. Such an answer closes for everyone, its asker too, and shows again once the
+ * agent can open what it read. The agent is asked about as it is now: its bound account, else its creator. A deleted
+ * record counts for the asker as it does for any answer of one's own: only where the answer shows it, or shows no
+ * source. For another reader it always counts, but for an answer its removal cleared whole. `ownerOf` gives whose a row
+ * that names nobody is.
+ * What a chat's asker brought is not the agent's: in their own answer it is asked about for them instead, by the same
+ * rule, so nothing such an answer read goes unasked. For another reader, and in an answer to someone else in the chat
+ * than who brought it, it stays open while the agent or the reader can open it; what its label asks them about already
+ * (`askedByLabel`) is left to the label.
+ */
+export const agentReadsCheck = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  rows: readonly ViewerMessage[],
+  ownerOf: (message: ViewerMessage) => string | undefined,
+  opts: Pick<
+    RedactOptions<ViewerMessage>,
+    'timeoutMs' | 'whole' | 'sessionId' | 'rowsBefore'
+  > &
+    AgentChatOf & { known: Readable },
+): Promise<ReadonlyMap<ViewerMessage, HiddenMarker>> => {
+  const out = new Map<ViewerMessage, HiddenMarker>();
+  const places = broughtPlaces(rows, viewer.userId);
+  const placeOf = (m: ViewerMessage): number =>
+    seqOf(m) ?? Number.MAX_SAFE_INTEGER;
+  // What a later question brings says nothing of an answer already given.
+  const isBrought = (m: ViewerMessage, id: string): boolean =>
+    (places.byAny.get(id) ?? Number.POSITIVE_INFINITY) <= placeOf(m);
+  const reads = new Map(
+    rows.flatMap((m) => {
+      const of = agentReadsOf(m, new Set(), opts);
+      return of.length === 0 ? [] : [[m, of] as const];
+    }),
+  );
+  if (reads.size === 0) return out;
+  const isOwn = (m: ViewerMessage): boolean =>
+    !isAnothers(m, viewer.userId, ownerOf(m));
+  /** Whether an id of the viewer's own answer is what they brought themself: theirs alone to open. */
+  const isViewersOwn = (m: ViewerMessage, id: string): boolean =>
+    isOwn(m) &&
+    (places.byViewer.get(id) ?? Number.POSITIVE_INFINITY) <= placeOf(m);
+  /** Whether the label asks this reader about an id already; the viewer's own answer is not judged by its label. */
+  const isLabelled = (m: ViewerMessage, id: string): boolean =>
+    !isOwn(m) && askedByLabel(m).has(id);
+  const { known } = opts;
+  const deadline =
+    known.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  const askViewer = (ids: string[]): Promise<Readable> =>
+    readableRecordIds(appConfig, viewer, ids, [], known, opts.timeoutMs);
+  const all = [...reads].flatMap(([m, of]) => of.map((r) => ({ m, r })));
+  const [byAgent] = await Promise.all([
+    readableAsAgents(
+      appConfig,
+      viewer,
+      idsByAgent(
+        all.map(({ m, r }) => ({
+          ...r,
+          ids: r.ids.filter((id) => !isViewersOwn(m, id)),
+        })),
+      ),
+      known,
+      opts.timeoutMs,
+    ),
+    askViewer(
+      all.flatMap(({ m, r }) =>
+        r.ids.filter((id) => r.unsaid || isBrought(m, id)),
+      ),
+    ),
+  ]);
+  for (const { validUntil } of byAgent.values())
+    if (validUntil !== undefined)
+      known.validUntil = Math.min(known.validUntil ?? validUntil, validUntil);
+  const unknown = new Set<ViewerMessage>();
+  /** Whether an id no one it was asked for can open counts: for the asker, a deleted one only where the answer shows it. */
+  const counts = (
+    m: ViewerMessage,
+    r: AgentReads,
+    id: string,
+    isDeleted: boolean,
+  ): boolean => {
+    const isCleared =
+      (m as { sourceRemoved?: unknown }).sourceRemoved === true &&
+      (m.content ?? '') === '';
+    return !isDeleted || (!isCleared && (!isOwn(m) || r.named.has(id)));
+  };
+  /** Whether the viewer can open an id, or has it published to them for an answer of theirs; undefined while unknown. */
+  const isOpenToViewer = (
+    m: ViewerMessage,
+    id: string,
+  ): boolean | undefined => {
+    if (known.ids.has(id)) return true;
+    const isMine = isOwn(m) && isAskedBy(m, viewer.userId);
+    if (isMine && known.published?.has(id) === true) return true;
+    if (isMine && known.publishedUnread?.has(id) === true) return undefined;
+    return known.asked.has(`i:${id}`) ? false : undefined;
+  };
+  /** Judges by the viewer what an asker brought: their own answer, or another's that the agent can't open it for. */
+  const judgeForViewer = (
+    m: ViewerMessage,
+    r: AgentReads,
+    id: string,
+  ): void => {
+    const isOpen = isOpenToViewer(m, id);
+    if (isOpen === true) return;
+    if (isOpen === undefined) unknown.add(m);
+    else if (counts(m, r, id, known.deleted?.has(id) === true))
+      out.set(m, ANSWER_LOST);
+  };
+  /** What the agent can't open, by chat: each may be what an earlier question, off this page, brought. */
+  const missing = new Map<
+    string,
+    Array<{ m: ViewerMessage; r: AgentReads; id: string }>
+  >();
+  for (const { m, r } of all) {
+    const answers = r.agents.map((key) => byAgent.get(key));
+    const sessionId =
+      idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+    for (const id of r.ids) {
+      if (isViewersOwn(m, id)) {
+        judgeForViewer(m, r, id);
+        continue;
+      }
+      const isTheirs = isBrought(m, id);
+      // Whom it was asked for beside the agent.
+      const isViewers = r.unsaid || isTheirs;
+      if (
+        answers.some((a) => a?.ids.has(id) === true) ||
+        (isViewers && isOpenToViewer(m, id) === true) ||
+        (isTheirs && isLabelled(m, id))
+      )
+        continue;
+      const isSettled =
+        answers.length > 0 &&
+        answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
+        (!isViewers || isOpenToViewer(m, id) === false);
+      const isDeleted = answers.some((a) => a?.deleted?.has(id) === true);
+      if (!isSettled) unknown.add(m);
+      else if (!counts(m, r, id, isDeleted)) continue;
+      else if (isTheirs || opts.whole === true || sessionId === undefined)
+        out.set(m, ANSWER_LOST);
+      else {
+        const ofChat = missing.get(sessionId) ?? [];
+        ofChat.push({ m, r, id });
+        missing.set(sessionId, ofChat);
+      }
+    }
+  }
+  await Promise.all(
+    [...missing].map(async ([sessionId, closed]) => {
+      // Read once, from the newest of them back: a file an earlier question brought is its asker's, not the agent's.
+      const theirs = await broughtBefore(
+        sessionId,
+        closed.reduce((at, { m }) => Math.max(at, placeOf(m)), 0),
+        viewer.userId,
+        opts.rowsBefore ?? storedRowsBefore(viewer.orgId),
+        deadline,
+      );
+      if (theirs === undefined) {
+        for (const { m } of closed) unknown.add(m);
+        return;
+      }
+      const isTheirs = ({ m, id }: (typeof closed)[number]): boolean =>
+        (theirs.byAny.get(id) ?? Number.POSITIVE_INFINITY) < placeOf(m);
+      await askViewer(closed.filter(isTheirs).map(({ id }) => id));
+      for (const one of closed) {
+        const { m, r, id } = one;
+        if (!isTheirs(one)) out.set(m, ANSWER_LOST);
+        else if (!isLabelled(m, id)) judgeForViewer(m, r, id);
+      }
+    }),
+  );
+  for (const m of unknown) if (!out.has(m)) out.set(m, ANSWER_UNCONFIRMED);
+  return out;
+};
+
 /**
  * Hides, for `viewer`, every answer that used a record they cannot read, and
  * redacts what they cannot read in the messages of conversations they do not
@@ -1181,7 +1617,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   ownerOf: (message: M) => string | undefined,
   opts: RedactOptions<M> = {},
 ): Promise<M[]> => {
-  const { known, timeoutMs, fresh } = opts;
+  const { timeoutMs, fresh } = opts;
+  const known = opts.known ?? newReadable();
   const isOthers = (m: M): boolean => ownerOf(m) !== viewer.userId;
   // The reader's token is limited to some knowledge, and this is not an answer that same limit gave them.
   const limit = knowledgeLimitOf(viewer.userId);
@@ -1283,8 +1720,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   };
 
   // A model's history is judged as if every row were its sender's own: a row that names someone else is still theirs.
-  const ofAnother = (m: M): boolean =>
-    isOthers(m) || (actorNamedBy(m) ?? viewer.userId) !== viewer.userId;
+  const ofAnother = (m: M): boolean => isAnothers(m, viewer.userId, ownerOf(m));
   // What earlier answers its run was given used: it may repeat any of it, whoever asked.
   const givenOf = (m: M): SourcesGiven | undefined =>
     isAnswer(m)
@@ -1299,7 +1735,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   };
 
   // What the viewer's own answer that shows no source is judged by (`readUnshown`).
-  const fromAsker = broughtByAsker(messages);
+  const fromAsker = broughtByAsker(messages, viewer.userId);
   const unshownOf = (m: M): string[] =>
     isOthers(m) ? [] : readUnshown(m, fromAsker, opts.agentChat === true);
 
@@ -1337,6 +1773,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
+  // Beside it, for what a service agent read as itself, whether the agent still can.
+  const agentReads = agentReadsCheck(
+    appConfig,
+    viewer,
+    messages,
+    ownerOf as (message: ViewerMessage) => string | undefined,
+    { ...(opts as RedactOptions<ViewerMessage>), known },
+  );
   const readable = await readableRecordIds(
     appConfig,
     viewer,
@@ -1366,6 +1810,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     known,
     timeoutMs,
   );
+  const agentLost = await agentReads;
   const ok = (id?: string): boolean => id !== undefined && readable.ids.has(id);
   const shownProvenance =
     opts.provenance === true && viewer.connectionLimit !== undefined
@@ -1379,8 +1824,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const okUrl = (u?: string): boolean =>
     u !== undefined && (readable.urls.has(u) || readable.unmatched.has(u));
   // A source an earlier question picked that no longer exists is no access its asker lost, where the check tells.
+  const { deleted } = readable as Readable & { deleted?: ReadonlySet<string> };
   const pickedAndDeleted = (id: string): boolean =>
-    opts.agentReadsCount !== true && readable.deleted?.has(id) === true;
+    opts.agentReadsCount !== true && deleted?.has(id) === true;
   // What a message used: record ids, and addresses where a reference has no record id. An address
   // no record is stored at (a public web page) is no record the viewer could have lost. A stored
   // citation that cannot be read at all (its row is gone) is unknown, never "record-free".
@@ -1492,6 +1938,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnDeps: TurnDeps[] = [noDeps()];
   // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
   const namedDeps: TurnDeps[] = [noDeps()];
+  // What the viewer brought to the chat themself, with @ or as a file, counts whoever a later run read it as. What
+  // someone else brought, the agent or the viewer may open (`agentReadsCheck`).
+  const brought = new Set<string>();
   // The same as `turnDeps`, without the sources picked as a filter that were deleted since.
   const ownDeps: TurnDeps[] = [noDeps()];
   // A source its asker picked that no longer exists is no access they lost: it does not hide their own answer, which is
@@ -1538,20 +1987,19 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
       );
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
+      if ((actorNamedBy(m) ?? viewer.userId) === viewer.userId)
+        for (const id of [...named.ids, ...named.filters]) brought.add(id);
     }
     turnOf.push(turn);
   }
-  // What the asker brought to the chat themselves, with @ or as a file, counts whoever a later run read it as.
-  const brought = new Set(
-    namedDeps.flatMap((deps) => [...deps.ids, ...deps.filters]),
-  );
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
     // The label's own check decides such an answer for a model's history (`agentReadsCount`).
-    if (byLabel !== undefined)
-      return opts.agentReadsCount === true ? undefined : byLabel;
-    const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+    if (byLabel !== undefined && opts.agentReadsCount === true)
+      return undefined;
+    const read =
+      byLabel ?? readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
     return read && new Set([...read].filter((id) => !brought.has(id)));
   };
   // An answer that says nothing of where it came from. A bare error is the product's own words.
@@ -1573,9 +2021,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // A picked source counts for another person's answer also when it is deleted.
     const askerDeps = ofAnother(m) || judgedWhole(m) ? turnDeps : ownDeps;
     const deps = (named ? namedDeps : askerDeps)[t];
-    // A source its question picked that was closed to the asker as they asked gave their answer nothing.
+    // A source its question picked that was closed to the asker as they asked gave their answer nothing, but for a
+    // service agent's run, which searches as the agent and may have read it.
     const unopened = new Set(
-      ofAnother(m) || judgedWhole(m) ? [] : (givenOf(m)?.unopened ?? []),
+      ofAnother(m) || judgedWhole(m) || mayReadAsAgent(m, opts.agentKey)
+        ? []
+        : (givenOf(m)?.unopened ?? []),
     );
     const ids = [
       ...own.ids,
@@ -1593,8 +2044,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       mine && readable.published?.has(id) === true;
     const mayBePublished = (id: string): boolean =>
       mine && readable.publishedUnread?.has(id) === true;
+    // What the run read as a service agent, or was given so: the agent itself has to be able to open it still.
+    const byAgent = agentLost.get(m);
     // A settled denial hides the answer whatever else could not be checked.
     if (
+      byAgent === ANSWER_LOST ||
       (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
       own.denied ||
       deps?.denied === true ||
@@ -1609,6 +2063,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     )
       return ANSWER_LOST;
     const unverified =
+      byAgent !== undefined ||
       own.unknown ||
       ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
       urls.some((u) => !readable.asked.has(`u:${u}`));
@@ -1832,6 +2287,13 @@ export type RowsBefore = (
 const actorNamedBy = (m: ViewerMessage): string | undefined =>
   idOfValue(m.senderId) ?? rowAuthorOf(m, undefined);
 
+/** Whether a row is someone else's than `userId`: `owner`, whose the reader takes it for, or the person it names. */
+const isAnothers = (
+  m: ViewerMessage,
+  userId: string,
+  owner: string | undefined,
+): boolean => owner !== userId || (actorNamedBy(m) ?? userId) !== userId;
+
 /**
  * Whether an answer is one `userId` asked for, as a list of their own rows holds it. Its run read with their rights, so
  * a record published to them counts for it. Another person's may have been read with more, and a copy that names nobody
@@ -1926,6 +2388,7 @@ async function builtOnHidden(
             ...(opts.timeoutMs !== undefined && { timeoutMs: opts.timeoutMs }),
             ...(opts.agentReadsCount === true && { agentReadsCount: true }),
             ...(opts.agentChat === true && { agentChat: true }),
+            ...(opts.agentKey !== undefined && { agentKey: opts.agentKey }),
             whole: true,
           },
         );
@@ -1982,6 +2445,8 @@ export interface TurnViewOptions {
   provenance?: boolean;
   /** The rows are an agent's or a project's chat (`RedactOptions.agentChat`). */
   agentChat?: boolean;
+  /** The agent whose chat the rows are (`RedactOptions.agentKey`). */
+  agentKey?: string;
 }
 
 const turnReadDeadline = (opts: TurnViewOptions): number =>
@@ -2107,6 +2572,7 @@ export const redactWithTurns = async <M extends object>(
       ...(leadUnknown && { leadUnknown }),
       ...(opts.provenance === true && { provenance: true }),
       ...(opts.agentChat === true && { agentChat: true }),
+      ...(opts.agentKey !== undefined && { agentKey: opts.agentKey }),
       ...(opts.sessionId !== undefined && { sessionId: opts.sessionId }),
       ...(opts.rowsBefore && { rowsBefore: opts.rowsBefore }),
       ...(opts.placesOf && { placesOf: opts.placesOf }),
@@ -2538,10 +3004,19 @@ const readGiven = (row: HistoryRow): string[] =>
 const mayRepeatLost = (
   row: HistoryRow,
   closed: ReadonlySet<string>,
+  closedToAgents: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean => {
   const given = parseSourcesGiven(row.sourcesGiven);
   if (given?.tooMany === true) return true;
   if ((given?.read ?? []).some((id) => closed.has(id))) return true;
+  if (
+    (given?.asAgents ?? []).some((part) =>
+      [...part.recordIds, ...(part.read ?? [])].some(
+        (id) => closedToAgents.get(part.agentKey)?.has(id) === true,
+      ),
+    )
+  )
+    return true;
   return (row.citations ?? []).length === 0 && given?.complete !== true;
 };
 
@@ -2578,8 +3053,8 @@ export interface HistoryCut {
  * them: each whose run read a source they can't open now, whether it cites it or not, and each of their own that may
  * repeat an answer left out before it. Once one of their own is lost, the rest go as their text only. An answer that
  * can't say all it read loses nothing by that alone; only its own results stay back (`resultsUnlisted`). What a service
- * agent read as itself is the agent's, not the person's to have lost. A record that was deleted and removed everywhere
- * leaves nothing out.
+ * agent read as itself is the agent's, not the person's to have lost: it is lost once the agent can't open it. A record
+ * that was deleted and removed everywhere leaves nothing out.
  */
 export const leftOutOfHistory = async <M extends ViewerMessage>(
   appConfig: AppConfig,
@@ -2591,36 +3066,91 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
     isHidden: (row: M, at: number) => boolean;
     known: Readable;
     timeoutMs: number;
+    /** The agent whose chat it is (`RedactOptions.agentKey`). */
+    agentKey?: string;
   },
 ): Promise<HistoryCut> => {
-  const brought = broughtByAsker(rows);
+  const brought = broughtByAsker(rows, viewer.userId);
+  const broughtByAny = broughtByAsker(rows);
   const asAgent = new Set(
     rows.flatMap((row) => [...(readAsAgentBy(row, brought) ?? [])]),
   );
   const ofPerson = (ids: string[]): string[] =>
     ids.filter((id) => !asAgent.has(id));
   const own = rows.map((row, i) => isAnswer(row) && opts.isOwn(row, i));
-  const read = rows.map((row) =>
-    isAnswer(row) ? ofPerson(recordsRead(row)) : [],
-  );
+  const read = rows.map((row) => {
+    if (!isAnswer(row)) return [];
+    // What only the steps of an answer in the agent's chat name, the agent or the person may open: `isHidden` says.
+    const inSteps = new Set(
+      tellsNoReads(row)
+        ? ownAgentReads(row, new Set(), opts).flatMap((r) => r.ids)
+        : [],
+    );
+    return ofPerson(recordsRead(row)).filter((id) => !inSteps.has(id));
+  });
   // What the runs before one read, which its engine's state may hold though no row of theirs is in the chat any more.
-  const readBefore = rows.flatMap((row, i) =>
-    own[i] ? ofPerson(readGiven(row)) : [],
-  );
-  const closed = await unreadable(
-    [...new Set([...read.flat(), ...readBefore])],
-    viewer.orgId,
-    async (ids) =>
-      (
-        await readableRecordIds(
-          appConfig,
-          viewer,
-          ids,
-          [],
-          opts.known,
-          opts.timeoutMs,
+  const readBefore = rows.map((row, i) => {
+    if (!own[i]) return [];
+    const byAgents = new Set(
+      (parseSourcesGiven((row as HistoryRow).sourcesGiven)?.asAgents ?? [])
+        .flatMap((part) => [...part.recordIds, ...(part.read ?? [])])
+        .filter((id) => !brought.has(id)),
+    );
+    return ofPerson(readGiven(row)).filter((id) => !byAgents.has(id));
+  });
+  // The same of what service agents read as themselves, by what each can open now. What a run did not say so for is
+  // left to the chat's own check (`isHidden`).
+  const byAgent = rows.map((row, i) =>
+    own[i]
+      ? agentReadsOf(row, brought, { agentKey: opts.agentKey }).filter(
+          (r) => !r.unsaid,
         )
-      ).ids,
+      : [],
+  );
+  const [closed, closedToAgents] = await Promise.all([
+    unreadable(
+      [...new Set([...read, ...readBefore].flat())],
+      viewer.orgId,
+      async (ids) =>
+        (
+          await readableRecordIds(
+            appConfig,
+            viewer,
+            ids,
+            [],
+            opts.known,
+            opts.timeoutMs,
+          )
+        ).ids,
+    ),
+    Promise.all(
+      [...idsByAgent(byAgent.flat())].map(
+        async ([key, all]): Promise<[string, ReadonlySet<string>]> => [
+          key,
+          await unreadable([...all], viewer.orgId, async (ids) => {
+            const answers = await readableAsAgents(
+              appConfig,
+              viewer,
+              new Map([[key, new Set(ids)]]),
+              opts.known,
+              opts.timeoutMs,
+            );
+            return answers.get(key)?.ids ?? new Set();
+          }),
+        ],
+      ),
+    ).then((entries) => new Map(entries)),
+  ]);
+  /** What each row's run read as an agent, or was given so, that none of the agents it may have been can open. */
+  const agentLost = byAgent.map((reads) =>
+    reads.flatMap((r) =>
+      r.ids.filter(
+        (id) =>
+          r.agents.every((key) => closedToAgents.get(key)?.has(id) !== false) &&
+          // What someone else in the chat brought, the person may open as well as the agent.
+          !(broughtByAny.has(id) && opts.known.ids.has(id)),
+      ),
+    ),
   );
   const unpublished = new Set(
     [...closed].filter((id) => opts.known.published?.has(id) !== true),
@@ -2630,23 +3160,29 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
     own[i] === true && isAskedBy(rows[i] as M, viewer.userId)
       ? unpublished
       : closed;
-  const lost = new Set(
-    rows.flatMap((row, i) =>
+  const lost = new Set([
+    ...rows.flatMap((_row, i) =>
       own[i] === true
-        ? [...(read[i] ?? []), ...ofPerson(readGiven(row))].filter((id) =>
+        ? [...(read[i] ?? []), ...(readBefore[i] ?? [])].filter((id) =>
             shutFor(i).has(id),
           )
         : [],
     ),
-  );
+    ...agentLost.flat(),
+  ]);
   const answers = new Set<number>();
   let before = false;
   rows.forEach((row, i) => {
     if (!isAnswer(row)) return;
     const shut = shutFor(i);
     const isLost =
-      opts.isHidden(row, i) || (read[i] ?? []).some((id) => shut.has(id));
-    if (isLost || (own[i] === true && before && mayRepeatLost(row, shut))) {
+      opts.isHidden(row, i) ||
+      (read[i] ?? []).some((id) => shut.has(id)) ||
+      (agentLost[i] ?? []).length > 0;
+    if (
+      isLost ||
+      (own[i] === true && before && mayRepeatLost(row, shut, closedToAgents))
+    ) {
       if (!opts.isHidden(row, i)) answers.add(i);
       if (own[i]) before = true;
     }
@@ -2668,6 +3204,18 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
 /** The turn-start check is on the way to the first token: it gives up sooner and fails closed. */
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
+/** `rows` for another person than the chat's owner, those that name nobody naming the owner, whose they are. */
+const namingOwner = <M extends ViewerMessage>(
+  rows: M[],
+  userId: string,
+  ownerId: string | undefined,
+): M[] =>
+  ownerId === undefined || ownerId === userId
+    ? rows
+    : rows.map((m) =>
+        actorNamedBy(m) === undefined ? { ...m, requestedBy: ownerId } : m,
+      );
+
 /**
  * The stored history of a chat as the model may be told it: an answer that used
  * a record `viewer` can no longer read (or cannot be confirmed readable) goes
@@ -2678,10 +3226,18 @@ const HISTORY_CHECK_TIMEOUT_MS = 5000;
 export const historyForModel = async <M extends ViewerMessage>(
   appConfig: AppConfig,
   viewer: Viewer,
-  messages: M[],
+  stored: M[],
   known: Readable = newReadable(),
+  chatOf: {
+    /** The agent whose chat it is (`RedactOptions.agentKey`). */
+    agentKey?: string;
+    /** The chat's owner, whose a row that names nobody is; the viewer, by default. */
+    ownerId?: string;
+  } = {},
 ): Promise<M[]> => {
   const until = Date.now() + HISTORY_CHECK_TIMEOUT_MS;
+  const { ownerId, ...chat } = chatOf;
+  const messages = namingOwner(stored, viewer.userId, ownerId);
   const seen = await redactMessagesFor(
     appConfig,
     viewer,
@@ -2692,6 +3248,7 @@ export const historyForModel = async <M extends ViewerMessage>(
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
       agentReadsCount: true,
       whole: true,
+      ...chat,
     },
   );
   const isHidden = (m: M | undefined): boolean =>
@@ -2702,6 +3259,7 @@ export const historyForModel = async <M extends ViewerMessage>(
     isHidden: (_m, i) => isHidden(seen[i]),
     known,
     timeoutMs: Math.max(1, until - Date.now()),
+    ...chat,
   });
   return seen.map((m, i) => {
     if (isHidden(m)) return { ...m, content: '' };
@@ -2721,7 +3279,8 @@ const PICKS_CHECK_MS = 5000;
  * What the answers among `given` used, for the answer their history is given to (`SourcesGiven`): what the check above
  * judges each by. `given` is what the model gets of `stored`, the same rows as they are stored; one a check withheld, or
  * one a deleted record emptied, gave nothing. What an earlier run read without citing it, or as a service agent, is told
- * apart (`read`), as its asker's answer is judged without it.
+ * apart (`read`), as its asker's answer is judged without it; the agent's also by agent (`asAgents`), which has to be
+ * able to open it still.
  */
 export const sourcesGivenBy = async (
   viewer: Pick<Viewer, 'userId' | 'orgId'>,
@@ -2729,6 +3288,8 @@ export const sourcesGivenBy = async (
   given: readonly object[],
   opts: {
     agentChat?: boolean;
+    /** The agent whose chat it is (`RedactOptions.agentKey`). */
+    agentKey?: string;
     /** The chat's owner, whose a row that names nobody is; the viewer, by default. */
     ownerId?: string;
   } = {},
@@ -2761,7 +3322,8 @@ export const sourcesGivenBy = async (
     );
     for (const doc of docs) if (doc._id) metas.set(doc._id, doc.metadata);
   }
-  const brought = broughtByAsker(rows);
+  const brought = broughtByAsker(rows, viewer.userId);
+  const broughtByAny = broughtByAsker(rows);
   const isTold = new Set(answers);
   // The files of every question the model gets, also one whose answer it doesn't.
   const parts: SourcesGiven[] = [
@@ -2784,15 +3346,20 @@ export const sourcesGivenBy = async (
       (actorNamedBy(m) ?? opts.ownerId ?? viewer.userId) === viewer.userId;
     const agentRead = mine ? readAsAgentBy(m, brought) : undefined;
     const before = (m as { sourcesGiven?: unknown }).sourcesGiven;
-    const inherited = mine
-      ? parseSourcesGiven(before)
-      : sourcesGivenToOthers(before);
+    const kept = parseSourcesGiven(before);
+    const inherited = mine ? kept : sourcesGivenToOthers(before);
     // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
-    const unopened = new Set(inherited?.unopened ?? []);
+    // A service agent's run may have read it all the same.
+    const unopened = new Set(
+      mayReadAsAgent(m, opts.agentKey) ? [] : (inherited?.unopened ?? []),
+    );
     const part: Required<
-      Omit<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany' | 'unopened'>
+      Omit<
+        SourcesGiven,
+        'readCut' | 'allNamed' | 'tooMany' | 'asAgents' | 'unopened'
+      >
     > &
-      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany'> = {
+      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany' | 'asAgents'> = {
       recordIds: [],
       urls: [],
       picked: [],
@@ -2837,7 +3404,27 @@ export const sourcesGivenBy = async (
       );
     }
     if (mine)
-      part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
+      part.recordIds.push(
+        ...readUnshown(m, brought, opts.agentChat === true),
+        // Not the agent's, so its asker has to be able to open it still, cited or not (`agentReadsCheck`).
+        ...(agentRead === undefined
+          ? []
+          : recordsSaidRead(m).filter((id) => brought.has(id))),
+      );
+    // Whoever asked for it, what is made from it stays only while the agent can open what it read. What an asker brought
+    // is among it: `agentReadsCheck` tells whom to ask; where the label names it, the label of what it was made from does.
+    const covered = mine ? brought : broughtByAny;
+    const byLabel = new Set(
+      [...askedByLabel(m)].filter((id) => covered.has(id)),
+    );
+    const asAgents = ownAgentReads(m, byLabel, opts).flatMap((r) =>
+      r.agents.map((agentKey) => ({
+        agentKey,
+        recordIds: r.ids.filter((id) => r.named.has(id)),
+        read: r.ids.filter((id) => !r.named.has(id)),
+      })),
+    );
+    if (asAgents.length > 0) part.asAgents = asAgents;
     if (!namesAllItRead(m) || hasUnnamedResults(m)) part.readCut = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
@@ -2859,7 +3446,12 @@ export const sourcesGivenBy = async (
     // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
     if (part.readCut === true && part.complete && saysAllNamed(m))
       part.allNamed = true;
-    parts.push(part, ...(inherited === undefined ? [] : [inherited]));
+    parts.push(part);
+    if (inherited !== undefined)
+      parts.push({
+        ...inherited,
+        ...(kept?.asAgents && { asAgents: kept.asAgents }),
+      });
   }
   return joinSourcesGiven(parts);
 };
@@ -3064,51 +3656,103 @@ export const namesAllItRead = (row: object): boolean => {
   });
 };
 
-/** What the askers of `rows` brought to the chat themselves, with @ or as a file: it counts whoever a later run read it as. */
+/**
+ * What the askers of `rows` brought to the chat themselves, with @ or as a file, a file sent while a run worked included
+ * (kept only among its answer's parts): it counts whoever a later run read it as. With `userId`, only what that person
+ * brought; a row that names nobody counts as theirs.
+ */
 export const broughtByAsker = (
   rows: readonly ViewerMessage[],
+  userId?: string,
 ): ReadonlySet<string> =>
   new Set(
-    rows
-      .filter((m) => m.messageType === 'user_query')
-      .flatMap((m) => [
-        ...attachedIds(m),
-        ...filterLists(namedByAsker(m.appliedFilters) as object).flatMap(
-          ([, list]) => list.flatMap(refIds),
+    rows.flatMap((m) => {
+      if (userId !== undefined && (actorNamedBy(m) ?? userId) !== userId)
+        return [];
+      return [
+        ...(m.parts ?? []).flatMap((part) =>
+          part?.type === 'user_input' && part.consumed !== false
+            ? attachedIds(part)
+            : [],
         ),
-      ]),
+        ...(m.messageType === 'user_query'
+          ? [
+              ...attachedIds(m),
+              ...filterLists(namedByAsker(m.appliedFilters) as object).flatMap(
+                ([, list]) => list.flatMap(refIds),
+              ),
+            ]
+          : []),
+      ];
+    }),
   );
 
 /** Whether a reference names something the access check can be asked about: a record or an address. */
 const namesPlace = (e: RefEntry | null): boolean =>
   (e?.recordId ?? (e && refMeta(e)) ?? '') !== '' || (e?.webUrl ?? '') !== '';
 
-/** Those of them an earlier turn had read, which a memory or a skill the run was given was learned in (`SourcesRead.told`). */
-const recordsTold = (m: object): ReadonlySet<string> =>
-  new Set(
-    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.told ?? [],
-  );
-
 /** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
 const readsAsAgent = (m: ViewerMessage): boolean =>
   readAsAgentBy(m, new Set()) !== undefined;
 
-/**
- * Whether `m` says whom its run read as, the person or the agent itself: an answer of an agent's chat from before that
- * was kept does not.
- */
+/** Whether an answer says nothing of where its words came from; a bare error is the product's own words. */
+const showsNoSource = (m: ViewerMessage): boolean =>
+  isAnswer(m) &&
+  !(m.citations ?? []).some((c) => c !== null) &&
+  !(m.referenceData ?? []).some(namesPlace) &&
+  !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+
+/** Whether an answer that shows no source keeps nothing of what its run read: a stopped one, whose steps alone tell. */
+const tellsNoReads = (m: ViewerMessage): boolean =>
+  showsNoSource(m) &&
+  ((m as { sourcesRead?: unknown }).sourcesRead ?? null) === null;
+
+/** The records the steps of an answer name, live items left out. */
+const recordsNamedInSteps = (m: ViewerMessage): string[] => [
+  ...new Set(
+    recordsInSteps(m.parts).filter(
+      (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
+    ),
+  ),
+];
+
+/** Whether the run behind `m` read as a service agent, or may have: an answer of an agent's chat that doesn't say. */
+const mayReadAsAgent = (
+  m: ViewerMessage,
+  agentKey: string | undefined,
+): boolean =>
+  readsAsAgent(m) ||
+  (agentKey !== undefined && tellsNoReads(m) && !saysWhoRead(m));
+
+/** Whether an answer is from a run that said whom it read as, or that a label says it of. */
 const saysWhoRead = (m: ViewerMessage): boolean => {
-  const row = m as ViewerMessage & {
+  const row = m as {
+    sourcesRead?: unknown;
     sourcesGiven?: unknown;
     provenance?: { complete?: unknown; direct?: { agents?: unknown } } | null;
   };
   const agents = row.provenance?.direct?.agents;
   return (
-    (row.sourcesGiven ?? null) !== null ||
+    ((row.sourcesGiven ?? null) !== null &&
+      (row.sourcesRead ?? null) !== null) ||
     row.provenance?.complete === true ||
     (Array.isArray(agents) && agents.length > 0)
   );
 };
+
+/** The records an answer shows: those it cites and those its reference data names. */
+const recordsShown = (m: ViewerMessage): ReadonlySet<string> =>
+  new Set([
+    ...(m.citations ?? []).flatMap((c) => {
+      const doc = citedDoc(c);
+      const id = typeof doc === 'string' ? '' : (doc?.metadata?.recordId ?? '');
+      return id === '' ? [] : [id];
+    }),
+    ...(m.referenceData ?? []).flatMap((e) => {
+      const id = e === null ? '' : (e.recordId ?? refMeta(e) ?? '');
+      return id === '' ? [] : [id];
+    }),
+  ]);
 
 /**
  * What a person's own answer that shows no source is judged by: the records its run read. Such an answer says nothing of
@@ -3129,24 +3773,15 @@ const readUnshown = (
   brought: ReadonlySet<string>,
   agentChat: boolean,
 ): string[] => {
-  if (
-    !isAnswer(m) ||
-    (m.citations ?? []).some((c) => c !== null) ||
-    (m.referenceData ?? []).some(namesPlace) ||
-    (m.messageType === 'error' && (m.parts ?? []).length === 0)
-  )
-    return [];
-  const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
-  const ids = (read?.recordIds ?? []).filter(
-    (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
-  );
+  if (!showsNoSource(m)) return [];
+  const ids = recordsSaidRead(m);
   const told = recordsTold(m);
   if (readsAsAgent(m))
     return ids.filter((id) => brought.has(id) || told.has(id));
   return agentChat && !saysWhoRead(m) ? [] : ids;
 };
 
-const attachedIds = (m: ViewerMessage): string[] =>
+const attachedIds = (m: Pick<ViewerMessage, 'attachments'>): string[] =>
   (m.attachments ?? []).flatMap((a) =>
     (a?.recordId ?? '') === '' ? [] : [a?.recordId as string],
   );
@@ -3159,9 +3794,9 @@ export const readAsAgentBy = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined => {
-  const byLabel = readAsServiceAgent(m);
-  if (byLabel !== undefined) return byLabel;
-  const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+  const read =
+    readAsServiceAgent(m) ??
+    readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
   return read && new Set([...read].filter((id) => !brought.has(id)));
 };
 
@@ -3223,7 +3858,7 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        view: { agentChat: boolean },
+        view: { agentChat: boolean; agentKey?: string },
       ) =>
         redactWithTurns(
           appConfig,
@@ -3269,6 +3904,13 @@ const isBareId = (h: unknown): boolean =>
 const isHit = (h: unknown): boolean => !isBareId(h);
 const hitRecord = (h: unknown): string | undefined =>
   (h as CitedDoc | null)?.metadata?.recordId;
+/** A saved hit, with the record's own page in place of a source link that spells folders. */
+const savedHit = (h: unknown): unknown => {
+  const meta = (h as CitedDoc | null)?.metadata as
+    Record<string, unknown> | undefined;
+  const link = meta && !isPage(meta as CitedMeta) ? ownPageLink(meta.recordId, meta.connector) : null;
+  return link ? { ...(h as object), metadata: { ...meta, ...link } } : h;
+};
 const recordEntries = (s: ViewerSearch): Array<[string, string]> =>
   s.records instanceof Map ? [...s.records] : Object.entries(s.records ?? {});
 
@@ -3324,7 +3966,9 @@ export const redactSearchesFor = async <S extends ViewerSearch>(
         const id = hitRecord(h);
         if (!others && (id === undefined || id === '')) return [h];
         return [
-          readable.ids.has(id ?? '') ? h : { ...(others ? REDACTED : verdict) },
+          readable.ids.has(id ?? '')
+            ? savedHit(h)
+            : { ...(others ? REDACTED : verdict) },
         ];
       }),
       records: apiStoredRecords(

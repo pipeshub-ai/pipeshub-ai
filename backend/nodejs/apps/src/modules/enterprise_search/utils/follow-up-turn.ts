@@ -188,10 +188,9 @@ export async function plainFollowUpContext(
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
   const agentKey = (conversation as { agentKey?: unknown }).agentKey;
+  const isAgents = typeof agentKey === 'string' && agentKey !== '';
   // A project's own sources are no more its asker's pick than an agent's are.
-  const agentChat =
-    (typeof agentKey === 'string' && agentKey !== '') ||
-    conversation.projectId != null;
+  const agentChat = isAgents || conversation.projectId != null;
   const sender = viewerOf(
     String(turn.run.requestedBy ?? conversation.userId),
     String(conversation.orgId),
@@ -214,6 +213,7 @@ export async function plainFollowUpContext(
             userRow.appliedFilters,
             sourcesGivenBy(sender, rows, given, {
               ownerId: String(conversation.userId),
+              ...(isAgents && { agentKey }),
               ...(agentChat && { agentChat }),
             }),
             { agentChat },
@@ -266,6 +266,10 @@ export const historyForSender = async <M extends IMessage>(
     viewerOf(senderId, orgId),
     rows,
     known,
+    {
+      ownerId: String(turn.conversation.userId),
+      ...(typeof agentKey === 'string' && agentKey !== '' && { agentKey }),
+    },
   );
   return includableRows(
     {

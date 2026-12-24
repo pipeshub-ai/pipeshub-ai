@@ -154,7 +154,10 @@ import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  parseSourcesRead,
+  type SourcesRead,
+} from '../../agent-harness/domain/sources-read';
 import { requestKnowledgeLimit } from '../../../libs/context/request-context';
 
 /** A citation as the AI service returns it with an answer. */
@@ -785,7 +788,7 @@ export const redactRunConversationFor = async (
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         (await redactMessagesFor(
           appConfig,
@@ -3360,6 +3363,8 @@ export const savePartialConversation = async (
     replaceMessageId?: StoredId;
     parts?: IMessagePart[];
     run?: TurnRun;
+    /** What the run had read as a service agent (`StreamedTranscript.getSourcesRead`): the reader check reads it. */
+    sourcesRead?: SourcesRead;
   },
 ): Promise<void> => {
   const run = options?.run;
@@ -3371,6 +3376,7 @@ export const savePartialConversation = async (
         contentFormat: 'MARKDOWN',
         status: 'stopped',
         ...(options?.parts?.length ? { parts: options.parts } : {}),
+        ...(options?.sourcesRead && { sourcesRead: options.sourcesRead }),
         createdAt: new Date(),
         updatedAt: new Date(),
       },

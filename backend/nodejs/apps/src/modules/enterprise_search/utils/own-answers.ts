@@ -70,7 +70,7 @@ const leftOut = (row: Row): Row => ({
  * cites it or not. An answer that stays goes as its text only, since what its tools returned may hold a source that is
  * left out. The turn a regeneration leaves counts too: an engine's state would still hold it. An answer that can't say
  * all it read is no loss: its own results stay out of the history (`asHistory`), and the turn is an ordinary one.
- * What a service agent read is the agent's, not the sender's to have lost. Another participant's turns go as stubs; an
+ * What a service agent read is the agent's, not the sender's to have lost: it is lost once the agent can't open it. Another participant's turns go as stubs; an
  * answer of theirs that a chat of the sender's own holds as part of it, as a copy does, counts like the sender's. A
  * record that was deleted and removed everywhere leaves nothing out.
  */
@@ -109,13 +109,17 @@ export const senderHistoryCheck =
         ? String(row.senderId)
         : (rowAuthorOf(row, ownerId) ?? ownerId);
     const isOwn = (row: Row): boolean => authorOf(row) === actorId;
-    // Whose rows the turn's model is given as they are: the sender's own, and in a chat of theirs those of another
-    // person that no `senderId` names, which a copy keeps and a chat's history takes for its owner's. A Compare branch
-    // is nobody else's, so its history keeps the ones that name a sender too.
+    const isBranch = session.session.compareOf != null;
+    // Whose answers leave the history to this check once their sender can't open a source: their own, and in a chat of
+    // theirs those of another person that no `senderId` names.
+    const isCounted = (row: Row): boolean =>
+      isOwn(row) || (actorId === ownerId && (row.senderId == null || isBranch));
+    // Whose rows this check then gives as they are: the sender's own, and in a chat of theirs the rows it was copied
+    // with. A Compare branch is a copy as a whole. Every other row is another participant's, whichever field names them.
     const isGiven = (row: Row): boolean =>
       isOwn(row) ||
       (actorId === ownerId &&
-        (row.senderId == null || session.session.compareOf != null));
+        (isBranch || (row.senderId == null && row.copied === true)));
     const through = Math.max(0, ...stored.map((row) => row.seq));
     // A turn asked again keeps the sources its stored question picked.
     const rows = beforeTurnOf(stored, leaving);
@@ -140,7 +144,7 @@ export const senderHistoryCheck =
         known,
         timeoutMs: HISTORY_CHECK_MS,
         whole: true,
-        ...(agentChat && { agentChat }),
+        ...(agentChat && { agentChat, agentKey }),
       },
     )) as unknown as Row[];
 
@@ -149,13 +153,14 @@ export const senderHistoryCheck =
       viewer,
       stored as unknown as ViewerMessage[],
       {
-        isOwn: (_message, i) => isGiven(stored[i] as Row),
+        isOwn: (_message, i) => isCounted(stored[i] as Row),
         isHidden: (_message, i) => {
           const seen = judged[i];
           return seen === undefined || isHidden(seen);
         },
         known,
         timeoutMs: HISTORY_CHECK_MS,
+        ...(agentChat && { agentKey }),
       },
     );
 
@@ -180,7 +185,7 @@ export const senderHistoryCheck =
         viewer,
         stored,
         rows.flatMap((row) => shown.get(row) ?? []),
-        { ownerId, ...(agentChat && { agentChat }) },
+        { ownerId, ...(agentChat && { agentChat, agentKey }) },
       );
     if (!cut.textOnly) {
       const given = await givenBy(rows);
@@ -249,9 +254,7 @@ export const ownAnswerCheck =
       [...new Set(answers.map((answer) => answer.sessionId))],
       [...runIds],
     );
-    const agentChats = new Set(
-      answers.filter((a) => a.agentChat).map((a) => a.sessionId),
-    );
+    const agentOf = new Map(answers.map((a) => [a.sessionId, a.agentKey]));
     const present = labels.filter(
       (row) =>
         row.runId !== undefined &&
@@ -282,13 +285,13 @@ export const ownAnswerCheck =
     const known = newReadable();
     const viewer = viewerOf(userId, orgId);
     const shown = new Set<string>();
-    for (const agentChat of [false, true]) {
+    for (const agentKey of new Set(agentOf.values())) {
       const seen = await redactWithTurns(
         appConfig(),
         viewer,
-        rows.filter((row) => agentChats.has(row.sessionId) === agentChat),
+        rows.filter((row) => agentOf.get(row.sessionId) === agentKey),
         () => userId,
-        { known, ...(agentChat && { agentChat }) },
+        { known, ...(agentKey !== undefined && { agentChat: true, agentKey }) },
       );
       for (const row of seen) {
         if (row.runId !== undefined && !isHidden(row as unknown as Row))

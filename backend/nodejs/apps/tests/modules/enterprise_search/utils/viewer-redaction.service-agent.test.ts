@@ -10,6 +10,7 @@ import {
   newReadable,
   redactConversationFor,
   redactMessagesFor,
+  sourcesGivenBy,
   viewerOf,
   type Readable,
   type ViewerMessage,
@@ -52,7 +53,15 @@ const knownFor = (opens: string[] = []): Readable => {
   const known = newReadable()
   for (const id of [TEAM_APP, TEAM_KB, AGENT_READ, NAMED, FILE, NOT_LABELLED]) known.asked.add(`i:${id}`)
   for (const id of opens) known.ids.add(id)
+  known.asAgents = new Map([[SVC, agentOpening([AGENT_READ, NAMED, FILE, NOT_LABELLED])]])
   return known
+}
+/** What the agent was found to open of the records, all of them asked about. */
+const agentOpening = (opens: string[], over: Partial<Readable> = {}): Readable => {
+  const agent = newReadable()
+  for (const id of [AGENT_READ, NAMED, FILE, NOT_LABELLED]) agent.asked.add(`i:${id}`)
+  for (const id of opens) agent.ids.add(id)
+  return { ...agent, ...over }
 }
 const ownerOf = (m: ViewerMessage): string | undefined =>
   (m as { authorUserId?: string }).authorUserId ?? (m as { requestedBy?: string }).requestedBy
@@ -93,9 +102,12 @@ const citing = (recordId: string) => [{ citationData: { metadata: { recordId } }
 
 const hiddenOf = (m: object | undefined) => (m as { answerHidden?: unknown } | undefined)?.answerHidden
 const asker = async (rows: ViewerMessage[], known = knownFor(), viewer = ASKER, agentChat = false) =>
-  (await redactMessagesFor(appConfig, viewerOf(viewer, ORG), rows, ownerOf, { known, ...(agentChat && { agentChat }) }))[1]
+  (await redactMessagesFor(appConfig, viewerOf(viewer, ORG), rows, ownerOf, { known, agentKey: SVC, ...(agentChat && { agentChat }) }))[1]
 
 describe("the per-record view of a service agent's answer, read by its asker", () => {
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+  afterEach(() => setConversationRepository())
+
   it('shows the answer when only the agent’s own knowledge in its question’s filters is unreadable to them', async () => {
     const shown = await asker([question(), answer()])
 
@@ -168,7 +180,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         const told = async (citations: unknown[], opens: string[]) => {
           const known = knownFor(opens)
           const rows = [plain, read({ citations, sourcesRead: both })]
-          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known)).at(-1)?.content
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC })).at(-1)?.content
         }
         for (const citations of [[], citing(NOT_LABELLED)]) {
           expect(await told(citations, [])).to.equal('')
@@ -236,6 +248,341 @@ describe("the per-record view of a service agent's answer, read by its asker", (
     })
   })
 
+  describe('once the agent itself can no longer open what its run read', () => {
+    const UNCONFIRMED = { redacted: true, reason: 'access_check_unavailable' }
+    const plain = question({ appliedFilters: undefined })
+    const read = (over: Record<string, unknown> = {}) =>
+      answer({ provenance: undefined, citations: citing(AGENT_READ), sourcesRead: { recordIds: [AGENT_READ], complete: true, asAgent: true }, ...over })
+    const seen = async (rows: ViewerMessage[], agent: Readable | undefined, opts: Record<string, unknown> = {}, opens: string[] = [], viewer = ASKER) => {
+      const known = knownFor(opens)
+      known.asAgents = new Map(agent === undefined ? [] : [[SVC, agent]])
+      const out = await redactMessagesFor(appConfig, viewerOf(viewer, ORG), rows, ownerOf, { known, whole: true, agentChat: true, agentKey: SVC, ...opts })
+      return out.map((m) => hiddenOf(m)).at(-1)
+    }
+
+    it('closes the answer for its asker, for one who can open the record themselves, and for another reader; it is back with the access', async () => {
+      expect(await seen([plain, read()], agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen([plain, read()], agentOpening([]), {}, [AGENT_READ])).to.deep.equal(LOST)
+      expect(await seen([plain, read()], agentOpening([]), {}, [AGENT_READ], OTHER)).to.deep.equal(LOST)
+      expect(await seen([plain, read()], agentOpening([AGENT_READ]))).to.equal(undefined)
+      expect(await seen([plain, read()], agentOpening([AGENT_READ]), {}, [AGENT_READ], OTHER)).to.equal(undefined)
+    })
+
+    it('closes it for a record it read and did not cite, or where it shows no source', async () => {
+      const both = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true }
+      expect(await seen([plain, read({ sourcesRead: both })], agentOpening([AGENT_READ]))).to.deep.equal(LOST)
+      expect(await seen([plain, read({ citations: [] })], agentOpening([]))).to.deep.equal(LOST)
+    })
+
+    it('what a memory the run was given was learned from is not the agent’s: its asker keeps the answer, another reader must open it', async () => {
+      const given = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true, told: [NOT_LABELLED] }
+      const agent = () => agentOpening([AGENT_READ])
+      for (const over of [{ sourcesRead: given }, { sourcesRead: given, citations: [] }, { sourcesRead: { ...given, complete: false } }]) {
+        const rows = [plain, read(over)]
+        expect(await seen(rows, agent(), {}, [NOT_LABELLED])).to.equal(undefined)
+        expect(await seen(rows, agentOpening([]), {}, [NOT_LABELLED])).to.deep.equal(LOST)
+        expect(await seen(rows, agent(), {}, [AGENT_READ], OTHER)).to.deep.equal(LOST)
+      }
+      expect(await seen([plain, read({ sourcesRead: given })], agent(), {}, [AGENT_READ, NOT_LABELLED], OTHER)).to.equal(undefined)
+      // Cited, it is the asker's to open, as in any answer of theirs.
+      const cited = [plain, read({ sourcesRead: given, citations: [...citing(AGENT_READ), ...citing(NOT_LABELLED)] })]
+      expect(await seen(cited, agent(), {}, [NOT_LABELLED])).to.equal(undefined)
+      expect(await seen(cited, agent())).to.deep.equal(LOST)
+    })
+
+    it('nor is it for the answers after it: a later one is not given it as the agent’s', async () => {
+      const given = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true, told: [NOT_LABELLED] }
+      const rows = [plain, read({ sourcesRead: given })]
+      const sourcesGiven = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+      expect(sourcesGiven.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+      expect(sourcesGiven.read).to.include(NOT_LABELLED)
+      const next = [question({ seq: 3, appliedFilters: undefined }), read({ seq: 4, sourcesGiven })]
+      expect(await seen([...rows, ...next], agentOpening([AGENT_READ]), {}, [NOT_LABELLED])).to.equal(undefined)
+    })
+
+    it('a deleted record counts only where the answer shows it, or shows no source', async () => {
+      const both = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true }
+      const deleted = (id: string) => agentOpening([AGENT_READ, NOT_LABELLED].filter((r) => r !== id), { deleted: new Set([id]) })
+      expect(await seen([plain, read({ sourcesRead: both })], deleted(NOT_LABELLED))).to.equal(undefined)
+      expect(await seen([plain, read({ sourcesRead: both })], deleted(AGENT_READ))).to.deep.equal(LOST)
+      expect(await seen([plain, read({ sourcesRead: both, citations: [] })], deleted(NOT_LABELLED))).to.deep.equal(LOST)
+    })
+
+    it('an access check that could not answer for the agent, or a chat that names none, leaves it unconfirmed, never lost', async () => {
+      // Asked in this read with no answer: it is not asked again.
+      const failed: Readable = { ...newReadable(), unsettled: new Set([`i:${AGENT_READ}`]) }
+      expect(await seen([plain, read()], failed)).to.deep.equal(UNCONFIRMED)
+      expect(await seen([plain, read()], agentOpening([]), { agentKey: undefined })).to.deep.equal(UNCONFIRMED)
+      expect(await seen([plain, read()], failed, { fresh: () => true })).to.equal(undefined)
+    })
+
+    it('a file an earlier question brought is its asker’s, on this page or before it', async () => {
+      const first = question({ _id: 'q0', seq: 1, appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const later = [question({ seq: 3, appliedFilters: undefined }), read({ seq: 4, citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true } })]
+      expect(await seen([first, ...later], agentOpening([]), {}, [FILE])).to.equal(undefined)
+      const rowsBefore = async () => [first]
+      expect(await seen(later, agentOpening([]), { whole: false, rowsBefore }, [FILE])).to.equal(undefined)
+      expect(await seen(later, agentOpening([]), { whole: false, rowsBefore: async () => [] }, [FILE])).to.deep.equal(LOST)
+      expect(await seen(later, agentOpening([]), { whole: false, rowsBefore: async () => Promise.reject(new Error('down')) }, [FILE])).to.deep.equal(UNCONFIRMED)
+    })
+
+    it('a file its asker sent while the agent worked is theirs: shown while they can open it, to the answers after it too', async () => {
+      const sent = (over: Record<string, unknown> = {}) =>
+        read({
+          citations: [],
+          sourcesRead: { recordIds: [FILE], complete: true, asAgent: true },
+          sourcesGiven: { recordIds: [], complete: true },
+          parts: [{ type: 'user_input', content: 'Use this too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: FILE, recordName: 'notes.pdf' }], ...over }],
+        })
+      expect(await seen([plain, sent()], agentOpening([]), {}, [FILE])).to.equal(undefined)
+      expect(await seen([plain, sent()], agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen([plain, sent({ consumed: false })], agentOpening([]), {}, [FILE])).to.deep.equal(LOST)
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), read({ _id: 'a4', seq: 4, citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true } })]
+      expect(await seen([plain, sent(), ...next], agentOpening([]), {}, [FILE])).to.equal(undefined)
+      const rowsBefore = async () => [sent(), plain]
+      expect(await seen(next, agentOpening([]), { whole: false, rowsBefore }, [FILE])).to.equal(undefined)
+    })
+
+    it('an answer that cites what its asker brought closes once they can’t open it, wherever they brought it', async () => {
+      const ofFile = { citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } }
+      const attachments = [{ recordId: FILE, recordName: 'notes.pdf' }]
+      const sent = read({ ...ofFile, parts: [{ type: 'user_input', content: 'Use this too', messageSeq: 1, runId: 'run-1', attachments }] })
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), read({ ...ofFile, _id: 'a4', seq: 4 })]
+      const filed = question({ _id: 'q0', appliedFilters: undefined, attachments })
+      // Sent while the agent answered: for that answer, and the next one on this page or after it.
+      for (const [rows, opts] of [
+        [[plain, sent], {}],
+        [[plain, sent, ...next], {}],
+        [next, { whole: false, rowsBefore: async () => [sent, plain] }],
+        // Brought by a question on an earlier page, which nothing the answer was given names.
+        [next, { whole: false, rowsBefore: async () => [filed] }],
+      ] as Array<[ViewerMessage[], Record<string, unknown>]>) {
+        expect(await seen(rows, agentOpening([]), opts)).to.deep.equal(LOST)
+        expect(await seen(rows, agentOpening([]), opts, [FILE])).to.equal(undefined)
+      }
+    })
+
+    it('one it read of what they brought and does not cite counts too, and a check that could not answer leaves it unconfirmed', async () => {
+      const parts = [{ type: 'user_input', content: 'This too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }]
+      const both = read({ parts, sourcesRead: { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true } })
+      expect(await seen([plain, both], agentOpening([AGENT_READ]))).to.deep.equal(LOST)
+      expect(await seen([plain, both], agentOpening([AGENT_READ]), {}, [FILE])).to.equal(undefined)
+      const known: Readable = { ...newReadable(), unsettled: new Set([`i:${FILE}`, `i:${AGENT_READ}`]), asAgents: new Map([[SVC, agentOpening([AGENT_READ])]]) }
+      expect(await seen([plain, both], undefined, { known })).to.deep.equal(UNCONFIRMED)
+    })
+
+    it('a document only the agent can open, sent as an attachment, does not keep the answer once the agent loses it', async () => {
+      const attachments = [{ recordId: AGENT_READ, recordName: 'plan.pdf' }]
+      const sent = read({ sourcesGiven: { recordIds: [], complete: true }, parts: [{ type: 'user_input', content: 'And this', messageSeq: 1, runId: 'run-1', attachments }] })
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), read({ _id: 'a4', seq: 4, sourcesGiven: { recordIds: [], complete: true } })]
+      expect(await seen([plain, sent], agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen([plain, sent, ...next], agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen(next, agentOpening([]), { whole: false, rowsBefore: async () => [sent, plain] })).to.deep.equal(LOST)
+    })
+
+    it('what a label says the agent read is the asker’s where they brought it, and a later answer is given it as theirs', async () => {
+      const filed = question({ appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), answer({ _id: 'a4', seq: 4, citations: citing(FILE), provenance: label(SERVICE, [FILE]) })]
+      expect(await seen([filed, ...next], agentOpening([FILE]))).to.deep.equal(LOST)
+      expect(await seen([filed, ...next], agentOpening([FILE]), {}, [FILE])).to.equal(undefined)
+      const parts = [{ type: 'user_input', content: 'This too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }]
+      const rows = [plain, read({ parts, sourcesRead: { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true } })]
+      const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+      expect(given.recordIds).to.deep.equal([FILE])
+      // Whom to ask about it is told by who reads the answer: its asker, or the agent for anyone else.
+      expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ], read: [FILE] }])
+    })
+
+    it('a source named with @ that was closed to its asker then may still have been read by the agent: it counts', async () => {
+      const named = question({ appliedFilters: { records: [{ id: NAMED, name: 'Named', nodeType: 'record', mentioned: true }] } })
+      const sourcesRead = { recordIds: [AGENT_READ, NAMED], complete: true, asAgent: true }
+      const sourcesGiven = { recordIds: [], unopened: [NAMED], complete: true }
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), read({ _id: 'a4', seq: 4, citations: citing(NAMED), sourcesRead, sourcesGiven: { recordIds: [], complete: true } })]
+      for (const cited of [AGENT_READ, NAMED]) {
+        const rows = [named, read({ citations: citing(cited), sourcesRead, sourcesGiven })]
+        expect(await seen(rows, agentOpening([AGENT_READ])), cited).to.deep.equal(LOST)
+        expect(await seen(rows, agentOpening([AGENT_READ]), {}, [NAMED]), cited).to.equal(undefined)
+        // A folder the run read from without naming it.
+        const unnamed = [named, read({ sourcesGiven })]
+        expect(await seen(unnamed, agentOpening([AGENT_READ])), cited).to.deep.equal(LOST)
+        expect(await seen([...rows, ...next], agentOpening([AGENT_READ])), cited).to.deep.equal(LOST)
+        const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+        expect(given.picked, cited).to.deep.equal([NAMED])
+        expect(given, cited).to.not.have.property('unopened')
+      }
+      // Any other run searched as the asker, so it gave their answer nothing.
+      const plainRun = answer({ provenance: undefined, sourcesRead: { recordIds: [], complete: true }, sourcesGiven })
+      expect(await seen([named, plainRun], agentOpening([]))).to.equal(undefined)
+    })
+
+    it('what its asker brought stays while it is published to them, and is unconfirmed while that can’t be read', async () => {
+      const filed = question({ appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const rows = [filed, read({ citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } })]
+      const known = (over: Partial<Readable>): Readable => ({ ...knownFor(), ...over })
+      expect(await seen(rows, undefined, { known: known({ published: new Set([FILE]) }) })).to.equal(undefined)
+      expect(await seen(rows, undefined, { known: known({ publishedUnread: new Set([FILE]) }) })).to.deep.equal(UNCONFIRMED)
+      expect(await seen(rows, undefined, { known: known({}) })).to.deep.equal(LOST)
+    })
+
+    it('many closed answers on a page: the chat before it is read once, and each is told lost', async () => {
+      const page = Array.from({ length: 20 }, (_v, i) => read({ _id: `a${100 + i}`, seq: 100 + i, sourcesGiven: { recordIds: [], complete: true } }))
+      const rowsBefore = sinon.stub().resolves([])
+      const known = knownFor()
+      known.asAgents = new Map([[SVC, agentOpening([])]])
+      const out = await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), page, ownerOf, { known, agentChat: true, agentKey: SVC, rowsBefore })
+      expect(out.map(hiddenOf)).to.deep.equal(page.map(() => LOST))
+      expect(rowsBefore.callCount).to.equal(1)
+      expect(rowsBefore.firstCall.args.slice(0, 2)).to.deep.equal([ROOM, 119])
+    })
+
+    it('what a later question brings does not open an answer given before it, on this page or before it', async () => {
+      const later = question({ _id: 'q3', seq: 3, appliedFilters: undefined, attachments: [{ recordId: AGENT_READ, recordName: 'plan.pdf' }] })
+      const known = knownFor([AGENT_READ])
+      known.asAgents = new Map([[SVC, agentOpening([])]])
+      const view = async (rows: ViewerMessage[], opts: Record<string, unknown>) =>
+        (await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), rows, ownerOf, { known, agentChat: true, agentKey: SVC, ...opts })).map(hiddenOf)
+      expect((await view([plain, read(), later], { whole: true }))[1]).to.deep.equal(LOST)
+      const none = { sourcesGiven: { recordIds: [], complete: true } }
+      const last = read({ _id: 'a9', seq: 9, ...none })
+      expect(await view([read(none), last], { rowsBefore: async () => [later, plain] })).to.deep.equal([LOST, undefined])
+    })
+
+    it('an answer from before runs said whom they read as closes once neither the agent nor the reader can open it', async () => {
+      const older = read({ citations: [], sourcesRead: { recordIds: [AGENT_READ], complete: true } })
+      expect(await seen([plain, older], agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen([plain, older], agentOpening([AGENT_READ]))).to.equal(undefined)
+      expect(await seen([plain, older], agentOpening([]), {}, [AGENT_READ])).to.equal(undefined)
+    })
+
+    describe('an answer cut off before its end, with what its run had read by then', () => {
+      // As it is saved: the steps keep their summaries, and the list is never complete.
+      const cutOff = read({
+        status: 'stopped',
+        content: 'The launch moved',
+        citations: undefined,
+        sourcesRead: { recordIds: [AGENT_READ], complete: false, asAgent: true },
+        sourcesGiven: { recordIds: [], complete: true },
+        parts: [
+          { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultSummary: 'Retrieved 3 blocks from 2 records' },
+          { type: 'text', content: 'The launch moved' },
+        ],
+      })
+
+      it('is shown, and given to the next turn, while the agent can open it', async () => {
+        const rows = [plain, cutOff]
+        const told = async (agent: Readable) => {
+          const known = knownFor()
+          known.asAgents = new Map([[SVC, agent]])
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC }))[1]?.content
+        }
+        expect(await seen(rows, agentOpening([]))).to.deep.equal(LOST)
+        expect(await seen(rows, agentOpening([AGENT_READ]))).to.equal(undefined)
+        expect(await told(agentOpening([]))).to.equal('')
+        expect(await told(agentOpening([AGENT_READ]))).to.equal('The launch moved')
+        const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+        expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+      })
+    })
+
+    describe('an older stopped answer, from before the AI service said what its run read', () => {
+      const step = { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultPreview: `Record ID: ${AGENT_READ}\nThe launch moved to May.` }
+      const stopped = (over: Record<string, unknown> = {}) =>
+        read({ status: 'stopped', content: 'The launch moved', citations: undefined, sourcesRead: undefined, sourcesGiven: { recordIds: [], complete: true }, parts: [step, { type: 'text', content: 'The launch moved' }], ...over })
+
+      it('is judged by the records its steps name: shown while the agent or its asker can open them', async () => {
+        expect(await seen([plain, stopped()], agentOpening([]))).to.deep.equal(LOST)
+        expect(await seen([plain, stopped()], agentOpening([AGENT_READ]))).to.equal(undefined)
+        expect(await seen([plain, stopped()], agentOpening([]), {}, [AGENT_READ])).to.equal(undefined)
+        expect(await seen([plain, stopped()], { ...newReadable(), unsettled: new Set([`i:${AGENT_READ}`]) })).to.deep.equal(UNCONFIRMED)
+      })
+
+      it('goes to the next turn as the chat shows it, and an answer made from it follows the agent', async () => {
+        const rows = [plain, stopped()]
+        const told = async (agent: Readable) => {
+          const known = knownFor()
+          known.asAgents = new Map([[SVC, agent]])
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC }))[1]?.content
+        }
+        expect(await told(agentOpening([]))).to.equal('')
+        expect(await told(agentOpening([AGENT_READ]))).to.equal('The launch moved')
+        const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+        expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+      })
+
+      it('a source named with @ that was closed to its asker then counts, in an agent’s chat only', async () => {
+        const picked = question({ appliedFilters: { records: [{ id: NAMED, name: 'Named', nodeType: 'record', mentioned: true }] } })
+        const rows = [picked, stopped({ parts: [], sourcesGiven: { recordIds: [], unopened: [NAMED], complete: true } })]
+        expect(await seen(rows, agentOpening([NAMED]))).to.deep.equal(LOST)
+        expect(await seen(rows, agentOpening([NAMED]), { agentChat: false, agentKey: undefined })).to.equal(undefined)
+        const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+        expect(given.picked).to.deep.equal([NAMED])
+      })
+    })
+
+    describe('in a chat two people write in, what one brought', () => {
+      const named = question({ appliedFilters: { records: [{ id: NAMED, name: 'Named', nodeType: 'record', mentioned: true }] } })
+      const theirs = question({ _id: 'q3', seq: 3, appliedFilters: undefined, authorUserId: OTHER })
+      const reply = (over: Record<string, unknown> = {}) =>
+        read({ _id: 'a4', seq: 4, requestedBy: OTHER, citations: citing(NAMED), sourcesRead: { recordIds: [NAMED], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true }, ...over })
+
+      for (const [what, over] of Object.entries({
+        'that cites it': {},
+        'that only read it': { citations: [] },
+        'a label names it for': { provenance: label(SERVICE, [NAMED]) },
+      })) {
+        it(`an answer to the other ${what} stays while the agent or they can open it`, async () => {
+          const rowsBefore = async () => [named]
+          for (const [rows, opts] of [
+            [[named, theirs, reply(over)], {}],
+            [[theirs, reply(over)], { whole: false, rowsBefore }],
+          ] as Array<[ViewerMessage[], Record<string, unknown>]>) {
+            expect(await seen(rows, agentOpening([NAMED]), opts, [], OTHER)).to.equal(undefined)
+            expect(await seen(rows, agentOpening([]), opts, [NAMED], OTHER)).to.equal(undefined)
+            expect(await seen(rows, agentOpening([]), opts, [], OTHER)).to.deep.equal(LOST)
+          }
+        })
+      }
+
+      it('is still theirs alone in an answer to whoever brought it', async () => {
+        const mine = { ...theirs, appliedFilters: named.appliedFilters }
+        expect(await seen([named, mine, reply()], agentOpening([NAMED]), {}, [], OTHER)).to.deep.equal(LOST)
+        expect(await seen([named, mine, reply()], agentOpening([]), {}, [NAMED], OTHER)).to.equal(undefined)
+      })
+
+      it('goes to the other’s next turn by the same rule', async () => {
+        const rows = [named, theirs, reply()]
+        const told = async (agent: Readable, opens: string[] = []) => {
+          const known = knownFor(opens)
+          known.asAgents = new Map([[SVC, agent]])
+          return (await historyForModel(appConfig, viewerOf(OTHER, ORG), rows, known, { agentKey: SVC }))[2]?.content
+        }
+        expect(await told(agentOpening([NAMED]))).to.equal(answer().content)
+        expect(await told(agentOpening([]), [NAMED])).to.equal(answer().content)
+        expect(await told(agentOpening([]))).to.equal('')
+        const given = await sourcesGivenBy(viewerOf(OTHER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+        expect(given.recordIds).to.deep.equal([])
+        expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [NAMED] }])
+      })
+    })
+
+    it('what was made from it closes with it and is not given to the model; both are back with the access', async () => {
+      const rows = [plain, read({ sourcesGiven: { recordIds: [], complete: true } })]
+      const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+      expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+      const repeat = answer({ _id: 'a4', seq: 4, provenance: undefined, content: 'Again.', sourcesRead: { recordIds: [], complete: true }, sourcesGiven: given })
+      const chat = [...rows, question({ _id: 'q3', seq: 3, appliedFilters: undefined }), repeat]
+      expect(await seen(chat, agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen(chat, agentOpening([AGENT_READ]))).to.equal(undefined)
+      const told = async (agent: Readable) => {
+        const known = knownFor()
+        known.asAgents = new Map([[SVC, agent]])
+        return (await historyForModel(appConfig, viewerOf(ASKER, ORG), chat, known, { agentKey: SVC })).filter((m) => m.messageType === 'bot_response').map((m) => m.content)
+      }
+      expect(await told(agentOpening([]))).to.deep.equal(['', ''])
+      expect(await told(agentOpening([AGENT_READ]))).to.deep.equal([answer().content, 'Again.'])
+    })
+  })
+
   it('leaves the history sent to the model as it was: there the label decides (#7345)', async () => {
     const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), [question(), answer()], knownFor())
 
@@ -261,15 +608,15 @@ describe("a service agent's answer in its asker's conversation (redactConversati
   })
 
   /** The live case: the agent's knowledge in the question's filters, no citation, a label only its asker may rely on. */
-  const read = async (agents: Array<{ key: string; kind: string }>, chat: Record<string, unknown> = { sessionType: 'agent', agentKey: SVC }) => {
+  const read = async (agents: Array<{ key: string; kind: string }>, chat: Record<string, unknown> = { sessionType: 'agent', agentKey: SVC }, over: Record<string, unknown> = {}, agentOpens: string[] = []) => {
     const store = new InMemoryChatStore()
     store.install()
     const backend = new FakeAIBackend()
     backend.install()
     // The asker opens nothing the agent knows.
-    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, () => ({
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
       status: 200,
-      body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] },
+      body: { ...(body.agentKey !== undefined && { agentKey: body.agentKey }), accessible: body.agentKey === SVC ? agentOpens : [], accessibleUrls: [], unmatchedUrls: [] },
     }))
     const session = store.addSession({ orgId: ORG_ID, userId: ASKER_ID, initiator: ASKER_ID, ...chat, isShared: false, sharedWith: [], aclVersion: 0 })
     store.addMessage(session, { messageType: 'user_query', content: 'What changed in the launch plan?', authorUserId: ASKER_ID, appliedFilters: AGENT_FILTERS })
@@ -281,6 +628,7 @@ describe("a service agent's answer in its asker's conversation (redactConversati
       labelVer,
       // Incomplete: no other reader may rely on it, so the asker's answer takes the per-record view.
       provenance: { ...label(agents), ver: labelVer, contentHash: labelContentHash(TEXT, undefined), complete: false },
+      ...over,
     })
     const out = await redactConversationFor(ai.appConfig, viewerOf(ASKER_ID, ORG_ID), {
       ...(session.toObject() as object),
@@ -288,6 +636,14 @@ describe("a service agent's answer in its asker's conversation (redactConversati
     } as never)
     return ((out as { messages: Array<Record<string, unknown>> }).messages).find((m) => String(m._id) === String(written._id))
   }
+
+  it('closes once the agent can no longer open what its run read, and is back with the access', async () => {
+    const over = { sourcesRead: { recordIds: [AGENT_READ], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } }
+    expect(hiddenOf(await read(SERVICE, undefined, over, []))).to.include({ redacted: true })
+    sinon.restore()
+    accessCheckBreakers.reset()
+    expect(hiddenOf(await read(SERVICE, undefined, over, [AGENT_READ]))).to.equal(undefined)
+  })
 
   it('shows the asker their own service agent answer', async () => {
     const shown = await read(SERVICE)
