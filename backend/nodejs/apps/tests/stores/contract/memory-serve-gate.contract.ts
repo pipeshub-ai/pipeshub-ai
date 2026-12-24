@@ -125,6 +125,43 @@ export function describeMemoryServeGateContract(fx: MemoryServeGateFixture): voi
       expect(await served(runIn(org, alice, run), statement(org, alice, kept.messageId))).to.equal('off');
     });
 
+    it('an edit and a widening between the text read and the audience read never serve the old text to the wider audience', async () => {
+      const org = fx.newId(), alice = fx.newId(), project = fx.newId();
+      const x = await chat(org, alice, 'I moved to Berlin');
+      const y = await chat(org, alice, 'plan the offsite');
+      await openToProject(org, alice, x.sessionId, project, 'private');
+      await openToProject(org, alice, y.sessionId, project, 'project');
+      const interleave = async () => {
+        await repo.updateUserQueryContent(x.messageId, org, x.sessionId, 'I moved to Lisbon');
+        await openToProject(org, alice, x.sessionId, project, 'project');
+      };
+      // A store that reads the conversations apart from the messages (MongoDB) gets the edit and the widening between
+      // the two reads; one that reads both in one statement (PostgreSQL) has no such gap, so they land after the call.
+      const target = repo as { currentSessionStates: ConversationRepository['currentSessionStates'] };
+      const states = target.currentSessionStates;
+      let interleaved = false;
+      target.currentSessionStates = async (...args) => {
+        if (!interleaved) {
+          interleaved = true;
+          await interleave();
+        }
+        return states(...args);
+      };
+      let first: boolean | string;
+      try {
+        first = await served(runIn(org, alice, y), statement(org, alice, x.messageId));
+      } finally {
+        delete (target as Partial<typeof target>).currentSessionStates;
+      }
+      if (!interleaved) await interleave();
+      expect(first, 'the superseded text under the widened audience').to.equal(false);
+      expect(await served(runIn(org, alice, y), statement(org, alice, x.messageId)), 'and on the next call').to.equal(false);
+      expect(
+        await served(runIn(org, alice, y), { ...statement(org, alice, x.messageId), parts: [{ authorId: alice, holders: [{ messageId: x.messageId, contentRev: 1 }] }] }),
+        'the current text, now open to the project',
+      ).to.equal(true);
+    });
+
     it("cross-org: another org's message is never served, even named with the reader's org", async () => {
       const org = fx.newId(), other = fx.newId(), alice = fx.newId();
       const theirs = await chat(other, alice, 'other org');

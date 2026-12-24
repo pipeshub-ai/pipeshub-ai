@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { expect } from 'chai';
 import type { AudienceDescriptor, PartVersionDto } from '../../../src/libs/repositories/conversation';
 import {
@@ -336,11 +338,37 @@ describe('MemoryServeGate', () => {
       expect(await servedIds(subject({ path: 'tool' }), items)).to.deep.equal(['kept', 'stale', 'pasted', 'answer']);
     });
 
-    it('export: the person’s own data without a run, after leaving the project; never someone else’s', async () => {
-      store.chats.get('x')!.audience = { ...privateTo(BOB), openProject: 'left' };
-      const exporting = subject({ path: 'export', sessionId: undefined, requestMessageId: undefined });
-      const bobs = item('b', 'm2', { authorId: BOB, scope: { kind: 'person', id: BOB } });
-      expect(await servedIds(exporting, [item('a', 'm1', { status: 'hidden' }), bobs])).to.deep.equal(['a']);
+    it('run recall only: the person\'s own export is refused before anything is read', async () => {
+      const exporting = { ...subject({ sessionId: undefined, requestMessageId: undefined }), path: 'export' } as unknown as GateSubject;
+      let refused: unknown;
+      try {
+        await gate().gate(exporting, [item('a', 'm1')]);
+      } catch (error) {
+        refused = error;
+      }
+      expect(refused).to.be.instanceOf(Error);
+      expect(store.reads).to.equal(0);
+    });
+
+    it('run recall only: the Memories page and the memory service never reach the gate', () => {
+      // Pause answers `off` here and a runless read cannot pass the conversation scope, so a personal control on the
+      // gate would hide a paused person's own memories (MEMSW-2 pins that their page still lists them).
+      const src = path.resolve(__dirname, '../../../src');
+      const importers: string[] = [];
+      const walk = (dir: string): void => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (entry.name.endsWith('.ts') && /memory-serve-gate['"]/.test(fs.readFileSync(full, 'utf8'))) {
+            importers.push(path.relative(src, full).split(path.sep).join('/'));
+          }
+        }
+      };
+      walk(src);
+      expect(importers.sort()).to.deep.equal([
+        'modules/agent-harness/application/memory-agent-consent.ts',
+        'modules/agent-harness/binders/execution.ts',
+      ]);
     });
 
     it('no items: no label check and nothing served', async () => {

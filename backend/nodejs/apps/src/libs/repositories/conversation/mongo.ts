@@ -258,6 +258,8 @@ const logger = new Logger({ service: 'conversation-repository' });
 
 /** Tries of a share write whose sharing changed under it (a standalone server, where nothing else orders them). */
 const SHARE_WRITE_ATTEMPTS = 3;
+/** Tries of `currentPartVersions` while a row's text keeps moving under it, before it fails as unreadable. */
+const PART_VERSION_READ_ATTEMPTS = 3;
 
 /** A source deleted meanwhile (a fork's artifacts are copied before its rows) is gone; a row from before the field is not. */
 const LIVE_SOURCE = { isDeleted: { $ne: true } } as const;
@@ -3347,6 +3349,26 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = oid(orgOfCall(orgId));
     const ids = [...new Set(messageIds)].filter((id) => validIds(id));
     if (ids.length === 0) return [];
+    // The text and the conversation state are two reads here, where PostgreSQL reads them in one statement. An edit and
+    // a share between them would pair the old text with the new audience, so the state counts only when every row's
+    // revision is the same after it as before it (`contentRev` only moves up). Retried, then thrown, never served.
+    for (let attempt = 1; ; attempt += 1) {
+      const versions = await this.readPartVersions(orgId, org, ids);
+      if (versions !== undefined) return versions;
+      if (attempt >= PART_VERSION_READ_ATTEMPTS) {
+        throw new Error(
+          'Message revisions kept moving while their conversations were read',
+        );
+      }
+    }
+  }
+
+  /** One attempt of `currentPartVersions`: undefined when a row's revision moved during it. */
+  private async readPartVersions(
+    orgId: string,
+    org: mongoose.Types.ObjectId,
+    ids: string[],
+  ): Promise<PartVersionDto[] | undefined> {
     const rows = await ChatSessionMessage.find(
       { _id: { $in: oids(ids) }, orgId: org },
       {
@@ -3400,6 +3422,30 @@ export class MongoConversationRepository implements ConversationRepository {
         }) => [sessionId, state],
       ),
     );
+    const after = await ChatSessionMessage.find(
+      { _id: { $in: rows.map((r) => r._id) }, orgId: org },
+      { _id: 1, sessionId: 1, contentRev: 1, removedAt: 1 },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          sessionId: mongoose.Types.ObjectId;
+          contentRev?: number;
+          removedAt?: Date;
+        }>
+      >();
+    const now = new Map(after.map((r) => [String(r._id), r]));
+    const moved = rows.some((row) => {
+      const again = now.get(String(row._id));
+      return (
+        again === undefined ||
+        String(again.sessionId) !== String(row.sessionId) ||
+        (again.contentRev ?? 0) !== (row.contentRev ?? 0) ||
+        (again.removedAt != null) !== (row.removedAt != null)
+      );
+    });
+    if (moved) return undefined;
     return rows.flatMap((row) => {
       const session = byId.get(String(row.sessionId));
       if (session === undefined) return [];

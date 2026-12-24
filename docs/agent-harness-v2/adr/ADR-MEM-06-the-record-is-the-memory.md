@@ -344,12 +344,16 @@ Invariants, each checked at the moment of serving:
 - Conversation scope needs the same conversation and the author as the actor; agent scope the same agent and policy; shared scopes a
   current membership. A scope filter on a tool can only narrow.
 - Export and the Memories page show a person their own statements and feed no model; there the author is enough.
+  They are not run recall and never call the serve gate, which answers "off" for a paused person and needs the
+  run's conversation: pause keeps a person's memories for them to see, edit and delete.
 - Person memory reaches a run of an agent the person did not author only if the person turned that on for the
   agent. The built-in assistant is always allowed. Consent is asked again when someone other than the consented
   author edits the agent's instructions.
 - A batched read of the conversation store (messages before sessions where they are separate reads, so a change
   between them is seen in its newer state) confirms that a holder's part version is current, in a
-  conversation that exists and has memory on, and returns its scope and audience. So a delete, a move, a
+  conversation that exists and has memory on, and returns its scope and audience. Where they are separate reads,
+  each message's version is read again after the sessions and the read is retried when it moved, so a superseded
+  version is never paired with an audience read after it. So a delete, a move, a
   visibility change, a share or memory-off takes effect at once.
 - No decision of the person hides the item (E19); its status and its citations' verification allow the path
   (E23); its label passes for the reader; every referenced holder passes; its integrity and origin allow the
@@ -968,6 +972,22 @@ E4's reader check, for kept memories (the only memory a run is given on main):
   conversation to another person on main. Compaction summaries are made inside a run from the history it was
   given, so their holders are already in that run's label.
 - **Not built:** the actor's release (E4), and the holder check in the per-record view (Open).
+
+E7's serve gate (`MemoryServeGate`, `application/memory-serve-gate.ts`, #8524), bound but not yet called by a path
+that serves memory:
+
+- **What it reads.** The switches, then one `ConversationRepository.currentPartVersions` call for the run's request
+  message and every holder. PostgreSQL reads messages and conversations in one statement. MongoDB reads messages,
+  then conversations, then each message's `contentRev`, conversation and removal again; when any moved, it reads
+  again, and after three tries it throws, which the gate answers `incomplete`. So on both stores the version a
+  holder is matched at and the audience it is judged under are from one moment (`contentRev` only moves up).
+  Pinned by the shared contract `stores/contract/memory-serve-gate.contract.ts`, which puts an edit and a widening
+  between MongoDB's two reads.
+- **Run recall only.** `GateSubject.path` is `hook` or `tool` (`RecallPath`), and `export` is refused at run time.
+  The Memories page reads through `MemoryService` (`listOwn`, `getOwn`), which a pause does not empty (MEMSW-2,
+  `memory-personal-switch.test.ts`); there is no personal export on main. `memory-serve-gate.test.ts` pins which
+  modules import the gate. `mayServe` and `pathAllows` (`domain/memory-scopes.ts`) keep their `export` rows for
+  that export's own path.
 
 ## Deviations
 
