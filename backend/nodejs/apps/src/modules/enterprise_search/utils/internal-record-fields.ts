@@ -70,6 +70,7 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'embedSeconds',
   'embedUncounted',
   'embedDone',
+  'pendingVersionRunId',
   // The revision a version time was read for, and the marker of a read still owed.
   'sourceVersionRevisionId',
   'sourceVersionPendingAt',

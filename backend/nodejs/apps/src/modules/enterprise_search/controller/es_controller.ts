@@ -1967,16 +1967,14 @@ export const purgeTemporaryConversation =
       if (!isTemporarySession(existing)) {
         throw new BadRequestError('Not a temporary chat');
       }
-      // Artifacts first (strict); then this chat's attachment recordIds only
-      // (best-effort). A normal chat that uploaded the same file has a different
-      // recordId, so that copy is not touched.
+      // Its files first: if they cannot be deleted the chat stays, since its
+      // messages are what the expiry sweep finds them by.
       await purgeTemporaryChatSideEffects(appConfig, conversationId, {
         authorization:
           typeof req.headers.authorization === 'string'
             ? req.headers.authorization
             : '',
-        orgId: orgId ?? '',
-        userId: userId ?? '',
+        ...actor,
       });
       const result = await unitOfWork.run((tx) =>
         convRepo().hardDeleteTemporary(conversationId, actor, tx),
