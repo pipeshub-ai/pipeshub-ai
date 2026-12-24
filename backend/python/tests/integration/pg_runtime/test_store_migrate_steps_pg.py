@@ -9,6 +9,7 @@ import pytest
 
 from app.migrations.store_migrate.machine import Mode, Position, State
 from app.migrations.store_migrate.orchestrator import (
+    FREEZE_MARGIN_S,
     Orchestrator,
     Outcome,
     RunCorrupt,
@@ -17,13 +18,7 @@ from app.migrations.store_migrate.orchestrator import (
 )
 from app.migrations.store_migrate.run import KIND, JobsRunStore, Run, asyncpg_url
 from tests.support.require_service import missing
-from tests.unit.migrations.test_store_migrate_orchestrator import (
-    EPOCH,
-    Crash,
-    FakeDocs,
-    FakeStage,
-    World,
-)
+from tests.support.store_migrate_fakes import EPOCH, Crash, FakeDocs, FakeStage, World
 
 S = State
 
@@ -111,7 +106,7 @@ async def test_a_leader_killed_in_a_step_is_finished_by_the_next_re_running_only
             return None
 
     w = World(Row())                                       # type: ignore[arg-type]
-    stages = [FakeDocs("docs", w), FakeStage("graph", w)]
+    stages = [FakeDocs("docs", w, max_freeze_s=600.0 + FREEZE_MARGIN_S), FakeStage("graph", w)]
 
     def orchestrator(store: JobsRunStore, run: Run) -> Orchestrator:
         return Orchestrator(store, run, stages, switch_graph=store.save, window_s=600.0, retry_every=0.01)

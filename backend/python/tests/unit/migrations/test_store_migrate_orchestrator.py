@@ -1,13 +1,14 @@
 """The store move driven step by step over fake stages: every step saved before its act, failures thawed or re-fenced, a resumed run
 reconciled with what the document store says, and the operator's gates and stop honoured."""
+import asyncio
 import copy
-from collections.abc import Callable
-from typing import Any
+import time
 
 import pytest
 
 from app.migrations.store_migrate.machine import DocsTruth, Mode, Position, State
 from app.migrations.store_migrate.orchestrator import (
+    FREEZE_MARGIN_S,
     MAX_TRIES,
     Orchestrator,
     Outcome,
@@ -18,178 +19,26 @@ from app.migrations.store_migrate.orchestrator import (
     save_position,
 )
 from app.migrations.store_migrate.run import Run
+from tests.support.store_migrate_fakes import (
+    ALL,
+    EPOCH,
+    WINDOW_S,
+    Crash,
+    FakeDocs,
+    FakeStage,
+    FakeStore,
+    Rig,
+    World,
+)
 
 S = State
-EPOCH = 5                      # the store epoch the run's online docs flip sets
 
-
-class Crash(BaseException):
-    pass
-
-
-class FakeStore:
-    """The run row: every save keeps a copy, as the jobs row would."""
-
-    def __init__(self) -> None:
-        self.rows: list[dict[str, Any]] = []
-        self.finished: str | None = None
-
-    async def attach(self, scope_id: str, *, start: dict[str, Any] | None = None) -> Run:
-        raise NotImplementedError
-
-    async def save(self, run: Run) -> None:
-        self.rows.append(copy.deepcopy(run.progress))
-
-    async def finish(self, run: Run, status: str) -> None:
-        self.finished = status
-
-    async def close(self) -> None:
-        pass
-
-    def entering(self) -> str | None:
-        e = self.rows[-1].get("entering") if self.rows else None
-        return e["state"] if e else None
-
-
-class World:
-    """What every fake stage shares: the call log, the faults to inject, and the document store's state."""
-
-    def __init__(self, store: FakeStore) -> None:
-        self.store = store
-        self.calls: list[tuple[str, str]] = []
-        self.entered: list[str | None] = []             # the step saved as entering when each act ran
-        self.faults: dict[tuple[str, str], list[BaseException | Callable[[], None]]] = {}
-        self.after: dict[tuple[str, str], list[BaseException | Callable[[], None]]] = {}   # after the act took effect
-        self.always: dict[tuple[str, str], Callable[[], None]] = {}                       # on every call
-        self.docs = {"backend": "mongo", "epoch": EPOCH - 1, "fence": "active", "hold": False}
-        self.truths: list[DocsTruth] = []               # given in order before falling back to the state above
-
-    def fault(self, stage: str, verb: str, *what: BaseException | Callable[[], None]) -> None:
-        self.faults.setdefault((stage, verb), []).extend(what)
-
-    def act(self, stage: str, verb: str) -> None:
-        self.calls.append((stage, verb))
-        self.entered.append(self.store.entering())
-        if (stage, verb) in self.always:
-            self.always[(stage, verb)]()
-        self._pop(self.faults, stage, verb)
-
-    def done(self, stage: str, verb: str) -> None:
-        self._pop(self.after, stage, verb)
-
-    @staticmethod
-    def _pop(table: dict[tuple[str, str], list[BaseException | Callable[[], None]]], stage: str, verb: str) -> None:
-        pending = table.get((stage, verb))
-        if pending:
-            f = pending.pop(0)
-            if isinstance(f, BaseException):
-                raise f
-            f()
-
-
-VERBS = ("preflight", "arm", "bulk", "follow", "verify_pre", "freeze", "fence", "drain", "verify_final", "probe", "thaw", "reverse",
-         "retire")
-
-
-class FakeStage:
-    def __init__(self, name: str, world: World) -> None:
-        self.name, self.w = name, world
-
-    def __getattr__(self, verb: str) -> Callable[..., Any]:
-        if verb not in VERBS:
-            raise AttributeError(verb)
-
-        async def call(*_: object) -> None:
-            if verb == "preflight":
-                return
-            self.w.act(self.name, verb)
-            self._effect(verb)
-            self.w.done(self.name, verb)
-        return call
-
-    def _effect(self, verb: str) -> None:
-        pass
-
-
-class FakeDocs(FakeStage):
-    def _effect(self, verb: str) -> None:
-        d = self.w.docs
-        if verb == "freeze":
-            d.update(fence="readonly", hold=True)
-        elif verb == "thaw":
-            d.update(fence="active", hold=False)
-
-    async def truth(self) -> DocsTruth:
-        if self.w.truths:
-            return self.w.truths.pop(0)
-        d = self.w.docs
-        return DocsTruth(d["backend"], d["epoch"], d["fence"], hold_held=d["hold"])
-
-    async def flip(self, job: int, gen: int) -> None:
-        self.w.calls.append(("docs", f"flip {job} {gen}"))
-        self.w.entered.append(self.w.store.entering())
-        self.w._pop(self.w.faults, "docs", "flip")
-        self.w.docs.update(backend="postgres", epoch=EPOCH, fence="retired", hold=False)
-        self.w.done("docs", "flip")
-
-    async def finish_retire(self) -> None:
-        self.w.calls.append(("docs", "finish_retire"))
-        self.w.docs.update(fence="retired", hold=False)
-
-
-def _start(mode: Mode) -> dict[str, Any]:
-    run = Run(7, {"version": 1, "scope": "install", "mode": str(mode), "gen": 1, "docs_epoch": EPOCH if mode is Mode.ONLINE else None})
-    save_position(run, Position(mode, S.PLANNED))
-    return run.progress
-
-
-class Rig:
-    def __init__(self, mode: Mode = Mode.ONLINE, *, kv: bool = False, now: list[float] | None = None) -> None:
-        self.store = FakeStore()
-        self.w = World(self.store)
-        self.stages = [FakeDocs("docs", self.w), FakeStage("graph", self.w)] + ([FakeStage("kv", self.w)] if kv else [])
-        self.run = Run(7, _start(mode))
-        self.switches = 0
-        self.switch_faults: list[BaseException] = []
-        self.switch_after: list[BaseException] = []
-        self.clock = now if now is not None else [1000.0]
-        self.slept = 0.0
-
-    async def switch_graph(self, run: Run) -> None:
-        self.w.calls.append(("graph", "switch"))
-        self.w.entered.append(self.store.entering())
-        if self.switch_faults:
-            raise self.switch_faults.pop(0)
-        self.switches += 1
-        await self.store.save(run)                      # the switch and the save commit together
-        if self.switch_after:
-            raise self.switch_after.pop(0)
-
-    async def sleep(self, s: float) -> None:
-        self.slept += s
-        self.clock[0] += s
-
-    def orch(self, run: Run | None = None) -> Orchestrator:
-        return Orchestrator(self.store, run or self.run, self.stages, switch_graph=self.switch_graph, window_s=60.0,
-                            retry_every=5.0, now=lambda: self.clock[0], sleep=self.sleep)
-
-    def resumed(self) -> Run:
-        """The next leader's view after a crash: the last saved row, one generation up."""
-        progress = copy.deepcopy(self.store.rows[-1])
-        progress["gen"] += 1
-        self.run = Run(7, progress)
-        return self.run
-
-    def verbs(self, stage: str | None = None) -> list[str]:
-        return [f"{s}.{v}" if stage is None else v for s, v in self.w.calls if stage in (None, s)]
-
-
-ALL = {"confirm_rolled": True, "confirm_retire": True}
-
+# Probes: after the final verify (before verified_final is saved), before the flip line, and before the graph switch.
 ONLINE_VERBS = [
     "docs.arm", "graph.arm", "docs.bulk", "graph.bulk", "docs.follow", "graph.follow", "docs.verify_pre", "graph.verify_pre",
     "docs.freeze", "graph.freeze", "docs.fence", "graph.fence", "docs.drain", "graph.drain", "docs.verify_final", "graph.verify_final",
-    "docs.probe", "graph.probe", "docs.flip 7 1", "graph.switch", "docs.reverse", "graph.reverse", "docs.retire", "graph.retire"]
+    "docs.probe", "graph.probe", "docs.probe", "graph.probe", "docs.flip 7 1", "graph.probe", "graph.switch", "docs.reverse",
+    "graph.reverse", "docs.retire", "graph.retire"]
 
 
 async def test_an_online_run_walks_its_path_saving_each_step_before_its_act() -> None:
@@ -197,9 +46,9 @@ async def test_an_online_run_walks_its_path_saving_each_step_before_its_act() ->
     assert await r.orch().drive(**ALL) is Outcome.RETIRED
     assert r.verbs() == ONLINE_VERBS
     assert r.store.finished == "done"
-    entered = dict(zip(r.verbs(), r.w.entered, strict=True))
+    entered = dict(zip(r.verbs(), r.w.entered, strict=False))
     assert entered["graph.fence"] == "fenced" and entered["graph.switch"] == "flipped" and entered["docs.flip 7 1"] == "verified_final"
-    last = load_position(Run(7, r.store.rows[-1]))
+    last = r.row()
     assert last == Position(Mode.ONLINE, S.RETIRED, docs_flipped=True, graph_switched=True)
     assert r.store.rows[-1]["entering"] is None
 
@@ -207,8 +56,9 @@ async def test_an_online_run_walks_its_path_saving_each_step_before_its_act() ->
 async def test_an_offline_run_walks_its_path_and_may_move_the_key_value_store() -> None:
     r = Rig(Mode.OFFLINE, kv=True)
     assert await r.orch().drive(**ALL) is Outcome.RETIRED
-    assert r.verbs() == [f"{s}.{v}" for v in ("freeze", "fence", "bulk", "verify_final", "probe") for s in ("docs", "graph", "kv")] + [
-        "docs.flip 7 1", "graph.switch"] + [f"{s}.retire" for s in ("docs", "graph", "kv")]
+    assert r.verbs() == [f"{s}.{v}" for v in ("freeze", "fence", "bulk", "verify_final", "probe", "probe") for s in ("docs", "graph", "kv")
+                         ] + ["docs.flip 7 1", "graph.probe", "kv.probe", "graph.switch"] + [f"{s}.retire" for s in ("docs", "graph", "kv")]
+    assert r.w.docs["hold"] is False and r.w.flips_done == 1         # offline nothing is held
 
 
 async def test_the_key_value_store_is_refused_in_an_online_run_before_anything_acts() -> None:
@@ -221,9 +71,9 @@ async def test_the_key_value_store_is_refused_in_an_online_run_before_anything_a
 async def test_the_operator_gates_the_rollover_and_the_retire() -> None:
     r = Rig()
     assert await r.orch().drive() is Outcome.PAUSED
-    assert load_position(Run(7, r.store.rows[-1])).state is S.FLIPPED
+    assert r.row().state is S.FLIPPED
     assert await r.orch().drive(confirm_rolled=True) is Outcome.PAUSED
-    assert load_position(Run(7, r.store.rows[-1])).state is S.REVERSE_FOLLOWING
+    assert r.row().state is S.REVERSE_FOLLOWING
     assert await r.orch().drive(confirm_retire=True) is Outcome.RETIRED
 
 
@@ -239,11 +89,11 @@ async def test_a_failure_in_the_window_thaws_the_document_store_first_then_goes_
 
 async def test_a_fence_lost_at_the_last_probe_sends_no_flip_and_thaws() -> None:
     r = Rig()
-    r.w.fault("graph", "probe", RuntimeError("the source restarted: not read-only any more"))
+    r.w.fault("graph", "probe", lambda: None, RuntimeError("the source restarted: not read-only any more"))   # the one before the line
     assert await r.orch().drive(**ALL) is Outcome.RETIRED
     v = r.verbs()
-    first_probe = v.index("graph.probe")
-    assert v[first_probe + 1] == "docs.thaw"                     # no flip line between the lost probe and the thaw
+    lost = [i for i, c in enumerate(v) if c == "graph.probe"][1]
+    assert v[lost + 1] == "docs.thaw"                            # no flip line between the lost probe and the thaw
     assert v.count("docs.flip 7 1") == 1 and v.index("docs.flip 7 1") > v.index("docs.thaw")
 
 
@@ -253,7 +103,8 @@ async def test_a_switch_that_fails_after_the_docs_flip_re_fences_the_graph_only(
     assert await r.orch().drive(**ALL) is Outcome.RETIRED
     v = r.verbs()
     after = v[v.index("docs.flip 7 1") + 1:]
-    assert after[:5] == ["graph.switch", "graph.fence", "graph.drain", "graph.verify_final", "graph.switch"]
+    assert after[:8] == ["graph.probe", "graph.switch", "graph.fence", "graph.drain", "graph.verify_final", "graph.probe", "graph.probe",
+                         "graph.switch"]                     # the re-fence round probes before verified_final and before the switch
     assert not any(c.startswith("docs.") for c in after if c not in ("docs.reverse", "docs.retire"))
 
 
@@ -263,9 +114,10 @@ async def test_a_re_verify_that_stays_red_after_the_docs_flip_blocks_the_run_wit
     r.w.fault("graph", "verify_final", *[RuntimeError("red")] * 10)
     r.w.faults[("graph", "verify_final")].insert(0, lambda: None)     # the first, before the docs flip, is green
     assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
-    p = load_position(Run(7, r.store.rows[-1]))
-    assert (p.state, p.blocked_at, p.docs_flipped, p.graph_switched) == (S.NEEDS_OPERATOR, S.DRAINED, True, False)
-    assert r.switches == 0 and r.verbs().count("graph.verify_final") == 1 + MAX_TRIES
+    p = r.row()
+    # The third red re-verify still re-fences the graph first: the run blocks fenced, the document store on PostgreSQL.
+    assert (p.state, p.blocked_at, p.docs_flipped, p.graph_switched) == (S.NEEDS_OPERATOR, S.FENCED, True, False)
+    assert r.switches == 0 and r.verbs().count("graph.verify_final") == 1 + MAX_TRIES and r.verbs()[-1] == "graph.fence"
     assert "docs.thaw" not in r.verbs()
 
 
@@ -273,9 +125,102 @@ async def test_a_graph_switch_that_keeps_failing_blocks_the_run_after_the_docs_f
     r = Rig()
     r.switch_faults.extend(RuntimeError("lock timeout") for _ in range(10))
     assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
-    p = load_position(Run(7, r.store.rows[-1]))
-    assert (p.blocked_at, p.docs_flipped, p.graph_switched) == (S.VERIFIED_FINAL, True, False)
+    p = r.row()
+    assert (p.blocked_at, p.docs_flipped, p.graph_switched) == (S.FENCED, True, False)
     assert r.verbs().count("graph.switch") == MAX_TRIES and r.switches == 0
+
+
+async def test_a_window_step_that_keeps_failing_thaws_before_it_blocks() -> None:
+    """The third failure still runs the failure's target: the run blocks thawed and unfenced, never held read-only."""
+    r = Rig()
+    r.w.fault("graph", "drain", *[RuntimeError("the follower cannot catch up")] * 10)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    p = r.row()
+    assert (p.blocked_at, r.w.docs["fence"], r.w.docs["hold"]) == (S.THAWING, "active", False)
+    assert r.verbs().count("docs.freeze") == r.verbs().count("docs.thaw") == MAX_TRIES
+    assert r.verbs("graph").count("drain") == MAX_TRIES and r.verbs()[-2:] == ["docs.thaw", "graph.thaw"]
+
+
+async def test_a_flip_the_cut_over_keeps_refusing_counts_against_the_tries_and_blocks_thawed() -> None:
+    r = Rig()
+    r.w.fault("docs", "flip", *[r.w.refuse_flip] * 10)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    v = r.verbs()
+    assert sum(c.startswith("docs.flip") for c in v) == MAX_TRIES and v.count("docs.freeze") == MAX_TRIES
+    assert (r.row().blocked_at, r.w.docs["fence"], r.w.docs["hold"], r.switches) == (S.THAWING, "active", False, 0)
+
+
+async def test_an_offline_flip_that_keeps_failing_stops_at_the_tries() -> None:
+    r = Rig(Mode.OFFLINE)
+    r.w.fault("docs", "flip", *[r.w.refuse_flip] * 10)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    assert sum(c.startswith("docs.flip") for c in r.verbs()) == MAX_TRIES
+    assert (r.row().blocked_at, r.row().docs_flipped, r.switches) == (S.VERIFIED_FINAL, False, 0)
+
+
+async def test_a_probe_lost_before_the_graph_switch_re_fences_instead_of_switching() -> None:
+    r = Rig()
+    r.w.fault("graph", "probe", lambda: None, lambda: None, RuntimeError("the source restarted after the docs flip"))
+    assert await r.orch().drive(**ALL) is Outcome.RETIRED
+    v = r.verbs()
+    after = v[v.index("docs.flip 7 1") + 1:]
+    assert after[:3] == ["graph.probe", "graph.fence", "graph.drain"] and r.switches == 1 and after.count("graph.switch") == 1
+
+
+def test_the_window_must_end_before_the_cut_overs_freeze_budget() -> None:
+    w = World(FakeStore())
+    for budget, ok in ((WINDOW_S + FREEZE_MARGIN_S, True), (WINDOW_S + FREEZE_MARGIN_S - 1, False), (WINDOW_S, False)):
+        stages = [FakeDocs("docs", w, max_freeze_s=budget), FakeStage("graph", w)]
+
+        def build(stages=stages) -> Orchestrator:
+            return Orchestrator(FakeStore(), Run(7, {}), stages, switch_graph=FakeStore().save, window_s=WINDOW_S)
+        if ok:
+            build()
+        else:
+            with pytest.raises(ValueError, match="freeze budget"):
+                build()
+
+
+async def test_a_verify_that_outlasts_the_window_thaws_and_sends_no_flip() -> None:
+    r = Rig()
+
+    def slow() -> None:
+        r.clock[0] += WINDOW_S + 1                       # the final verify took longer than the whole window
+    r.w.fault("graph", "verify_final", slow)
+    assert await r.orch().drive(**ALL) is Outcome.RETIRED
+    v = r.verbs()
+    first_flip = next(i for i, c in enumerate(v) if c.startswith("docs.flip"))
+    assert v.index("docs.thaw") < first_flip and v.index("docs.thaw") == v.index("graph.verify_final") + 1
+    states = [(row["state"], row["entering"]) for row in r.store.rows]
+    thawing = states.index(("thawing", None))
+    assert ("verified_final", None) not in states[:thawing]       # a verify that ended past the deadline is never saved
+
+
+async def test_an_act_is_cut_short_at_the_window_deadline() -> None:
+    r = Rig()
+    hung = asyncio.Event()
+
+    class Hangs(FakeStage):
+        async def drain(self) -> None:
+            self.w.act(self.name, "drain")
+            if not hung.is_set():
+                hung.set()
+                await asyncio.sleep(30)                  # far past the window: the deadline must cut it
+    r.stages[1] = Hangs("graph", r.w)
+    started = time.monotonic()
+    out = await r.orch(window_s=0.3, now=time.time, sleep=asyncio.sleep, retry_every=0.01).drive(**ALL)
+    assert out is Outcome.RETIRED and time.monotonic() - started < 10
+    v = r.verbs()
+    assert v.index("docs.thaw") == v.index("graph.drain") + 1
+
+
+async def test_a_freeze_that_fails_unfreezes_what_it_froze_before_trying_again() -> None:
+    r = Rig()
+    r.w.fault("graph", "freeze", RuntimeError("capture would not freeze"))
+    assert await r.orch().drive(**ALL) is Outcome.RETIRED
+    v = r.verbs()
+    i = v.index("graph.freeze")
+    assert v[i + 1:i + 5] == ["docs.thaw", "graph.thaw", "docs.freeze", "graph.freeze"]
 
 
 async def test_an_offline_failure_is_retried_in_place_then_blocks_and_resumes_only_when_asked() -> None:
@@ -283,7 +228,7 @@ async def test_an_offline_failure_is_retried_in_place_then_blocks_and_resumes_on
     r.w.fault("graph", "bulk", *[RuntimeError("copy failed")] * (MAX_TRIES + 1))
     assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
     assert r.verbs("graph").count("bulk") == MAX_TRIES
-    assert load_position(Run(7, r.store.rows[-1])).blocked_at is S.FENCED
+    assert r.row().blocked_at is S.FENCED
     calls = len(r.w.calls)
     assert await r.orch(r.resumed()).drive(**ALL) is Outcome.NEEDS_OPERATOR
     assert len(r.w.calls) == calls                               # blocked: nothing acts until resumed
@@ -323,7 +268,7 @@ async def test_stop_in_the_window_thaws_then_stops_before_the_flip() -> None:
     assert await o.drive(**ALL) is Outcome.STOPPED
     v = r.verbs()
     assert v[-2:] == ["docs.thaw", "graph.thaw"] and not any("flip" in c for c in v)
-    assert load_position(Run(7, r.store.rows[-1])).state is S.THAWING
+    assert r.row().state is S.THAWING
 
 
 async def test_stop_asked_at_the_last_probe_sends_no_flip() -> None:
@@ -339,7 +284,7 @@ async def test_stop_after_the_docs_flip_goes_on_to_the_switch_then_stops() -> No
     o = r.orch()
     r.w.after[("docs", "flip")] = [o.stop]
     assert await o.drive(**ALL) is Outcome.STOPPED
-    p = load_position(Run(7, r.store.rows[-1]))
+    p = r.row()
     assert (p.state, p.graph_switched) == (S.FLIPPED, True) and "docs.thaw" not in r.verbs()
 
 
@@ -348,7 +293,7 @@ async def test_stop_before_the_window_stops_after_the_step_in_hand() -> None:
     o = r.orch()
     r.w.fault("graph", "bulk", o.stop)
     assert await o.drive(**ALL) is Outcome.STOPPED
-    assert load_position(Run(7, r.store.rows[-1])).state is S.BULK and r.verbs()[-1] == "graph.bulk"
+    assert r.row().state is S.BULK and r.verbs()[-1] == "graph.bulk"
 
 
 ONLINE_STEPS = [("docs", "arm"), ("docs", "bulk"), ("docs", "follow"), ("docs", "verify_pre"), ("graph", "freeze"), ("graph", "fence"),
@@ -381,6 +326,30 @@ async def test_a_leader_that_dies_in_any_step_is_resumed_by_the_next(stage, verb
         assert "docs.thaw" in v                               # resumed in the window with no hold: thawed, then round again
 
 
+OFFLINE_STEPS = [("graph", "freeze"), ("graph", "fence"), ("graph", "bulk"), ("graph", "verify_final"), ("docs", "flip"),
+                 ("graph", "switch"), ("graph", "retire")]
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("stage,verb", OFFLINE_STEPS)
+async def test_an_offline_leader_that_dies_in_any_step_is_resumed_by_the_next(stage, verb, when) -> None:
+    """Offline too: a flip that took effect is never made again, and a second flip line goes out only when the first never took
+    effect."""
+    r = Rig(Mode.OFFLINE)
+    if verb == "switch":
+        (r.switch_faults if when == "before" else r.switch_after).append(Crash())
+    elif when == "before":
+        r.w.fault(stage, verb, Crash())
+    else:
+        r.w.after[(stage, verb)] = [Crash()]
+    with pytest.raises(Crash):
+        await r.orch().drive(**ALL)
+    assert await r.orch(r.resumed()).drive(**ALL) is Outcome.RETIRED
+    lines = sum(c.startswith("docs.flip") for c in r.verbs())
+    assert r.w.flips_done == 1 and lines == (2 if verb == "flip" and when == "before" else 1)
+    assert r.switches == 1 and "docs.thaw" not in r.verbs()
+
+
 @pytest.mark.parametrize("truth,expect", [
     (DocsTruth("postgres", EPOCH, "retired", hold_held=False), "switch_forward"),
     (DocsTruth("postgres", EPOCH, "readonly", hold_held=False), "finish_retire"),
@@ -408,7 +377,8 @@ async def test_a_run_resumed_at_verified_final_does_what_the_document_store_says
         return
     assert out is Outcome.RETIRED
     if expect in ("switch_forward", "finish_retire"):
-        assert flips == [] and v[0] == ("docs.finish_retire" if expect == "finish_retire" else "graph.switch")
+        lead = ["docs.finish_retire"] if expect == "finish_retire" else []
+        assert flips == [] and v[:len(lead) + 2] == [*lead, "graph.probe", "graph.switch"]
     else:
         assert v[:2] == ["docs.thaw", "graph.thaw"] and len(flips) == 1
     if expect == "wait":
@@ -416,10 +386,13 @@ async def test_a_run_resumed_at_verified_final_does_what_the_document_store_says
 
 
 def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> None:
-    run = Run(9, {"gen": 1})
+    run = Run(9, {"gen": 1, "docs_epoch": EPOCH})
     p = Position(Mode.ONLINE, S.NEEDS_OPERATOR, docs_flipped=True, blocked_at=S.FENCED)
     save_position(run, p)
     assert load_position(Run(9, copy.deepcopy(run.progress))) == p
+    mid_step = {"mode": "online", "docs_epoch": EPOCH, "state": "fenced", "window_until": 1060.0, "tries": {"fenced>drained": 2},
+                "entering": {"state": "drained", "docs_flipped": False, "graph_switched": False}}
+    assert load_position(Run(9, mid_step)) == Position(Mode.ONLINE, S.FENCED)
 
 
 @pytest.mark.parametrize("bad", [
@@ -428,9 +401,19 @@ def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> No
     {"state": "flying"},
     {"state": "verified_final", "docs_flipped": "false"},              # a string is not a flag (it would read as true)
     {},
+    {"state": "verified_final", "docs_epoch": None},                   # online, it would follow anyone's flip
+    {"state": "verified_final", "docs_epoch": "5"},
+    {"state": "verified_final", "docs_epoch": True},
+    {"state": "fenced", "entering": {"state": "flying"}},
+    {"state": "fenced", "entering": {"state": "drained", "docs_flipped": "no", "graph_switched": False}},
+    {"state": "fenced", "entering": {"state": "bulk", "docs_flipped": True, "graph_switched": False}},
+    {"state": "fenced", "entering": "drained"},
+    {"state": "fenced", "tries": {"fenced>drained": "2"}},
+    {"state": "fenced", "tries": [2]},
+    {"state": "fenced", "window_until": "soon"},
 ])
 def test_a_row_no_run_can_be_in_is_reported_with_its_job_and_what_to_do(bad) -> None:
-    progress = {"mode": "online", "gen": 3, **bad}
+    progress = {"mode": "online", "gen": 3, "docs_epoch": EPOCH, **bad}
     with pytest.raises(RunCorrupt) as e:
         load_position(Run(42, progress))
     assert "job 42" in str(e.value) and "status" in str(e.value)
