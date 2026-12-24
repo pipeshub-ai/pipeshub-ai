@@ -412,7 +412,8 @@ networkPolicy:
   # app's internet rule and the broker's registry rule, for clusters whose pod
   # addresses are not in a private range the rules already except.
   clusterCidrs: []
-  # The ports of that DNS egress rule. A network policy matches the DNS pod's own port, which is 5353 on OpenShift.
+  # The ports of that DNS egress rule, a number or a list. A network policy matches the DNS pod's own port, which is
+  # 5353 on OpenShift.
   dnsPorts: [53]
   # Where every pod may resolve names (UDP and TCP, dnsPorts). With NodeLocal DNSCache
   # add its link-local address, e.g. - ipBlock: {cidr: 169.254.20.10/32}.

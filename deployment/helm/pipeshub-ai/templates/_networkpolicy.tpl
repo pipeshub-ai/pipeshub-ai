@@ -86,14 +86,34 @@ Usage: include "pipeshub-ai.np.storeEgress" (dict "root" $ "component" "main")
 {{- end }}
 
 {{/*
+networkPolicy.dnsPorts (a port number or a list of them) as a JSON list. Anything else is refused: `range` over a
+bare number counts up from 0, and an empty list would open every port. Unset (as with `--reuse-values` from a chart
+that had no dnsPorts) means 53.
+*/}}
+{{- define "pipeshub-ai.np.dnsPorts" -}}
+{{- $ports := .Values.networkPolicy.dnsPorts }}
+{{- if kindIs "invalid" $ports }}{{- $ports = list 53 }}{{- end }}
+{{- if not (kindIs "slice" $ports) }}{{- $ports = list $ports }}{{- end }}
+{{- $valid := list }}
+{{- range $ports }}
+{{- if and (or (kindIs "int" .) (kindIs "int64" .) (kindIs "float64" .)) (eq (float64 .) (float64 (int .))) (ge (int .) 1) (le (int .) 65535) }}
+{{- $valid = append $valid (int .) }}
+{{- end }}
+{{- end }}
+{{- if or (not $ports) (ne (len $valid) (len $ports)) }}
+{{- fail (printf "networkPolicy.dnsPorts must be a port number or a list of port numbers (1 to 65535), not %v" .Values.networkPolicy.dnsPorts) }}
+{{- end }}
+{{- toJson $valid }}
+{{- end }}
+
+{{/*
 The DNS egress rule every pod gets.
 */}}
 {{- define "pipeshub-ai.np.dnsEgress" -}}
 - to:
     {{- toYaml .Values.networkPolicy.dns | nindent 4 }}
   ports:
-    {{- /* The fallback keeps a `helm upgrade --reuse-values` from an older chart rendering port 53. */}}
-    {{- range .Values.networkPolicy.dnsPorts | default (list 53) }}
+    {{- range include "pipeshub-ai.np.dnsPorts" . | fromJsonArray }}
     - protocol: UDP
       port: {{ . }}
     - protocol: TCP

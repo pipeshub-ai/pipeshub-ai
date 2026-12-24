@@ -12,23 +12,60 @@ Scope: rootful Podman 5 or later, driven by Docker Compose 2.24.4 or later again
 sudo systemctl enable --now podman.socket
 export DOCKER_HOST=unix:///run/podman/podman.sock   # as root
 cd deployment/docker-compose
-[ -f .env ] || cp env.template .env                 # keeps an existing .env and its SECRET_KEY
-# env.template turns the code sandbox on. Turn it off (see "Limits"):
-sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=graph-neo4j/; s/^SANDBOX_MODE=.*/SANDBOX_MODE=/' .env
+[ -f .env ] || install -m 600 env.template .env     # keeps an existing .env and its SECRET_KEY
+chmod 600 .env                                      # it holds every secret
+# Turn the code sandbox off (see "Limits") and keep every other profile, such as broker-kafka:
+sed -i -E ':a
+s/^(COMPOSE_PROFILES=(.*,)?)sandbox(-broker)?(,|$)/\1/
+ta
+s/^(COMPOSE_PROFILES=.*),$/\1/
+s/^SANDBOX_MODE=.*/SANDBOX_MODE=/' .env
 mkdir -p updates/inbox updates/outbox
 ```
 
 Now edit `.env`: set `SECRET_KEY` and every password before the first start, and keep a copy of `SECRET_KEY` somewhere
-safe. Stored credentials cannot be read without it. Then start PipesHub:
+safe. Stored credentials cannot be read without it. If you brought `.env` from another host, set
+`APP_BIND_ADDRESS=127.0.0.1` as well: Podman does not share Docker's volumes, so this is a new install with no
+administrator yet. Then start PipesHub:
 
 ```bash
+# Prints nothing when the sandbox is off:
+docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai config --services | grep -E 'sandbox|socket-proxy|egress-proxy'
 docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai up -d
 ```
 
+## With other Compose files
+
+`docker-compose.podman.yml` goes **directly after** `docker-compose.yml`; the other files follow it, in the order their
+own headers give. For example, for PostgreSQL alone:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.podman.yml -f docker-compose.postgres-only.yml -p pipeshub-ai up -d
+```
+
+The PostgreSQL files remove services that the Podman file changes. With the Podman file last, Compose stops with
+`has neither an image nor a build context specified`: move it up.
+
+With SELinux enforcing, the monitoring files and the local model server (the `local-llm` profile) mount directories of
+this repository without labelling them. Label those once before you start them:
+
+```bash
+sudo chcon -R -t container_file_t ../monitoring local-ai
+```
+
+If `LOCAL_LLM_MODELS_DIR` or `LOCAL_LLM_API_KEY_FILE` names another path, label that one instead. `local-ai` must
+exist; leave it out of the command if you do not run the local model server.
+
+## Logs
+
+With the default `k8s-file` driver each container's log is capped at `LOG_MAX_SIZE` (20 MB). Podman, up to at least
+6.2, ignores `LOG_MAX_FILE`, and [conmon](https://github.com/containers/conmon) older than 2.2 empties the file when it
+reaches the cap, so no older lines are kept. Set `LOG_DRIVER=journald` to keep history under the journal's retention.
+
 ## First sign-in
 
-**The first person who signs up becomes the administrator.** `env.template` publishes the app on `127.0.0.1` only
-(`APP_BIND_ADDRESS`). Open `http://localhost:3000` on the host, or through an SSH tunnel, and create the admin account
+**The first person who signs up becomes the administrator.** The overlay publishes the app on `127.0.0.1` only, unless
+`APP_BIND_ADDRESS` in `.env` names another address. Open `http://localhost:3000` on the host, or through an SSH tunnel, and create the admin account
 before you change the bind address or put a proxy in front.
 
 `install.sh` does not detect Podman yet, so run Compose yourself and pass both `-f` files on every command.

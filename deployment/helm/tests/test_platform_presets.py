@@ -9,6 +9,9 @@ The OpenShift and k3s presets.
 - PLT-3: values-k3s.yaml renders one replica of everything on local-path, admits Traefik and runs no sandbox.
 - PLT-5: the settings each guide tells the reader to save render an image that releases up to 1.3.0 can run, keep the
   network policies and, on OpenShift, keep the stores within restricted-v2; the host-network router block admits them.
+- PLT-6: the guides' own commands keep the app private until the admin account exists and never overwrite the secrets;
+  the k3s preset fits the server its guide asks for; the OpenShift guide states what its settings request. BREAKS
+  lists ways of breaking these that the checks must notice.
 - PLT-4: without a preset, DNS egress stays on port 53, and Neo4j still refuses a read-only root with no user id.
 
 The checks render the chart (skipped when helm is not on PATH).
@@ -16,12 +19,18 @@ The checks render the chart (skipped when helm is not on PATH).
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from test_node_logging import CHART
 from test_operator_settings import BASE
@@ -123,6 +132,9 @@ class K3sPreset(unittest.TestCase):
         self.assertTrue(claims)
         self.assertEqual({c.get("storageClassName") for c in claims} - {None}, {"local-path"})
         self.assertIn("'traefik'", str(policies(docs)))
+        # Only Traefik's HTTPS entry point: a missing certificate gives a browser warning, never sign-ins over HTTP.
+        (ingress,) = [d for d in docs if d["kind"] == "Ingress"]
+        self.assertEqual(ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.entrypoints"], "websecure")
         self.assertEqual(env(docs)["SANDBOX_MODE"] or "", "")
 
 
@@ -158,6 +170,15 @@ class GuideSettings(unittest.TestCase):
                 if guide == "openshift.md":
                     self.assertEqual({n: b for n, s in pods(docs) if n != APP and (b := scc_violations(s))}, {})
 
+    def test_plt3_the_k3s_guide_publishes_with_a_certificate(self) -> None:
+        settings = yaml.safe_load(guide_blocks("k3s.md")[0])
+        (ingress,) = [d for d in render_guide("values-k3s.yaml", guide_blocks("k3s.md")[0]) if d["kind"] == "Ingress"]
+        (host,) = [h["host"] for h in settings["ingress"]["hosts"]]
+        self.assertEqual([t["hosts"] for t in ingress["spec"]["tls"]], [[host]])
+        text = (GUIDES / "k3s.md").read_text()
+        secret = ingress["spec"]["tls"][0]["secretName"]
+        self.assertLess(text.index(f"create secret tls {secret}"), text.index("Publish it"))
+
     def test_plt5_host_network_routers_are_admitted(self) -> None:
         settings, routers = guide_blocks("openshift.md")[:2]
         docs = render_guide("values-openshift.yaml", settings, routers)
@@ -165,8 +186,157 @@ class GuideSettings(unittest.TestCase):
         self.assertIn("policy-group.network.openshift.io/ingress", str(policies(docs)))
 
 
+def bash_blocks(text: str) -> list[str]:
+    return re.findall(r"^```bash\n(.*?)^```$", text, re.M | re.S)
+
+
+def check_first_install_is_private(guide: str, preset: str) -> None:
+    """The guide's own install command renders no Ingress; run again without the flag, as it says, it renders one."""
+    (block,) = [b for b in bash_blocks(guide) if "helm upgrade --install" in b]
+    command = block[block.index("helm upgrade --install"):].replace("\\\n", " ").strip()
+    words = shlex.split(command)
+    with tempfile.TemporaryDirectory() as tmp:
+        settings = Path(tmp, "settings.yaml")
+        settings.write_text(re.findall(r"^```yaml\n(.*?)^```$", guide, re.M | re.S)[0].replace("<rwx-class>", "rwx"))
+        args, rest = [], iter(words[words.index("--create-namespace") + 1:])
+        for flag in rest:
+            value = next(rest)
+            if flag == "-f":
+                if value.endswith("-secrets.yaml"):
+                    continue  # BASE sets the same values.
+                value = str(CHART / Path(value).name) if value.startswith("./deployment") else str(settings)
+            args += [flag, value]
+        assert not [d for d in render(*args) if d["kind"] == "Ingress"], "the first install is public"
+        public = [a for i, a in enumerate(args)
+                  if a != "ingress.enabled=false" and args[i + 1:i + 2] != ["ingress.enabled=false"]]
+        assert len([d for d in render(*public) if d["kind"] == "Ingress"]) == 1
+
+
+def check_secrets_are_created_once(guide: str, preset: str) -> None:
+    """The secrets block writes a private file, and a second run fails without touching it."""
+    (block,) = [b for b in bash_blocks(guide) if "secretKey:" in b]
+    with tempfile.TemporaryDirectory() as tmp:
+        run = lambda: subprocess.run(["bash", "-c", block], cwd=tmp, capture_output=True, text=True, timeout=60)
+        assert run().returncode == 0
+        (made,) = os.listdir(tmp)
+        first = Path(tmp, made).read_text()
+        assert stat.S_IMODE(Path(tmp, made).stat().st_mode) == 0o600
+        assert run().returncode != 0, "a second run succeeded"
+        assert Path(tmp, made).read_text() == first, "a second run replaced the secrets"
+
+
+def check_openshift_platform_settings(guide: str, preset: str) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "preset.yaml")
+        path.write_text(preset)
+        docs = render("-f", str(path), *RWX, *HOST)
+    peers = [peer for d in policies(docs) for rule in d["spec"].get("egress") or [] for peer in rule.get("to") or []
+             if "openshift-dns" in str(peer)]
+    assert peers, "no DNS egress to openshift-dns"
+    for peer in peers:
+        assert peer["podSelector"]["matchLabels"] == {"dns.operator.openshift.io/daemonset-dns": "default"}, peer
+    (ingress,) = [d for d in docs if d["kind"] == "Ingress"]
+    assert ingress["metadata"]["annotations"].get("haproxy.router.openshift.io/timeout") == "10m", "router timeout"
+
+
+# (the break, the file it is made in, the text removed, its replacement, the check that must notice)
+BREAKS = (
+    ("openshift: public first install", "openshift.md", "secrets.yaml \\\n  --set ingress.enabled=false", "secrets.yaml",
+     check_first_install_is_private),
+    ("k3s: public first install", "k3s.md", "secrets.yaml \\\n  --set ingress.enabled=false", "secrets.yaml",
+     check_first_install_is_private),
+    ("openshift: rerun overwrites secretKey", "openshift.md", "set -C\n", "", check_secrets_are_created_once),
+    ("k3s: rerun overwrites secretKey", "k3s.md", "set -C\n", "", check_secrets_are_created_once),
+    ("openshift: wrong DNS pod label", "openshift.md", "daemonset-dns: default", "daemonset-dns: dns",
+     check_openshift_platform_settings),
+    ("openshift: no router timeout", "openshift.md", "haproxy.router.openshift.io/timeout: 10m", "x.example/y: z",
+     check_openshift_platform_settings),
+)
+
+
+def quantity(value: Any) -> float:
+    """A Kubernetes CPU or memory quantity, in cores or bytes."""
+    number, unit = re.fullmatch(r"([0-9.]+)(m|Ki|Mi|Gi)?", str(value)).groups()
+    return float(number) * {None: 1, "m": 0.001, "Ki": 2**10, "Mi": 2**20, "Gi": 2**30}[unit]
+
+
+def total(docs: list[dict[str, Any]], kind: str, resource: str) -> float:
+    """What the scheduler counts for all replicas: per pod, the containers together or the largest init container."""
+    out = 0.0
+    for d in docs:
+        if d["kind"] in ("Deployment", "StatefulSet"):
+            spec = d["spec"]["template"]["spec"]
+            of = lambda c: quantity((c.get("resources") or {}).get(kind, {}).get(resource, 0))
+            out += d["spec"]["replicas"] * max(sum(map(of, spec["containers"])),
+                                               max(map(of, spec.get("initContainers") or []), default=0))
+    return out
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class GuideCommands(unittest.TestCase):
+    def inputs(self, guide: str) -> dict[str, str]:
+        preset = f"values-{guide[:-3]}.yaml"
+        return {"guide": (GUIDES / guide).read_text(), "preset": (CHART / preset).read_text()}
+
+    def test_plt6_first_install_is_private_and_secrets_are_kept(self) -> None:
+        for guide in ("openshift.md", "k3s.md"):
+            for check in (check_first_install_is_private, check_secrets_are_created_once):
+                with self.subTest(guide=guide, check=check.__name__):
+                    check(**self.inputs(guide))
+        check_openshift_platform_settings(**self.inputs("openshift.md"))
+
+    def test_plt6_the_checks_notice_each_break(self) -> None:
+        for name, guide, old, new, check in BREAKS:
+            with self.subTest(name):
+                inputs = self.inputs(guide)
+                (key,) = [k for k, text in inputs.items() if old in text]
+                inputs[key] = inputs[key].replace(old, new)
+                with self.assertRaises(AssertionError):
+                    check(**inputs)
+
+    def test_plt6_the_k3s_server_in_the_guide_holds_the_preset(self) -> None:
+        guide = (GUIDES / "k3s.md").read_text()
+        docs = render_guide("values-k3s.yaml", guide_blocks("k3s.md")[0])
+        server = int(re.search(r"at least (\d+) GB of memory", guide).group(1)) * 2**30
+        # k3s asks for 2 GB for a server: https://docs.k3s.io/installation/requirements
+        self.assertLessEqual(total(docs, "limits", "memory"), server - 2 * 2**30)
+        for name, spec in pods(docs):
+            for c in spec["containers"]:
+                self.assertIn("memory", (c.get("resources") or {}).get("limits", {}), f"{name}/{c['name']}")
+
+    def test_plt6_the_openshift_guide_states_what_it_requests(self) -> None:
+        guide = (GUIDES / "openshift.md").read_text()
+        stated = re.search(r"request about (\d+) CPU and (\d+) GiB of memory", guide)
+        self.assertIsNotNone(stated, "the guide gives no size")
+        docs = render_guide("values-openshift.yaml", guide_blocks("openshift.md")[0])
+        for number, real in zip(stated.groups(), (total(docs, "requests", "cpu"),
+                                                  total(docs, "requests", "memory") / 2**30)):
+            self.assertTrue(real <= int(number) < real + 1, f"guide says {number}, the chart requests {real}")
+
+
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
 class DefaultsKept(unittest.TestCase):
+    def test_plt4_dns_ports_take_a_number_or_a_list(self) -> None:
+        base = [*RWX, "--set", "hardened=true", "--set", "config.sandboxMode=off"]
+        for args, ports in (
+            (["--set", "networkPolicy.dnsPorts=5353"], {5353}),
+            (["--set", "networkPolicy.dnsPorts={53,5353}"], {53, 5353}),
+            # Unset, as with `--reuse-values` from a chart that had no dnsPorts.
+            (["--set", "networkPolicy.dnsPorts=null"], {53}),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(dns_ports(render(*base, *args), "kube-system"),
+                                 {(proto, p) for proto in ("UDP", "TCP") for p in ports})
+        for bad in (["--set-string", "networkPolicy.dnsPorts=dns"], ["--set-string", "networkPolicy.dnsPorts=53"],
+                    ["--set", "networkPolicy.dnsPorts=0"], ["--set", "networkPolicy.dnsPorts=70000"],
+                    ["--set", "networkPolicy.dnsPorts=false"], ["--set", "networkPolicy.dnsPorts.udp=53"],
+                    ["--set-json", "networkPolicy.dnsPorts=[]"], ["--set-json", "networkPolicy.dnsPorts=53.5"]):
+            with self.subTest(args=bad):
+                done = subprocess.run(["helm", "template", "ci", str(CHART), *BASE, *base, *bad],
+                                      capture_output=True, text=True, timeout=180)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("networkPolicy.dnsPorts", done.stderr)
+
     def test_plt4_dns_stays_on_53_and_neo4j_keeps_its_guard(self) -> None:
         docs = render(*RWX, "--set", "hardened=true", "--set", "config.sandboxMode=off")
         self.assertEqual(dns_ports(docs, "kube-system"), {("UDP", 53), ("TCP", 53)})

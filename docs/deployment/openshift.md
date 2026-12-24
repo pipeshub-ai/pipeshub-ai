@@ -16,6 +16,10 @@
 
 ## Install
 
+**Size the cluster first.** With the settings below, the pods request about 17 CPU and 34 GiB of memory, beside what
+OpenShift itself uses, and the two app pods take 4 CPU and 8 GiB each. On a smaller cluster pods stay `Pending`. One app
+pod (`replicaCount: 1` in your settings file) brings the total to 12.7 CPU and 25.5 GiB.
+
 Use the release name `pipeshub-ai`, and a namespace of its own. Grant the app its SCC first:
 
 ```bash
@@ -121,6 +125,7 @@ It also admits other traffic from the nodes' network to the app's ports. Not tes
 
 ## If something does not start
 
+- Pods stay `Pending`: `oc describe pod` names what is short. See the sizes under "Install".
 - `oc get events` naming `unable to validate against any security context constraint`: check which service account
   the pod uses. The `nonroot-v2` grant above covers only the app.
 - A store that cannot write its files under the assigned uid is the most likely untested failure, Neo4j first.

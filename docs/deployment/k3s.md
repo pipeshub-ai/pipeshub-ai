@@ -4,7 +4,9 @@
 
 `deployment/helm/pipeshub-ai/values-k3s.yaml` is for one server: Traefik, the `local-path` storage class and one
 replica of everything, with the hardened profile and code execution off. It is not highly available, and its volumes
-live on that server's disk, so back them up. Plan for at least 16 GB of memory.
+live on that server's disk, so back them up. Plan for at least 24 GB of memory: the app may
+use up to 10 GiB, as it may with Docker Compose, and the stores up to 12 GiB. On a smaller server they can together use
+up its memory while indexing.
 
 Several servers need storage that moves between nodes (for example Longhorn or NFS); this preset does not cover that.
 
@@ -51,6 +53,9 @@ ingress:
       paths:
         - path: /
           pathType: Prefix
+  tls:
+    - secretName: pipeshub-tls
+      hosts: [pipeshub.example.com]
 config:
   frontendPublicUrl: https://pipeshub.example.com
   allowedOrigins: https://pipeshub.example.com
@@ -78,10 +83,21 @@ and they are lost when the app pod is replaced. The setup page of 1.3.0 offers o
 kubectl port-forward -n pipeshub svc/pipeshub-ai 3001:3001
 ```
 
-**5. Publish it:** run the command of step 3 again without `--set ingress.enabled=false`. Upgrades use that same command.
+**5. Add the certificate** for your hostname, with its full chain (or have cert-manager create this Secret):
 
-For TLS, create a `kubernetes.io/tls` Secret (or use cert-manager) before step 5 and add to the settings file, under
-`ingress`: `tls: [{secretName: pipeshub-tls, hosts: [pipeshub.example.com]}]`.
+```bash
+kubectl create secret tls pipeshub-tls -n pipeshub --cert=fullchain.pem --key=privkey.pem
+```
+
+**6. Publish it:** run the command of step 3 again without `--set ingress.enabled=false`. Upgrades use that same command.
+Then check the certificate; this must succeed without `-k`:
+
+```bash
+curl -fsS -o /dev/null https://pipeshub.example.com && echo ok
+```
+
+The preset serves HTTPS only. `http://` answers with 404, because Traefik would otherwise carry sign-ins in plain text.
+Without the Secret, Traefik serves its own self-signed certificate and browsers warn.
 
 ## Large uploads
 

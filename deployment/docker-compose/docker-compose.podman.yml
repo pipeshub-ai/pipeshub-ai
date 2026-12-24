@@ -2,11 +2,14 @@
 # Not yet tested on a real host. Guide: docs/deployment/podman.md
 #
 #   docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai up -d
+# This file goes directly after docker-compose.yml, before any other overlay: the PostgreSQL ones remove services it
+# changes.
 #
 # Docker installs do not use this file. In .env:
 #   DOCKER_SOCKET   the Podman API socket on the host (default /run/podman/podman.sock)
 #   DOCKER_GID      that socket's group (`stat -c %g /run/podman/podman.sock`)
 #   LOG_DRIVER      k8s-file (default) or journald; Podman has no `local` driver
+#   LOG_MAX_SIZE    cap of one k8s-file log (20m); Podman ignores LOG_MAX_FILE
 
 x-logging: &logging
   driver: ${LOG_DRIVER:-k8s-file}
@@ -17,6 +20,10 @@ services:
   pipeshub-ai:
     logging: !override
       <<: *logging
+    # This host only, unless .env names an address: the base file publishes on every interface when APP_BIND_ADDRESS is
+    # unset, and the first visitor to a new install becomes its administrator.
+    ports: !override
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3000}:3000"
     # :z relabels the repository's own folders so SELinux lets the container use them.
     volumes:
       - ./updates/inbox:/pipeshub-updates/inbox:z

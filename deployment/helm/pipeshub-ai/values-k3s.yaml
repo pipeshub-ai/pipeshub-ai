@@ -12,11 +12,14 @@ replicaCount: 1
 podDisruptionBudget:
   enabled: false
 
-# Requests sized for one server (16 GB or more); limits are the chart's.
+# Sized for one 24 GB server: the memory limits of the app (10Gi, as in Docker Compose) and the stores fit in it beside
+# the 2 GB k3s needs (https://docs.k3s.io/installation/requirements).
 resources:
   requests:
     cpu: 1
     memory: 4Gi
+  limits:
+    memory: 10Gi
 
 persistence:
   enabled: true
@@ -91,3 +94,8 @@ networkPolicy:
 ingress:
   enabled: true
   className: traefik
+  annotations:
+    # HTTPS only: without the first, Traefik also answers on port 80 and people would sign in over plain HTTP. The
+    # second keeps TLS on this router whatever the entry point's own default is.
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
