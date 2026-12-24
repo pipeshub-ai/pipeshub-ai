@@ -11,6 +11,8 @@ What goes in:
 - every catalog key the record has a claim on, resolved: a value is written with the key in ``attr_present``; a key
   that cannot be trusted now (its values chunk is older than the record, a draft) is in ``attr_unknown``, never as a
   value or as a miss;
+- a stale values chunk as one token (``values_pass.chunk_token``) in ``attr_unknown``: a key of that chunk the record
+  has no claim on was absent when the chunk was read, which says nothing now. ``values_pass.key_is_unknown`` reads both;
 - restricted values are written (every read gates them per field); a row-only key's value never is, anywhere; free
   text is searched, never filtered, so it is left out.
 """
@@ -40,7 +42,11 @@ from app.modules.attributes.resolver import (
     parse_extracted_claims,
     resolve,
 )
-from app.modules.attributes.values_pass import chunk_is_current
+from app.modules.attributes.values_pass import (
+    MAX_VALUE_PASSES,
+    chunk_is_current,
+    chunk_token,
+)
 from app.modules.record_index.document import (
     _KIND_TYPE,
     CORE_FIELDS,
@@ -145,6 +151,16 @@ def _connector_stale(node: Mapping[str, Any], definition: AttributeDefinition) -
     return chunk > 0 and node.get(SOURCE_VERSION) is not None and not chunk_is_current(node, chunk)
 
 
+def _stale_chunk_tokens(node: Mapping[str, Any], definitions: Iterable[AttributeDefinition], connector_id: str) -> list[str]:
+    """The tokens of the record's stale chunks that hold a key it could be filtered on: one of the connector's own, not
+    row-only (never written) and not free text (never filtered)."""
+    if node.get(SOURCE_VERSION) is None:
+        return []
+    chunks = {d.values_chunk for d in definitions if d.connector_id == connector_id and not d.row_only
+              and d.type is not AttributeType.TEXT and 1 <= d.values_chunk <= MAX_VALUE_PASSES}
+    return [chunk_token(c) for c in sorted(chunks) if not chunk_is_current(node, c)]
+
+
 def project_record(
     node: Mapping[str, Any],
     row: Mapping[str, Any] | None,
@@ -208,6 +224,7 @@ def project_record(
             elif res.method is ClaimMethod.CORRECTION:
                 corrected.append(key)
 
+    unknown.extend(_stale_chunk_tokens(node, definitions.values(), connector_id))
     kw = sorted(set(attrs.kw))
     num = sorted(attrs.num, key=lambda e: (e["k"], e["v"]))
     date = sorted(attrs.date, key=lambda e: (e["k"], e["v"]))

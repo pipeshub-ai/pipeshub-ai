@@ -14,6 +14,12 @@ from app.modules.attributes.definition import (
     Visibility,
 )
 from app.modules.attributes.governance import Verdict, VerdictAction
+from app.modules.attributes.keys import is_well_formed
+from app.modules.attributes.values_pass import (
+    MAX_VALUE_PASSES,
+    chunk_token,
+    key_is_unknown,
+)
 from app.modules.record_index.projection import project_record
 from app.services.graph_db import attr_rev
 from app.services.vector_db.record_index import ATTRIBUTE_PART_FIELDS, fence_of
@@ -94,7 +100,7 @@ def test_a_stale_chunk_makes_its_keys_unknown_and_leaves_other_chunks_alone() ->
     p = _project(node)
     assert TEAM.key in p.document.attributes["attr_unknown"] and TEAM.key not in p.document.attributes["attr_present"]
     assert not any(t.startswith(TEAM.key) for t in p.document.attributes["attr_kw"])
-    assert DUE.key in p.document.attributes["attr_present"] and p.rv.values["rv_unknown"] == [TEAM.key]
+    assert DUE.key in p.document.attributes["attr_present"] and p.rv.values["rv_unknown"] == [TEAM.key, chunk_token(1)]
 
 
 def test_extracted_corrected_and_draft_keys_are_marked() -> None:
@@ -144,3 +150,56 @@ def test_a_record_that_is_not_live_projects_as_a_tombstone_at_its_own_fence() ->
 def test_an_unknown_key_is_counted_not_written() -> None:
     p = _project(_node(sourceAttributes={f"{CONN}/nobody": "x"}))
     assert p.notes.unknown_attributes == 1 and f"{CONN}/nobody" not in json.dumps(p.document.attributes)
+
+
+# ---- a stale chunk's unclaimed keys ---------------------------------------------------------------------------------
+
+
+def _unknown(p: Any) -> list[str]:  # noqa: ANN401
+    assert p.document.attributes["attr_unknown"] == p.rv.values["rv_unknown"]
+    return p.rv.values["rv_unknown"]
+
+
+def test_an_unclaimed_key_of_a_stale_chunk_is_unknown() -> None:
+    # The source left the field empty when chunk 1 was read at version 90 (so no claim), and the record has changed since.
+    p = _project(_node(sourceAttributes={}, valuesAsOf={"1": 90, "2": 100}))
+    assert TEAM.key not in p.document.attributes["attr_present"]
+    assert key_is_unknown(_unknown(p), TEAM.key, TEAM.values_chunk)
+    assert not key_is_unknown(_unknown(p), DUE.key, DUE.values_chunk)
+
+
+def test_a_current_chunk_keeps_absence() -> None:
+    p = _project(_node(sourceAttributes={}))
+    assert _unknown(p) == []
+    assert not key_is_unknown(_unknown(p), TEAM.key, TEAM.values_chunk)
+
+
+def test_a_chunk_with_only_row_only_or_text_keys_adds_no_token() -> None:
+    hidden, notes = _def("h2", values_chunk=3, row_only=True), _def("n2", AttributeType.TEXT, values_chunk=3)
+    p = _project(_node(sourceAttributes={}, valuesAsOf={"1": 100, "2": 100, "3": 50}),
+                 definitions=DEFS | {hidden.key: hidden, notes.key: notes})
+    assert _unknown(p) == []
+
+
+def test_a_record_with_no_source_version_adds_no_token() -> None:
+    node = _node(sourceAttributes={}, valuesAsOf={"1": 90})
+    del node["sourceVersion"]
+    assert _unknown(_project(node)) == []
+
+
+def test_a_record_holds_at_most_one_token_per_chunk() -> None:
+    many = {d.key: d for d in (_def(f"f{i}", values_chunk=1 + i % MAX_VALUE_PASSES) for i in range(40))}
+    p = _project(_node(sourceAttributes={}, valuesAsOf={}), definitions=many)
+    assert _unknown(p) == [chunk_token(c) for c in range(1, MAX_VALUE_PASSES + 1)]
+
+
+def test_another_connectors_chunk_adds_no_token() -> None:
+    other = AttributeDefinition(key="conn-b/team", label="team", type=AttributeType.KEYWORD, connector_name="JIRA",
+                                connector_id="conn-b", values_chunk=3)
+    p = _project(_node(sourceAttributes={}, valuesAsOf={"1": 100, "2": 100}), definitions=DEFS | {other.key: other})
+    assert _unknown(p) == []
+
+
+def test_a_chunk_token_is_not_a_key() -> None:
+    assert not any(is_well_formed(chunk_token(c)) for c in range(1, MAX_VALUE_PASSES + 1))
+    assert not key_is_unknown([chunk_token(1)], TEAM.key, 0), "a key with no chunk is never unknown by a token"

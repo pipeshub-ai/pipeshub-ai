@@ -84,6 +84,21 @@ def chunk_is_current(node: Mapping[str, Any], chunk: int) -> bool:
     return not isinstance(version, (int, float)) or as_of >= version
 
 
+def chunk_token(chunk: int) -> str:
+    """A stale chunk's entry in a record's unknown list (``attr_unknown``, ``rv_unknown``): every key of the chunk the
+    record holds no claim on is unknown there, not absent. Listing those keys would cost up to ``CHUNK_SIZE`` entries per
+    changed record, on the document and on the graph node; one token per chunk costs at most ``MAX_VALUE_PASSES``. It is
+    not a key (``keys.is_well_formed`` refuses it), so it never names an attribute."""
+    return f"#c{chunk}"
+
+
+def key_is_unknown(unknown: Iterable[str], key: str, chunk: int) -> bool:
+    """The one test of "unknown" for a reader of a record's unknown list: the key is listed, or the chunk it is assigned
+    to is listed as stale. A reader that checks only for the key reads an unclaimed key of a stale chunk as absent."""
+    held = unknown if isinstance(unknown, (set, frozenset)) else set(unknown)
+    return key in held or (1 <= chunk <= MAX_VALUE_PASSES and chunk_token(chunk) in held)
+
+
 def merge_chunk(
     node: Mapping[str, Any], chunk: int, chunk_keys: Sequence[str], values: Mapping[str, Any], read_at: int,
 ) -> dict[str, Any] | None:
