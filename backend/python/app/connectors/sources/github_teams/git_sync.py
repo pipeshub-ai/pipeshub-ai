@@ -1769,7 +1769,7 @@ class GitSync:
             if key not in self._reading:
                 # the drain holds the lease until its last batch has been fetched, also when this read gives up or is cancelled
                 drain = spawn_detached(self._drain_reads(key, lease), name="github-git-read-fetch")
-                drain.add_done_callback(lambda _task, held=lease: held.release())  # also when it is cancelled before its first step
+                drain.add_done_callback(lambda task, held=lease: self._drain_ended(key, task, held))
                 self._reading[key] = drain
                 lease = None
             try:
@@ -1780,6 +1780,16 @@ class GitSync:
         finally:
             if lease is not None:
                 lease.release()
+
+    def _drain_ended(self, key: RepoKey, drain: asyncio.Future[None], lease: Lease) -> None:
+        """What ``_drain_reads``' own ``finally`` does, also for a drain cancelled before its first step (its body never ran):
+        the lease goes back, and the reads waiting on its batch go to REST at once instead of after ``READ_FETCH_S``."""
+        lease.release()
+        if self._reading.get(key) is drain:
+            self._reading.pop(key)
+            left = self._next_read.pop(key, None)
+            if left is not None and not left.done.done():
+                left.done.set_result(False)
 
     def _backing_off(self, key: RepoKey) -> bool:
         backoff = self._read_backoff.get(key)

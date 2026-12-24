@@ -1590,7 +1590,8 @@ async def test_a_base_url_the_token_could_reach_the_wrong_host_through_is_refuse
 # -- evicting packs on incremental runs -------------------------------------------------------------------------------
 async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every incremental run that fetches changed blobs adds one pack to ``content.git``. Once the records a pack served are
-    past indexing it goes with the next run, so the pack count stays bounded however many runs there are."""
+    past indexing it goes with the next run, so each run leaves only its own pack and the count stays bounded however many
+    runs there are (each run is a real fetch from the local host, so a few runs prove it)."""
     repos, head = await _synced(rig)
     g = repos.git
 
@@ -1602,7 +1603,7 @@ async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(g, "_measure", lambda sample=False: roomy)
     key = g.key_of(1)
     counts: list[int] = []
-    for i in range(50):
+    for i in range(8):
         (rig.source.seed / "d0/s0/f0.py").write_bytes((f"change {i} " * 400).encode())
         new = rig.source.commit(f"c{i}")
         assert await repos._incremental_sync(rig.source.repo(), head, new) is True
@@ -1610,7 +1611,7 @@ async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPa
         head = new
         counts.append(len(g.content.pack_members(key)))
     assert counts[-1] >= 1, f"the control: the runs fetched blobs into content.git: {counts}"
-    assert max(counts) <= 3, f"packs grew with the runs: {counts}"
+    assert counts == [1] * len(counts), f"a run kept an earlier run's pack: {counts}"
 
 
 # -- the coverage rule of a platform full sync -------------------------------------------------------------------------
