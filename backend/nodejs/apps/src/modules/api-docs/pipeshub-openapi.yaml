@@ -100771,8 +100771,12 @@ paths:
         run's spec pins (`x.pipeshub.memory.recalled`) that are still accepted and still the
         run's actor's (or the run's agent's), in pin order, with their content and label. A
         memory deleted since admission is left out; a run in a shared conversation is never
-        served personal memory. `proposed` lists what the run's turn has proposed so far, from
-        any of its runs, which a later pass is shown as known (ADR-MEM-02).
+        served personal memory. Each memory's label is checked again for the run's person as they
+        are now, with a short-lived credential of theirs: a memory drawn from a source they can no
+        longer read is left out, and a person who cannot be acted as (deleted, disabled, org
+        inactive) is served none. Where this deployment cannot act as a run's person, only memories
+        drawn from no record are served. `proposed` lists what the run's turn has proposed so far,
+        from any of its runs, which a later pass is shown as known (ADR-MEM-02).
       security:
         - harnessAttemptToken: []
       parameters:
@@ -100814,6 +100818,7 @@ paths:
         '400': { description: Invalid request }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '404': { description: Run not found in the token tenant }
+        '503': { description: "The memories' sources cannot be checked for the run's person now, or the memory store is unavailable" }
     post:
       tags: [Agent Harness Internal]
       summary: Propose a memory from the run's model
