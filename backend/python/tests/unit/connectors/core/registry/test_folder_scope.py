@@ -490,3 +490,41 @@ class TestLegacyMarkerRecord:
     @pytest.mark.asyncio
     async def test_nothing_stored_is_nothing_found(self) -> None:
         assert await self._found(None) is None
+
+
+class TestMovesNotYetSaved:
+    """A batch saved again after its moves committed must not move the record that took an old ID."""
+
+    @staticmethod
+    async def _split(holders: dict) -> tuple:
+        from app.connectors.core.registry.folder_scope import moves_not_yet_saved
+
+        processor = MagicMock()
+        processor.get_records_by_external_ids = AsyncMock(return_value=holders)
+        moved = MagicMock(id="legacy", external_record_id="bucket/d")
+        new = MagicMock(id="new", external_record_id="bucket/d/")
+        result = await moves_not_yet_saved(processor, "c1", [(new, [])], [("bucket/d/", moved, ["p"])])
+        processor.get_records_by_external_ids.assert_awaited_once_with("c1", ["bucket/d/"])
+        return result, moved, new
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("holder", [None, "legacy"], ids=["nothing-there", "the-moved-record"])
+    async def test_a_move_from_an_id_its_record_still_holds_or_nobody_holds_is_kept(self, holder) -> None:
+        holders = {"bucket/d/": MagicMock(id=holder)} if holder else {}
+        (records, moves), moved, new = await self._split(holders)
+        assert moves == [("bucket/d/", moved, ["p"])] and records == [(new, [])]
+
+    @pytest.mark.asyncio
+    async def test_a_move_whose_old_id_another_record_holds_is_written_in_place(self) -> None:
+        (records, moves), moved, new = await self._split({"bucket/d/": MagicMock(id="new")})
+        assert moves == [] and records == [(moved, ["p"]), (new, [])]
+
+    @pytest.mark.asyncio
+    async def test_no_moves_reads_nothing(self) -> None:
+        from app.connectors.core.registry.folder_scope import moves_not_yet_saved
+
+        processor = MagicMock()
+        processor.get_records_by_external_ids = AsyncMock()
+        records = [(MagicMock(), [])]
+        assert await moves_not_yet_saved(processor, "c1", records, []) == (records, [])
+        processor.get_records_by_external_ids.assert_not_awaited()

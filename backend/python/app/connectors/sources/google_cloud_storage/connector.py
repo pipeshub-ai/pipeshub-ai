@@ -58,6 +58,7 @@ from app.connectors.core.registry.folder_scope import (
     folder_marker_revision,
     legacy_marker_id,
     legacy_marker_record,
+    moves_not_yet_saved,
     marker_folder_path,
     path_in_container,
     recorded_record_ids,
@@ -512,6 +513,8 @@ class GCSConnector(BaseConnector):
         # two new copies of a deleted object must not both take its record before
         # the batch naming it is saved, and the save needs the old id to move it.
         self._moved_record_ids: dict[str, str] = {}
+        # Raw-key IDs (``legacy_marker_id``) whose record a marker of this run found its own.
+        self._legacy_markers_found: set[str] = set()
         self.bucket_name: str | None = None
         self.project_id: str | None = None
         # Part of the source was not read (a bucket, a listing, a bucket group, or a folder or batch write failed).
@@ -944,11 +947,14 @@ class GCSConnector(BaseConnector):
                 # on_new_records finds no record at the new key and leaves the
                 # content at the old path. Moves go first so a new object at a
                 # moved record's old key is not written onto that record. A retry
-                # after a saved move finds no record at the old id and adds it.
-                if moves:
-                    await self.data_entities_processor.on_records_moved(moves)
-                if records:
-                    await self.data_entities_processor.on_new_records(records)
+                # after a saved move writes the moved record where it already is.
+                to_write, to_move = await moves_not_yet_saved(
+                    self.data_entities_processor, self.connector_id, records, moves
+                )
+                if to_move:
+                    await self.data_entities_processor.on_records_moved(to_move)
+                if to_write:
+                    await self.data_entities_processor.on_new_records(to_write)
                 return
             except Exception as e:
                 error_str = str(e)
@@ -1132,6 +1138,7 @@ class GCSConnector(BaseConnector):
 
         batch_records = []
         self._moved_record_ids = {}
+        self._legacy_markers_found = set()
         has_more = True
         listing_failed = False
         failed = FailedItems()
@@ -1169,6 +1176,7 @@ class GCSConnector(BaseConnector):
 
                     for obj in objects:
                         obj_ts = cutoff_ts = None
+                        legacy_id = ""
                         judged = own_processing = False
                         try:
                             key = obj.get("Key", "")
@@ -1189,10 +1197,9 @@ class GCSConnector(BaseConnector):
                             listed |= listed_record_ids(bucket_name, key)
                             judged = True
                             if is_folder and legacy_marker_id(bucket_name, key) in recorded:
-                                # A marker's record still under its raw key, from before it was the folder
-                                # its key stands for: kept while it is there. A converted record no longer
-                                # is; one the move leaves where it is (in the trash) or that fails stays.
-                                listed.add(legacy_marker_id(bucket_name, key))
+                                # Its raw key's ID: a record of this marker from before it was the folder
+                                # its key stands for, or the folder an empty segment implies ("d//x").
+                                legacy_id = legacy_marker_id(bucket_name, key)
 
                             if last_sync_time and not self._pass_date_filters(
                                 obj, modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
@@ -1225,6 +1232,10 @@ class GCSConnector(BaseConnector):
                             )
                             own_processing = False
                             if record:
+                                if legacy_id in self._legacy_markers_found:
+                                    # This marker's own record: a converted one is no longer under the ID;
+                                    # one the move leaves where it is (in the trash) stays.
+                                    listed.add(legacy_id)
                                 batch_records.append((record, permissions))
 
                                 if len(batch_records) >= self.batch_size:
@@ -1234,6 +1245,9 @@ class GCSConnector(BaseConnector):
                                 # The processor returns no record for a real key only on an error.
                                 failed.add(cutoff_ts)
                                 self._keep_stored_record(recorded, bucket_name, key)
+                                if legacy_id:
+                                    # It may be this marker's record, not yet converted.
+                                    listed.add(legacy_id)
                         except Exception as e:
                             self.logger.error(
                                 f"Error processing object {obj.get('Key', 'unknown')}: {e}",
@@ -1242,6 +1256,8 @@ class GCSConnector(BaseConnector):
                             failed.add(cutoff_ts)
                             # An object that errored before it was judged may still be kept.
                             unjudged = unjudged or not judged
+                            if legacy_id:
+                                listed.add(legacy_id)
                             if own_processing:
                                 self._keep_stored_record(recorded, bucket_name, obj.get("Key", ""))
                             else:
@@ -1459,6 +1475,7 @@ class GCSConnector(BaseConnector):
                     self.data_entities_processor, self.connector_id, bucket_name, normalized_key
                 )
                 if existing_record:
+                    self._legacy_markers_found.add(existing_record.external_record_id)
                     self._moved_record_ids[existing_record.id] = existing_record.external_record_id
 
             if existing_record:

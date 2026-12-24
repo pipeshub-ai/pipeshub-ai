@@ -560,6 +560,12 @@ class TestGCSFullSyncCoverage:
             side_effect=RuntimeError("boom") if outcome == "raises" else None, return_value=result)
         gcs_connector.data_entities_processor.note_kept_records = MagicMock()
 
+        if outcome == "saved":
+            async def found_its_legacy_record(obj: dict, bucket_name: str) -> tuple:
+                gcs_connector._legacy_markers_found.add("b/d/")
+                return result
+            gcs_connector._process_gcs_object = AsyncMock(side_effect=found_its_legacy_record)
+
         listed, _ = await gcs_connector._sync_bucket_prefix("b", "", FolderScope(), {"b/d/": "rec-legacy"}, [])
 
         # Saved, the record moves off the ID or, in the trash, stays there and must not be purged.
@@ -570,6 +576,19 @@ class TestGCSFullSyncCoverage:
             kept.assert_not_called()
         else:
             kept.assert_called_once_with("gcs-conn-1", ["rec-legacy"])
+
+    async def test_a_marker_does_not_keep_the_folder_an_empty_segment_implied(self, gcs_connector) -> None:
+        # "bucket/d/" was the folder of "d//x.txt", deleted since; the marker "d/" is its folder "b/d".
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._list_one_object(gcs_connector, "d/")
+        gcs_connector._process_gcs_object = AsyncMock(return_value=(MagicMock(), []))
+        gcs_connector.data_entities_processor.note_kept_records = MagicMock()
+
+        listed, _ = await gcs_connector._sync_bucket_prefix(
+            "b", "", FolderScope(), {"b/d": "rec-d", "b/d/": "rec-empty-segment"}, [])
+
+        assert "b/d" in listed and "b/d/" not in listed
 
     async def test_a_new_object_that_fails_leaves_the_sync_complete(self, gcs_connector) -> None:
         self._list_one_object(gcs_connector, "k.txt")
@@ -626,6 +645,7 @@ class TestGCSProcessRecordsRetry:
         """on_new_records finds no record at the new key, so the stored content
         would stay at the old path."""
         gcs_connector.data_entities_processor.on_records_moved = AsyncMock()
+        gcs_connector.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={})
         moved = MagicMock(id="r1", external_record_id="bucket/new/a.txt")
         new = MagicMock(id="r2", external_record_id="bucket/b.txt")
         gcs_connector._moved_record_ids = {"r1": "bucket/old/a.txt"}
@@ -639,6 +659,7 @@ class TestGCSProcessRecordsRetry:
 
     async def test_a_batch_of_moves_only_saves_no_new_records(self, gcs_connector) -> None:
         gcs_connector.data_entities_processor.on_records_moved = AsyncMock()
+        gcs_connector.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={})
         moved = MagicMock(id="r1", external_record_id="bucket/new/a.txt")
         gcs_connector._moved_record_ids = {"r1": "bucket/old/a.txt"}
 
@@ -646,6 +667,24 @@ class TestGCSProcessRecordsRetry:
 
         gcs_connector.data_entities_processor.on_records_moved.assert_awaited_once()
         gcs_connector.data_entities_processor.on_new_records.assert_not_awaited()
+
+    async def test_a_retry_after_its_moves_were_saved_does_not_move_the_record_that_took_an_old_id(
+            self, gcs_connector) -> None:
+        # "d/" left "bucket/d/" for "bucket/d" and "d//" took "bucket/d/"; then a write timed out.
+        processor = gcs_connector.data_entities_processor
+        moved = MagicMock(id="legacy", external_record_id="bucket/d")
+        nested = MagicMock(id="nested", external_record_id="bucket/d/")
+        gcs_connector._moved_record_ids = {"legacy": "bucket/d/"}
+        holders = [{"bucket/d/": MagicMock(id="legacy")}, {"bucket/d/": MagicMock(id="nested")}]
+        processor.get_records_by_external_ids = AsyncMock(side_effect=holders)
+        processor.on_records_moved = AsyncMock()
+        processor.on_new_records = AsyncMock(side_effect=[Exception("timeout waiting to lock"), None])
+
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            await gcs_connector._process_records_with_retry([(moved, []), (nested, [])])
+
+        processor.on_records_moved.assert_awaited_once_with([("bucket/d/", moved, [])])
+        assert processor.on_new_records.await_args_list[-1].args == ([(moved, []), (nested, [])],)
 
 
 # ===========================================================================

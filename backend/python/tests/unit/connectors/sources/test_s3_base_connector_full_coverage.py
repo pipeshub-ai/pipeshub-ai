@@ -1593,7 +1593,26 @@ class TestFailedObjectCheckpoint:
         self._prepare(connector, [("d/", _JAN[0])], failing={"d/"} if outcome == "fails" else (),
                       raising={"d/"} if outcome == "raises" else ())
 
+        if outcome == "saved":
+            process = connector._process_s3_object.side_effect
+
+            async def found_its_legacy_record(obj: dict, bucket_name: str) -> tuple:
+                connector._legacy_markers_found.add("b1/d/")
+                return await process(obj, bucket_name)
+            connector._process_s3_object = AsyncMock(side_effect=found_its_legacy_record)
+
         listed, _ = await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
 
         # Saved, the record moves off the ID or, in the trash, stays there and must not be purged.
         assert "b1/d/" in listed
+
+    @pytest.mark.asyncio
+    async def test_a_marker_does_not_keep_the_folder_an_empty_segment_implied(self, connector) -> None:
+        # "b1/d/" was the folder of "d//x.txt", deleted since; the marker "d/" is its folder "b1/d".
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0])])
+
+        listed, _ = await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d", "b1/d/"}, [])
+
+        assert "b1/d" in listed and "b1/d/" not in listed

@@ -850,6 +850,33 @@ async def legacy_marker_record(
     return record
 
 
+async def moves_not_yet_saved(
+    processor: DataSourceEntitiesProcessor,
+    connector_id: str,
+    records: list[tuple[Record, list]],
+    moves: list[tuple[str, Record, list]],
+) -> tuple[list[tuple[Record, list]], list[tuple[str, Record, list]]]:
+    """``(records, moves)`` with each move another record's ID already shows saved as a plain write.
+
+    A move goes from the old external ID of the record it saves in place. A batch saved again after
+    its moves were committed can find another record at that ID: a new object at the moved key, or
+    the folder whose ID a converted marker gave up. Moving that record would retire the moved one
+    as a duplicate of its new ID; the moved record is written where it already is instead.
+    """
+    if not moves:
+        return records, moves
+    holders = await processor.get_records_by_external_ids(connector_id, [old for old, _, _ in moves])
+    saved: list[tuple[Record, list]] = []
+    pending: list[tuple[str, Record, list]] = []
+    for old_id, record, permissions in moves:
+        holder = holders.get(old_id)
+        if holder is not None and holder.id != record.id:
+            saved.append((record, permissions))
+        else:
+            pending.append((old_id, record, permissions))
+    return [*saved, *records], pending
+
+
 def folders_above(folder_path: str) -> list[str]:
     """The folders that hold the folder at ``folder_path``, outermost first ("a//b" -> ["a", "a/"])."""
     parts = folder_path.split("/")

@@ -78,6 +78,7 @@ from app.connectors.core.registry.folder_scope import (
     legacy_marker_record,
     listed_record_ids,
     marker_folder_path,
+    moves_not_yet_saved,
     path_in_container,
     recorded_ids,
     remove_container,
@@ -465,6 +466,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         # two new copies of a deleted object must not both take its record before the
         # batch naming it is saved, and the batch saves each move in place.
         self._moved_record_ids: dict[str, dict[str, str]] = {}
+        # Raw-key IDs (``legacy_marker_id``) whose record a marker of this run found its own.
+        self._legacy_markers_found: set[str] = set()
         self.bucket_name: str | None = None
         self.region: str | None = None
         self.bucket_regions: dict[str, str] = {}  # Cache for bucket-to-region mapping
@@ -1173,6 +1176,7 @@ class S3CompatibleBaseConnector(BaseConnector):
 
         batch_records = []
         self._moved_record_ids[bucket_name] = {}
+        self._legacy_markers_found = set()
         has_more = True
         listing_failed = bucket_gone = False
         failed = FailedItems()
@@ -1255,6 +1259,7 @@ class S3CompatibleBaseConnector(BaseConnector):
 
                     for obj in objects:
                         obj_ts = cutoff_ts = None
+                        legacy_id = ""
                         judged = False
                         try:
                             key = obj.get("Key", "")
@@ -1275,10 +1280,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                             listed |= listed_record_ids(bucket_name, key)
                             judged = True
                             if is_folder and legacy_marker_id(bucket_name, key) in recorded:
-                                # A marker's record still under its raw key, from before it was the folder
-                                # its key stands for: kept while it is there. A converted record no longer
-                                # is; one the move leaves where it is (in the trash) or that fails stays.
-                                listed.add(legacy_marker_id(bucket_name, key))
+                                # Its raw key's ID: a record of this marker from before it was the folder
+                                # its key stands for, or the folder an empty segment implies ("d//x").
+                                legacy_id = legacy_marker_id(bucket_name, key)
 
                             if last_sync_time and not self._pass_date_filters(obj, modified_after_ms, modified_before_ms):
                                 if not is_folder and f"{bucket_name}/{key.lstrip('/')}" not in recorded:
@@ -1306,6 +1310,10 @@ class S3CompatibleBaseConnector(BaseConnector):
                                 obj, bucket_name
                             )
                             if record:
+                                if legacy_id in self._legacy_markers_found:
+                                    # This marker's own record: a converted one is no longer under the ID;
+                                    # one the move leaves where it is (in the trash) stays.
+                                    listed.add(legacy_id)
                                 batch_records.append((record, permissions))
 
                                 if len(batch_records) >= self.batch_size:
@@ -1314,6 +1322,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                             elif key.lstrip("/"):
                                 # The processor returns no record for a real key only on an error.
                                 failed.add(cutoff_ts)
+                                if legacy_id:
+                                    # It may be this marker's record, not yet converted.
+                                    listed.add(legacy_id)
                         except Exception as e:
                             self.logger.error(
                                 f"Error processing object {obj.get('Key', 'unknown')}: {e}",
@@ -1322,6 +1333,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                             failed.add(cutoff_ts)
                             # An object that errored before it was judged may still be kept.
                             unjudged = unjudged or not judged
+                            if legacy_id:
+                                listed.add(legacy_id)
                             continue
 
                     has_more = objects_data.get("IsTruncated", False)
@@ -1424,6 +1437,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         # A move is saved in place, keeping its indexed content; on_new_records would
         # take it for a new record and index it again. Moves go first so a new object
         # at a moved record's old key is not written onto that record.
+        records, moves = await moves_not_yet_saved(self.data_entities_processor, self.connector_id, records, moves)
         if moves:
             await self.data_entities_processor.on_records_moved(moves)
         if records:
@@ -1552,6 +1566,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     self.data_entities_processor, self.connector_id, bucket_name, normalized_key
                 )
                 if existing_record:
+                    self._legacy_markers_found.add(existing_record.external_record_id)
                     self._moved_record_ids.setdefault(bucket_name, {})[existing_record.id] = (
                         existing_record.external_record_id
                     )
