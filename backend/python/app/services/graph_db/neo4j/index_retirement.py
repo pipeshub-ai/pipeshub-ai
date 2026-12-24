@@ -107,6 +107,20 @@ def without_retired(statements: list[str], allowed: list[Retirement]) -> list[st
     return [s for s, name in zip(statements, statement_names(statements), strict=True) if name not in names]
 
 
+async def still_there(client: Any, allowed: list[Retirement], logger: logging.Logger) -> list[Retirement]:  # noqa: ANN401
+    """The ``allowed`` retirements whose index the store still has. What no release needs is allowed at every start, long after it is gone:
+    only an index that is there is worth waiting for its replacement. A read that fails counts them all, so the drop is still tried."""
+    if not allowed:
+        return []
+    try:
+        rows = await client.execute_query("SHOW INDEXES YIELD name WHERE name IN $names RETURN name", parameters={"names": [r.name for r in allowed]})
+    except Exception as exc:
+        logger.warning("Could not read which retired indexes are left (%s)", type(exc).__name__)
+        return list(allowed)
+    left = {row.get("name") for row in rows or []}
+    return [r for r in allowed if r.name in left]
+
+
 async def drop_retired(
     client: Any, allowed: list[Retirement], logger: logging.Logger, verdict: FleetVerdict | None = None,  # noqa: ANN401
 ) -> list[str]:

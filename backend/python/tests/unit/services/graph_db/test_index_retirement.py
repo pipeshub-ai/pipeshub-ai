@@ -17,6 +17,7 @@ from app.services.graph_db.neo4j.index_retirement import (
     UnknownFleet,
     allowed_by_fleet,
     drop_retired,
+    still_there,
     without_retired,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -36,11 +37,14 @@ class Fleet:
 
 
 class Client:
-    def __init__(self, online: set[str]) -> None:
-        self.online, self.statements = online, []
+    """``online``: the replacements that are ready. ``left``: the retired indexes the store still has."""
+    def __init__(self, online: set[str], left: set[str] = frozenset()) -> None:
+        self.online, self.left, self.statements = online, left, []
 
     async def execute_query(self, query: str, parameters: dict[str, Any] | None = None) -> list[dict]:
         self.statements.append(query)
+        if query.startswith("SHOW INDEXES YIELD name WHERE"):
+            return [{"name": n} for n in parameters["names"] if n in self.left]
         if query.startswith("SHOW INDEXES"):
             return [{"state": "ONLINE"}] if parameters["name"] in self.online else [{"state": "POPULATING"}]
         return []
@@ -170,18 +174,38 @@ def _provider(fleet: Any, client: Client) -> Neo4jProvider:  # noqa: ANN401
     return provider
 
 
-@pytest.mark.parametrize("fleet", [UnknownFleet(), Fleet(SCHEMA_GENERATION - 1), Fleet(error=True)])
+@pytest.mark.parametrize("fleet", [UnknownFleet(), Fleet(SCHEMA_GENERATION - 1), Fleet(error=True), Fleet(SCHEMA_GENERATION)])
 async def test_a_start_with_nothing_to_retire_does_not_wait_for_the_indexes(fleet: Any) -> None:  # noqa: ANN401
+    """The retired indexes are gone from the second start on: allowed as before, but nothing to wait for."""
     client = Client(online=set())
     provider = _provider(fleet, client)
     assert await provider.ensure_schema()
     assert not [s for s in client.statements if "db.awaitIndexes" in s or s in RETIRED_DROPS]
     created = [s for s in client.statements if s.startswith("CREATE INDEX")]
-    assert {*provider._generate_performance_indexes(), *provider._generate_replacement_indexes()} <= set(created), "every index is still asked for"
+    allowed = await allowed_by_fleet(fleet, log)
+    wanted = {*without_retired(provider._generate_performance_indexes(), allowed), *provider._generate_replacement_indexes()}
+    assert wanted <= set(created), "every other index is still asked for"
+
+
+async def test_one_retired_index_left_in_the_store_is_waited_for_and_dropped() -> None:
+    client = Client(online={r.replaced_by for r in ANY_FLEET if r.replaced_by}, left={"block_org_group_name"})
+    assert await _provider(UnknownFleet(), client).ensure_schema()
+    assert sum("db.awaitIndexes" in s for s in client.statements) == 1
+    assert "DROP INDEX block_org_group_name IF EXISTS" in client.statements
+
+
+async def test_when_the_indexes_left_cannot_be_read_the_drop_is_still_tried() -> None:
+    class Unreadable(Client):
+        async def execute_query(self, query: str, parameters: dict[str, Any] | None = None) -> list[dict]:
+            if query.startswith("SHOW INDEXES YIELD name WHERE"):
+                raise RuntimeError("no answer")
+            return await super().execute_query(query, parameters)
+
+    assert await still_there(Unreadable(online=set()), ANY_FLEET, log) == ANY_FLEET
 
 
 async def test_a_start_that_retires_waits_once_after_the_replacements_and_before_the_first_drop() -> None:
-    client = Client(online={r.replaced_by for r in RETIRED_INDEXES if r.replaced_by})
+    client = Client(online={r.replaced_by for r in RETIRED_INDEXES if r.replaced_by}, left={r.name for r in RETIRED_INDEXES})
     provider = _provider(Fleet(SCHEMA_GENERATION), client)
     assert await provider.ensure_schema()
     waits = [i for i, s in enumerate(client.statements) if "db.awaitIndexes" in s]
