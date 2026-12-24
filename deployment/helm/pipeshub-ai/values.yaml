@@ -544,6 +544,13 @@ logging:
   nodeFiles:
     enabled: false
     path: /var/log/pipeshub/node
+  # Slow database calls: one db.query.slow log record each (docs/logging.md). Empty leaves each unset, so the code's
+  # default applies. The record names the statement by its template, never a value, unless parameters is true.
+  slowQuery:
+    ms: ""          # DB_SLOW_QUERY_MS (code default 500; 0 turns the records off)
+    level: ""       # DB_SLOW_QUERY_LEVEL: INFO or WARNING (unset: WARNING; the vector store's records INFO)
+    statement: ""   # DB_SLOW_QUERY_STATEMENT: off keeps only the statement's fingerprint
+    parameters: ""  # DB_SLOW_QUERY_PARAMETERS: true adds the bound values (the deployment's data; off by default)
 
 config:
   nodeEnv: "production"
