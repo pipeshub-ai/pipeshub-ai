@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from harness_core.contracts.generated import common
 from . import citation_source
 
 
@@ -20,6 +21,13 @@ class PipeshubTurnLabel(BaseModel):
         list[citation_source.PipeshubRecordSource | citation_source.PipeshubLiveSource],
         Field(max_length=2000),
     ]
+    memories: Annotated[
+        list[common.Id] | None,
+        Field(
+            description="ADR-MEM-06 E4: the kept memories whose text reached the turn's model, by id, as given to its run, found by its recall tool, or carried by an earlier turn, a child or a summary it saw. A reader other than the turn's actor sees the answer only while each of them passes for that reader (the reader check); an erased one never passes. Absent: none. More than 500 is recorded as unknown (complete false).",
+            max_length=500,
+        ),
+    ] = None
     integrity: Annotated[
         Literal['first_party', 'external'] | None,
         Field(
