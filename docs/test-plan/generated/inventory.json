@@ -27266,6 +27266,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_compose_env_parity.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_connector_cache.py",
      "level": "deployment",
      "markers": []
