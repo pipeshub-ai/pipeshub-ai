@@ -111,7 +111,7 @@ class SyncRunOutcome(str, Enum):
     """How the last sync run ended, stored on the app doc as ``lastSyncOutcome``."""
 
     SUCCEEDED = "succeeded"
-    # Ran to the end, but a full sync did not read all of the source or could not remove what is gone there.
+    # Ran to the end, but did not read all of the source, or a full sync could not remove what is gone there.
     PARTIAL = "partial"
     FAILED = "failed"
     STOPPED = "stopped"
@@ -156,6 +156,15 @@ class ConnectorStateKeys:
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
     ACCESS_LIMIT_KEPT = "accessLimitKept"
+    # app.connectors.core.sync.sync_progress: the running sync's live view, the
+    # last runs, and why the last one failed. JSON text, so every graph store holds them.
+    SYNC_PROGRESS = "syncProgress"
+    SYNC_RUNS = "syncRuns"
+    LAST_SYNC_ERROR = "lastSyncError"
+    # Set when a connector's first sync starts and cleared once that content is
+    # searchable (app.connectors.core.sync.first_sync_watch).
+    AWAITING_FIRST_SYNC = "awaitingFirstSync"
+    READY_AT = "readyAtTimestamp"
     UPDATED_AT_TIMESTAMP = "updatedAtTimestamp"
     UPDATED_BY = "updatedBy"
     CREATED_AT_TIMESTAMP = "createdAtTimestamp"

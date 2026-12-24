@@ -253,6 +253,14 @@ app_schema = {
             "actionItems": {"type": ["string", "null"]},
             # A full sync with a licence ended and could not lift the accessLimit (sync_runner); null once it is lifted.
             "accessLimitKept": {"type": ["boolean", "null"]},
+            # app.connectors.core.sync.sync_progress: the running sync's live view,
+            # the last runs, and why the last run failed (JSON text).
+            "syncProgress": {"type": ["string", "null"]},
+            "syncRuns": {"type": ["string", "null"]},
+            "lastSyncError": {"type": ["string", "null"]},
+            # app.connectors.core.sync.first_sync_watch
+            "awaitingFirstSync": {"type": ["boolean", "null"]},
+            "readyAtTimestamp": {"type": ["number", "null"]},
             "queuedAtTimestamp": {"type": ["number", "null"]},
             # Set when sync is turned on; see toggle_connector_instance.
             "enabledAtTimestamp": {"type": ["number", "null"]},
@@ -401,9 +409,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + accessLimitKept); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + accessLimitKept); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 16
+APP_SCHEMA_GENERATION = 17
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB

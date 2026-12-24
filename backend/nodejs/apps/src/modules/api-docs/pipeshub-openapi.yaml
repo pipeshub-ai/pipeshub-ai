@@ -5513,8 +5513,9 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
-            - `samlSso`: SAML single sign-on, offered only while the install's license key covers
-              SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
+            - `samlSso`: SAML single sign-on. It is held back while the install's license does not
+              cover SSO, and once the install has had more users than its license covers for over
+              14 days, until it is back within them. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
             - `github`: no sign-in flow implements it, so `/orgAuthConfig/updateAuthMethod` refuses
               it. A policy saved before that may still name it: `/userAccount/initAuth` never lists
@@ -5523,8 +5524,7 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the license does not cover SSO and read without it until a key covers it; a
-            step it leaves with no other method offers `password` in its place.
+            while SAML is held back and read without it until it no longer is; a step it leaves with no other method offers `password` in its place.
       required:
         - type
     AuthStep:
@@ -5573,7 +5573,8 @@ components:
             type: string
           description: |
             Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
-            install's license key does not cover SSO. A saved policy keeps them.
+            install's license does not cover SSO, or the install has had more users than its
+            license covers for over 14 days. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -12820,6 +12821,132 @@ components:
           type: boolean
           description: When true, triggers a full sync instead of incremental.
           default: false
+    ConnectorSyncRun:
+      type: object
+      description: One sync run, live or finished. Counts are records written, each counted once per run.
+      properties:
+        runId: { type: string }
+        trigger:
+          type: string
+          enum: [manual, schedule, enable, startup, resume, follow_up, unknown]
+        full: { type: boolean }
+        startedAt: { type: integer, description: Epoch ms }
+        finishedAt: { type: integer, description: Epoch ms; finished runs only }
+        phase:
+          type: string
+          enum: [starting, people, containers, content, finishing]
+          description: Live runs only
+        lastActivityAt: { type: integer, description: Epoch ms; live runs only }
+        stalled: { type: boolean, description: No headway for 20 minutes and not rate-limited; live runs only }
+        throttledUntil:
+          type: integer
+          nullable: true
+          description: Epoch ms the source asked the sync to wait until; live runs only
+        outcome:
+          type: string
+          enum: [succeeded, partial, failed, stopped, skipped]
+          description: Finished runs only. `partial` ran to the end, but did not read all of the source or could not remove what is gone there
+        counts:
+          type: object
+          properties:
+            found: { type: integer }
+            new: { type: integer }
+            changed: { type: integer }
+            unchanged: { type: integer }
+            removed:
+              type: integer
+              description: >-
+                Every record this run removed or moved to the trash, with what went with it: folders, a
+                table's columns and other records `found` does not count. One dropped table with three
+                columns is 4 here, so it is not comparable with `found` and the product does not show it
+            filtered: { type: integer }
+            containers: { type: integer }
+        filteredByReason:
+          type: object
+          additionalProperties: { type: integer }
+        unit:
+          type: object
+          nullable: true
+          properties:
+            kind: { type: string, description: "user, mailbox, drive, site, bucket, share, channel, space, project, repository, table, feed, page" }
+            done: { type: integer }
+            total: { type: integer, nullable: true }
+        expectedTotal: { type: integer, nullable: true }
+        approximate: { type: boolean, description: Counts may include repeats (very large runs) }
+        error: { $ref: '#/components/schemas/ConnectorSyncError' }
+        skipCode: { type: string }
+        startedBy: { type: string, description: "User id; set only for a run someone started by hand" }
+    ConnectorSyncError:
+      type: object
+      properties:
+        code:
+          type: string
+          enum: [auth, permission, rate_limit, network, source_unavailable, not_found, config, incomplete, interrupted, unknown]
+        detail: { type: string, nullable: true, description: Scrubbed technical detail for admins }
+        runId: { type: string }
+        at: { type: integer, description: Epoch ms }
+    ConnectorProgressResponse:
+      type: object
+      properties:
+        success: { type: boolean }
+        data:
+          type: object
+          properties:
+            connectorId: { type: string }
+            status: { type: string, enum: [IDLE, SYNCING, FULL_SYNCING, QUEUED, DELETING] }
+            isActive: { type: boolean }
+            run:
+              allOf: [{ $ref: '#/components/schemas/ConnectorSyncRun' }]
+              type: object
+              nullable: true
+            lastRun:
+              allOf: [{ $ref: '#/components/schemas/ConnectorSyncRun' }]
+              type: object
+              nullable: true
+            recentRuns:
+              type: array
+              description: Newest first, at most ten
+              items: { $ref: '#/components/schemas/ConnectorSyncRun' }
+            lastError:
+              allOf: [{ $ref: '#/components/schemas/ConnectorSyncError' }]
+              type: object
+              nullable: true
+            awaitingFirstSync: { type: boolean }
+            readyAt: { type: integer, nullable: true }
+            hasSearchableContent:
+              type: boolean
+              description: Some of its records are searchable; true whenever there is a run history
+            indexing:
+              type: object
+              properties:
+                waiting: { type: integer }
+                inProgress: { type: integer }
+                failed: { type: integer }
+                indexedRecently:
+                  type: integer
+                  description: >-
+                    Records the indexing pipeline finished with in the last 10 minutes, searchable or
+                    empty alike. Not counted: failures, which may be tried again, and records set aside
+                    before the pipeline (unsupported type, password protected, over the size limit),
+                    which carry no finish time
+                perMinute:
+                  type: number
+                  description: >-
+                    Records finished per minute, measured from the first one finished in the window (over
+                    at least one minute), so it is not understated right after indexing starts
+                etaSeconds:
+                  type: integer
+                  nullable: true
+                  description: >-
+                    An estimate, waiting and in-progress records over perMinute; null when fewer than 20
+                    records finished in the window or they span less than a minute. It reads long when
+                    much of the backlog is set aside before the pipeline
+                waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
+            stats:
+              type: object
+              nullable: true
+              additionalProperties: true
+              description: detail=full only; the `data` of GET /connectors/{connectorId}/stats
     ConnectorStats:
       type: object
       description: Statistics for a connector's records
@@ -12898,6 +13025,23 @@ components:
                     description: Record counts by named-entity extraction (`entities` stage) status.
                     additionalProperties:
                       type: integer
+            byReason:
+              type: array
+              description: |
+                Why records are not searchable: counts per indexing status and the
+                stored plain-language reason, largest first, at most twenty groups.
+                Covers FAILED, AUTO_INDEX_OFF, FILE_TYPE_NOT_SUPPORTED, EMPTY,
+                ENABLE_MULTIMODAL_MODELS, SKIPPED, PAUSED and PASSWORD_PROTECTED.
+              items:
+                type: object
+                properties:
+                  indexingStatus:
+                    type: string
+                  reason:
+                    type: string
+                    nullable: true
+                  count:
+                    type: integer
     ConnectorIndexingStatusCounts:
       type: object
       description: Number of records in each indexing status.
@@ -23629,7 +23773,7 @@ components:
           nullable: true
           enum: [succeeded, partial, failed, stopped, skipped]
           description: >-
-            How the last sync run ended. `partial`: a full sync ran to the end, but could not read all of the source or
+            How the last sync run ended. `partial`: the sync ran to the end, but could not read all of the source or
             could not remove what is gone there.
         lastSyncSummary:
           type: object
@@ -40202,15 +40346,16 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), and so is `samlSso` while the license key does not
-          cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while it is held
+          back; a step left with no method is dropped. When a method removed in 1.0 was left
           out, `password` is added to the first step. A step that `samlSso` leaves with no other
           method offers `password` in its place instead; one with another method left gets no
           `password`
         - `allowedMethods`: Array of methods allowed for that step
 
-        `unavailableMethods` names the methods held back (`samlSso` without a license key that
-        covers SSO), so a settings page can leave them out.
+        `unavailableMethods` names the methods held back, so a settings page can leave them out: `samlSso`
+        while the license does not cover SSO, or once the install has had more users than its license
+        covers for over 14 days.
 
         **Example Response:**
 
@@ -40315,8 +40460,8 @@ paths:
                       enum: [samlSso, oauth]
                     description: |
                       The sign-in methods the upgrade removed from the stored policy when it ran.
-                      Later releases no longer remove `samlSso`: SAML is offered again while the
-                      license key covers SSO, and an admin can turn it back on.
+                      Later releases no longer remove `samlSso`: SAML is offered again while it is
+                      not held back, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -40424,8 +40569,8 @@ paths:
       description: |
         Starts SAML sign-in for the sign-in session `sessionToken` names (from
         `/userAccount/initAuth`), and redirects the browser to the identity provider with an
-        AuthnRequest. Available while the install's license key covers SSO; SAML must be allowed
-        at the step the session is on.
+        AuthnRequest. Available while the install's license covers SSO and SAML is not held back (see `AuthMethod`);
+        SAML must be allowed at the step the session is on.
 
         The client, PKCE challenge and session are kept on the server under the AuthnRequest's
         ID, so the response that answers it is held to them whatever RelayState comes back.
@@ -40467,8 +40612,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML is not in the organization's policy, or the install's license key does not
-            cover SSO
+            SAML is not in the organization's policy, the install's license does not cover SSO, or
+            the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40539,7 +40684,8 @@ paths:
             code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40604,7 +40750,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40656,7 +40803,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40682,14 +40830,16 @@ paths:
         - Each step must have at least one method that is ready to use, or nobody could sign in:
           `password` always is; `otp` when email is set up and turned on; `google` and
           `microsoft` when their client ID is saved; `samlSso` when its entry point is saved
-        - `samlSso` is accepted only while the install's license key covers SSO (`403`
-          otherwise), and only in a policy of one step
-        - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
+        - `samlSso` is refused with `403` while SAML is held back (the license does not cover SSO, or the
+          install has had more users than its license covers for over 14 days), and accepted only
+          in a policy of one step
+        - While SAML is held back, a saved `samlSso` is kept where it was: a save
           that leaves it out (the settings page does not show it) puts it back in the same step.
           This works only when both the saved policy and the new one have one step. Otherwise
           the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
-          of more than one step that names `samlSso` can be changed only after a license key
-          that covers SSO is entered
+          of more than one step that names `samlSso` can be changed only once SAML is no
+          longer held back: a license key that covers SSO is in force, and the number of
+          users is within its seats
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
@@ -40703,7 +40853,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
-        - `samlSso`: SAML single sign-on, with a license key that covers SSO
+        - `samlSso`: SAML single sign-on, while it is not held back
 
         **Example - Single Factor (Password or Google):**
 
@@ -40795,9 +40945,9 @@ paths:
             access token, a personal access token or a service token rather than an interactive
             user session
 
-            Also returned when the policy names `samlSso` and the install's license key does not
-            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the license key here
-            does not cover it. ...`)
+            Also returned when the policy names `samlSso` while SAML is held back: the install's
+            license does not cover SSO, or the install has had more users than its license covers
+            for over 14 days (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: ...`)
           content:
             application/json:
               schema:
@@ -71786,6 +71936,89 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
+  /connectors/{connectorId}/progress:
+    get:
+      tags:
+        - Connector Instances
+      summary: Get what a connector is doing now
+      description: |
+        The running sync (phase, what it has found so far, units done, whether
+        it is waiting on the source's rate limit or making no progress), the
+        last run and the last failure, and how much of the connector's content
+        is still being made searchable, with an estimate once the speed is
+        steady. Works for collections too, which have no sync runs.
+
+        `detail=summary` (the default) is cheap enough to poll. `detail=full`
+        adds the connector's statistics, including why records are not
+        searchable, grouped by reason.
+      operationId: getConnectorProgress
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:read]
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          description: Connector instance ID, or a collection ID
+          schema:
+            type: string
+        - name: detail
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [summary, full]
+            default: summary
+      responses:
+        '200':
+          description: Connector progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorProgressResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            Insufficient OAuth scope, or a collection the caller has a role on
+            other than OWNER, WRITER or READER
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            Connector not found, or one the caller cannot open (another user's
+            personal connector, admins included)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: |
+            `connectorId` is not a safe path segment (for example it contains an
+            encoded `/`). Answered before the token is checked.
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/permissions/explain:
     get:
       tags:
@@ -89092,8 +89325,8 @@ paths:
         - Authentication Configuration
       summary: Configure SAML single sign-on
       description: |
-        Saves the SAML identity provider settings, replacing any saved before. Available while
-        the install's license key covers SSO. Every API process reads the settings for each
+        Saves the SAML identity provider settings, replacing any saved before. Available while the install's license covers SSO and
+        SAML is not held back (see `AuthMethod`). Every API process reads the settings for each
         sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
       operationId: setSamlAuthConfig
       security:
@@ -89149,8 +89382,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token is not an
-            interactive session or lacks `config:write`, or the install's license key does not
-            cover SSO
+            interactive session or lacks `config:write`, the install's license does not cover SSO,
+            or the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -89170,7 +89403,8 @@ paths:
       summary: Get SAML single sign-on configuration
       description: |
         The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
-        is saved. Available while the install's license key covers SSO.
+        is saved. Available while the install's license covers SSO and SAML
+        is not held back (see `AuthMethod`).
       operationId: getSamlAuthConfig
       security:
         - bearerAuth: []
@@ -89203,7 +89437,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token lacks
-            `config:read`, or the install's license key does not cover SSO
+            `config:read`, the install's license does not cover SSO, or the install has had more
+            users than its license covers for over 14 days
           content:
             application/json:
               schema:
