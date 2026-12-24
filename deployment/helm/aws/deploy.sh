@@ -84,7 +84,8 @@ Options:
   --configure-bucket       Change the settings of an existing --bucket: block
                            public access, SSE-KMS and versioning, where they
                            differ. Without it such a bucket is only read, and
-                           the differences are listed
+                           the differences are listed. Not needed for a bucket
+                           this script created: a re-run adds what it lacks
   --no-backups             Skip the AWS Backup plan
   --render-cluster-config  Print the eksctl config and exit. Needs --region,
                            --zones, --kms-key-arn and --k8s-version; makes no AWS calls
@@ -1420,7 +1421,9 @@ if [[ "$BUCKET_STATE" == brought ]]; then
     note_bucket_plan
   fi
 else
-  for change in public-access encryption versioning; do
+  # A re-run adds what is missing. It does not replace a KMS key that the owner has set since.
+  if [[ "$BUCKET_STATE" == create ]]; then BUCKET_CHANGES=(public-access encryption versioning); else read_brought_bucket; fi
+  for change in ${BUCKET_CHANGES[@]+"${BUCKET_CHANGES[@]}"}; do
     apply_bucket_setting "$change"
   done
 fi

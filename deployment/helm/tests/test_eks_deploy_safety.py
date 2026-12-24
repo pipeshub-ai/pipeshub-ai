@@ -1011,6 +1011,17 @@ class Bucket(EksCase):
         self.assertEqual(len(self.state["bucket_writes"]), 3)
         self.assertNotIn("StringLike", self.state["policies"]["PipesHub-pipeshub-S3"])
 
+    def test_a_rerun_writes_only_what_its_own_bucket_lacks(self):
+        self.assert_ok(self.deploy())
+        self.state["buckets"][DEFAULT_BUCKET] = {"sse": "aws:kms"}  # the owner chose a key since
+        self.state["bucket_writes"] = []
+        self.assert_ok(self.deploy())
+        self.assertEqual(self.state["bucket_writes"], ["put-public-access-block", "put-bucket-versioning"])
+
+    def test_the_help_says_which_named_bucket_is_still_configured(self):
+        out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
+        self.assertRegex(" ".join(out.split()), "--configure-bucket .*Not needed for a bucket this script created")
+
     def test_flag_keeps_what_the_owner_set_after_the_plan(self):
         self.state["buckets"]["team-files"] = {"sse": "AES256"}
         self.state["buckets_later"] = {"team-files": {"sse": "aws:kms"}}
