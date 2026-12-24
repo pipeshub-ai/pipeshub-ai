@@ -95,7 +95,11 @@ APPS_PINNED = {
     # and 13 (c665d55a2a604692354bdca08452c16356f1d01a0d51d5c28da1c1d0360f383d: + handedOffSeq) collide with those above and are
     # recorded here only; 14 is above both.
     14: "83c2dc2d988acd7b13fe3d5a29e4f106bc8e32c01102f6274932ef924f9c6f53",  # + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq
-    15: "9f939194114445fc04f37c6e85c5e94ce6c0a88a2ed94bc54493be9fb366d0ff",  # + accessLimitKept
+    # Builds of the connector-declarations change stamped 13 for their own rule (12 + connectorDeclaration:
+    # 800236d223fa7b95607e94d8427a34c7b309a589114cd766a7bd732508a4169e), which collides with main's 13 above and is recorded
+    # here only; 15 is above both.
+    15: "69ea6f6fa7b342211a87d3001a0af8027f6f8729e76273027cffaef1dd345e76",  # + connectorDeclaration
+    16: "617073700a07dd61ebd7ba00b9c967527b881627eaa86c53e27ea6e381c3f31f",  # + accessLimitKept
 }
 
 

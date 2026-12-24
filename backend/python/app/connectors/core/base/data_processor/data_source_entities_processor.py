@@ -99,6 +99,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.base.version_time import carry_version_time
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.registry.address_families import REGISTRY as ADDRESS_REGISTRY
 from app.connectors.core.sql.graph_links import move_incoming_relations
 from app.connectors.core.sync import record_changes
 from app.connectors.core.sync.full_sync_coverage import (
@@ -1922,10 +1923,6 @@ class DataSourceEntitiesProcessor:
             group.id, CollectionNames.RECORD_GROUPS.value,
         )
 
-    # Connectors that keep each pasted address as a LINK record under the record
-    # that pasted it. Their link records are how a record indexed after the
-    # message that linked it finds that message.
-    ADDRESS_LINK_HOLDER_CONNECTORS = [Connectors.SLACK_WORKSPACE.value, Connectors.SLACK.value]
     # Records holding a link to one record, read per page by the backfill.
     LINK_HOLDER_PAGE = 100
     # Whether an org has a connector that keeps link records, read once per this
@@ -1955,26 +1952,17 @@ class DataSourceEntitiesProcessor:
             # apps at all means the read failed (get_org_apps reports a failure as
             # []): read for holders, and ask again next time.
             return True
-        holders = {name.casefold() for name in self.ADDRESS_LINK_HOLDER_CONNECTORS}
+        holders = {name.casefold() for name in ADDRESS_REGISTRY.link_holder_connector_types()}
         keeps = any(
             str((app or {}).get("type") or "").casefold() in holders for app in apps or []
         )
         cache[org_id] = (now, keeps)
         return keeps
 
-    # Connectors whose tickets live at ``<site>/browse/<KEY>``: an issue key found
-    # in text is looked up on their sites.
-    ISSUE_KEY_CONNECTORS = [
-        Connectors.JIRA.value,
-        Connectors.JIRA_PERSONAL.value,
-        Connectors.JIRA_CLOUD_PERSONAL.value,
-        Connectors.JIRA_DATA_CENTER.value,
-        Connectors.JIRA_DATA_CENTER_PERSONAL.value,
-    ]
-    # Sites change only when a Jira connector is added; reading them once per
-    # this many milliseconds per org keeps key lookups to one indexed read. An
-    # org with no Jira site yet is asked again sooner: its first Jira sync may
-    # be running.
+    # Sites change only when a connector of the bare-key family is added;
+    # reading them once per this many milliseconds per org keeps key lookups to
+    # one indexed read. An org with no site yet is asked again sooner: its first
+    # sync of that family may be running.
     ISSUE_SITES_TTL_MS = 10 * 60 * 1000
     NO_ISSUE_SITES_TTL_MS = 60 * 1000
 
@@ -2000,7 +1988,7 @@ class DataSourceEntitiesProcessor:
                 return cached[1]
         # A failed read raises and is not cached: the caller keeps the record's
         # link edges, and the next save asks again.
-        sites = list(await tx_store.get_issue_sites(org_id, self.ISSUE_KEY_CONNECTORS) or [])
+        sites = list(await tx_store.get_issue_sites(org_id, ADDRESS_REGISTRY.bare_key_connector_types()) or [])
         cache[org_id] = (now, sites)
         return sites
 
@@ -2047,15 +2035,14 @@ class DataSourceEntitiesProcessor:
                     targets[mention] = target.candidates
             else:
                 keys[mention] = related.issue_key
-        if keys:
+        bare_key = ADDRESS_REGISTRY.bare_key()
+        if keys and bare_key is not None:
             sites = await self._issue_sites(org_id, tx_store)
             for mention, key in keys.items():
                 if sites:
-                    targets[mention] = tuple(f"{site}/browse/{key}" for site in sites)
+                    targets[mention] = tuple(bare_key.address_at(site, key) for site in sites)
         # A ticket's own site comes first for the keys it names.
-        own_site = None
-        if isinstance(record.weburl, str) and "/browse/" in record.weburl:
-            own_site = record.weburl.rsplit("/browse/", 1)[0]
+        own_site = bare_key.site_of(record.weburl) if bare_key is not None else None
         if not targets:
             return {}
         candidates = list(dict.fromkeys(c for cands in targets.values() for c in cands))
@@ -2082,7 +2069,7 @@ class DataSourceEntitiesProcessor:
                     for candidate in cands
                 ]
                 sites_with_key = [(candidate, rows) for candidate, rows in sites_with_key if rows]
-                own = [rows for candidate, rows in sites_with_key if own_site and candidate.startswith(own_site + "/browse/")]
+                own = [rows for candidate, rows in sites_with_key if own_site and bare_key.is_on_site(candidate, own_site)]
                 chosen = own[0] if own else (sites_with_key[0][1] if len(sites_with_key) == 1 else None)
                 if chosen:
                     target_id = best(chosen)
@@ -2127,7 +2114,7 @@ class DataSourceEntitiesProcessor:
             # A failed read raises and fails the save; the next save reads again.
             holders = await tx_store.get_records_linking_to_weburls(
                 list(addresses), record.org_id or self.org_id,
-                self.ADDRESS_LINK_HOLDER_CONNECTORS, limit=self.LINK_HOLDER_PAGE, after=after,
+                ADDRESS_REGISTRY.link_holder_connector_types(), limit=self.LINK_HOLDER_PAGE, after=after,
             )
             holders = [holder_id for holder_id in holders or [] if holder_id]
             if holders and not checked_target:

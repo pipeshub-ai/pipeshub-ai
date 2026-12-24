@@ -390,6 +390,7 @@ from app.services.graph_db.errors import (
 )
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
+    CONNECTOR_DECLARATION_FIELD,
     CONTAINER_SCOPE_FILTER_KEYS,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
@@ -27189,6 +27190,42 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         version = role_carriers_version()
         return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
+
+    async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
+        """See :meth:`IGraphDBProvider.get_connector_declarations`."""
+        if not app_ids:
+            return {}
+        try:
+            rows = await self.http_client.execute_aql(
+                f"""
+                FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
+                    RETURN {{id: a._key, text: a.{CONNECTOR_DECLARATION_FIELD}}}
+                """,
+                {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not read connector declarations") from e
+        return {r["id"]: r["text"] for r in rows or []}
+
+    # The update runs only on a node whose text differs, so an unchanged declaration writes nothing.
+    _SET_CONNECTOR_DECLARATION = f"""
+    LET a = FIRST(FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG} RETURN a)
+    LET written = (
+        FOR x IN (a != null AND a.{CONNECTOR_DECLARATION_FIELD} != @text ? [a] : [])
+            UPDATE x WITH {{{CONNECTOR_DECLARATION_FIELD}: @text}} IN @@apps
+            RETURN 1
+    )
+    RETURN {{found: a != null, written: LENGTH(written) > 0}}
+    """
+
+    async def set_connector_declaration(self, org_id: str, app_id: str, declaration: str) -> bool | None:
+        """See :meth:`IGraphDBProvider.set_connector_declaration`."""
+        rows = await self.http_client.execute_aql(
+            self._SET_CONNECTOR_DECLARATION,
+            {"@apps": CollectionNames.APPS.value, "app_id": app_id, "org_id": org_id, "text": declaration},
+        )
+        answer = (rows or [{}])[0] or {}
+        return bool(answer.get("written")) if answer.get("found") else None
 
     # Takes the connector's backfill when no other process holds it (or its hold has run out) and it is not done.
     # Two claims at once: the later write finds the document changed since it read it, fails with errorNum 1200, and
