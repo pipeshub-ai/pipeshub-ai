@@ -153,6 +153,12 @@ const BACKGROUND_KEY_ALLOWED_IN: ReadonlyMap<string, string> = new Map([
 // send the model's own key (image and speech reach the proxy's /health; decision builds its client with `apiKey`), and
 // the AI service has no health check at all for a stored ocr, slm, reasoning or multiModal entry (it answers 400).
 const BACKGROUND_CALLS: ReadonlySet<string> = new Set(['llm', 'embedding']);
+// The AI service's check codes for a call refused for usage, not for the model or the key (`health.py`).
+const LIMIT_REFUSALS: ReadonlySet<string> = new Set([
+  'rate_limit',
+  'quota_exceeded',
+  'budget_exceeded',
+]);
 
 /** A connection member's configuration once these forwarding settings are applied to it. */
 function forwardingConfiguration(
@@ -297,6 +303,16 @@ async function checkBackgroundKey(
           message: `The check of the service API key for background work with ${name} did not finish: ${result.message} Nothing was saved. Try again.`,
         },
         status: result.status,
+      };
+    }
+    // A rate limit or a spent budget says nothing about which models the key may use, and its message says what to do.
+    if (result.reasonCode && LIMIT_REFUSALS.has(result.reasonCode)) {
+      return {
+        status: 400,
+        refusal: {
+          status: 'error',
+          message: `The check of the service API key for background work with ${name} was turned down: ${result.message} Nothing was saved.`,
+        },
       };
     }
     return {

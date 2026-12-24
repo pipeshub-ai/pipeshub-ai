@@ -522,9 +522,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             self.llm_config
             and self.llm_config.get("provider") == LLMProvider.OPENAI_COMPATIBLE.value
         ):
-            model_name = str(
-                self.llm_config.get("configuration", {}).get("model", "")
-            ).lower()
+            # The call goes to the first model of a comma-separated list, as `_create_llm_from_config` builds it.
+            models = str(self.llm_config.get("configuration", {}).get("model", "")).split(",")
+            model_name = next((name.strip() for name in models if name.strip()), "").lower()
             invoke_kwargs = {"max_tokens": max_tokens or self.MAX_OUTPUT_TOKENS}
             if not gateway_omits_temperature(model_name):
                 invoke_kwargs["temperature"] = 0

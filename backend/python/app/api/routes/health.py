@@ -651,6 +651,11 @@ def _provider_answer(e: Exception) -> str:
     return text(body)
 
 
+def _names_model(answer: str, model: str | None) -> bool:
+    """Whether the answer names the model as a whole name: a model ``t`` is not named by "Not Found"."""
+    return bool(model) and re.search(rf"(?<![a-z0-9]){re.escape(model.lower())}(?![a-z0-9])", answer.lower()) is not None
+
+
 async def _model_setup_failed_response(
     kind: str, model_config: dict, model: str, e: Exception,
 ) -> JSONResponse:
@@ -686,7 +691,7 @@ async def _model_setup_failed_response(
         v1 = (
             endpoint_with_v1(provider, configuration.get("endpoint"))
             if code == "model_not_found" and not isinstance(e, ModelNotListedError)
-            and (not model or model.lower() not in _provider_answer(e).lower())
+            and not _names_model(_provider_answer(e), model)
             else None
         )
         return _config_error(
