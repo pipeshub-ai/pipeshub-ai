@@ -2292,6 +2292,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 - `backend/nodejs/apps/tests/modules/agent-harness/cmdui2-first-message-engine.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/owd16-principal-workspaces.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/qafix3-version-run.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/sec-fs-02-names.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/slash2-c3-workspace-conformance.test.ts` unit
