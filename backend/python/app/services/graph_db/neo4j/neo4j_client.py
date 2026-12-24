@@ -6,6 +6,7 @@ handling connection pooling, transaction management, and query execution.
 """
 
 import asyncio
+import contextlib
 import logging
 import math
 import os
@@ -16,7 +17,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from logging import Logger
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from neo4j import (
     AsyncGraphDatabase,
@@ -96,6 +97,9 @@ TRANSACTION_TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOut"
 # What a statement waiting on another transaction's lock gets when its own transaction times out
 # meanwhile. It also follows an operator's TERMINATE or a shutdown, which a bounded retry survives.
 LOCK_CLIENT_STOPPED = "Neo.ClientError.Transaction.LockClientStopped"
+# A statement that can change data (a procedure CALL may; INSERT is CREATE's synonym since Neo4j 5.18); a failed one of these may still
+# have written.
+_MAY_WRITE = re.compile(r"\b(?:CREATE|INSERT|MERGE|SET|DELETE|REMOVE|DROP|CALL|FOREACH|LOAD\s+CSV)\b", re.IGNORECASE)
 # CALL { ... } IN TRANSACTIONS commits batch by batch, so a later batch's
 # conflict leaves the earlier ones written: such a statement is not sent again.
 COMMITS_IN_BATCHES = re.compile(r"\}\s*IN\s+(?:\S+\s+)?(?:CONCURRENT\s+)?TRANSACTIONS\b", re.IGNORECASE)
@@ -276,6 +280,9 @@ def neo4j_tls_options(uri: str, env: "dict[str, str] | os._Environ[str]" = os.en
 
 class Neo4jClient:
     """Async client wrapper for Neo4j driver"""
+
+    #: Awaited as ``observer("neo4j", ["*"], ddl=False)`` after each statement that changed data, while the graph write capture is armed.
+    write_observer: ClassVar[Callable[..., Awaitable[None]] | None] = None
 
     def __init__(
         self,
@@ -1005,14 +1012,29 @@ class Neo4jClient:
 
         ``notices``: when a list is given, the codes of the server's notifications on this statement are appended to it (a hinted index that is
         missing or still building is a notification, not an error). A caller that asks for them gets them whether or not a call is measured."""
+        may_write = Neo4jClient.write_observer is not None and bool(_MAY_WRITE.search(str(getattr(statement, "text", statement))))
+        try:
+            return await self._run_and_read_once(runner, statement, parameters, plain=plain, notices=notices, may_write=may_write)
+        except BaseException:
+            observer = Neo4jClient.write_observer
+            if observer is not None and may_write:  # an auto-commit statement may commit before its result is read
+                with contextlib.suppress(Exception):  # the statement's own error is the answer
+                    await observer("neo4j", ["*"], ddl=False, unsure=True)
+            raise
+
+    async def _run_and_read_once(
+        self, runner: Any, statement: Any, parameters: dict[str, Any], *, plain: bool,  # noqa: ANN401
+        notices: list[str] | None = None, may_write: bool = False,
+    ) -> list[dict[str, Any]]:
         call = graph_call_metrics.current_call()
         if call is None:
-            return await self._rows(await runner.run(statement, parameters), plain=plain, notices=notices, logger=self.logger)
+            return await self._rows(await runner.run(statement, parameters), plain=plain, notices=notices, logger=self.logger,
+                                    may_write=may_write)
         started = time.perf_counter()
         result = await runner.run(statement, parameters)
         run_ms = (time.perf_counter() - started) * 1000.0
         read: list[Any] = []
-        rows = await self._rows(result, plain=plain, notices=notices, summary=read, logger=self.logger)
+        rows = await self._rows(result, plain=plain, notices=notices, summary=read, logger=self.logger, may_write=may_write)
         if read:      # the summary _rows read, not a second read of it
             try:
                 _note_summary(call, read[0], run_ms)
@@ -1024,8 +1046,9 @@ class Neo4jClient:
     @staticmethod
     async def _rows(
         result: "AsyncResult", *, plain: bool, notices: list[str] | None = None, summary: list[Any] | None = None,
-        logger: logging.Logger | None = None,
+        logger: logging.Logger | None = None, may_write: bool = False,
     ) -> list[dict[str, Any]]:
+        observer = Neo4jClient.write_observer
         if not plain:
             rows = await result.data()
         else:
@@ -1039,9 +1062,13 @@ class Neo4jClient:
         except Exception as e:
             if notices is not None:
                 raise
+            if observer is not None and may_write:  # the call goes on as if it worked: whether it wrote is unknown, so it is held
+                await observer("neo4j", ["*"], ddl=False, unsure=True)
             error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,
                                     backend="neo4j", op="result_summary", include_error_text=False)
             return rows
+        if observer is not None and read.counters.contains_updates:
+            await observer("neo4j", ["*"], ddl=False)
         if summary is not None:
             summary.append(read)      # the caller that measures the call reads the figures from this one
         try:

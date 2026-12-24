@@ -3920,7 +3920,7 @@ async def credential_setter_is_admin(
 
 
 async def retire_tool_confirmation(
-    config_service: ConfigurationService, agent_key: str, *, by_admin: bool, failure: str | None = None,
+    config_service: ConfigurationService, agent_key: str, *, by_admin: bool, failure: str | None = None, saved: bool = False,
 ) -> None:
     """A service account agent's toolset credential is about to change: unless an org admin sets the new one,
     its tool confirmation goes, since the admin confirmed what the old account could list. Removing a credential
@@ -3934,9 +3934,12 @@ async def retire_tool_confirmation(
     try:
         await agent_tool_confirmation.forget(config_service, current_org_id(), agent_key)
     except Exception as e:
-        raise_if_unavailable(e)
+        if not saved:
+            raise_if_unavailable(e)
+        # The run after the write answers a plain 503: a Retry-After would invite sending the saved credential again,
+        # over whatever another editor has set since.
         status = (
-            HttpStatusCode.SERVICE_UNAVAILABLE if isinstance(e, ConfigKeyNotDeletedError)     # the store kept it
+            HttpStatusCode.SERVICE_UNAVAILABLE if saved or isinstance(e, ConfigKeyNotDeletedError)     # the store kept it
             else HttpStatusCode.INTERNAL_SERVER_ERROR
         )
         raise HTTPException(
@@ -4241,7 +4244,7 @@ async def authenticate_agent_toolset(
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save agent credentials.") from e
-    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin, saved=True)
 
     return {"status": "success", "message": "Agent toolset authenticated successfully.", "isAuthenticated": True}
 
@@ -4301,7 +4304,7 @@ async def update_agent_toolset_credentials(
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update agent credentials.") from e
-    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin, saved=True)
 
     return {"status": "success", "message": "Agent credentials updated successfully."}
 

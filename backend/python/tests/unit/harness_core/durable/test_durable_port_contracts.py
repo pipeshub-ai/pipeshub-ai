@@ -34,11 +34,15 @@ from harness_core.kernel.fold import RunState
 from harness_core.logs import HarnessLog
 from harness_core.memories.memory import InMemoryMemorySource
 from harness_core.memories.recall import (
+    HEADER_REF,
     MEMORY_SLOT,
     MemoryContextHost,
     MemoryContextShaper,
+    MemoryNoteResolver,
     MemoryRecallStep,
+    memory_ref,
 )
+from harness_core.memories.render import HEADER, render_entry
 from harness_core.memories.types import RecalledMemory
 from harness_core.models.policy import ModelPolicy, PolicyRoute
 from harness_core.models.stream_watch import ModelStalled
@@ -304,6 +308,19 @@ class TestNoNoteResolver(NoteResolverContract):
     @pytest.fixture
     def note_resolver(self) -> tuple[NoNoteResolver, dict[str, str]]:  # type: ignore[override]
         return NoNoteResolver(), {}
+
+
+class TestMemoryNoteResolver(NoteResolverContract):
+    """MEM-V2 V1.5: the standing note's resolver, over the run's memory source."""
+
+    @pytest.fixture
+    def note_resolver(self) -> tuple[MemoryNoteResolver, dict[str, str]]:  # type: ignore[override]
+        pref = RecalledMemory("mem_pref", "user", "preference", "Prefers answers in German.", {})
+        source = InMemoryMemorySource([pref])
+        return MemoryNoteResolver(source, log=HarnessLog.named("tests.memories")), {
+            HEADER_REF: HEADER,
+            memory_ref("mem_pref"): render_entry(pref),
+        }
 
 
 # ---- DP10 TurnShaper, DP11 ResponseReview, DP15 ContextHost ----

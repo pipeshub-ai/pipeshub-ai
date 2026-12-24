@@ -171,6 +171,7 @@ export const ORG_STORE_COVERAGE: Readonly<Record<string, OrgStoreCoverage>> = {
   agentMemoryTombstones: 'principals',
   agentMemoryParts: 'principals',
   agentMemoryPartHolders: 'principals',
+  agentMemoryIndexFeed: 'principals',
   notifications: 'org_stores',
   agentHarnessLiveness: { none: 'deployment-wide heartbeats' },
   agentHarnessProbes: { none: 'one deployment-wide probe document' },

@@ -19,15 +19,19 @@ import { licenseSigningInput } from '../../../../src/ee/modules/license/license-
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
   checkSeats,
-  SEAT_LIMIT_KEY,
   SEAT_REFUSAL_AT_SIGN_IN,
-  SEAT_WARNING_DAYS,
   seatRoom,
   SERVICE_ACCOUNTS_HOLD_SEATS,
 } from '../../../../src/ee/modules/license/license-seats';
+import { SEAT_WARNING_DAYS } from '../../../../src/ee/modules/license/license-policy';
 import {
   LICENSE_FILES_KEY,
+  PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
+  SEAT_LIMIT_KEY,
+  storedOverSince,
+  UPGRADE_KEY,
+  useRunningClockForTesting,
   type LicenseStore,
 } from '../../../../src/ee/modules/license/license.service';
 import {
@@ -78,6 +82,7 @@ describe('licence seat limit', () => {
   let restoreKeys: () => void;
   let previousAddress: string | undefined;
   let store: MemoryStore;
+  let restoreRunningClock: () => void;
 
   const install = async (
     seats: LicensePayload['seats'],
@@ -131,10 +136,14 @@ describe('licence seat limit', () => {
 
   beforeEach(() => {
     store = new MemoryStore();
+    // Time passes as each check's clock says.
+    restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
   });
 
+  afterEach(() => restoreRunningClock());
+
   describe('the seat state, with a clock passed in', () => {
-    it('under the limit: no warning, adding allowed', async () => {
+    it('under the limit: no warning, and the free seats can be filled', async () => {
       await install(10);
       const limit = await checkSeats(store, people(9), NOW);
       expect(limit).to.deep.include({
@@ -144,11 +153,11 @@ describe('licence seat limit', () => {
         overSince: null,
         refusing: false,
       });
-      expect(seatRoom(limit)).to.equal(Infinity);
+      expect(seatRoom(limit)).to.equal(1);
       expect(store.overSince()).to.equal(undefined);
     });
 
-    it('exactly at the limit (the 10-seat development key): no warning', async () => {
+    it('exactly at the limit (the 10-seat development key): no warning, and nobody more can be added', async () => {
       await install(10, 'development');
       const limit = await checkSeats(store, people(10), NOW);
       expect(limit).to.deep.include({
@@ -156,9 +165,10 @@ describe('licence seat limit', () => {
         overSince: null,
         refusing: false,
       });
+      expect(seatRoom(limit)).to.equal(0);
     });
 
-    it('one over: stores when, warns for 14 days, adding still allowed', async () => {
+    it('one over: stores when, and the paid features go on for 14 days; nobody can be added', async () => {
       await install(10);
       const limit = await checkSeats(store, people(11), NOW);
       expect(limit).to.deep.include({
@@ -168,11 +178,11 @@ describe('licence seat limit', () => {
         daysLeft: 14,
         refusing: false,
       });
-      expect(seatRoom(limit)).to.equal(Infinity);
+      expect(seatRoom(limit)).to.equal(0);
       expect(store.overSince()).to.equal(NOW.toISOString());
     });
 
-    it('day 13, 23 h 59 m: still allowed, and the first time over is kept', async () => {
+    it('day 13, 23 h 59 m: the paid features still run, and the first time over is kept', async () => {
       await install(10);
       await checkSeats(store, people(11), NOW);
       const limit = await checkSeats(
@@ -185,10 +195,21 @@ describe('licence seat limit', () => {
         daysLeft: 1,
         refusing: false,
       });
-      expect(seatRoom(limit)).to.equal(Infinity);
     });
 
-    it('day 14: new users are refused', async () => {
+    it('a first time over dated by a wrong clock starts again from now', async () => {
+      await install(10);
+      await store.write(SEAT_LIMIT_KEY, {
+        overSince: at(40 * DAY_MS).toISOString(),
+      });
+      expect(await checkSeats(store, people(11), NOW)).to.deep.include({
+        overSince: NOW.toISOString(),
+        daysLeft: SEAT_WARNING_DAYS,
+      });
+      expect(store.overSince()).to.equal(NOW.toISOString());
+    });
+
+    it('day 14: the paid features stop', async () => {
       await install(10);
       await checkSeats(store, people(11), NOW);
       const limit = await checkSeats(store, people(11), at(14 * DAY_MS));
@@ -196,7 +217,7 @@ describe('licence seat limit', () => {
       expect(seatRoom(limit)).to.equal(0);
     });
 
-    it('day 14, then the clock set back three days: new users are still refused', async () => {
+    it('day 14, then the clock set back three days: the paid features stay stopped', async () => {
       await install(10);
       await checkSeats(store, people(11), NOW);
       // The periodic check at day 14 saves the clock mark the seat check then counts from.
@@ -206,22 +227,43 @@ describe('licence seat limit', () => {
       expect(seatRoom(limit)).to.equal(0);
     });
 
-    it('back within: the stored time is cleared and adding is allowed', async () => {
+    it('back within: nothing is refused or stopped', async () => {
       await install(10);
       await checkSeats(store, people(11), NOW);
-      const limit = await checkSeats(store, people(10), at(20 * DAY_MS));
+      const limit = await checkSeats(store, people(8), at(5 * DAY_MS));
       expect(limit).to.deep.include({
         over: 0,
         overSince: null,
+        refuseFrom: null,
+        daysLeft: null,
         refusing: false,
       });
-      expect(store.overSince()).to.equal(null);
+      expect(seatRoom(limit)).to.equal(2);
+      expect(storedOverSince(await store.read(SEAT_LIMIT_KEY))).to.equal(null);
+    });
+
+    it('back within after the paid features stopped: the connectors are told at once', async () => {
+      await store.write(UPGRADE_KEY, {
+        upgradedAt: at(-DAY_MS).toISOString(),
+        affected: false,
+      });
+      await install(10);
+      await checkSeats(store, people(11), NOW);
+      const later = at(15 * DAY_MS);
+      await publishPermissionSync(store, () => later);
+      expect(await store.read(PERMISSION_SYNC_LICENCE_KEY)).to.deep.include({
+        allowed: false,
+      });
+      await checkSeats(store, people(10), later);
+      expect(await store.read(PERMISSION_SYNC_LICENCE_KEY)).to.deep.include({
+        allowed: true,
+      });
     });
 
     it('over again: a new 14 days from the new time', async () => {
       await install(10);
       await checkSeats(store, people(11), NOW);
-      await checkSeats(store, people(10), at(20 * DAY_MS));
+      await checkSeats(store, people(10), at(7 * DAY_MS));
       const again = at(21 * DAY_MS);
       const limit = await checkSeats(store, people(11), again);
       expect(limit).to.deep.include({
@@ -431,24 +473,22 @@ describe('licence seat limit', () => {
       setActivityRepository();
     });
 
-    it('a bulk add crossing the limit during the warning adds everyone and starts the 14 days', async () => {
-      // Three people on three seats: exactly at the limit.
-      await seatsFull(null, 3);
-      expect(store.overSince()).to.equal(undefined);
+    it('a bulk add beyond the free seats fills them in the order given and refuses the rest', async () => {
+      // Three people on four seats.
+      await seatsFull(null, 4);
       const result = await invite(['new1@example.com', 'new2@example.com']);
-      expect(result).to.deep.include({ invited: 2, refused: [] });
-      expect(live()).to.have.length(5);
-      const limit = await installSeats(store);
-      expect(limit).to.deep.include({
-        seats: 3,
-        used: 5,
-        over: 2,
-        refusing: false,
+      expect(result).to.deep.include({
+        invited: 1,
+        refused: ['new2@example.com'],
+        refusedReason:
+          'Your license covers 4 users. Remove users or add seats to invite more.',
       });
-      expect(store.overSince()).to.be.a('string');
+      expect(live()).to.have.length(4);
+      expect(await installSeats(store)).to.deep.include({ used: 4, over: 0 });
+      expect(store.overSince()).to.equal(undefined);
     });
 
-    it('a bulk add once refused: re-invites go out, new and removed addresses are refused whole', async () => {
+    it('a bulk add with no free seat: re-invites go out, new and removed addresses are refused whole', async () => {
       await seatsFull(15);
       const result = await invite([
         'invited@example.com',
@@ -467,14 +507,14 @@ describe('licence seat limit', () => {
       expect(restored).to.deep.equal([]);
     });
 
-    it('a restore is refused once over for 14 days, and allowed on day 13', async () => {
-      await seatsFull(14);
+    it('a restore takes a seat too: refused with none free, allowed with one', async () => {
+      await seatsFull(null, 3);
       expect((await invite(['gone@example.com'])).refused).to.deep.equal([
         'gone@example.com',
       ]);
       expect(restored).to.deep.equal([]);
 
-      await seatsFull(13);
+      await seatsFull(null, 4);
       expect((await invite(['gone@example.com'])).restored).to.equal(1);
       expect(restored).to.deep.equal(['gone@example.com']);
     });
@@ -498,8 +538,27 @@ describe('licence seat limit', () => {
       );
     });
 
-    it('creating one user is refused once over for 14 days, and nothing is written', async () => {
+    it('addManyUsers says how many were refused even when the invitation mails fail, without their addresses (it is logged)', async () => {
       await seatsFull(15);
+      const next = sinon.stub();
+      sinon.stub(getOrgRepository(), 'getLive').resolves(null);
+      const users = controller();
+      sinon.stub(users as unknown as { sendInviteMail: () => Promise<number> }, 'sendInviteMail').resolves(500);
+      await users.addManyUsers(
+        {
+          user: { userId: 'u1', orgId: ORG, fullName: 'Admin' },
+          body: { emails: ['invited@example.com', 'new1@example.com'] },
+        } as never,
+        { status: sinon.stub().returnsThis(), json: sinon.stub() } as never,
+        next,
+      );
+      expect((next.firstCall.args[0] as Error).message).to.match(
+        /^[^@]*invitations[^@]* Not added for lack of seats: 1\. Your license covers 2 users\.[^@]*$/,
+      );
+    });
+
+    it('creating one user is refused with no free seat, and nothing is written', async () => {
+      await seatsFull(null, 3);
       const next = sinon.stub();
       await controller().createUser(
         {
@@ -525,7 +584,9 @@ describe('licence seat limit', () => {
         const users = getUserRepository();
         Object.assign(users, {
           listRemovedIdsByEmail: async (_org: string, email: string) =>
-            rows.filter((u) => u.email === email && u.isDeleted).map((u) => u._id),
+            rows
+              .filter((u) => u.email === email && u.isDeleted)
+              .map((u) => u._id),
           deleteRemoved: async (_org: string, id: string) => {
             const before = rows.length;
             rows = rows.filter((u) => !(u._id === id && u.isDeleted));
@@ -582,8 +643,8 @@ describe('licence seat limit', () => {
       });
     });
 
-    it('JIT sign-in is refused once over for 14 days, with words for the person signing in', async () => {
-      await seatsFull(15);
+    it('JIT sign-in is refused with no free seat, with words for the person signing in', async () => {
+      await seatsFull(null, 3);
       const jit = new JitProvisioningService(
         { error: sinon.stub() } as never,
         {
@@ -608,8 +669,8 @@ describe('licence seat limit', () => {
       expect(created).to.deep.equal([]);
     });
 
-    it('JIT sign-in during the warning creates the account', async () => {
-      await seatsFull(3);
+    it('JIT sign-in with a free seat creates the account', async () => {
+      await seatsFull(null, 4);
       const jit = new JitProvisioningService(
         { error: sinon.stub() } as never,
         {

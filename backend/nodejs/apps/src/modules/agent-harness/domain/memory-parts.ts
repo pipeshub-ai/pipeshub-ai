@@ -155,6 +155,12 @@ export const partVersionIdOf = (
 export const partitionKeyOf = (authorId: string): string =>
   `person:${authorId}`;
 
+/** The author of a `person:<authorId>` partition; null for any other key (no other kind holds parts). */
+export const authorOfPartition = (partitionKey: string): string | null =>
+  partitionKey.startsWith('person:') && partitionKey.length > 'person:'.length
+    ? partitionKey.slice('person:'.length)
+    : null;
+
 /** What a conversation must be for its parts to be registered (design 3.2, "What is ingested"). */
 export interface IngestibleSession {
   live: boolean;

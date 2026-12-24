@@ -146,6 +146,53 @@ existing `baselines/<label>.json` files already follow).
 - **First frame:** request sent → `conversation_created` SSE frame received by the client.
 - **LiveBus delta:** worker publishes a delta (timestamp in the frame) → SSE client receives it; the
   bench runs the client on the same host as the stack so clocks agree.
+- **The memory step inside admission and the worker's memory fetch** (a manual baseline, not a gate yet):
+  `MemoryService.admission` and `MemoryService.recallForRun` (the worker's pre-run fetch of the pin admission
+  made), timed by `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.bench.ts`
+  (`npm run bench:memory`; add `MONGO_IT_URI` and the `PG_TEST_*` variables for MongoDB and PostgreSQL). Each case
+  first checks what it was given (a kept-only scale must pin 20 current memories and the fetch must serve them), so
+  a change that empties admission fails instead of reading as a speed-up. Labels are source-free except in the
+  large-label rows, whose 2,000 sources per memory are answered by the in-memory records fake, not the records
+  service. No workflow runs it and no history is kept yet: rerun it by hand after any change to the memory read,
+  the ranking, the label check or the stores' indexes.
+
+  Measured at commit `e3df1f0383` (product code as `main` at `5d3179d403`) on 2026-12-20, three runs in one Node
+  process each on a shared 32-core host whose 1-minute load average was between 14 and 58 during the runs. 200
+  warm calls per case; milliseconds, each cell the median of the three runs with the range in brackets.
+
+  The three large-label rows were measured again at `a64d80e3b8` on 2026-12-21, also three runs on that shared host:
+  before it, the bench kept the records fake's call log (about 2 GB at this scale) and timed its collection. CPU
+  read 19 to 76% before and after each run (the limit for a run is 80%); the 1-minute load average was 13 to 35,
+  and 54 as the third run ended. Compare them with the other rows only roughly:
+
+  | Store | Memories | Admission p50, 1 client | Admission p95, 1 client | Admission p95, 16 clients | Fetch p95, 1 client | Fetch p95, 16 clients | First call |
+  |---|---|---|---|---|---|---|---|
+  | in-memory | 200 | 0.8 (0.8–1.5) | 2.2 (2.0–4.3) | 19.7 (18.2–30.6) | 0.1 (0.1–0.3) | 2.4 (1.7–4.4) | 3.4 (3.2–5.5) |
+  | in-memory | 1,000 | 1.1 (0.8–1.5) | 2.1 (1.3–3.2) | 16.6 (15.0–60.1) | 0.1 (0.1–0.1) | 0.9 (0.9–1.6) | 1.9 (1.4–2.1) |
+  | in-memory | 1,000 + 1,000 replaced | 0.5 (0.5–0.9) | 0.8 (0.6–1.4) | 11.8 (9.7–38.8) | 0.0 (0.0–0.0) | 0.1 (0.1–0.1) | 1.1 (1.1–3.9) |
+  | in-memory | 20, labels of 2,000 sources | 53.2 (43.9–82.5) | 74.9 (55.6–109) | 1284 (1044–1466) | 30.4 (19.1–33.0) | 536 (338–584) | 52.8 (43.7–80.2) |
+  | MongoDB 8 (replica set) | 200 | 7.5 (5.3–10.2) | 12.9 (11.0–20.0) | 124 (87.2–152) | 2.2 (1.7–6.2) | 15.7 (11.2–26.6) | 17.0 (14.3–60.8) |
+  | MongoDB 8 (replica set) | 1,000 | 8.0 (6.0–12.4) | 11.8 (9.8–21.5) | 115 (104–160) | 1.8 (1.2–3.8) | 14.4 (13.3–30.2) | 11.1 (6.8–12.0) |
+  | MongoDB 8 (replica set) | 1,000 + 1,000 replaced | 8.5 (8.0–13.2) | 14.6 (13.5–21.9) | 106 (105–179) | 0.0 (0.0–0.0) | 0.1 (0.1–0.1) | 10.5 (7.7–13.3) |
+  | MongoDB 8 (replica set) | 20, labels of 2,000 sources | 119 (63.8–121) | 147 (79.1–157) | 1219 (1051–2021) | 59.9 (52.9–87.9) | 744 (653–1193) | 96.9 (82.4–105) |
+  | PostgreSQL 17 (PgBouncer) | 200 | 2.6 (2.5–6.2) | 8.4 (8.0–15.2) | 37.6 (37.4–76.6) | 1.5 (1.2–5.4) | 9.6 (9.5–21.6) | 6.2 (5.2–10.7) |
+  | PostgreSQL 17 (PgBouncer) | 1,000 | 2.2 (2.0–5.9) | 7.5 (7.2–14.3) | 34.6 (33.0–81.6) | 1.1 (1.1–5.4) | 10.2 (8.7–22.6) | 2.5 (2.4–7.5) |
+  | PostgreSQL 17 (PgBouncer) | 1,000 + 1,000 replaced | 1.9 (1.4–4.9) | 7.3 (6.0–13.5) | 31.0 (24.3–48.0) | 0.0 (0.0–0.0) | 0.1 (0.1–0.1) | 2.2 (1.8–3.7) |
+  | PostgreSQL 17 (PgBouncer) | 20, labels of 2,000 sources | 51.6 (42.7–89.3) | 76.5 (61.6–110) | 655 (604–1234) | 19.4 (17.9–37.9) | 255 (236–394) | 61.6 (45.6–96.0) |
+
+  - **What a change must move to be seen:** between runs the same cell moved by up to about 2× (for example
+    in-memory 200, admission p95, 2.0 to 4.3 ms). A difference under about 2× in a single-client p95 is noise on
+    this host; measure a smaller one with paired runs on a quiet host.
+  - **Which column a budget is read against:** the admission SLO (row 4, p95 < 150 ms for the whole admission) is
+    a per-request number, read against the 1-client columns. The 16-client columns include queueing in one Node
+    process and are not a per-request budget.
+  - **"First call"** is one sample per scale, the first admission on a fresh org; the first scale of a run also
+    carries the process's JIT and connection warm-up. It is not a cold-store number.
+  - **The "replaced" rows** have their replaced memories newest, so the step's 200-row read holds only them and
+    ranks nothing current: they measure that bug, not the fixed read, and so pin and fetch nothing.
+  - **Large labels** are where the time goes: 20 memories with 2,000-source labels put admission's single-client
+    p95 at 75 to 150 ms across the stores, and the fetch alone (which on this commit reads and returns the labels
+    without checking them) at about 20 to 60 ms. A re-check at the fetch adds the label check to that.
 
 ### 6. Recovery after lease expiry
 
