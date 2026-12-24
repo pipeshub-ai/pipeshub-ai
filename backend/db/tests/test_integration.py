@@ -1,6 +1,8 @@
 """Integration tests against real PostgreSQL (every version in MIGRATE_TEST_PG_BINS). See conftest.py."""
+import contextlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -413,17 +415,14 @@ def test_add_partition_secures_a_leaf_that_an_interrupted_run_left_unattached(au
 
 # ---- real PgBouncer (set MIGRATE_TEST_PGBOUNCER to the binary) ------------------------------------------------------
 
-@pytest.mark.parametrize("pool_size", [1, 8])
-def test_pooler_is_refused(db, tmp_path, pool_size):
-    import os
-    import shutil
-    import subprocess
+@contextlib.contextmanager
+def _pgbouncer(cluster, name, tmp_path, users, pool_size=2):
+    """A real PgBouncer in transaction mode with the kernel's reset settings, in front of ``name``; yields its port."""
     pgb = os.environ.get("MIGRATE_TEST_PGBOUNCER") or shutil.which("pgbouncer")
     if not pgb:
         pytest.skip("no pgbouncer (set MIGRATE_TEST_PGBOUNCER)")
-    cluster, name = db
     port = _free_port(cluster.port + 100)
-    (tmp_path / "users.txt").write_text(f'"{MIGRATE}" ""\n')
+    (tmp_path / "users.txt").write_text("".join(f'"{u}" ""\n' for u in users))
     (tmp_path / "pgb.ini").write_text(f"""[databases]
 {name} = host=127.0.0.1 port={cluster.port} dbname={name}
 [pgbouncer]
@@ -444,17 +443,24 @@ logfile = {tmp_path}/pgb.log
     try:
         for _ in range(200):
             try:
-                psycopg.connect(host="127.0.0.1", port=port, user=MIGRATE, dbname=name).close()
+                psycopg.connect(host="127.0.0.1", port=port, user=users[0], dbname=name).close()
                 break
             except psycopg.Error:
                 time.sleep(0.1)
+        yield port
+    finally:
+        p.terminate()
+        p.wait(timeout=10)
+
+
+@pytest.mark.parametrize("pool_size", [1, 8])
+def test_pooler_is_refused(db, tmp_path, pool_size):
+    cluster, name = db
+    with _pgbouncer(cluster, name, tmp_path, [MIGRATE], pool_size) as port:
         r = run_migrate(f"postgresql+psycopg://{MIGRATE}@127.0.0.1:{port}/{name}")
         assert r.returncode == 2 and "connection pooler" in r.stdout, r.stdout
         with connect(cluster, name) as c:                                             # and nothing was applied
             assert c.execute("SELECT to_regclass('kernel.schema_epoch')").fetchone()[0] is None
-    finally:
-        p.terminate()
-        p.wait(timeout=10)
 
 
 # ---- a killed runner does not leave its work running --------------------------------------------------------
@@ -483,6 +489,127 @@ def test_killed_runner_backend_is_cancelled(db, tmp_path):
         assert n == 0 and locks == 0
     finally:
         p.kill()
+
+
+
+# ---- a lock the upgrade needs is held: bounded retries, the holder named, readers not held behind the wait ---------------------
+
+def _probe_then(tmp_path, cluster, name, second_sql, extra=""):
+    """probe_0001 (table probe.t1, 1,000 rows) applied, then probe_0002 (``second_sql``, ``extra`` module attributes) pending. Returns the
+    environment that runs the pending revision."""
+    d = write_probe(tmp_path, second_sql=second_sql)
+    (d / "0002_p.py").rename(tmp_path / "0002_p.py.held")
+    env = edition_with(tmp_path, d)
+    assert run_migrate(cluster.url(name, MIGRATE), **env).returncode == 0
+    (tmp_path / "0002_p.py.held").rename(d / "0002_p.py")
+    if extra:
+        (d / "0002_p.py").write_text((d / "0002_p.py").read_text().replace("def upgrade():", f"{extra}\ndef upgrade():", 1))
+    with connect(cluster, name) as c:
+        c.execute("INSERT INTO probe.t1 (id) SELECT generate_series(1, 1000)")
+    return env
+
+
+def _holder(cluster, name, sql="SELECT count(*) FROM probe.t1", snapshot=False):
+    """A session idle in a transaction that ran ``sql``: it keeps the locks that took, and with ``snapshot`` its snapshot too."""
+    h = psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name, application_name="lock-holder")
+    if snapshot:
+        h.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+    h.execute(sql)
+    return h
+
+
+def _upgrade_waits_on(cluster, name, holder_pid, timeout=60.0):
+    """Block until a session of the migrate login waits for a lock that ``holder_pid`` holds."""
+    deadline = time.monotonic() + timeout
+    with connect(cluster, name) as c:
+        while time.monotonic() < deadline:
+            if c.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = %s AND %s = ANY(pg_blocking_pids(pid))",
+                         (MIGRATE, holder_pid)).fetchone()[0]:
+                return
+            time.sleep(0.05)
+    raise AssertionError("the upgrade never waited for the holder")
+
+
+def test_a_held_lock_ends_the_upgrade_at_its_deadline_and_names_the_holder(db, tmp_path):
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    with _holder(cluster, name) as h:
+        pid = h.info.backend_pid
+        t0 = time.monotonic()
+        r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="6", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+        took = time.monotonic() - t0
+    out = r.stdout + r.stderr
+    assert r.returncode == 7, out
+    assert took < 6 + 15, took                                         # the deadline, one last attempt and the start-up of the runner
+    named = set(re.findall(r"pid (\d+) ", out.split("held after", 1)[-1]))
+    assert named == {str(pid)} and "login postgres" in out and "application lock-holder" in out, out   # only the holder: never the runner's own sessions
+    assert "SELECT count(*)" not in out                                # no query text
+    with connect(cluster, name) as c:                                  # nothing of the revision stays
+        assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 0
+
+
+def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_rows(db, tmp_path):
+    """The table's lock is the last step of the revision, so what readers wait behind is the upgrade's lock wait, not its hold (that one lasts
+    to its commit)."""
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    errors: list[str] = []
+    reads = 0
+    with _pgbouncer(cluster, name, tmp_path, ["postgres"]) as port, _holder(cluster, name) as h:
+        p = start_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_RETRY_BASE_S="0.1", **env)
+        try:
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)
+            stop = time.monotonic() + 4.0
+            with psycopg.connect(host="127.0.0.1", port=port, user="postgres", dbname=name, autocommit=True) as reader:
+                while time.monotonic() < stop:                         # a reader of the query class: it waits 2 s for a lock at most
+                    try:
+                        with reader.transaction():
+                            reader.execute("SET LOCAL lock_timeout = '2s'")
+                            reader.execute("SELECT count(*) FROM probe.t1").fetchone()
+                        reads += 1
+                    except psycopg.errors.LockNotAvailable as exc:
+                        errors.append(str(exc).splitlines()[0])
+            h.commit()
+            out, _ = p.communicate(timeout=120)
+        finally:
+            p.kill()
+    assert errors == [] and reads > 0, (errors, reads)
+    assert p.returncode == 0 and "lock timeout, retrying" in out, out
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 1
+
+
+def test_a_long_transaction_on_another_table_or_a_snapshot_holds_up_no_upgrade(db, tmp_path):
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    with _holder(cluster, name, "SELECT count(*) FROM kernel.settings"), _holder(cluster, name, "SELECT now()", snapshot=True):
+        t0 = time.monotonic()
+        r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="30", **env)
+        took = time.monotonic() - t0
+    assert r.returncode == 0 and "lock timeout" not in r.stdout, r.stdout
+    assert took < 30, took
+
+
+def test_an_online_index_build_that_waits_for_an_older_transaction_names_it(db, tmp_path):
+    """CREATE INDEX CONCURRENTLY waits for every transaction with an older snapshot, which may hold no lock on the table at all."""
+    from db.migrate import PROGRESS_EVERY_S
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "CREATE INDEX IF NOT EXISTS t1_id_idx ON probe.t1 (id)",
+                      extra='ONLINE_INDEXES = [{"table": "probe.t1", "name": "t1_id_idx", "cols": "id"}]')
+    with _holder(cluster, name, "SELECT now()", snapshot=True) as h:
+        pid = h.info.backend_pid
+        p = start_migrate(cluster.url(name, MIGRATE), **env)
+        try:
+            _upgrade_waits_on(cluster, name, pid)
+            time.sleep(PROGRESS_EVERY_S + 1.5)                         # one progress report while it waits
+            h.commit()
+            out, _ = p.communicate(timeout=120)
+        finally:
+            p.kill()
+    assert p.returncode == 0, out
+    waits = [line for line in out.splitlines() if "probe.t1_id_idx: waiting for pid" in line]
+    assert waits and all(f"pid {pid} " in w and "application lock-holder" in w for w in waits), out
+    assert "SELECT now()" not in out
 
 
 def test_profile_fence_is_volatile_read_committed_and_callable_by_the_login(db):

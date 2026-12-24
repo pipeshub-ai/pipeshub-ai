@@ -714,6 +714,21 @@ def test_a_bad_lock_timeout_is_a_configuration_error_before_any_connection(monke
     assert "PG_MIGRATE_LOCK_TIMEOUT_S" in str(excinfo.value)
 
 
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-5", "0.5", "nan", "inf"])
+def test_a_bad_ddl_wait_is_a_configuration_error_before_any_connection(monkeypatch, capsys, raw):
+    monkeypatch.setenv("PG_MIGRATE_DDL_WAIT_S", raw)
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://nobody@127.0.0.1:1/none")
+    assert migrate.main(["upgrade"]) == migrate.EXIT_CONFIG
+    out = capsys.readouterr().out
+    assert "PG_MIGRATE_DDL_WAIT_S" in out and "cannot connect" not in out, out
+
+
+def test_the_migration_session_waits_for_a_lock_as_long_as_every_other_ddl_step():
+    from db.lib import ddl
+    env = (Path(lint.__file__).parent / "env.py").read_text()
+    assert f"-c lock_timeout={ddl.LOCK_WAIT} " in env and ddl.LOCK_WAIT == "1s"      # below the 2 s an application unit waits for a lock
+
 def test_no_shipped_table_uses_the_lineage_class():
     """The `lineage` row policy is a hook for deployments that add a parent hierarchy; no table shipped here may register it."""
     import re
