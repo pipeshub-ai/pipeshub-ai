@@ -96,9 +96,10 @@ is optional and needs the internet anyway). The PostgreSQL services run only und
 host and `docker load` them under these names. With every image on the host, `install.sh --no-pull` and
 `--offline-bundle` build nothing (each image must be there for the platform its service runs on: the service's
 `platform:`, else `DOCKER_DEFAULT_PLATFORM`, when one is set); by hand, start with `docker compose up -d --no-build`,
-as Compose otherwise rebuilds the migration job's image on every `up`. Such a run also keeps the migration image it
-finds: after updating the checkout, build and load it again (on a connected host, run without `--no-pull`, or with
-`--build`). With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
+as Compose otherwise rebuilds the migration job's image on every `up`. The installer uses the migration image it finds
+only when it was built from this checkout (the image records a digest of its source, `backend/db/source-digest.sh`).
+Otherwise it names the image, and Compose rebuilds it, which needs the internet. On an air-gapped host, build it from
+this checkout on a connected host and `docker load` it again. With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
 `PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring
 overlay takes `PROMETHEUS_IMAGE` and `GRAFANA_IMAGE`.
 

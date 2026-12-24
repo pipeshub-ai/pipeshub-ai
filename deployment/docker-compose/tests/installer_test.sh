@@ -674,7 +674,7 @@ check "and stamps it with the installer's script before anything else writes to 
       "build --quiet --file "*" --target source --output type=local,dest="*)
         [[ -z "${EXPORT_FAILS:-}" ]] || return 1
         for arg in "$@"; do [[ "$arg" != type=local,dest=* ]] || cp -R "$_src" "${arg#type=local,dest=}/app"; done ;;
-      "run --rm --network none "*" --entrypoint cat migrate:1 /app/source-sha256")
+      "run --rm --network none "*"--entrypoint cat migrate:1 /app/source-sha256")
         [[ -n "${STAMP:-}" ]] && printf '%s\n' "$STAMP" ;;
       *" config")
         [[ -z "${CONFIG_FAILS:-}" ]] || return 1

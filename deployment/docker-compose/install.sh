@@ -278,8 +278,8 @@ Options:
       --build          Build image locally from source instead of pulling from Docker Hub
       --no-pull        Do not refresh the image; start from the locally cached one
                        (air-gapped hosts, or to keep a known-good/old image). With every
-                       image cached it builds none either, so the migration image stays as
-                       it is: after updating the checkout, run without --no-pull or with --build
+                       image cached it builds none either, unless the migration image was
+                       built from another checkout: that one is rebuilt from this checkout
       --offline-bundle MANIFEST
                        Air-gapped install from the release's offline bundle: checks its
                        signature offline (needs cosign on the host), then each file's
@@ -6693,20 +6693,28 @@ compose_up() {
   docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
 _UP_ARGS=()
-# "IMAGE PLATFORM" for each service Compose would start; PLATFORM is the service's own, blank when it sets none. A
-# service with no image is the one Compose builds and names PROJECT-SERVICE. The canonical `config` output is read:
-# service names at two spaces under `services:`, their keys at four.
+# "IMAGE PLATFORM CONTEXT DOCKERFILE" for each service Compose would start, "-" for a blank field: PLATFORM is the
+# service's own, and CONTEXT and DOCKERFILE its build's. A service with no image is the one Compose builds and names
+# PROJECT-SERVICE. The canonical `config` output is read: service names at two spaces under `services:`, their keys
+# at four, the build's at six.
 compose_images_and_platforms() {
   local config
   config="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null)" || return 1
   awk -v project="$PROJECT_NAME" '
-    function value(line) { sub(/^    [a-z_]+: */, "", line); gsub(/^["\047]|["\047]$/, "", line); return line }
-    function flush() { if (svc != "") print (img != "" ? img : project "-" svc), plat; svc = ""; img = ""; plat = "" }
+    function value(line) { sub(/^ +[a-z_]+: */, "", line); gsub(/^["\047]|["\047]$/, "", line); return line }
+    function or_dash(v) { return v != "" ? v : "-" }
+    function flush() {
+      if (svc != "") print (img != "" ? img : project "-" svc), or_dash(plat), or_dash(ctx), or_dash(df)
+      svc = ""; img = ""; plat = ""; ctx = ""; df = ""; in_build = 0
+    }
     /^[^ ]/ { flush(); in_services = ($0 == "services:"); next }
     !in_services { next }
     /^  [^ ]/ { flush(); svc = $1; sub(/:$/, "", svc); next }
+    /^    [^ ]/ { in_build = ($0 == "    build:") }
     /^    image:/ { img = value($0) }
     /^    platform:/ { plat = value($0) }
+    in_build && /^      context:/ { ctx = value($0) }
+    in_build && /^      dockerfile:/ { df = value($0) }
     END { flush() }' <<<"$config"
 }
 
@@ -6737,24 +6745,43 @@ image_on_host() {
   platforms_match "$2" "$have"
 }
 
+# Whether the migration image IMAGE was built from this checkout: the digest its build stamped (backend/db/Dockerfile)
+# is the one db/source-digest.sh gives the files the Dockerfile's source stage takes from CONTEXT. The tag alone is
+# shared by every project on the Docker host and by older checkouts. args: image platform context dockerfile
+migrate_image_is_this_checkouts() {
+  local out want have
+  out="$(mktemp -d)" || return 1
+  want="$(docker build --quiet --file "$3/$4" --target source --output "type=local,dest=$out" "$3" </dev/null >/dev/null 2>&1 \
+    && sh "$3/backend/db/source-digest.sh" "$out/app" 2>/dev/null)"
+  rm -rf "$out"
+  have="$(docker run --rm --network none ${2:+--platform "$2"} --entrypoint cat "$1" /app/source-sha256 </dev/null 2>/dev/null)"
+  [[ -n "$want" && "$have" == "$want" ]]
+}
+
 # args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, for
-# the platform its service runs on (its own, else DOCKER_DEFAULT_PLATFORM, as Compose picks it), it builds none.
-# Compose rebuilds a pull_policy: build image (the migration job's) on every up, from the internet, which an offline
-# host lacks. An image that is missing is still pulled or built, as before.
+# the platform its service runs on (its own, else DOCKER_DEFAULT_PLATFORM, as Compose picks it), and the migration
+# image built from this checkout, it builds none. Compose rebuilds a pull_policy: build image (the migration job's) on
+# every up, from the internet, which an offline host lacks. An image that is missing or from another checkout is still
+# pulled or built, as before.
 no_build_when_images_cached() {
   _UP_ARGS=()
   [[ "$1" != true ]] || return 0
-  local images img platform missing=""
+  local images img platform ctx df missing="" other="" same=""
   images="$(compose_images_and_platforms)" || return 0
-  while read -r img platform; do
+  while read -r img platform ctx df; do
+    [[ "$platform" != - ]] || platform=""
     platform="${platform:-${DOCKER_DEFAULT_PLATFORM:-}}"
-    [[ -z "$img" ]] || image_on_host "$img" "$platform" || missing+=" $img${platform:+ ($platform)}"
+    [[ -n "$img" ]] || continue
+    if ! image_on_host "$img" "$platform"; then
+      missing+=" $img${platform:+ ($platform)}"
+    elif [[ "$df" == backend/db/Dockerfile && " $same " != *" $img "* && " $other " != *" $img "* ]]; then
+      # the migration job and its workers run one image: checked once
+      if migrate_image_is_this_checkouts "$img" "$platform" "$ctx" "$df"; then same+=" $img"; else other+=" $img"; fi
+    fi
   done <<<"$images"
-  if [[ -n "$missing" ]]; then
-    warn "Not on this host:${missing}. Compose pulls or builds them, which needs the internet; on an air-gapped host, docker load them first (air-gapped-install.md)."
-    return 0
-  fi
-  _UP_ARGS=(--no-build)
+  [[ -z "$missing" ]] || warn "Not on this host:${missing}. Compose pulls or builds them, which needs the internet; on an air-gapped host, docker load them first (air-gapped-install.md)."
+  [[ -z "$other" ]] || warn "Built from another checkout:${other}. Compose builds it from this one, which needs the internet; on an air-gapped host, build it from this checkout and docker load it first (air-gapped-install.md)."
+  [[ -n "$missing$other" ]] || _UP_ARGS=(--no-build)
 }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 

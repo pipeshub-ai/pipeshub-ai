@@ -3,15 +3,21 @@
 # Build from the repository root:  docker build -f backend/db/Dockerfile -t pipeshubai/pipeshub-migrate .
 # Pinned by digest (SEC-SC-11; an OCI index: linux/amd64 and linux/arm64), the same base as Dockerfile.base. To bump,
 # resolve the digest of the new tag and run the migration tests on a fresh database.
+# The tool's source. install.sh exports this stage (--target source) and runs db/source-digest.sh on it, so it reads the
+# same files, after .dockerignore, that the image gets.
+FROM scratch AS source
+COPY backend/db /app/db
+# The extra-migration-locations list is read from here by file path (see db/locations.py).
+COPY backend/python/app/edition.py /app/python/app/edition.py
+
 FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
 
 WORKDIR /app
 COPY backend/db/requirements.lock /tmp/requirements.lock
 RUN pip install --no-cache-dir --require-hashes --no-deps -r /tmp/requirements.lock && rm /tmp/requirements.lock
 
-COPY backend/db /app/db
-# The extra-migration-locations list is read from here by file path (see db/locations.py).
-COPY backend/python/app/edition.py /app/python/app/edition.py
+COPY --from=source /app /app
+RUN sh /app/db/source-digest.sh /app > /app/source-sha256
 
 RUN useradd --uid 1000 --no-create-home migrate
 USER 1000
