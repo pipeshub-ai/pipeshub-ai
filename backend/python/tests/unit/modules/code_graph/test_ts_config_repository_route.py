@@ -6,11 +6,17 @@ facts_from_blob_record, then a full edge build reading it through the facts sour
 """
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from app.models.blocks import DataFormat
 from app.modules.code_graph import facts_source
-from app.modules.code_graph.facts_source import facts_from_blob_record
+from app.modules.code_graph.facts_source import (
+    _source_text,
+    facts_from_blob_record,
+    structured_fields_from_source,
+)
 from app.modules.parsers.json.json_parser import JSONParser
 from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.transformers.blob_storage import clean_stored_record
@@ -111,8 +117,8 @@ async def test_a_json_parsed_config_still_reads_as_before() -> None:
 
 # -- reading the stored lines is exact, safe and lazy ----------------------------------------------------------
 
-def _blob_of(text: str) -> dict:
-    container = plain_text_to_blocks(text, DataFormat.CODE)
+def _blob_of(text: str, data_format: DataFormat = DataFormat.CODE) -> dict:
+    container = plain_text_to_blocks(text, data_format)
     return {"block_containers": container.model_dump(mode="json", exclude_none=True)}
 
 
@@ -163,3 +169,56 @@ def test_two_configs_read_their_own_settings() -> None:
     one = facts_from_blob_record("a", _blob_of('{"compilerOptions": {"baseUrl": "a"}}'))
     two = facts_from_blob_record("b", _blob_of('{"compilerOptions": {"baseUrl": "b"}}'))
     assert (one.data_fields(), two.data_fields()) == ({"compilerOptions.baseUrl": "a"}, {"compilerOptions.baseUrl": "b"})
+
+
+def test_a_txt_line_blob_reads_like_a_code_one() -> None:
+    """Repository blobs stored between #7071 and #7279 hold `txt` line blocks."""
+    text = "{\n" + "".join(f'  "k{i}": {i},\n' for i in range(400)) + '  "compilerOptions": {"baseUrl": "src"}\n}'
+    blob = _blob_of(text, DataFormat.TXT)
+    assert len(blob["block_containers"]["blocks"]) > 1
+    assert facts_from_blob_record("cfg", blob).data_fields()["compilerOptions.baseUrl"] == "src"
+
+
+def test_a_config_blob_with_no_blocks_is_unread_not_a_crash() -> None:
+    assert facts_from_blob_record("cfg", {"block_containers": {"blocks": []}}).data_fields() == {}
+
+
+@pytest.mark.parametrize("text", [
+    '{"compilerOptions": {"baseUrl": ' + "9" * 5000 + "}}",       # int over the digit limit: ValueError, not JSONDecodeError
+    '{"compilerOptions": {"baseUrl": "\\ud800"}}',                 # a lone surrogate escape: valid JSON, not encodable
+], ids=["huge-int", "lone-surrogate"])
+def test_a_config_python_cannot_hold_is_unread_not_a_crash(text: str) -> None:
+    assert facts_from_blob_record("cfg", _blob_of(text)).data_fields() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_build_survives_a_config_with_a_lone_surrogate() -> None:
+    graph = await _repo({})
+    graph.code_files["cfg"] = "web/tsconfig.json"
+    graph.blobs["cfg"] = _blob_of('{"compilerOptions": {"baseUrl": "\\ud800"}}')
+    result = await _build(graph)
+    assert result.ts_configs_unread == 1
+    assert _import_targets(graph) == {"web/src/lib/http.ts"}
+
+
+def test_a_block_without_a_line_number_starts_a_new_line() -> None:
+    """A block of unknown place is set on a new line, so a `//` comment before it cannot swallow it."""
+    blocks = [{"format": "code", "data": '{"a": 1, // c'}, {"format": "code", "data": '"b": 2}'}]
+    assert structured_fields_from_source(_source_text(blocks)) == {"a": "1", "b": "2"}
+
+
+@pytest.mark.asyncio
+async def test_configs_are_parsed_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
+    real = facts_source.structured_fields_from_source
+
+    def spy(text: str) -> dict:
+        seen.append(threading.get_ident())
+        return real(text)
+    monkeypatch.setattr(facts_source, "structured_fields_from_source", spy)
+    graph = await _repo({})
+    graph.code_files["cfg"] = "web/tsconfig.json"
+    graph.blobs["cfg"] = await _stored_blob("tsconfig.json", TSCONFIG)
+    result = await _build(graph)
+    assert result.ts_configs_unread == 0
+    assert seen and threading.get_ident() not in seen

@@ -144,7 +144,7 @@ def _source_text(blocks: list) -> str | None:
             continue
         cite = block.get("citation_metadata")
         start = cite.get("line_number") if isinstance(cite, dict) else None
-        start = start if isinstance(start, int) and start >= line else line
+        start = start if isinstance(start, int) and start >= line else line + 1   # unknown place: break, never glue
         parts.append("\n" * (start - line))
         parts.append(text)
         line = start + text.count("\n")
@@ -155,10 +155,11 @@ def structured_fields_from_source(text: str) -> dict[str, str]:
     """*text* read the way the JSON parser reads a data file, as ``structured_fields``; empty when it is not JSON."""
     try:
         data = _loads_allowing_comments(text.removeprefix("\ufeff"))   # the JSON route drops a BOM too (decode_text)
+        container = JSONParser().parse_data(data, "tsconfig.json")   # raises UnicodeEncodeError on a lone surrogate
+        blocks = container.model_dump(mode="json", exclude_none=True).get("blocks") or []
     except (ValueError, RecursionError):
         return {}
-    container = JSONParser().parse_data(data, "tsconfig.json")
-    return _structured_fields(container.model_dump(mode="json", exclude_none=True).get("blocks") or [])
+    return _structured_fields(blocks)
 
 
 _FIELD_KEY = re.compile(r"(?:^|, )([^\s:,]+): ")
