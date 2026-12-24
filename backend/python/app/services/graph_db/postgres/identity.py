@@ -329,7 +329,8 @@ class IdentityMixin(PgBase):
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_org_apps */ SELECT a.doc FROM graph.edges e JOIN graph.nodes a
             ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id WHERE e.org_id = $1 AND e.coll = 'orgAppRelation' AND e.from_id = $1
             AND (NOT $2 OR coalesce((a.doc->>'isActive')::boolean, false)) AND ($3::text IS NULL OR a.doc->>'type' = $3)
-            AND ($4::text[] IS NULL OR a.id = ANY($4::text[]))""",
+            AND ($4::text[] IS NULL OR a.id = ANY($4::text[]))
+            AND __OF_NO_OTHER_ORG__""".replace("__OF_NO_OTHER_ORG__", access_sql.app_of_no_other_org("a", "$1")),
                                                   current_org_id(), active_only, app_type, app_ids), transaction)
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
@@ -1091,8 +1092,9 @@ class IdentityMixin(PgBase):
         rows = await self._id_rows("""/* pipeshub:graph.check_connector_name_exists */ SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
               AND n.doc->>'scope' = $4 AND lower(regexp_replace(n.doc->>'name', '^\\s+|\\s+$', '', 'g')) = lower(regexp_replace($3, '^\\s+|\\s+$', '', 'g'))
               AND (($5::boolean AND n.doc->>'createdBy' = $6) OR (NOT $5::boolean AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = 'orgAppRelation'
-                    AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)))
-              AND ($7::text IS NULL OR n.id <> $7) AND coalesce(n.doc->>'status', '') <> 'DELETING' LIMIT 1""",
+                    AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id) AND __OF_NO_OTHER_ORG__))
+              AND ($7::text IS NULL OR n.id <> $7) AND coalesce(n.doc->>'status', '') <> 'DELETING' LIMIT 1""".replace(
+                  "__OF_NO_OTHER_ORG__", access_sql.app_of_no_other_org("n", "$1")),
                                   [current_org_id(), collection, instance_name, scope, scope == "personal", user_id, exclude_connector_id or None],
                                   transaction)
         return bool(rows)
@@ -1532,7 +1534,8 @@ class IdentityMixin(PgBase):
         know = await self._agent_targets(agent_ids, "agentHasKnowledge", "agentKnowledge", transaction)
         ids = sorted({k.get("connectorId") for ks in know.values() for k in ks if k.get("connectorId")})
         apps = {r["id"]: _doc(r["doc"]) for r in await self._id_rows(
-            "/* pipeshub:graph.agent_knowledge_apps */ SELECT id, doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [current_org_id(), ids], transaction)} if ids else {}
+            "/* pipeshub:graph.agent_knowledge_apps */ SELECT id, doc FROM graph.nodes a WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[]) AND "
+            + access_sql.app_of_no_other_org("a", "$1"), [current_org_id(), ids], transaction)} if ids else {}
         for aid, ks in know.items():
             for k in ks:
                 raw, cid = k.get("filters"), k.get("connectorId")

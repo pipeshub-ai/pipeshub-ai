@@ -3128,6 +3128,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER edge._from == @org_id
                     FOR doc IN @@collection
                         FILTER doc._id == edge._to
+                        FILTER {aql_app_of_no_other_org("doc", "PARSE_IDENTIFIER(edge._from).key")}
                         FILTER doc.scope == @scope
                         FILTER LOWER(TRIM(doc.name)) == @normalized_name
                         FILTER {aql_app_not_deleting("doc")}
@@ -3756,15 +3757,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }
 
             # The caller's org only; an App the orgId backfill could not stamp is
-            # still found through its org relation.
-            if org_id:
-                query += (
-                    " FILTER doc.orgId == @org_id OR (doc.orgId == null AND LENGTH("
-                    "FOR e IN @@org_app FILTER e._from == CONCAT('organizations/', @org_id)"
-                    " AND e._to == doc._id LIMIT 1 RETURN 1) > 0)\n"
-                )
-                bind_vars["org_id"] = org_id
-                bind_vars["@org_app"] = CollectionNames.ORG_APP_RELATION.value
+            # still found through the org relation above.
+            query += f" FILTER {aql_app_of_no_other_org('doc', '@org_id')}\n"
+            bind_vars["org_id"] = org_id
 
             if weighs_limit:
                 query += _aql_access_limit_filter()
@@ -12491,7 +12486,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
     ) -> list[dict]:
         """
-        Get organization apps. No organization has none (a blank start vertex is an error in AQL).
+        Get organization apps: those it links whose orgId names no other one. No organization has none (a blank start vertex is an error in AQL).
         """
         if not org_id:
             return []
@@ -12503,6 +12498,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR app IN OUTBOUND
                 CONCAT('{CollectionNames.ORGS.value}/', @org_id)
                 {CollectionNames.ORG_APP_RELATION.value}
+            FILTER {aql_app_of_no_other_org("app", "@org_id")}
             {active_filter}
             {type_filter}
             {ids_filter}
@@ -16976,6 +16972,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER edge._from == @org_id
                     FOR doc IN {collection}
                         FILTER doc._id == edge._to
+                        FILTER {aql_app_of_no_other_org("doc", "PARSE_IDENTIFIER(edge._from).key")}
                         FILTER doc.scope == @scope
                         FILTER LOWER(TRIM(doc.name)) == @normalized_name
                         RETURN doc._key
@@ -33117,8 +33114,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER knowledge != null
 
                     LET app_doc = DOCUMENT(CONCAT('{CollectionNames.APPS.value}/', knowledge.connectorId))
-                    // Only an app of the agent's organisation (through its org edge) is resolved; another org's reads as UNKNOWN.
-                    LET connector_instance = app_doc != null AND @org_id != null AND LENGTH(
+                    // Only an app of the agent's organisation (its org edge, and an orgId that names no other) is resolved; another org's reads as UNKNOWN.
+                    LET connector_instance = app_doc != null AND @org_id != null AND {aql_app_of_no_other_org("app_doc", "@org_id")} AND LENGTH(
                         FOR oe IN {CollectionNames.ORG_APP_RELATION.value}
                             FILTER oe._from == CONCAT('{CollectionNames.ORGS.value}/', @org_id) AND oe._to == app_doc._id
                             LIMIT 1
@@ -33645,8 +33642,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER knowledge != null
 
                             LET app_doc2 = DOCUMENT(CONCAT('{CollectionNames.APPS.value}/', knowledge.connectorId))
-                            // Only an app of the agent's organisation (through its org edge) is resolved; another org's reads as UNKNOWN.
-                            LET connector_instance2 = app_doc2 != null AND @org_id != null AND LENGTH(
+                            // Only an app of the agent's organisation (its org edge, and an orgId that names no other) is resolved; another org's reads as UNKNOWN.
+                            LET connector_instance2 = app_doc2 != null AND @org_id != null AND {aql_app_of_no_other_org("app_doc2", "@org_id")} AND LENGTH(
                                 FOR oe IN {CollectionNames.ORG_APP_RELATION.value}
                                     FILTER oe._from == CONCAT('{CollectionNames.ORGS.value}/', @org_id) AND oe._to == app_doc2._id
                                     LIMIT 1

@@ -38,8 +38,11 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import licence_lift
+from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import AppUserGroup
+from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.services.permissions.structure_generation import structure_generation_of
+from app.services.principal_lifecycle import org_purge
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.graph_db.test_full_sync_unlink_real_backends import (
     _app_doc,
@@ -57,6 +60,7 @@ from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from pathlib import Path
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("licence-gate-write-it")
@@ -957,6 +961,19 @@ async def a_connector_that_names_another_org_is_in_no_list(graph: object, org_id
         for name in shapes:
             app = await graph.get_document(ids[name], CollectionNames.APPS.value)
             assert await registry.belongs_to_org(app, org_id) == (not name.startswith("foreign")), name
+
+        mine = {"own", "ownPersonal", "blank"}
+        assert {names[k] for a in await graph.get_org_apps(org_id, raise_on_error=True) if (k := a.get("_key") or a.get("id")) in names} == mine
+        assert {names[a.get("_key") or a.get("id")] for a in await graph.get_org_apps(org_id, active_only=False, app_ids=list(names))} == mine
+        # A foreign one does not take a name in this org.
+        for name in ("own", "blank", "foreignOpen", "foreignLimited"):
+            taken = not name.startswith("foreign")
+            assert await graph.check_connector_name_exists(CollectionNames.APPS.value, ids[name], "team", org_id, creator[1]) == taken, name
+            assert await graph.check_connector_name_uniqueness(
+                ids[name], "team", org_id, creator[1], CollectionNames.APPS.value, CollectionNames.ORG_APP_RELATION.value) == (not taken), name
+        publications = KnowledgePublications(graph, None)
+        for name in shapes:
+            assert (await publications.container(org_id, f"apps/{ids[name]}") is not None) == (name in mine), name
     finally:
         await graph.delete_nodes_and_edges(list(names), CollectionNames.APPS.value)
 
@@ -1073,3 +1090,81 @@ async def test_an_old_runs_finalizer_that_limits_over_a_licensed_new_owner_is_li
         assert await _readable(sync, sync.bob) == {"m2"}
     finally:
         await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
+
+
+async def test_erasing_an_org_leaves_a_connector_that_names_another_org_in_place(sync: _Sync, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org links four of its own (the fixture's connector, a collection that names it, a connector and a collection that name no org) and a
+    connector and a collection, with a file, that name another org. Its delete stops its own connectors only, and its erase deletes its own
+    connectors and collections only."""
+    graph, org_id, now = sync.graph, sync.org_id, sync.now
+    run, elsewhere = uuid.uuid4().hex[:10], uuid.uuid4().hex[:24]
+    kb = Connectors.KNOWLEDGE_BASE.value
+    own_kb, blank_kb, foreign_kb, blank, foreign = (f"{name}-{run}" for name in ("ownKb", "blankKb", "foreignKb", "blank", "foreign"))
+    file = f"file-{run}"
+    stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+    deleted: list[str] = []
+    released: list[str] = []
+
+    async def finish_delete(_org: str, kb_id: str) -> dict:
+        deleted.append(kb_id)
+        await graph.delete_nodes_and_edges([kb_id], CollectionNames.APPS.value)
+        return {"success": True}
+
+    async def release_storage(kb_id: str) -> bool:
+        released.append(kb_id)
+        return True
+
+    async def left() -> set[str]:
+        return {k for k in (sync.connector_id, own_kb, blank_kb, foreign_kb, blank, foreign) if await graph.get_document(k, CollectionNames.APPS.value)}
+
+    monkeypatch.setattr(org_purge, "delete_org_vectors", AsyncMock())
+    monkeypatch.setattr(org_purge, "count_org_vectors", AsyncMock(return_value=0))
+    kb_service = MagicMock(_mark_deleting=AsyncMock(return_value=("ACTIVE",)), finish_delete=AsyncMock(side_effect=finish_delete))
+    request_connector_delete = AsyncMock()
+    deps = org_purge.OrgPurgeDeps(
+        logger=logger, graph=graph, config_service=InMemoryConfigService(), kb_service=kb_service, release_storage=release_storage,
+        registry=MagicMock(), vector_db=MagicMock(), entity_store=None, purge_paid_results=AsyncMock(),
+        request_connector_delete=request_connector_delete, remove_org_kv=AsyncMock(), local_repo_base=tmp_path,
+    )
+    try:
+        assert await graph.batch_upsert_nodes(
+            [{"id": key, "name": key, "type": kind, "appGroup": kind, "scope": "team", "isActive": True, "createdBy": sync.alice,
+              **({"orgId": org} if org else {}), **stamps}
+             for key, kind, org in ((own_kb, kb, org_id), (blank_kb, kb, None), (foreign_kb, kb, elsewhere),
+                                    (blank, Connectors.SLACK_WORKSPACE.value, None), (foreign, Connectors.SLACK_WORKSPACE.value, elsewhere))],
+            collection=CollectionNames.APPS.value,
+        )
+        await graph.batch_upsert_nodes([{"id": org_id, "isActive": False, "accountType": "enterprise", **stamps}], collection=CollectionNames.ORGS.value)
+        await graph.batch_create_edges(
+            [{"from_id": org_id, "from_collection": CollectionNames.ORGS.value, "to_id": key, "to_collection": CollectionNames.APPS.value,
+              "createdAtTimestamp": now} for key in (sync.connector_id, own_kb, blank_kb, foreign_kb, blank, foreign)],
+            collection=CollectionNames.ORG_APP_RELATION.value,
+        )
+        await graph.batch_upsert_nodes(
+            [{"id": file, "orgId": elsewhere, "recordName": file, "externalRecordId": file, "recordType": "FILE", "origin": "UPLOAD",
+              "connectorId": foreign_kb, "connectorName": kb, "version": 0, "indexingStatus": "COMPLETED", **stamps}],
+            collection=RECORDS,
+        )
+
+        container = MagicMock()
+        container.messaging_producer = AsyncMock()
+        assert await EntityEventService(logger, graph, container)._disable_org_connectors(org_id) == 2
+        assert {c.kwargs["key"] for c in container.messaging_producer.send_message.await_args_list} == {sync.connector_id, blank}
+
+        first = await org_purge.purge_org(deps, org_id, dry_run=False)
+        assert (first["state"], first.get("reason")) == ("busy", "connectors"), first
+        assert {c.args[1].get("_key") or c.args[1].get("id") for c in request_connector_delete.await_args_list} == {sync.connector_id, blank}
+
+        await graph.delete_nodes_and_edges([sync.connector_id, blank], CollectionNames.APPS.value)      # what the requested deletes do
+        assert await left() == {own_kb, blank_kb, foreign_kb, foreign}
+        done = await org_purge.purge_org(deps, org_id, dry_run=False)
+        assert done["state"] == "done", done
+        assert set(deleted) == set(released) == {own_kb, blank_kb}
+        if not type(graph).__module__.startswith("app.services.graph_db.postgres"):
+            # PostgreSQL keeps a node in the partition of the org that stored it, which the erase empties.
+            assert await left() == {foreign_kb, foreign}
+            assert await graph.get_document(file, RECORDS) is not None
+    finally:
+        await graph.delete_nodes_and_edges([file], RECORDS)
+        await graph.delete_nodes_and_edges([own_kb, blank_kb, foreign_kb, blank, foreign], CollectionNames.APPS.value)
+        await graph.delete_nodes_and_edges([org_id], CollectionNames.ORGS.value)

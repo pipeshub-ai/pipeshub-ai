@@ -3,6 +3,8 @@ made after it applies, and a creator who is gone (or of another org) discloses n
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 from app.harness.knowledge.service import Container, KnowledgePublications
 from harness_core.knowledge.memory import InMemoryPublicationDirectory
 from harness_core.knowledge.publications import Audience, Principal, PublicationDraft
@@ -74,3 +76,12 @@ async def test_a_creator_of_another_org_discloses_nothing() -> None:
     service = await _published(graph, "owner")
     decisions, published, cited = await _seen(service)
     assert set(decisions.values()) == {"denied"} and published == set() and cited == set()
+
+
+async def test_a_linked_collection_is_a_container_of_the_org_its_own_record_names() -> None:
+    for own_org, there in ((ORG, True), (None, True), ("", True), ("org-2", False)):
+        graph = AsyncMock()
+        graph.get_document.return_value = {"_key": "kb-1", "orgId": own_org}
+        graph.get_edge.return_value = {"_from": f"organizations/{ORG}", "_to": KB}
+        service = KnowledgePublications(graph, None, directory=InMemoryPublicationDirectory())
+        assert (await service.container(ORG, KB) is not None) is there, own_org

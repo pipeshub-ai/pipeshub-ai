@@ -9093,19 +9093,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         app_ids: list[str] | None = None,
         transaction: str | None = None,
     ) -> list[dict]:
-        """Get all apps for an organization"""
+        """Get all apps for an organization: those it links whose orgId names no other one"""
         try:
-            conditions = []
+            conditions = [cypher_app_of_no_other_org("app", "$org_id")]
             if active_only:
                 conditions.append("app.isActive = true")
             if app_type is not None:
                 conditions.append("app.type = $app_type")
             if app_ids is not None:
                 conditions.append("app.id IN $app_ids")
-            where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
             query = f"""
             MATCH (o:Organization {{id: $org_id}})-[:ORG_APP_RELATION]->(app:App)
-            {where}
+            WHERE {" AND ".join(conditions)}
             RETURN app {{.*}} AS app
             """
 
@@ -15819,6 +15818,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query = f"""
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
+                AND {cypher_app_of_no_other_org("doc", "$org_id")}
                 AND toLower(trim(doc.name)) = $normalized_name
                 RETURN doc.id AS id
                 """
@@ -22724,6 +22724,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query = f"""
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
+                AND {cypher_app_of_no_other_org("doc", "$org_id")}
                 AND toLower(trim(doc.name)) = $normalized_name
                 AND {cypher_app_not_deleting("doc")}
                 {exclude_filter}

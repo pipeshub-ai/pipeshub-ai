@@ -104,8 +104,9 @@ class TestArangoConnectorListsAreOrgScoped:
         assert len(calls) == 2
         for call in calls:
             assert ARANGO_ORG_PREDICATE in call.args[0]
+            assert ARANGO_NO_OTHER_ORG in call.args[0]
             bind_vars = call.kwargs["bind_vars"]
-            assert bind_vars["org_handle"] == f"organizations/{ORG}"
+            assert bind_vars["org_handle"] == f"organizations/{ORG}" and bind_vars["org_id"] == ORG
             assert bind_vars["@org_edge_collection"] == "orgAppRelation"
 
     @pytest.mark.asyncio
@@ -124,6 +125,49 @@ class TestArangoConnectorListsAreOrgScoped:
         assert ARANGO_NO_OTHER_ORG in call.args[0]
         assert call.kwargs["bind_vars"]["org_handle"] == f"organizations/{ORG}"
         assert call.kwargs["bind_vars"]["@org_edge_collection"] == "orgAppRelation"
+
+
+class TestAReadThatStartsFromTheLinkAsksForAnAppOfNoOtherOrg:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", ["org-apps", "org-apps-by-id", "name-exists", "name-uniqueness"])
+    async def test_neo4j(self, neo4j_provider: Neo4jProvider, read: str) -> None:
+        run = neo4j_provider.client.execute_query = AsyncMock(return_value=[])
+        await _read(neo4j_provider, read)
+        alias = "app" if read.startswith("org-apps") else "doc"
+        assert NEO4J_NO_OTHER_ORG.replace("doc.", f"{alias}.") in run.await_args.args[0]
+        assert run.await_args.kwargs["parameters"]["org_id"] == ORG
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", ["org-apps", "org-apps-by-id", "name-exists", "name-uniqueness"])
+    async def test_arango(self, arango_provider: ArangoHTTPProvider, read: str) -> None:
+        run = arango_provider.execute_query = arango_provider.http_client.execute_aql = AsyncMock(return_value=[])
+        await _read(arango_provider, read)
+        query, bound = run.await_args.args[0], run.await_args.kwargs["bind_vars"]
+        if read.startswith("org-apps"):
+            assert ARANGO_NO_OTHER_ORG.replace("doc.", "app.") in query and bound["org_id"] == ORG
+        else:       # the org is bound as its handle: the condition reads the id from the link
+            assert ARANGO_NO_OTHER_ORG.replace("@org_id", "PARSE_IDENTIFIER(edge._from).key") in query
+            assert "FILTER edge._from == @org_id" in query and bound["org_id"] == f"organizations/{ORG}"
+
+    @pytest.mark.asyncio
+    async def test_the_agent_reads_of_arango(self, arango_provider: ArangoHTTPProvider) -> None:
+        run = arango_provider.execute_query = arango_provider.http_client.execute_aql = AsyncMock(return_value=[])
+        await arango_provider.get_agent("agent-1", ORG)
+        await arango_provider.get_all_agents("user-1", ORG)
+        reads = [c for c in run.await_args_list if "agentHasKnowledge" in c.args[0]]
+        assert len(reads) == 2
+        for call, app in zip(reads, ("app_doc", "app_doc2"), strict=True):
+            assert f'AND NOT_NULL({app}.orgId, "") IN ["", @org_id] AND LENGTH(' in call.args[0]
+            assert call.kwargs["bind_vars"]["org_id"] == ORG
+
+
+async def _read(provider: Neo4jProvider | ArangoHTTPProvider, read: str) -> None:
+    if read == "name-exists":
+        assert await provider.check_connector_name_exists("apps", "Drive", "team", ORG, "user-1") is False
+    elif read == "name-uniqueness":
+        assert await provider.check_connector_name_uniqueness("Drive", "team", ORG, "user-1", "apps", "orgAppRelation") is True
+    else:
+        assert await provider.get_org_apps(ORG, active_only=False, app_ids=["app-1"] if read == "org-apps-by-id" else None) == []
 
 
 def _weighs_the_limit(kwargs: dict, limited: bool) -> bool:

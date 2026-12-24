@@ -138,6 +138,8 @@ class KnowledgePublications:
         if found is None:
             return None
         if collection == CollectionNames.APPS.value:
+            if (org_of(found) or org_id) != org_id:
+                return None
             edge = await self._graph.get_edge(
                 org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value
             )
