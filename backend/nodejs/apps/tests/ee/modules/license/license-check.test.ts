@@ -235,7 +235,7 @@ describe('license check: features, install and the permission sync answer', () =
       expect(
         licenseGrants({ type: 'pro', features: ['sso', 'laterFeature'] }, 'laterFeature'),
       ).to.equal(true);
-      expect(grantedFeatures({ type: 'pro' })).to.deep.equal([PERMISSION_SYNC_FEATURE, SSO_FEATURE]);
+      expect(grantedFeatures({ type: 'pro' })).to.deep.equal([PERMISSION_SYNC_FEATURE, SSO_FEATURE, 'liveUpdates']);
       expect(licenseGrants({ type: 'other' }, PERMISSION_SYNC_FEATURE)).to.equal(false);
     });
   });
@@ -1278,7 +1278,7 @@ describe('license check: features, install and the permission sync answer', () =
         seats: DEVELOPMENT_SEATS,
         url: null,
         notForProduction: true,
-        features: ['permissionSync', 'sso'],
+        features: ['permissionSync', 'sso', 'liveUpdates'],
       });
     });
 
