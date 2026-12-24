@@ -4,6 +4,8 @@ Standard library only: the migration image (``backend/db/Dockerfile``) copies th
 ``db.migrate`` and ``db.bootstrap_roles`` share one classifier and one text. The Node runtime has its own (``libs/db/pool.ts``),
 because node-pg reads ``sslmode`` differently.
 
+* Each URL is read as the driver that uses it reads it: asyncpg for the services, libpq for the db tools (``driver="libpq"``).
+  That decides the host (authority, ``?host=``, ``PGHOST``; every host of a list must be local) and the sslmode.
 * No ``sslmode`` in the URL means ``PGSSLMODE``, and without that ``prefer``, which falls back to plaintext. ``allow`` and
   ``prefer`` may connect without TLS, so they warn.
 * An explicit ``sslmode=disable`` is the URL's own choice: it is logged once at info, never as a warning.
@@ -16,9 +18,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
-from typing import Literal
-from urllib.parse import parse_qs, urlsplit
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import parse_qs, unquote, urlsplit
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 State = Literal["local", "tls", "disabled", "plaintext"]
 
@@ -32,33 +38,67 @@ _SEEN: set[tuple[str, str, str]] = set()
 _SEEN_LOCK = threading.Lock()
 
 
-def state(url: str, env: dict[str, str] | None = None) -> State | None:
-    """How ``url`` reaches its server, or None for what is not a URL. Pure: ``env`` defaults to the process environment."""
+def _asyncpg_target(url: str, env: Mapping[str, str]) -> tuple[list[str], str]:
+    """The hosts and sslmode asyncpg (0.32) connects with: the authority host list, else ``?host=``, else ``PGHOST``, else its socket
+    directories and localhost; a repeated query parameter keeps its last value."""
+    parts = urlsplit(url)
+    query = {k: v[-1] for k, v in parse_qs(parts.query, strict_parsing=True).items()} if parts.query else {}
+    hostspec = unquote(parts.netloc.partition("@")[2] if "@" in parts.netloc else parts.netloc)
+    spec = hostspec or query.get("host") or env.get("PGHOST") or ""
+    hosts = [h[1:h.find("]")] if h.startswith("[") else h if h.startswith("/") else h.partition(":")[0]
+             for h in (spec.split(",") if spec else ["/run/postgresql", "localhost"])]
+    return hosts, query.get("sslmode") or env.get("PGSSLMODE") or "prefer"
+
+
+def _libpq_target(url: str, env: Mapping[str, str]) -> tuple[list[str], str]:
+    """The hosts and sslmode libpq (the db tools, through psycopg) connects with, as libpq itself parses the URL."""
+    from psycopg.conninfo import (
+        conninfo_to_dict,  # the db tools only: the services connect with asyncpg
+    )
+
+    d = {k: str(v) for k, v in conninfo_to_dict(re.sub(r"^(postgres(?:ql)?)\+\w+://", r"\1://", url)).items()}
+    # each keyword falls back to its variable on its own; hostaddr, when set, is what libpq connects to
+    spec = d.get("hostaddr") or env.get("PGHOSTADDR") or d.get("host") or env.get("PGHOST") or ""
+    mode = d.get("sslmode") or ("require" if d.get("requiressl") == "1" else "") or env.get("PGSSLMODE") or "prefer"
+    return spec.split(","), mode   # an empty entry is libpq's default socket
+
+
+Driver = Literal["asyncpg", "libpq"]
+
+
+def _resolve(url: str, env: Mapping[str, str] | None, driver: Driver) -> tuple[State, str] | None:
     env = os.environ if env is None else env
+    if not url.startswith(("postgresql://", "postgres://", "postgresql+", "postgres+")):
+        return None
     try:
-        parts = urlsplit(url)
-        query = parse_qs(parts.query)
-        host = (query.get("host") or [(parts.hostname or "")])[0].lower()
-    except ValueError:
+        hosts, mode = (_libpq_target if driver == "libpq" else _asyncpg_target)(url, env)
+    except Exception:  # what the driver cannot parse it refuses at connect: nothing to note here
         return None
-    if not parts.scheme.startswith("postgres"):
-        return None
-    if not host or host.startswith("/") or host in _LOCAL_HOSTS:
-        return "local"
+    hosts = [h.lower() for h in hosts]
+    where = ",".join(hosts)
+    if all(not h or h.startswith("/") or h in _LOCAL_HOSTS for h in hosts):
+        return "local", where
     # shortcut: libpq 16+ reads sslrootcert=system as verify-full but asyncpg does not, so it still warns; add sslmode to silence it
-    mode = (query.get("sslmode") or [""])[0] or env.get("PGSSLMODE", "") or "prefer"
     if mode == "disable":
-        return "disabled"
-    return "plaintext" if mode in _MAYBE_PLAINTEXT else "tls"
+        return "disabled", where
+    return ("plaintext" if mode in _MAYBE_PLAINTEXT else "tls"), where
 
 
-def note_plaintext(var: str, url: str, logger: logging.Logger | None = None) -> None:
-    """Log once per process per (variable, host, state) when ``url`` may connect without TLS. Names the variable, never the URL."""
-    s = state(url)
-    if s not in ("disabled", "plaintext"):
+def state(url: str, env: Mapping[str, str] | None = None, driver: Driver = "asyncpg") -> State | None:
+    """How ``url`` reaches its server through ``driver``, or None for what is not a URL. ``env`` defaults to the process environment."""
+    r = _resolve(url, env, driver)
+    return r[0] if r else None
+
+
+def note_plaintext(var: str, url: str, logger: logging.Logger | None = None, driver: Driver = "asyncpg") -> None:
+    """Log once per process per (variable, effective hosts, state) when ``url`` may connect without TLS. Names the variable, never
+    the URL."""
+    r = _resolve(url, None, driver)
+    if r is None or r[0] not in ("disabled", "plaintext"):
         return
+    s, where = r
     allowed = os.environ.get("PG_ALLOW_PLAINTEXT", "").strip().lower() in ("1", "true", "yes")
-    key = ("*", "", "allowed") if allowed else (var, urlsplit(url).hostname or "", s)
+    key = ("*", "", "allowed") if allowed else (var, where, s)
     with _SEEN_LOCK:
         if key in _SEEN:
             return

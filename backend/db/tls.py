@@ -26,4 +26,4 @@ def _module() -> ModuleType:
 
 
 def note_plaintext(var: str, url: str) -> None:
-    _module().note_plaintext(var, url, _log)
+    _module().note_plaintext(var, url, _log, driver="libpq")

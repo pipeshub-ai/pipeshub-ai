@@ -17,25 +17,29 @@ const plaintextNoted = new Set<string>();
 export type TlsState = 'local' | 'tls' | 'disabled' | 'plaintext';
 
 /**
- * How node-pg reaches the URL's server, or undefined for what is not a URL. node-pg reads sslmode its own way (`prefer` and
- * `allow` require TLS, and no sslmode falls back to PGSSLMODE and then to plaintext), so the answer comes from node-pg itself.
+ * How node-pg reaches the URL's server, and which host, or undefined for what is not a URL. The answer comes from node-pg's own
+ * Client: it reads sslmode its own way (`prefer` and `allow` require TLS, no sslmode falls back to PGSSLMODE and then to plaintext),
+ * takes `?host=` over the authority and PGHOST when neither is given, and keeps the last of a repeated parameter.
  */
-export function tlsState(url: string): TlsState | undefined {
-  let u: URL;
-  let ssl: unknown;
+function resolve(url: string): { state: TlsState; host: string } | undefined {
+  let mode: string | undefined;
+  let client: Client;
   try {
-    u = new URL(url);
-    ssl = new Client({ connectionString: url }).ssl;
+    mode = new URL(url).searchParams.getAll('sslmode').pop();
+    client = new Client({ connectionString: url });
   } catch {
     return undefined;
   }
-  const host = (u.searchParams.get('host') ?? u.hostname).toLowerCase();
+  const host = client.host.toLowerCase();
   if (host === '' || host.startsWith('/') || LOCAL_HOSTS.includes(host))
-    return 'local';
-  if (ssl !== false) return 'tls';
-  return (u.searchParams.get('sslmode') ?? process.env.PGSSLMODE) === 'disable'
-    ? 'disabled'
-    : 'plaintext';
+    return { state: 'local', host };
+  if (client.ssl) return { state: 'tls', host };
+  const disabled = (mode ?? process.env.PGSSLMODE) === 'disable';
+  return { state: disabled ? 'disabled' : 'plaintext', host };
+}
+
+export function tlsState(url: string): TlsState | undefined {
+  return resolve(url)?.state;
 }
 
 /** A warning (never the URL) when a non-local PostgreSQL URL may connect without TLS. */
@@ -49,14 +53,14 @@ export function plaintextRemoteWarning(
 
 /** Logs once per process when `url` may connect without TLS: a warning, or an info line for an explicit opt-out. */
 export function notePlaintext(label: string, url: string): void {
-  const state = tlsState(url);
-  if (state !== 'disabled' && state !== 'plaintext') return;
+  const r = resolve(url);
+  if (r === undefined || (r.state !== 'disabled' && r.state !== 'plaintext'))
+    return;
+  const { state, host } = r;
   const allowed = ['1', 'true', 'yes'].includes(
     (process.env.PG_ALLOW_PLAINTEXT ?? '').trim().toLowerCase(),
   );
-  const key = allowed
-    ? 'allowed'
-    : [label, new URL(url).hostname, state].join('|');
+  const key = allowed ? 'allowed' : [label, host, state].join('|');
   if (plaintextNoted.has(key)) return;
   plaintextNoted.add(key);
   const log = Logger.getInstance({ service: 'PgPool' });
