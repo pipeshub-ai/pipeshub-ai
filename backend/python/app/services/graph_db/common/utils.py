@@ -9,6 +9,7 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     CollectionNames,
     Connectors,
     OriginTypes,
@@ -26,6 +27,7 @@ from app.modules.retrieval.record_fields import (
     PERSON_EDGES_FROM_PERSON,
     PERSON_EDGES_TO_PERSON,
 )
+from app.services.graph_db.attr_rev import without_store_set
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
 from app.utils.error_class import error_text
 
@@ -938,6 +940,26 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "sourceVersionPendingAt",
     "statedDocumentDateBy",      # who stated a knowledge-base document date: kept for the record, never answered to readers
     "statedDocumentTimestamp",   # a stored date-only value: answered as its YYYY-MM-DD day instead (DATE_ONLY_FIELDS)
+    # claim maps hold every field the source sent, some under field grants the reader may lack: values reach a
+    # reader only through the record query planner, per visible key
+    "sourceAttributes",
+    "extractedAttributes",
+    "valuesAsOf",
+    "sourceVersion",
+    "attrRev",
+    "changedAt",
+    # resolved values on a Neo4j record node (attr_rev.RESOLVED_VALUE_PROPERTIES): restricted values, by attribute key
+    "rv_kw",
+    "rv_nk",
+    "rv_nv",
+    "rv_dk",
+    "rv_dv",
+    "rv_unknown",
+    "rv_draft",
+    "rv_extracted",
+    "rv_corrected",
+    "rvFence",
+    "rvHash",
 })
 
 #: A projected property value on a Neo4j record node (``p_<name>``); never part of a record the API returns.
@@ -993,8 +1015,12 @@ WAITING_MARKER_FIELD = "waitingMarker"
 
 
 def waiting_marked(collection: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """``fields`` with the waiting marker of a record write that carries ``indexingStatus``: true for a status the stranded sweep reads, ``None`` for any other. Other
-    collections and writes without a status are returned as given."""
+    """``fields`` with the waiting marker of a record write that carries ``indexingStatus``: true for a status the stranded sweep reads, ``None`` for any other,
+    and without the store-set ``attrRev``/``changedAt`` of a record. Other collections and writes without a status are returned as given."""
+    if collection == "records":
+        # Every ArangoDB record write passes here; a document read and written back would carry the attrRev it was read
+        # at, which the store's computed value would count on from (attr_rev.py).
+        fields = without_store_set(fields)
     status = fields.get("indexingStatus")
     if collection != "records" or not isinstance(status, str):
         return fields
@@ -1030,6 +1056,18 @@ def restore_items(
     return items, reclaims
 
 
+def counted_in_stats(record: dict[str, Any]) -> bool:
+    """Whether the connector's record counts take in this stored record: the filter of ``get_connector_stats``.
+
+    The delete methods say it of every record they remove, so a sync can count what left those counts. A removal
+    also reaches folders, internal records (a table's columns) and records already in the trash, which the counts
+    never held."""
+    return not (
+        record.get("isInternal") or record.get("isPlaceholder") or record.get("isDeleted")
+        or (record.get("mimeType") or "") in FOLDER_MIME_TYPES
+    )
+
+
 def empty_soft_delete_result(batch_id: str) -> dict[str, Any]:
     return soft_delete_result([], [], [], batch_id)
 
@@ -1052,7 +1090,8 @@ def soft_delete_result(
     return {
         "success": True,
         "soft_deleted_records": [
-            {"record_id": m["id"], "name": m.get("name") or "Unknown", "virtual_record_id": m.get("vrid")}
+            {"record_id": m["id"], "name": m.get("name") or "Unknown", "virtual_record_id": m.get("vrid"),
+             "counted": counted_in_stats(m)}
             for m in marked
         ],
         "failed_records": failed,

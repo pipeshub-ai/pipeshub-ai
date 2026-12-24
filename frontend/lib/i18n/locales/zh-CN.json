@@ -5175,6 +5175,7 @@
           "found": "已找到",
           "changed": "新增或更改",
           "unchanged": "未更改",
+          "removed": "已移除",
           "filtered": "被筛选器排除",
           "failed": "无法索引"
         },
@@ -5237,7 +5238,8 @@
           "full": "完整同步",
           "quick": "同步",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改"
+          "counts": "已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
+          "removed": "已移除 {{removed, number}} 项"
         },
         "trigger": {
           "manual": "手动启动",

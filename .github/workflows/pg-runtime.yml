@@ -44,6 +44,8 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # The capture feed the graph copy reads (graph_db/postgres/test_capture_feed_pg.py).
+      - 'backend/python/app/services/graph_db/capture/**'
       # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
       - 'backend/python/app/harness/memory_graph.py'
       - 'backend/python/app/services/graph_db/memory_collections.py'
@@ -183,6 +185,10 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
+      # The deletion log and claim write suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
+      - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
+      - 'backend/python/app/modules/attributes/**'
       # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
       - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
       - 'backend/python/app/connectors/sources/drupal_wiki/**'
@@ -444,6 +450,19 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/licence.collected" "${lic[@]}"
           python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
+
+      # The deletion log and claim write suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
+      # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
+      - name: PostgreSQL deletion log and claim write suites
+        if: ${{ matrix.shard == 4 }}
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_claims)"
+          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/claims.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/claims-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/claims-junit.xml" --collected "$RUNNER_TEMP/claims.collected"
 
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings

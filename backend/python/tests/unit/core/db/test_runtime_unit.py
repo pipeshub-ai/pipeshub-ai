@@ -131,7 +131,7 @@ def test_write_prologue_references_the_fence_output_in_the_outer_select() -> Non
     from app.core.db import uow
 
     outer = uow.PROLOGUE_WRITE.split("FROM pre")[0]
-    assert "s.fence" in outer and "kernel.assert_profile_epoch($8) AS fence" in uow.PROLOGUE_WRITE
+    assert "s.fence" in outer and "kernel.assert_profile_epoch($9) AS fence" in uow.PROLOGUE_WRITE
     # the org is set in the materialized pre, which the fence's subquery reads, so it is set before the fence runs
     pre = uow.PROLOGUE_WRITE.split("SELECT pre.r")[0]
     assert "MATERIALIZED" in pre and "set_config('app.org_id', $2, true) AS org" in pre
@@ -143,6 +143,71 @@ def test_every_prologue_turns_jit_off_for_its_unit() -> None:
     from app.core.db import uow
 
     assert all("set_config('jit', 'off', true)" in p for p in (uow.PROLOGUE_READ, uow.PROLOGUE_WRITE))
+
+
+def test_every_prologue_sets_the_attr_rev_switch_for_its_unit() -> None:
+    from app.core.db import uow
+
+    assert all("set_config('pipeshub.attr_rev_write', $8, true)" in p for p in (uow.PROLOGUE_READ, uow.PROLOGUE_WRITE))
+
+
+@pytest.mark.parametrize(("switch", "value"), [(False, "off"), (True, "on")])
+async def test_the_prologue_gives_the_unit_the_code_switch(monkeypatch: pytest.MonkeyPatch, switch: bool, value: str) -> None:
+    from app.core.db import uow
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+    sent: list[tuple] = []
+
+    class Con:
+        async def fetchrow(self, sql: str, *args: object) -> dict:
+            sent.append((sql, args))
+            return {"r": "none", "started": None}
+
+    db = _db()
+    db.profile_epoch = 7
+    await db._prologue(Con(), _tx(), "pipeshub_query", "org", "r", 1000, 100, None, write=True, custom_plan=False)  # type: ignore[arg-type]
+    sql, args = sent[0]
+    assert sql == uow.PROLOGUE_WRITE and args[7] == value and args[8] == 7
+
+
+class _ReleaseTx:
+    def __init__(self, here: str | None, defaults: list[str] | None) -> None:
+        self.row = {"here": here, "defaults": defaults}
+
+    async def fetchrow(self, sql: str, *args: object) -> dict:
+        assert "pipeshub:kernel.release_settings" in sql
+        return self.row
+
+
+@pytest.mark.parametrize(("switch", "here", "defaults", "refused"), [
+    (False, "off", None, False),
+    (True, "on", None, False),
+    (True, "on", ["pipeshub.attr_rev_write=on"], False),
+    (False, "on", None, False),                                 # off: nothing is checked, every unit sets 'off' itself
+    (False, "off", ["pipeshub.attr_rev_write=on"], False),
+    (True, "on", ["pipeshub.attr_rev_write=off"], True),        # the database's or the login's default says otherwise
+    (True, "off", None, True),                                  # the unit did not get the switch
+    (True, None, None, True),
+])
+async def test_start_refuses_a_database_whose_attr_rev_setting_disagrees_with_the_code(
+        monkeypatch: pytest.MonkeyPatch, switch: bool, here: str | None, defaults: list[str] | None, refused: bool) -> None:
+    from app.core.db import uow
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+    check = uow._check_release_settings(_ReleaseTx(here, defaults))  # type: ignore[arg-type]
+    if refused:
+        with pytest.raises(DbConfigError, match="attr_rev_write"):
+            await check
+    else:
+        await check
+
+
+def test_the_startup_check_reads_only_the_database_and_login_defaults() -> None:
+    from app.core.db import uow
+
+    assert "s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = session_user))" in uow.RELEASE_SETTINGS_SQL
 
 
 def test_request_id_is_sanitised() -> None:
