@@ -120,17 +120,9 @@ def references_of(org_id: str, related: Iterable[object] | None, *, count_generi
         if item.weburl:
             if addresses >= MAX_LINKED_URLS:
                 continue
-            scheme, target = read_address(item.weburl)
-            if target is None:
+            ref = _address_ref(org_id, item.weburl, relation, count_generic=count_generic)
+            if ref is None:
                 continue
-            if scheme is None:
-                family, payload = GENERIC_FAMILY, target.url
-                if count_generic:
-                    # A host a host-bound scheme learns later cannot re-key this reference: counted.
-                    link_events.emit(link_events.KEYED_GENERIC, family="unknown")
-            else:
-                family, payload = scheme.family, scheme.identity(target)
-            ref = Ref(link_key(org_id, family, payload), relation, MATCHED_BY_URL)
             addresses += 1
         elif item.issue_key and bare_family is not None:
             if keys >= MAX_ISSUE_KEYS:
@@ -143,16 +135,55 @@ def references_of(org_id: str, related: Iterable[object] | None, *, count_generi
     return sorted(refs.values())
 
 
+def _address_ref(org_id: str, weburl: str, relation: str, *, count_generic: bool) -> Ref | None:
+    """The reference a pasted address makes, or None when it is not a web address."""
+    scheme, target = read_address(weburl)
+    if target is None:
+        return None
+    if scheme is None:
+        family, payload = GENERIC_FAMILY, target.url
+        if count_generic:
+            # A host a host-bound scheme learns later cannot re-key this reference: counted.
+            link_events.emit(link_events.KEYED_GENERIC, family="unknown")
+    else:
+        family, payload = scheme.family, scheme.identity(target)
+    return Ref(link_key(org_id, family, payload), relation, MATCHED_BY_URL)
+
+
+def address_references(org_id: str, urls: Iterable[str], relation: str, *, count_generic: bool = True) -> list[Ref]:
+    """The references of pasted addresses alone, as :func:`references_of` gives them for ``RelatedExternalRecord``
+    items naming only a ``weburl``, from plain strings: a reader of stored rows needs no model per address."""
+    refs: dict[tuple[str, str], Ref] = {}
+    addresses = 0
+    for url in urls:
+        if addresses >= MAX_LINKED_URLS:
+            break
+        if not url or (ref := _address_ref(org_id, url, relation, count_generic=count_generic)) is None:
+            continue
+        addresses += 1
+        refs.setdefault((ref.key, ref.relation), ref)
+    return sorted(refs.values())
+
+
 def keys_of(org_id: str, record: Record) -> RecordKeys:
-    """Where ``record`` can be found: its family's key, the generic key of its canonical address when its family is
-    host-bound, and its bare key with its site. None for a placeholder or a ``LINK`` record, which are never a
-    target."""
-    origin = origin_of(org_id, record.weburl)
-    dependent = bool(record.is_dependent_node)
-    record_type = getattr(record.record_type, "value", record.record_type)
-    if record.is_placeholder or record_type == RecordType.LINK.value or not record.weburl:
+    """Where ``record`` can be found (see :func:`keys_at`)."""
+    return keys_at(
+        org_id, record.weburl, getattr(record.record_type, "value", record.record_type),
+        dependent=bool(record.is_dependent_node), placeholder=bool(record.is_placeholder),
+    )
+
+
+def keys_at(
+    org_id: str, weburl: str | None, record_type: str | None, *, dependent: bool = False, placeholder: bool = False,
+) -> RecordKeys:
+    """Where a record with these fields can be found: its family's key, the generic key of its canonical address when
+    its family is host-bound, and its bare key with its site. None for a placeholder or a ``LINK`` record, which are
+    never a target. Takes the fields it reads, so a reader of stored rows builds no ``Record``: pydantic's
+    ``model_construct`` costs milliseconds a row on ``Record``, far more than the keys."""
+    origin = origin_of(org_id, weburl)
+    if placeholder or record_type == RecordType.LINK.value or not weburl:
         return RecordKeys((), dependent, origin)
-    scheme, target = read_address(record.weburl)
+    scheme, target = read_address(weburl)
     if target is None:
         return RecordKeys((), dependent, origin)
     found: dict[str, KeyAt] = {}
@@ -166,7 +197,7 @@ def keys_of(org_id: str, record: Record) -> RecordKeys:
     else:
         add(scheme.family, scheme.identity(target))
         if scheme.host_bound:
-            _, generic = read_address(record.weburl, generic_only=True)
+            _, generic = read_address(weburl, generic_only=True)
             if generic is not None:
                 add(GENERIC_FAMILY, generic.url)
         if scheme.bare_key is not None and (issue := scheme.bare_key.key_at(target.url)) and origin:

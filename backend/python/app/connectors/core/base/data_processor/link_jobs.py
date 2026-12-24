@@ -21,8 +21,10 @@ import contextlib
 import time
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import RecordRelations
 from app.connectors.core.base.data_processor import link_events
 from app.connectors.core.base.data_processor.link_phase2 import (
     MAX_MATERIALISE_BATCH,
@@ -31,13 +33,13 @@ from app.connectors.core.base.data_processor.link_phase2 import (
 from app.connectors.core.base.data_processor.record_refs import (
     LINK_KEYS_VERSION,
     SYNC_PART,
+    address_references,
+    keys_at,
     keys_digest,
-    keys_of,
-    references_of,
     refs_digest,
 )
 from app.core.org_context import for_org, system
-from app.models.entities import Record, RecordType, RelatedExternalRecord
+from app.models.entities import RecordType
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -65,6 +67,43 @@ CURSOR_KIND = "cursor"
 
 def cursor_id(org_id: str) -> str:
     return f"reconcile:{org_id}"
+
+
+@dataclass
+class BackfillPlan:
+    """One backfill page's writes: the keys to attach and the references to replace, as store rows."""
+
+    attach: list[dict] = field(default_factory=list)
+    refs: list[dict] = field(default_factory=list)
+
+
+def plan_backfill_page(org_id: str, rows: list[dict]) -> BackfillPlan:
+    """The writes one page of stored rows owes, from the rows alone: no I/O and no model per row.
+
+    The backfill runs it off the event loop (``asyncio.to_thread``), so it reads only state built at import (the
+    address registry) and the rows it is given."""
+    plan = BackfillPlan()
+    holders: dict[str, list[str]] = defaultdict(list)
+    holder_digest: dict[str, str | None] = {}
+    for row in rows:
+        if row.get("recordType") == RecordType.LINK.value:
+            if row.get("holderId") and row.get("webUrl"):
+                holders[str(row["holderId"])].append(str(row["webUrl"]))
+                holder_digest[str(row["holderId"])] = row.get("holderRefsDigest")
+            continue
+        keys = keys_at(org_id, row.get("webUrl"), row.get("recordType"),
+                       dependent=bool(row.get("isDependentNode")), placeholder=bool(row.get("isPlaceholder")))
+        digest = keys_digest(keys)
+        if digest != row.get("linkKeysDigest"):
+            plan.attach.append({"id": str(row["id"]), "keys": [k.as_row() for k in keys.keys], "dependent": keys.dependent,
+                                "origin": keys.origin, "digest": digest})
+    for holder_id, urls in holders.items():
+        if holder_digest.get(holder_id) is not None:
+            continue
+        found = address_references(org_id, urls, RecordRelations.LINKED_TO.value, count_generic=False)
+        plan.refs.append({"id": holder_id, "part": SYNC_PART, "refs": [r.as_row() for r in found], "ensureState": True,
+                          "digest": refs_digest(found)})
+    return plan
 
 
 class LinkReconciler:
@@ -171,41 +210,17 @@ class LinkReconciler:
         return False
 
     async def _backfill_page(self, org_id: str, rows: list[dict]) -> None:
-        attach, refs = [], {}
-        holders: dict[str, list[str]] = defaultdict(list)
-        holder_digest: dict[str, str | None] = {}
-        for row in rows:
-            if row.get("recordType") == RecordType.LINK.value:
-                if row.get("holderId") and row.get("webUrl"):
-                    holders[str(row["holderId"])].append(str(row["webUrl"]))
-                    holder_digest[str(row["holderId"])] = row.get("holderRefsDigest")
-                continue
-            record = Record.model_construct(
-                id=str(row["id"]), org_id=org_id, weburl=row.get("webUrl"), record_type=row.get("recordType"),
-                is_dependent_node=bool(row.get("isDependentNode")), is_placeholder=bool(row.get("isPlaceholder")),
-            )
-            keys = keys_of(org_id, record)
-            digest = keys_digest(keys)
-            if digest != row.get("linkKeysDigest"):
-                attach.append({"id": record.id, "keys": [k.as_row() for k in keys.keys], "dependent": keys.dependent,
-                               "origin": keys.origin, "digest": digest})
-        for holder_id, urls in holders.items():
-            if holder_digest.get(holder_id) is not None:
-                continue
-            found = references_of(org_id, [
-                RelatedExternalRecord(external_record_id=u, record_type=RecordType.WEBPAGE, weburl=u) for u in urls
-            ], count_generic=False)
-            refs[holder_id] = {"id": holder_id, "part": SYNC_PART, "refs": [r.as_row() for r in found],
-                               "ensureState": True, "digest": refs_digest(found)}
-        if not (attach or refs):
+        # A page is hundreds of address parses: off the loop, or every sync on this process waits for it.
+        plan = await asyncio.to_thread(plan_backfill_page, org_id, rows)
+        if not (plan.attach or plan.refs):
             return
         token, now = uuid.uuid4().hex, self.clock_ms()
         # The marks these writes set are the lanes' after the grace: a backfill of a large org probes no key inline.
         async with self._unit() as tx:
-            if refs:
-                await tx.replace_record_refs(org_id, list(refs.values()), token, now)
-            if attach:
-                await tx.attach_link_keys(org_id, attach, token, now)
+            if plan.refs:
+                await tx.replace_record_refs(org_id, plan.refs, token, now)
+            if plan.attach:
+                await tx.attach_link_keys(org_id, plan.attach, token, now)
 
     @contextlib.asynccontextmanager
     async def _unit(self):  # noqa: ANN202
