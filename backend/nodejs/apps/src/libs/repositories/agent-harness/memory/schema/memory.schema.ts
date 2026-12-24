@@ -3,7 +3,14 @@ import type { MemoryEntry } from '../../../../../modules/agent-harness/domain/me
 import { harnessModel } from '../../schema/harness-model.schema';
 
 /** `_id` is `<orgId>:<memoryId>`: a proposal's id is its idempotency key. */
-export type MemoryDocument = MemoryEntry & { _id: string };
+export type MemoryDocument = MemoryEntry & {
+  _id: string;
+  /**
+   * Without transactions only: when a correction began moving this memory (retiring it or giving it back), until it
+   * finished. Never part of the entry a store answers.
+   */
+  retiringSince?: number;
+};
 
 export const MEMORIES_BY_OWNER_INDEX = 'org_owner_created';
 export const MEMORIES_BY_AGENT_INDEX = 'org_agent_created';
@@ -35,6 +42,10 @@ const memorySchema = new Schema<MemoryDocument>(
     reviewedAt: { type: Number, default: null },
     replaces: { type: String, default: null },
     supersededBy: { type: String, default: null },
+    // No default, so a memory that never waited on a changed target carries neither.
+    settleReason: { type: String },
+    currentHead: { type: String },
+    retiringSince: { type: Number },
     // The shared citation object (design 3.12), as written: a memory's citations may hold the quote it rests on.
     citations: { type: [Schema.Types.Mixed], default: undefined },
   },
