@@ -152,7 +152,8 @@
       "labelVer": "oid-6",
       "sourcesRead": {
         "recordIds": [],
-        "complete": true
+        "complete": true,
+        "callsCounted": true
       },
       "sourcesGiven": {
         "recordIds": [],
