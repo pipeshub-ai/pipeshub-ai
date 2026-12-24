@@ -94,7 +94,7 @@ from app.sources.client.nextcloud.nextcloud import (
 )
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
@@ -2132,7 +2132,10 @@ class NextcloudConnector(BaseConnector):
             except Exception as e:
                 if attempt == attempts - 1:
                     raise
-                self.logger.warning(f"Writing the sync checkpoint failed ({e}); trying again")
+                log_failure(
+                    self.logger, "connector.checkpoint_write_retry", e, level=logging.WARNING,
+                    include_error_text=False, connector_id=self.connector_id, attempt=attempt + 1,
+                )
                 await asyncio.sleep(CHECKPOINT_RETRY_DELAY_SECONDS * (attempt + 1))
 
     def _subtree_owing(
@@ -2637,7 +2640,12 @@ class NextcloudConnector(BaseConnector):
                     for owed_id in owed_ids - {folder_id}:
                         # This one moved away; it is owed its contents where it now is.
                         await self._follow_moved_folder(path, owed_id, user_id, moved_away, resolved, failed, unfinished_subtrees)
-                    if new_folder or restored:
+                    if (new_folder or restored) and not parents_ready:
+                        # Saved under the parent the index has, its place is not verified: its contents
+                        # wait, owed by its ID, until the folders above it are read.
+                        if unfinished_subtrees is not None:
+                            unfinished_subtrees.add((path, folder_id))
+                    elif new_folder or restored:
                         walking_contents = True
                         reason = await self._save_folder_contents(
                             path, user_id, user_email, record_group_id, user_root_path,
@@ -2651,9 +2659,11 @@ class NextcloudConnector(BaseConnector):
                             if unfinished_subtrees is not None:
                                 unfinished_subtrees.add((path, folder_id))
                         elif folder_id not in unsaved_ids:
+                            completed.add(folder_id)
+                        elif unfinished_subtrees is not None:
                             # Done only with its own record saved too: a folder whose update failed
                             # stays owed by its ID, which finds it wherever it is when retried.
-                            completed.add(folder_id)
+                            unfinished_subtrees.add((path, folder_id))
 
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error processing modified file {path}: {e}")

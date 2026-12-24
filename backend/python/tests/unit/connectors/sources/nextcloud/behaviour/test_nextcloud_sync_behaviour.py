@@ -1153,6 +1153,47 @@ class TestIncrementalSync:
         owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
         assert ("/Handover", handover.file_id) in owed
 
+    async def test_a_restored_folder_whose_own_update_fails_is_owed_by_its_real_id(self, server, db, store) -> None:
+        # Owed by its path alone at first (a restore names no ID to follow): the retry must have one.
+        connector = await synced(server, db, store)
+        docs = server.delete("Docs")
+        server.activities.pop()  # its record stays: only the restore is in the feed
+        server.restore(docs)
+        docs.etag = "restored-etag"
+        handle_updates = connector._handle_record_updates
+        refused: list[str] = []
+
+        async def the_folder_update_fails(record_update: Any) -> bool:  # noqa: ANN401
+            if record_update.record and record_update.record.record_name == "Docs":
+                refused.append("Docs")
+                return False
+            return await handle_updates(record_update)
+
+        connector._handle_record_updates = the_folder_update_fails
+        await sync(connector)
+
+        assert refused
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert ("/Docs", docs.file_id) in owed
+
+    async def test_a_new_folder_under_an_unread_parent_waits_for_its_contents(self, server, db, store) -> None:
+        # Saved under the parent the index has while that parent can't be read, its place is unverified.
+        connector = await synced(server, db, store)
+        new = server.move_in("Docs/New", {"inside.txt": b"inside"})
+        outage = server.outage(
+            "PROPFIND", lambda p: p.rstrip("/").endswith("/files/alice/Docs"), lambda: httpx.Response(503))
+
+        await sync(connector)
+
+        assert "inside.txt" not in db.names()
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert ("/Docs/New", new.file_id) in owed
+        outage.end()
+        await sync(connector)
+
+        assert db.path_of("inside.txt") == "Docs/New/inside.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
     async def test_a_followed_folder_that_moves_again_is_still_owed_where_it_went(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         handover = server.move_in("Handover", {"plan.txt": b"plan"})
