@@ -39,6 +39,19 @@ import {
 } from '../../../../src/modules/agent-harness/domain/turn-labels';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations';
+import { canonicalJsonBytes } from '../../../../src/modules/agent-harness/contracts/canonical-json';
+import { inlineContentRef } from '../../../../src/modules/agent-harness/domain/run-content';
+import type { AskedAgainFor } from '../../../../src/modules/agent-harness/ports/asked-again';
+import {
+  askedAgainFor,
+  questionAskedAgain,
+} from '../../../../src/modules/enterprise_search/utils/question-asked-again';
+import {
+  configureVisibility,
+  resetVisibility,
+} from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { asRequestUser } from '../../../helpers/request-org-context';
 import { workerEvent } from './journal-fixtures';
 import {
   contractClock,
@@ -90,7 +103,7 @@ export function describeCollaboratorTurnsContract(
     let records: InMemoryRecordReadAccess;
     let labelCheck: Pick<SharedCitationService, 'passingTurns'>;
 
-    const admission = (): RunAdmissionService =>
+    const admission = (askedAgain?: AskedAgainFor): RunAdmissionService =>
       new RunAdmissionService({
         store: backend.admissionStore,
         rollout: fixedRollout(() => V2),
@@ -100,13 +113,15 @@ export function describeCollaboratorTurnsContract(
         roles: backend.roles,
         collaboratorTurns: { enabled: async () => enabled },
         turnLabels: labelCheck,
+        ...(askedAgain !== undefined ? { askedAgain } : {}),
       });
 
     const send = async (
       actorId: string,
       overrides: Partial<SubmitDurableRun> = {},
+      askedAgain?: AskedAgainFor,
     ): Promise<RunAdmissionResult> => {
-      const outcome = await admission().submit({
+      const outcome = await admission(askedAgain).submit({
         orgId,
         actorId,
         // Each user's own credential: the record authority answers per bearer.
@@ -175,6 +190,167 @@ export function describeCollaboratorTurnsContract(
       carol = userId();
       records = new InMemoryRecordReadAccess();
       labelCheck = new SharedCitationService(records);
+    });
+
+    describe("the last question of a chat's earlier owner, asked again by its next owner", () => {
+      const WORDS = 'And for contractors?';
+      const QUOTED = `Quoted excerpt:\n"""\nThe figure is HERON-7.\n"""\n\n${WORDS}`;
+      const pick = (id: string) => ({ id, name: `Name of ${id}`, nodeType: 'recordGroup', connector: 'KB' });
+      const repo = () => getConversationRepository();
+      const as = <T>(actorId: string, work: () => Promise<T>): Promise<T> =>
+        asRequestUser({ orgId, userId: actorId }, work);
+      const rowsOf = (sessionId: string) =>
+        as(bob, async () => (await repo().listMessages(sessionId, { orgId })).map((row) => row.dto));
+      const askedAgain: AskedAgainFor = (asker, answer, filters) =>
+        as(asker.userId, () => askedAgainFor(asker, answer, filters));
+      const expectNothingClosed = (value: unknown, where: string): void => {
+        for (const kept of ['HERON-7', 'kb-closed']) expect(JSON.stringify(value), where).to.not.contain(kept);
+      };
+
+      /** The run searches with what it was given, says so in its step, and answers. */
+      const answerFrom = async (run: HarnessRun): Promise<void> => {
+        const claimed = await h.claim(run, 'worker-a');
+        const { query, filters, appliedFilters } = run.input!;
+        const args = { query, filters };
+        await h.service.commit({
+          commandId: `answer-${run.runId}`,
+          orgId,
+          runId: run.runId,
+          workerId: 'worker-a',
+          attemptId: 'attempt-worker-a',
+          fence: claimed.fence,
+          events: [
+            workerEvent('turn.started', { turn: 1 }),
+            workerEvent('model.response', {
+              messageRef: inlineContentRef(canonicalJsonBytes({ text: '', toolCalls: [{ id: 'c1', name: 'search', args }] })),
+              toolCalls: [{ callId: 'c1', modelName: 'search', argsDigest: `sha256:${'c'.repeat(64)}` }],
+              usage: { inputTokens: 0, outputTokens: 0 },
+              provider: 'p',
+              transport: 't',
+            }),
+            workerEvent('x.pipeshub.tool.call_presented', {
+              callId: 'c1',
+              toolName: 'search',
+              argsJson: JSON.stringify(args),
+              argsSummary: `Search “${query}” in ${JSON.stringify(appliedFilters)}`,
+              displayName: 'Search',
+            }),
+            workerEvent(
+              'x.pipeshub.answer.finalized',
+              { outcome: 'answered', answer: `On “${query}”.`, partTexts: ['', `On “${query}”.`], citations: [], confidence: null },
+              { critical: false },
+            ),
+          ],
+          legacyEvents: [],
+          transition: { status: 'completed', outcome: 'answer' },
+          outbox: [],
+        });
+      };
+
+      /** Alice's answered question about `kb`, in a chat that is Bob's now; no row of it names her. */
+      const takenOver = async (kb: string[]): Promise<{ sessionId: string; answerId: string }> => {
+        const { run, sessionId } = await send(alice, {
+          input: {
+            query: QUOTED,
+            recordIds: [],
+            filters: { apps: [], kb },
+            appliedFilters: { apps: [], kb: kb.map(pick) },
+            attachments: [],
+            model: { chatMode: 'auto' },
+          },
+        });
+        await answerFrom(run);
+        expect(await as(alice, () => repo().transferOwners(orgId, [sessionId], alice, bob))).to.equal(1);
+        const answer = (await rowsOf(sessionId)).find((row) => row.messageType === 'bot_response');
+        return { sessionId, answerId: String(answer?._id) };
+      };
+
+      const again = (sessionId: string, messageId: string, ready?: AskedAgainFor) =>
+        send(
+          bob,
+          {
+            sessionId,
+            regenerate: { messageId },
+            input: {
+              query: '',
+              recordIds: [],
+              filters: { apps: [], kb: ['kb-other'] },
+              appliedFilters: { apps: [], kb: [pick('kb-other')] },
+              attachments: [],
+              model: { chatMode: 'auto' },
+            },
+          },
+          ready,
+        );
+
+      beforeEach(function () {
+        if (backend.messages === undefined) this.skip();
+        configureVisibility({
+          labelRule: async () => true,
+          readable: async (_who, ids) => ({
+            readable: new Set(ids.filter((id) => id !== 'kb-closed')),
+            asked: new Set(ids),
+            deleted: new Set<string>(),
+            failed: false,
+            validUntil: Date.now() + 30_000,
+          }),
+        });
+      });
+      afterEach(() => resetVisibility());
+
+      it('its own words and open sources are what the run, its stream and the new rows hold', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed', 'kb-open']);
+        const { run } = await again(sessionId, answerId, askedAgain);
+        expect(run.input?.query).to.equal(WORDS);
+        expect((run.input?.filters as { kb?: unknown }).kb).to.deep.equal(['kb-open']);
+        await answerFrom(run);
+
+        const [question, answer, ...more] = (await rowsOf(sessionId)) as unknown as Array<Record<string, unknown>>;
+        expect(more).to.deep.equal([]);
+        expect(question?.['content']).to.equal(WORDS);
+        const { kb } = question?.['appliedFilters'] as { kb: Array<Record<string, unknown>> };
+        expect(kb.map((source) => source['id'] ?? null)).to.deep.equal([null, 'kb-open']);
+        const step = (answer?.['parts'] as Array<Record<string, unknown>>).find((part) => part['type'] === 'tool_call');
+        expect(JSON.stringify(step?.['args'])).to.contain(WORDS).and.contain('kb-open');
+        expect(step?.['argsSummary']).to.contain(WORDS).and.contain('kb-open');
+        expectNothingClosed([question, answer], 'the rows');
+        expectNothingClosed(run, 'the run');
+        const stream = (await backend.journal.readStream(orgId, sessionId, 0, 500)).filter((event) => event.runId === run.runId);
+        expect(stream.map((event) => event.type)).to.include.members(['run.admitted', 'x.pipeshub.tool.call_presented']);
+        expectNothingClosed(stream, 'the stream');
+      });
+
+      it('with none of its sources open it is refused, whatever the request picks, and the turn stays', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed']);
+        const before = await rowsOf(sessionId);
+        const refused = (await refusalOf(again(sessionId, answerId, askedAgain))) as Error;
+        expect(refused.message).to.contain('Nothing in your selection is available to search.');
+        expect(await rowsOf(sessionId)).to.deep.equal(before);
+        expect(await h.service.getActive(orgId, sessionId)).to.equal(null);
+      });
+
+      it('not made ready for its next owner it is refused, and the turn stays', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed', 'kb-open']);
+        const before = await rowsOf(sessionId);
+        for (const ready of [undefined, async () => undefined]) {
+          const refused = await refusalOf(again(sessionId, answerId, ready));
+          expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
+        }
+        expect(await rowsOf(sessionId)).to.deep.equal(before);
+      });
+
+      it('a read of its row without senders makes the same question ready', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed', 'kb-open']);
+        const asker = { userId: bob, orgId };
+        const sent = { apps: [], kb: ['kb-other'] };
+        const [question] = await rowsOf(sessionId);
+        const session = await as(bob, () => repo().findLive({ kind: 'chat' }, sessionId, orgId));
+        const ready = await as(bob, () => questionAskedAgain(asker, session!, question!, sent));
+        expect(ready?.query).to.equal(WORDS);
+        expect(ready?.filters['kb']).to.deep.equal(['kb-open']);
+        expectNothingClosed(ready, 'the question');
+        expect(ready).to.deep.equal(await askedAgain(asker, { sessionId, answerId }, sent));
+      });
     });
 
     describe('admission as the sender (CA)', () => {

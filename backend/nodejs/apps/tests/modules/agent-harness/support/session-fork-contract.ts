@@ -171,6 +171,10 @@ export interface StoredMessage {
   appliedFilters?: Record<string, unknown>;
   /** The fields the stored message holds (so a test can see nothing else was copied). */
   fields: string[];
+  /** When it was said (ms), where the backend stores it; absent for the in-memory one. */
+  saidAt?: number;
+  /** The author the parts registry reads for a copied turn of another member (`metadata.partAuthorId`), if stored. */
+  partAuthorId?: string;
 }
 
 export interface ForkBackend<Tx> {
@@ -442,7 +446,19 @@ const STUB_PAIR = [
 
 const COPIED_FIELDS = new Set(['messageType', 'content', 'citations', 'contentFormat', 'status', 'confidence', 'followUpQuestions', 'modelInfo', 'appliedFilters', 'metadata', 'foreignTurn', 'copied']);
 
-export function describeSessionForkContract<Tx>(name: string, createBackend: () => ForkBackend<Tx>): void {
+/** What a backend stores that a case checks: declared, so a store that stops keeping it fails rather than skips. */
+export interface ForkBackendCapabilities {
+  /** Each message's time said (`saidAt`). */
+  keepsSaidAt?: boolean;
+  /** The parts registry's author of a copied turn (`metadata.partAuthorId`). */
+  keepsPartAuthor?: boolean;
+}
+
+export function describeSessionForkContract<Tx>(
+  name: string,
+  createBackend: () => ForkBackend<Tx>,
+  capabilities: ForkBackendCapabilities = {},
+): void {
   describe(`continue privately (SS3): ${name}`, function () {
     this.timeout(60_000);
     let world: ForkWorld<Tx>;
@@ -574,6 +590,58 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
       expect(copied.map((m) => m.foreignTurn)).to.deep.equal([true, true, false, false]);
       // Nothing a search of the copy could match, whole or by how it begins.
       for (const word of ['FIRST', 'FIR', '4711', '47']) expect(copied.map((m) => m.content).join('\n'), word).to.not.include(word);
+    });
+
+    describe("the forker's own answer to a question of someone else goes only if the chat's page shows it to them", () => {
+      const forked = async (page?: 'shown' | 'hidden' | 'unconfirmed') => {
+        const id = (): string => world.backend.newId();
+        const [orgId, first, alice] = [id(), id(), id()];
+        const sessionId = await world.backend.seed({
+          orgId,
+          ownerId: alice,
+          shares: [],
+          title: 'handed over',
+          handedOver: [{ from: first, seq: 1 }],
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'FIRST question' },
+            { messageType: 'bot_response', senderId: alice, content: 'answered again' },
+            { messageType: 'user_query', senderId: alice, content: 'User selections:\n1. "Which?" → A' },
+            { messageType: 'bot_response', senderId: alice, content: 'answered on' },
+            { messageType: 'user_query', senderId: alice, content: 'own question' },
+            { messageType: 'bot_response', senderId: alice, content: 'own answer' },
+          ],
+        });
+        const source = (await world.backend.store.source({ orgId, sessionId, actorId: alice }))!;
+        const all = new Set(source.messages.map((m) => m.id!));
+        const own = new Set(source.messages.filter((m) => m.content === 'own answer').map((m) => m.id!));
+        const asked: unknown[] = [];
+        const shown = (scope: unknown) => {
+          asked.push(scope);
+          return Promise.resolve({ shown: page === 'shown' ? all : own, unconfirmed: page === 'unconfirmed' ? all : new Set<string>() });
+        };
+        const scenario = { orgId, sessionId, alice, bob: first, carol: first };
+        const run = forkAs(world, scenario, alice, 'key-1', page === undefined ? {} : { shown });
+        return { run, asked, scope: { orgId, sessionId, actorId: alice } };
+      };
+      const texts = async (run: Promise<ForkOutcome>) => (await world.backend.messages((await run).sessionId)).map((m) => m.content);
+
+      it('shown: copied, and the page was asked as the forker in their organization', async () => {
+        const { run, asked, scope } = await forked('shown');
+        expect(await texts(run)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB, 'answered again', 'User selections:\n1. "Which?" → A', 'answered on', 'own question', 'own answer']);
+        expect(asked).to.deep.equal([scope]);
+      });
+
+      for (const page of ['hidden', undefined] as const)
+        it(`${page ?? 'no page to ask'}: a stub, the answers after its cards too; their own question's answer is copied`, async () => {
+          const kept = await texts((await forked(page)).run);
+          expect(kept.join()).to.not.include('answered');
+          expect(kept.slice(-2)).to.deep.equal(['own question', 'own answer']);
+        });
+
+      it('unconfirmed: the copy is refused, to be tried again, and nothing is written', async () => {
+        const { run } = await forked('unconfirmed');
+        expect(await refusalOf(run)).to.be.instanceOf(HarnessUnavailableError);
+      });
     });
 
     it('FK-6: a source without a workspace gives the owner\'s fork none', async () => {
@@ -715,6 +783,29 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
       }
     });
 
+    // Registered only for a backend that keeps the time said: one that stops keeping it fails this case.
+    if (capabilities.keepsSaidAt)
+    it('a copy keeps each message\'s original time, so the parts layer sees the same words, not new ones (MEM-V2 V1.1)', async () => {
+      const id = (): string => new Types.ObjectId().toString();
+      const [orgId, owner] = [id(), id()];
+      const sessionId = await world.backend.seed({
+        orgId,
+        ownerId: owner,
+        shares: [],
+        title: 'said when?',
+        messages: [
+          { messageType: 'user_query', senderId: null, content: 'I live in Pune' },
+          { messageType: 'bot_response', senderId: null, content: 'Noted' },
+        ],
+      });
+      const source = await world.backend.messages(sessionId);
+      expect(source.every((m) => Number.isFinite(m.saidAt)), 'the store keeps each time said').to.equal(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: 'said-at', authorization: bearer(owner) });
+      const copies = await world.backend.messages(outcome.sessionId);
+      expect(copies.map((m) => [m.content, m.saidAt])).to.deep.equal(source.map((m) => [m.content, m.saidAt]));
+    });
+
     it('FK-12: no copier while there are artifacts to copy, or no workspace service for an owner: 503, nothing written', async () => {
       const s = await aliceAndBob(world);
       expect(await refusalOf(forkAs(world, s, s.bob, 'k-a', { copier: null }))).to.be.instanceOf(HarnessUnavailableError);
@@ -797,6 +888,10 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         ]);
         expect(messages[1]!.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId)).to.deep.equal(['rec-A']);
         expect(messages.every((m) => m.senderId === null)).to.equal(true);
+        // Alice's copied turn stays hers in the parts registry (review #8109); Bob's own turn needs no author.
+        if (capabilities.keepsPartAuthor) {
+          expect(messages.map((m) => m.partAuthorId)).to.deep.equal([s.alice, s.alice, undefined, undefined, undefined, undefined]);
+        }
         expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
         const dump = JSON.stringify(messages);
         for (const hidden of ['ALICE-B', 'ALICE-C', 'rec-B']) expect(dump, hidden).to.not.include(hidden);

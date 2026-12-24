@@ -137,7 +137,7 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
     const sessionId = await conversation(h);
     const all = (await sessionMessages(sessionId)) as Array<IMessage & { _id: unknown }>;
     const question = [...all].reverse().find((m) => m.messageType === 'user_query');
-    await ChatSessionMessage.updateOne({ _id: question?._id }, { $set: { authorUserId: 'e'.repeat(24) } });
+    await ChatSessionMessage.updateOne({ _id: String(question?._id) }, { $set: { authorUserId: 'e'.repeat(24) } });
     const before = await messages(sessionId);
     const refused = await h
       .submit({ sessionId, regenerate: { messageId: await lastAnswerId(sessionId) }, ...text('q') })

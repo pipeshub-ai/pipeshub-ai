@@ -787,28 +787,47 @@ describe('copySessionUpToMessage', () => {
     }
   })
 
-  it('a thread longer than a copy may be is refused, and no branch of it is kept', async () => {
+  it('a thread longer than a copy may be is refused before a message of it is read or a branch is made', async () => {
     const store = new InMemoryChatStore()
     store.install()
     const { source, owner, orgId } = seed(store, 1)
-    // A store whose chat never ends, read page by page.
-    const repo = new Proxy(getConversationRepository(), {
-      get: (target, prop) => {
-        if (prop === 'listMessages')
-          return async (_id: string, { skip = 0, limit = 0 }: { skip?: number; limit?: number }) =>
-            Array.from({ length: limit }, (_, i) => ({ dto: { _id: String(oid()), seq: skip + i + 1, messageType: 'user_query', content: 'q', authorUserId: String(owner) } }))
-        const value: unknown = Reflect.get(target, prop, target)
-        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
-      },
-    })
     const question = { _id: String(oid()), seq: SESSION_FORK_MAX_MESSAGES + 2 }
-    await asRequestUser({ orgId: String(orgId) }, () =>
-      createCompareBranch(source as unknown as ChatSessionDto, question, String(owner), String(orgId), null, repo),
-    ).then(
-      () => expect.fail('expected a refusal'),
-      (error: { statusCode?: number }) => expect(error.statusCode).to.equal(409),
+    const counted: unknown[] = []
+    let read = 0
+    /** The store, whose chat has `length` messages before the question. */
+    const chatOf = (length: number) =>
+      new Proxy(getConversationRepository(), {
+        get: (target, prop) => {
+          if (prop === 'countMessages')
+            return async (...args: unknown[]) => {
+              counted.push(args)
+              return length
+            }
+          if (prop === 'listMessages')
+            return async () => {
+              read += 1
+              return []
+            }
+          const value: unknown = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+        },
+      })
+    const branch = (length: number) =>
+      asRequestUser({ orgId: String(orgId) }, () =>
+        createCompareBranch(source as unknown as ChatSessionDto, question, String(owner), String(orgId), null, chatOf(length)),
+      )
+    const refused = await branch(SESSION_FORK_MAX_MESSAGES + 1).then(
+      () => undefined,
+      (error: { statusCode?: number }) => error,
     )
+    expect(refused?.statusCode).to.equal(409)
+    expect(counted).to.deep.equal([[source._id, String(orgId), { maxSeq: question.seq - 1 }]])
+    expect(read).to.equal(0)
     expect(store.sessions).to.have.length(1)
+
+    await branch(SESSION_FORK_MAX_MESSAGES)
+    expect(read).to.equal(1)
+    expect(store.sessions).to.have.length(2)
   })
 
   it('each question copied by "continue privately" is viewed with its own sources', async () => {

@@ -9,9 +9,11 @@
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
+import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
+import { PART_AUTHOR_FIELD } from './memory-parts';
 
 /** The messages a turn keeps: its question and its final answer. */
 export type ForkMessageType = 'user_query' | 'bot_response';
@@ -46,10 +48,14 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
+  createdAt?: number;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
 export interface ForkSourceMessage {
+  /** The stored row's id, which its chat's page is asked about (`ShownAnswers`). */
+  id?: string;
   messageType: string;
   /** Who sent it (SS2); null: the session's owner. */
   senderId: string | null;
@@ -107,6 +113,31 @@ function withPeopleOfSenderOnly(
 }
 
 /**
+ * Another member's turn copied because it passed for the forker keeps who said it for the parts registry only
+ * (`metadata.partAuthorId`): the copy is the same part as the original, the fork owner's memory never takes it as
+ * theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
+ * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ */
+const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
+  const value = fields.metadata?.[PART_AUTHOR_FIELD];
+  return typeof value === 'string' && value !== '' ? value : undefined;
+};
+
+function withPartAuthor(
+  fields: ForkedMessageFields,
+  authorId: string,
+): ForkedMessageFields {
+  return {
+    ...fields,
+    metadata: {
+      ...fields.metadata,
+      // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
+      [PART_AUTHOR_FIELD]: recordedAuthor(fields) ?? authorId,
+    },
+  };
+}
+
+/**
  * The fork's transcript before its citations and artifacts are checked: the
  * forker's own questions and answers with only the fields a copy keeps, and
  * one stub pair for each run of someone else's messages.
@@ -116,16 +147,25 @@ export function forkTranscript(
   forkerId: string,
   ownerId: string,
   passing: ReadonlySet<string> = new Set(),
+  /** The answers the chat's page shows the forker, by index; undefined: not asked. */
+  shown?: ReadonlySet<string>,
 ): ForkedMessage[] {
   const answerOf = turnAnswers(messages);
   const own = (message: ForkSourceMessage): boolean =>
     (message.senderId ?? ownerId) === forkerId;
+  // The question stays behind with what it picked, and the page judges the answer by both.
+  const left = new Set(
+    answersToOthers(messages, forkerId, ownerId).filter(
+      (index) => shown?.has(index) !== true,
+    ),
+  );
   const turns = messages
-    .map((message, index) => ({ message, answer: answerOf[index] }))
+    .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
   return projectTurns<(typeof turns)[number], ForkedMessage>(
     turns,
-    ({ message, answer }) => own(message) || passing.has(String(answer)),
+    ({ message, index, answer }) =>
+      own(message) ? !left.has(String(index)) : passing.has(String(answer)),
     ({ message }) => ({
       messageType: message.messageType as ForkMessageType,
       // Another person's question goes without the excerpt it quotes: only its author reads that.
@@ -134,7 +174,12 @@ export function forkTranscript(
           ? message.content
           : splitQuotedSelection(message.content).question,
       citations: message.citations,
-      fields: withPeopleOfSenderOnly(message, forkerId, ownerId),
+      fields: own(message)
+        ? withPeopleOfSenderOnly(message, forkerId, ownerId)
+        : withPartAuthor(
+            withPeopleOfSenderOnly(message, forkerId, ownerId),
+            message.senderId ?? ownerId,
+          ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
     }),
@@ -158,6 +203,39 @@ export function turnAnswers(messages: readonly ForkSourceMessage[]): number[] {
     }
   });
   return answers;
+}
+
+/** The forker's own answers, by message index, in a turn another participant's question opened. */
+export function answersToOthers(
+  messages: readonly ForkSourceMessage[],
+  forkerId: string,
+  ownerId: string,
+): string[] {
+  const own = (message: ForkSourceMessage): boolean =>
+    (message.senderId ?? ownerId) === forkerId;
+  let asked: ForkSourceMessage | undefined;
+  return messages.flatMap((message, index) => {
+    if (message.messageType === 'user_query' && opensTurnText(message.content))
+      asked = message;
+    return message.messageType === 'bot_response' &&
+      own(message) &&
+      asked !== undefined &&
+      !own(asked)
+      ? [String(index)]
+      : [];
+  });
+}
+
+/** `ids`, as rows' ids, by the index of their message. */
+export function indexesOf(
+  messages: readonly ForkSourceMessage[],
+  ids: ReadonlySet<string>,
+): ReadonlySet<string> {
+  return new Set(
+    messages.flatMap((message, index) =>
+      message.id !== undefined && ids.has(message.id) ? [String(index)] : [],
+    ),
+  );
 }
 
 /** Other participants' answers and their labels, by message index (what the fork checks). */

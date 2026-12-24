@@ -99,6 +99,7 @@ export const bindSessionForks: HarnessBinder = (binding) => {
             AGENT_HARNESS_SHARED_ARTIFACTS,
           ),
           sources: forks.sources,
+          ...(forks.shown !== undefined ? { shown: forks.shown } : {}),
           copier: forks.artifacts,
           workspaces: {
             service: context.container.get<WorkspaceService>(

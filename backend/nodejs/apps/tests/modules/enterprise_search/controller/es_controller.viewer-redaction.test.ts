@@ -660,7 +660,7 @@ describe('the run id of a question that is still being answered', () => {
 
 describe("an answer that states what its own search read, without citing it (sourcesRead)", () => {
   afterEach(() => sinon.restore())
-  const uncited = { messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
+  const uncited = { _id: '9'.repeat(24), messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
 
   it('the chat read hides it from a reader who cannot open what the run read, and never returns the list', async () => {
     const calls = stubAccess(['rec-other'])
@@ -1766,6 +1766,91 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
       for (const hidden of [SECRET, 'kb-no', 'answered before']) expect(wire, hidden).to.not.contain(hidden)
     })
   }
+
+  describe("the owner's answer to the earlier owner's question goes by what its own run read", () => {
+    const PICK = { appliedFilters: { apps: [], kb: [{ id: 'kb-no', name: SECRET, nodeType: 'collection' }, { id: 'kb-ok', name: 'Open', nodeType: 'collection' }] } }
+    const REFERS = { referenceData: [{ name: SECRET, id: 'rec-no', recordId: 'rec-no' }] }
+    const READ = { sourcesRead: { recordIds: ['rec-ok'], complete: true } }
+    /** The earlier owner's question, asked again by `by`, whose answer stands in the turn. */
+    const redone = (question: Record<string, unknown>, over: Record<string, unknown> = READ, by = OWNER) => [
+      { ...at(1), messageType: 'user_query', content: 'asked before', authorUserId: EARLIER, ...question },
+      { ...at(2), messageType: 'bot_response', content: 'answered again', requestedBy: by, inReplyTo: String(1).repeat(24), parts: steps('answered again'), ...over },
+    ]
+    const answerFor = async (stored: unknown[], readable = ['rec-ok', 'kb-ok']) => {
+      sinon.restore()
+      handed(EARLIER)
+      return (await read(stored, readable))[1]
+    }
+
+    it('shown when it read only what is open to them, whatever closed source the question picked or refers to', async () => {
+      for (const question of [PICK, REFERS, { ...PICK, ...REFERS }]) {
+        const shown = await answerFor(redone(question))
+        expect(shown.answerHidden, JSON.stringify(question)).to.equal(undefined)
+        expect(shown.content).to.equal('answered again')
+      }
+    })
+
+    it('shown when the turn was stored again as theirs, named only as its sender', async () => {
+      const unnamed = { authorUserId: null, requestedBy: null, inReplyTo: null, copied: null, senderId: OWNER }
+      const [question, answered] = redone({ appliedFilters: { apps: [], kb: [PICK.appliedFilters.kb[1]] } })
+      const shown = await answerFor([{ ...question, ...unnamed }, { ...answered, ...unnamed }])
+      expect(shown.answerHidden).to.equal(undefined)
+      expect(shown.content).to.equal('answered again')
+    })
+
+    it('hidden when it read or cites a source that is closed to them', async () => {
+      for (const over of [{ sourcesRead: { recordIds: ['rec-no', 'rec-ok'], complete: true } }, { ...READ, ...cites }])
+        expect((await answerFor(redone(PICK, over))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
+      expect((await answerFor(redone(PICK), ['kb-ok'])).answerHidden?.redacted, 'what it read closed since').to.equal(true)
+    })
+
+    it('hidden when the question holds a file that is closed to them', async () => {
+      const file = { attachments: [{ recordId: 'att-no', recordName: SECRET }] }
+      expect((await answerFor(redone({ ...PICK, ...file }))).answerHidden?.redacted).to.equal(true)
+    })
+
+    it('hidden when the row does not say for certain what its run was given', async () => {
+      // Named with @: it counts whoever a run read as.
+      const NAMED = { appliedFilters: { apps: [], kb: PICK.appliedFilters.kb.map((pick) => ({ ...pick, mentioned: true })) } }
+      const unsaid: Record<string, unknown>[] = [
+        {},
+        { sourcesRead: null },
+        { sourcesRead: { recordIds: ['rec-ok'], complete: false } },
+        { sourcesRead: { recordIds: ['rec-ok', 'live:1'], complete: true } },
+        { sourcesRead: { recordIds: ['rec-ok'], complete: true, asAgent: true } },
+        { ...READ, inReplyTo: undefined },
+        { ...READ, inReplyTo: String(9).repeat(24) },
+        { ...READ, copied: true },
+        { ...READ, requestedBy: undefined },
+      ]
+      for (const over of unsaid) {
+        const seen = await answerFor(redone(NAMED, over))
+        expect(seen.answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
+        expect(JSON.stringify(seen)).to.not.contain('answered again')
+      }
+    })
+
+    it("another person's answer, and the owner's to a question of their own, count the question's picks as before", async () => {
+      expect((await answerFor(redone(PICK, READ, EARLIER))).answerHidden?.redacted).to.equal(true)
+      expect((await answerFor(redone(PICK, READ, VIEWER))).answerHidden?.redacted).to.equal(true)
+      expect((await answerFor(redone({ ...PICK, authorUserId: OWNER }))).answerHidden?.redacted).to.equal(true)
+    })
+
+    it('a member reads it only when the picked source and what it read are open to them', async () => {
+      const seenBy = async (readable: string[]) => {
+        sinon.restore()
+        handed(EARLIER)
+        stubAccess(readable)
+        stubConversation(redone(PICK))
+        const r = res()
+        await getChat()(req(VIEWER, { params: { conversationId: SESSION } }), r, sinon.stub())
+        return r.json.firstCall.args[0].conversation.messages[1]
+      }
+      for (const readable of [['rec-ok', 'kb-ok'], ['kb-no', 'kb-ok'], []])
+        expect((await seenBy(readable)).answerHidden?.redacted, readable.join()).to.equal(true)
+      expect((await seenBy(['rec-ok', 'kb-ok', 'kb-no'])).answerHidden).to.equal(undefined)
+    })
+  })
 
   it('what a tool returned to an earlier owner stays out', async () => {
     handed(EARLIER)

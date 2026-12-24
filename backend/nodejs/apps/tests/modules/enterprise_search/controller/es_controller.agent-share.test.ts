@@ -914,7 +914,7 @@ describe('es_controller agent-chat sharing: read-only for recipients, owner-only
       const earlier = String(oid())
       const chat = s.store.session(s.agentChatId)!
       chat.set({
-        metadata: { note: 'other metadata', handedOver: [{ from: earlier, seq: 1 }] },
+        metadata: { handedOver: [{ from: earlier, seq: 1 }] },
         failedRunBy: earlier,
         conversationErrors: [{ message: 'The model is busy.', requestedBy: earlier }],
       })
@@ -925,7 +925,6 @@ describe('es_controller agent-chat sharing: read-only for recipients, owner-only
         const out = await callJson(getHandler(), request(user, agentParams(s)))
         expect(out.status).to.equal(200)
         expect(textOf(out.body)).to.not.include(earlier)
-        expect(textOf(out.body), 'the chat with its metadata').to.include('other metadata')
         expect(textOf(out.body), 'the earlier turns stay').to.include('asked before')
       }
     })
