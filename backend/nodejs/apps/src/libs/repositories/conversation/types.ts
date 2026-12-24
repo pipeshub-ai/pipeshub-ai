@@ -924,25 +924,50 @@ export interface AudienceDescriptor {
   openProject?: string;
 }
 
+/** A conversation's state now: whether it is live, its memory switch, where it sits and who can read it. */
+export interface ConversationStateDto {
+  /** Not deleted. */
+  live: boolean;
+  temporary: boolean;
+  /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
+  memoryOn: boolean;
+  ownerId: string;
+  agentKey: string | null;
+  projectId: string | null;
+  audience: AudienceDescriptor;
+}
+
 /** A message's current version and the state of its conversation, as one batched read gives them. */
 export interface PartVersionDto {
   messageId: string;
   sessionId: string;
   /** Moves on every write that changes the row's text (`content`, `parts`); 0 for a row never rewritten. */
   contentRev: number;
+  /** The row's text as read with `contentRev`, in the same read: a reader registers this text at this revision. */
+  content: string;
+  parts?: unknown;
+  /** The rest of what names the row's words (type, time said, who said them), from the same read. */
+  messageType: string;
+  createdAt?: number;
+  senderId?: string;
+  authorUserId?: string;
+  requestedBy?: string;
+  foreignTurn?: boolean;
+  metadata?: Record<string, unknown>;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;
-  session: {
-    /** Not deleted. */
-    live: boolean;
-    temporary: boolean;
-    /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
-    memoryOn: boolean;
-    ownerId: string;
-    agentKey: string | null;
-    projectId: string | null;
-    audience: AudienceDescriptor;
-  };
+  session: ConversationStateDto;
+}
+
+/** A conversation's state with the session fields a reader takes in the same read, so all of them are one snapshot. */
+export interface SessionStateDto extends ConversationStateDto {
+  sessionId: string;
+  /** Null when the conversation is in no project. */
+  projectVisibility: 'private' | 'project' | null;
+  /** The session's change counter. */
+  rev: number;
+  /** Null on an older row that records none. */
+  sessionType: 'chat' | 'agent' | null;
 }
 
 export interface ConversationRepository {
@@ -1734,6 +1759,14 @@ export interface ConversationRepository {
     orgId: string,
     messageIds: readonly string[],
   ): Promise<PartVersionDto[]>;
+  /**
+   * The state `currentPartVersions` gives with each message, for conversations by id: so a conversation with no live
+   * message still says who can read it. A conversation the org does not hold is left out. Read from the primary.
+   */
+  currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]>;
   /**
    * Turns the conversation's memory switch on or off, with its change row. Its owner only; false when no such
    * conversation of the org is theirs (a deleted one included), and then nothing is written.

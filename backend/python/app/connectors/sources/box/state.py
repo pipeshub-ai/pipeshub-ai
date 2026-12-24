@@ -299,7 +299,7 @@ class WalkState:
         try:
             doc = await self.sync_point.read_sync_point(ENGINE_KEY)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.repair_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.repair_read_failed", e, include_error_text=False)
             return None
         return bool(doc) and doc.get("repair_done") is True
 
@@ -319,7 +319,7 @@ class WalkState:
         try:
             value = await self.config.get_config(self.path, use_cache=False, keep_in_cache=False, raise_on_error=True)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.checkpoint_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.checkpoint_read_failed", e, include_error_text=False)
             return None
         return WalkCheckpoint.from_value(value)
 
@@ -348,7 +348,7 @@ class WalkState:
         try:
             doc = await self.sync_point.read_sync_point(SCOPE_KEY)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.scope_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.scope_read_failed", e, include_error_text=False)
             return None
         if not doc or "in_scope" not in doc:
             return None
@@ -365,7 +365,7 @@ class WalkState:
         try:
             value = await self.config.get_config(self.marks_path, use_cache=False, keep_in_cache=False, raise_on_error=True)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.marks_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.marks_read_failed", e, include_error_text=False)
             return None
         return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
 
@@ -407,7 +407,7 @@ class WalkState:
                 self.found_owners_path, use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
         except Exception as e:
-            error_class.log_failure(self.logger, "box.scope.found_owners_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.found_owners_read_failed", e, include_error_text=False)
             return OwnerScopeState(owners_key)
         return OwnerScopeState.from_value(value, owners_key)
 

@@ -10,6 +10,10 @@ import { PgConversationRepository } from '../../src/libs/repositories/conversati
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeChatRecordsContract } from './contract/chat-records.contract';
+import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
+import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
 import sinon from 'sinon';
 import { Client } from 'pg';
 import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
@@ -135,6 +139,10 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
       });
     });
 
+    describe('chat records', () => {
+      describeChatRecordsContract({ repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS), newId });
+    });
+
     describe('ConversationRepository change rows', () => {
       describeConversationChangeContract({
         repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
@@ -204,6 +212,43 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         expect(read.fn.map((r) => ({ userId: r.userId, accessLevel: r.accessLevel })).sort((a, b) => String(a.userId).localeCompare(String(b.userId))), 'share_rows').to.deep.equal(shares);
         expect(read.view.map((r) => ({ userId: r.user_id, accessLevel: r.access_level })), 'session_members').to.deep.equal(shares);
       });
+    });
+
+    describe('the parts registry over PostgreSQL conversations', () => {
+      const partsFixture: MemoryPartsFixture = {
+        repo: new PgConversationRepository(),
+        registry: new PgPartRegistry(),
+        docStore: 'postgres',
+        newId,
+        rewritePartsLikeOldCode: (orgId, messageId, parts) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query('UPDATE conversation.chat_messages SET parts = $3::jsonb WHERE org_id = $1 AND id = $2', [
+              orgId,
+              messageId,
+              JSON.stringify(parts),
+            ]);
+            expect(rowCount).to.equal(1);
+          }),
+        dropHolderRow: (orgId, sessionId, messageId) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query(
+              'DELETE FROM harness.memory_part_holders WHERE org_id = $1 AND session_id = $2 AND message_id = $3',
+              [orgId, sessionId, messageId],
+            );
+            expect(rowCount).to.equal(1);
+          }),
+        rewriteLikeOldCode: (orgId, messageId, text) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query('UPDATE conversation.chat_messages SET content = $3 WHERE org_id = $1 AND id = $2', [
+              orgId,
+              messageId,
+              text,
+            ]);
+            expect(rowCount).to.equal(1);
+          }),
+      };
+      describeMemoryPartsContract(partsFixture);
+      describePartRegistryContract(partsFixture);
     });
 
     describe('a discarded chat', () => {

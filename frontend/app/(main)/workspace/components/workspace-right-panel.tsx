@@ -504,6 +504,7 @@ export function WorkspaceRightPanel({
                   <LoadingButton
                     variant="solid"
                     size="2"
+                    data-tour="drawer-primary"
                     onClick={onPrimaryClick}
                     disabled={primaryDisabled}
                     loading={primaryLoading}
@@ -521,6 +522,7 @@ export function WorkspaceRightPanel({
               <LoadingButton
                 variant="solid"
                 size="2"
+                data-tour="drawer-primary"
                 onClick={onPrimaryClick}
                 disabled={primaryDisabled}
                 loading={primaryLoading}

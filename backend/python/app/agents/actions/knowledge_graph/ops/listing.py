@@ -347,7 +347,7 @@ async def plan_listing(
         return False, "Graph provider not available."
 
     from app.agents.actions.knowledge_graph.ops.scope import (
-        OUTSIDE_FILTERS_MESSAGE,
+        OUTSIDE_FILTERS_MESSAGES,
         SELECTION_OUTSIDE_MESSAGE,
         browsable_app_ids,
         ids_within_scope,
@@ -468,7 +468,7 @@ async def plan_listing(
                 state, graph_provider, bound_user_key, org_id, source_ids_norm[0],
             )
             if refusal:
-                return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
+                return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
             start = source_ids_norm[0]
         if start:
             # The start node bounds the search; its app may not be a touched one.

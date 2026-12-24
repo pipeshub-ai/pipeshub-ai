@@ -199,6 +199,28 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await credentials.find(uid, org))!.hashedPassword).to.equal('hash-value');
     });
 
+    it('createWithPassword never writes over a credential the account already has', async () => {
+      const org = await fx.newOrg();
+      const uid = await acct(org);
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'first-hash', ipAddress: '1.1.1.1' })).to.equal('created');
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'second-hash', ipAddress: '2.2.2.2' })).to.equal('existing');
+      expect((await credentials.find(uid, org))!.hashedPassword).to.equal('first-hash');
+    });
+
+    it('createWithPassword puts the password and its address on a credential that holds only a sign-in code, keeping the code', async () => {
+      const org = await fx.newOrg();
+      const uid = await acct(org);
+      await credentials.saveOtp(uid, org, { hashedOTP: 'otp-hash', otpValidity: Date.now() + 60_000, ipAddress: '1.1.1.1' });
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'hash-value', ipAddress: '2.2.2.2' })).to.equal('created');
+      const row = (await credentials.find(uid, org))!;
+      expect(row.hashedPassword).to.equal('hash-value');
+      expect(row.hashedOTP).to.equal('otp-hash');
+      // 'created' means this request's address is stored too: savePassword returns on it without its own update.
+      expect(row.ipAddress).to.equal('2.2.2.2');
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'second-hash', ipAddress: '2.2.2.2' })).to.equal('existing');
+      expect((await credentials.find(uid, org))!.hashedPassword).to.equal('hash-value');
+    });
+
     it('touchOnRefresh creates the credential when missing and keeps it when present', async () => {
       const org = await fx.newOrg();
       const uid = await acct(org);
