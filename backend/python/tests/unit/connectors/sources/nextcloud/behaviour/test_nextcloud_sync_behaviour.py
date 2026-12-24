@@ -1354,6 +1354,69 @@ class TestIncrementalSync:
         assert db.by_name("Old").parent_external_record_id == server.nodes["Handover/Dest"].file_id
         assert db.path_of("minutes.txt") == "Handover/Dest/Old/minutes.txt"
 
+    async def test_a_stored_subfolder_handed_on_is_still_owed_after_the_worker_stops(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"Old/minutes.txt": b"minutes"})
+        old = server.nodes["Handover/Old"]
+        failing = fail_entries(connector, {server.nodes["Handover/Old/minutes.txt"].file_id})
+        await sync(connector)
+        assert "Old" in db.names() and "minutes.txt" not in db.names()
+        failing.clear()
+        list_subfolder = connector._list_subfolder
+        save_folder_contents = connector._save_folder_contents
+
+        async def moved_out_before_it_is_listed(user_id: str, folder: dict) -> Any:  # noqa: ANN401
+            if folder.get("file_id") == old.file_id and "Handover/Old" in server.nodes:
+                server.move("Handover/Old", "Docs/Old")
+            return await list_subfolder(user_id, folder)
+
+        async def stopped_in_the_follow_up(path: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if path == "/Docs/Old":
+                raise asyncio.CancelledError("the worker stopped")
+            return await save_folder_contents(path, *args, **kwargs)
+
+        connector._list_subfolder = moved_out_before_it_is_listed
+        connector._save_folder_contents = stopped_in_the_follow_up
+
+        with pytest.raises(asyncio.CancelledError):
+            await sync(connector)
+
+        restarted = await make_connector(server, db, store)
+        await sync(restarted)
+        await sync(restarted)
+
+        assert db.path_of("minutes.txt") == "Docs/Old/minutes.txt"
+
+    async def test_a_subfolder_that_moved_is_handed_on_even_when_the_walk_gives_up(
+            self, server, db, store) -> None:
+        # Another subfolder could not be read, so this folder is tried again; that retry no longer
+        # reaches the one that moved out.
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"Old/minutes.txt": b"minutes", "Other/x.txt": b"x"})
+        old = server.nodes["Handover/Old"]
+        failing = fail_entries(connector, {server.nodes["Handover/Old/minutes.txt"].file_id})
+        await sync(connector)
+        assert "Old" in db.names() and "minutes.txt" not in db.names()
+        failing.clear()
+        list_subfolder = connector._list_subfolder
+
+        async def moved_out_before_it_is_listed(user_id: str, folder: dict) -> Any:  # noqa: ANN401
+            if folder.get("file_id") == old.file_id and "Handover/Old" in server.nodes:
+                server.move("Handover/Old", "Docs/Old")
+                server.fail("PROPFIND", lambda p: p.rstrip("/").endswith("/Handover/Other"),
+                            *[httpx.Response(503)] * 20)
+            return await list_subfolder(user_id, folder)
+
+        connector._list_subfolder = moved_out_before_it_is_listed
+
+        await sync(connector)
+        server.faults.clear()
+        await sync(connector)
+        await sync(connector)
+
+        assert db.path_of("minutes.txt") == "Docs/Old/minutes.txt"
+
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         before = len(server.calls("PROPFIND"))

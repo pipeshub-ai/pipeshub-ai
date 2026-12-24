@@ -2588,6 +2588,13 @@ class NextcloudConnector(BaseConnector):
                         unfinished_subtrees.add((path, folder_id))
 
             if moved_away:
+                if owe_subtree is not None:
+                    # Owed where they are now before the follow-up can be cut short: a folder
+                    # already stored is saved there only as metadata, and the walk that found it
+                    # elsewhere no longer reaches it.
+                    for moved_path, ids in moved_away.items():
+                        for moved_id in ids:
+                            await owe_subtree((moved_path, moved_id))
                 if follow_moves:
                     failed.update(await self._process_modified_files(
                         list(moved_away), user_id, user_email, record_group_id, found_ids,
@@ -2675,6 +2682,24 @@ class NextcloudConnector(BaseConnector):
             return FOLDER_LEFT_ITS_PATH if folder_id else None
         except NextcloudSyncError as e:
             return f"its contents could not be listed: {e}"
+        # A subfolder that moved while it was read was found by ID; its new parent was never read
+        # in this walk, so a save here would look it up by a path the index or this walk's map
+        # may still give to the last folder there. It and what it holds are saved where it now
+        # is, each folder above it read from Nextcloud first, and it stays owed until they are.
+        # Handed over before any check below gives up on this listing: a retry of this folder
+        # would not reach it again.
+        followed = sorted(
+            (e for e in entries[1:] if e.get(FOLLOWED_BY_ID)), key=lambda e: get_path_depth(e.get('path', ''))
+        )
+        moved_tops: list[dict] = []
+        for entry in followed:
+            if not any(_is_at_or_below(entry, top) for top in moved_tops):
+                moved_tops.append(entry)
+        if moved_tops and moved_away is None:
+            return "folders inside it moved while it was read"
+        for top in moved_tops:
+            new_path = "/" + path_inside_user_home(top.get('path', ''), user_id)
+            moved_away.setdefault(new_path, set()).add(str(top.get('file_id') or ''))
         if unread:
             return f"folders inside it could not be read: {describe_failures(unread)}"
         listed_id = str(entries[0].get('file_id') or '') if entries else ''
@@ -2689,22 +2714,6 @@ class NextcloudConnector(BaseConnector):
                 return f"two folders were listed at {entry_path} while it was read"
         if found_ids is not None:
             found_ids.update(str(e['file_id']) for e in entries[1:] if e.get('file_id'))
-        # A subfolder that moved while it was read was found by ID; its new parent was never read
-        # in this walk, so a save here would look it up by a path the index or this walk's map
-        # may still give to the last folder there. It and what it holds are saved where it now
-        # is, each folder above it read from Nextcloud first, and it stays owed until they are.
-        followed = sorted(
-            (e for e in entries[1:] if e.get(FOLLOWED_BY_ID)), key=lambda e: get_path_depth(e.get('path', ''))
-        )
-        moved_tops: list[dict] = []
-        for entry in followed:
-            if not any(_is_at_or_below(entry, top) for top in moved_tops):
-                moved_tops.append(entry)
-        if moved_tops and moved_away is None:
-            return "folders inside it moved while it was read"
-        for top in moved_tops:
-            new_path = "/" + path_inside_user_home(top.get('path', ''), user_id)
-            moved_away.setdefault(new_path, set()).add(str(top.get('file_id') or ''))
         below = self._sort_entries_by_hierarchy(
             [e for e in entries[1:] if not any(_is_at_or_below(e, top) for top in moved_tops)]
         )
