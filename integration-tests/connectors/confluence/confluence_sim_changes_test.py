@@ -18,7 +18,8 @@ above them, are picked, so removing every restriction restores them exactly. One
 What age does not matter for (the trash, comments, streaming) uses a space the module creates
 and deletes; a second such space is the target of the move to another space. Each scenario
 uses objects no other scenario touches, so they do not depend on each other's order. Every
-sync also checks the notifications it sent (none for a clean sync), when the test ends.
+sync also checks the notifications it sent (none for a clean sync), when the test ends; the
+first sync of all tells the connector's creator, once, that they see what its account sees.
 """
 
 from __future__ import annotations
@@ -226,7 +227,7 @@ async def world(pipeshub_client: PipeshubClient, graph_provider: GraphProviderPr
                     return False
             return True
         await sim.poll(all_synced, "every seeded page, folder and attachment synced")
-        await inbox.expect(0, "first full sync of the module's spaces")
+        await inbox.expect_first_sync(0, "first full sync of the module's spaces")
         yield w
     finally:
         if connector_id:

@@ -5047,6 +5047,8 @@ describe('UserController', () => {
   // -----------------------------------------------------------------------
   describe('createUser - success', () => {
     beforeEach(() => {
+      // Every request has an address; the credential store requires it for a starting password.
+      req.ip = '10.0.0.1';
       // A sample-account address looks for removed leftovers first; none here.
       sinon.stub(getUserRepository(), 'listRemovedIdsByEmail').resolves([]);
     });
@@ -5122,7 +5124,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       const userSave = sinon.stub(Users.prototype, 'save').resolves();
-      const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
+      const credentialSave = sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
 
       await controller.createUser(req, res, next);
 
@@ -5130,7 +5132,7 @@ describe('UserController', () => {
       expect(res.status.calledWith(201)).to.be.true;
       expect(userSave.calledOnce).to.be.true;
       expect(credentialSave.calledOnce).to.be.true;
-      const credential = credentialSave.firstCall.thisValue;
+      const credential = credentialSave.firstCall.args[1].$setOnInsert;
       expect(credential.hashedPassword).to.be.a('string');
       expect(credential.hashedPassword).to.not.equal('Str0ng-pass!');
       // The plaintext must not land on the user document.
@@ -5149,7 +5151,7 @@ describe('UserController', () => {
       };
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       const userSave = sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(bcrypt, 'hash').rejects(new Error('hash failed'));
 
       await controller.createUser(req, res, next);
@@ -5172,7 +5174,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').rejects(new Error('credential save failed'));
+      sinon.stub(UserCredentials, 'updateOne').rejects(new Error('credential save failed'));
       sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
 
@@ -5195,7 +5197,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(UserGroups, 'updateOne').resolves();
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').rejects(new Error('credential save failed'));
+      sinon.stub(UserCredentials, 'updateOne').rejects(new Error('credential save failed'));
       sinon.stub(UserCredentials, 'deleteOne').resolves();
       stubUndoRemoval().returns({ select: sinon.stub().returnsThis(), lean: sinon.stub().rejects(new Error('db down')) } as any);
 
@@ -5214,7 +5216,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
@@ -5240,7 +5242,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
@@ -5266,7 +5268,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
@@ -5287,7 +5289,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       stubUndoRemoval({ _id: 'saved' }, null);
@@ -5308,7 +5310,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       sinon.stub(UserCredentials, 'deleteOne').rejects(new ServiceUnavailableError('connection reset by peer'));
       const userDelete = stubUndoRemoval();
@@ -5334,7 +5336,7 @@ describe('UserController', () => {
       const order: string[] = [];
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').callsFake(async () => { order.push('user'); });
-      sinon.stub(UserCredentials.prototype, 'save').callsFake(async () => { order.push('credential'); });
+      sinon.stub(UserCredentials, 'updateOne').callsFake((async () => { order.push('credential'); return { upsertedCount: 1 }; }) as any);
       sinon.stub(UserGroups, 'updateOne').callsFake(async () => { order.push('group'); });
       mockEventService.publishEvent.callsFake(async () => { order.push('event'); });
 
@@ -5369,7 +5371,7 @@ describe('UserController', () => {
         req.body = { email, fullName: 'Someone Real', password: 'Str0ng-pass!' };
         const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves({} as any);
         const userSave = sinon.stub(Users.prototype, 'save').resolves();
-        const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
+        const credentialSave = sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
 
         await controller.createUser(req, res, next);
 
@@ -5389,7 +5391,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       sinon.stub(Users.prototype, 'save').resolves();
-      const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
+      const credentialSave = sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
 
       await controller.createUser(req, res, next);
 

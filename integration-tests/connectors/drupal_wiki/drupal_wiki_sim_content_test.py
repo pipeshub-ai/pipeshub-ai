@@ -69,6 +69,7 @@ async def _reindex(w: DrupalWorld, *record_ids: str) -> None:
     """Reindex is queued, so wait until the connector has read each page back from the wiki, then give the handler a
     moment to write: checking right after the request would miss a change the reindex makes later."""
     from helper.graph_provider_utils import async_poll_until
+    await w.wait_indexed()
     w.sim.call("POST", "/_sim/calls/reset")
     for record_id in record_ids:
         w.client.reindex_record(record_id)
@@ -147,6 +148,7 @@ class TestDrupalWikiSimContent:
     async def test_tc_dwsim_cont_004_reindex_follows_the_wiki(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world
         await _start(w)
+        await w.wait_indexed()
         page, att = await w.record_for("page:104"), await w.record_for("attachment:5002")
         w.mutate(("page_edit", {"id": 104, "body_extra": "<p>edited after the sync</p>"}),
                  ("attachment_update", {"id": 5002}))
