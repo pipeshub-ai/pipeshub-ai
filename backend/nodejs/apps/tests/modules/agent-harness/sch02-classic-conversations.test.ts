@@ -84,6 +84,13 @@ describe('ADR-SCH-02 D3 on the harness: a scheduled run\'s new conversation is t
       kind: 'schedule', scheduleId: 'sch-1', firingId: 'fir-1', scheduleName: 'Morning joke',
     });
     expect(durableSessionTitle({ input })).to.equal('Tell me a joke');
+    // A question that opens with a quote is titled by its own words alone, as on the ordinary loop.
+    const asking = (query: string): never => ({ ...(input as object), query }) as never;
+    const quote = 'Quoted excerpt:\n"""\ndef plan():\n"""\nCANARY\n"""\n\nCANARY';
+    expect(durableSessionTitle({ input: asking(`${quote}\n"""\n\nIs this right?`) })).to.equal('Is this right?');
+    expect(durableSessionTitle({ input: asking(`${quote}\n"""\n\n`) })).to.equal('Untitled');
+    expect(durableSessionTitle({ input: asking(`${quote}\n"""`) })).to.equal('Untitled');
+    expect(durableSessionTitle({ input: asking('Quoted excerpt:\n"""\nCANARY') })).to.equal('Untitled');
     expect(durableSessionOrigin({})).to.equal(undefined);
     // A trigger from before names were carried: titled with its ask, still the schedule's.
     const unnamed: { scheduleId: string; firingId: string; slotKey: string; scheduleName?: string } = { ...trigger };

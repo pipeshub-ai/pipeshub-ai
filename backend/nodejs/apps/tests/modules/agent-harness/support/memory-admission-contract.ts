@@ -21,10 +21,12 @@ import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/do
 import {
   GOVERNED_MEMORY_FEATURE,
   MEMORY_OFF,
+  MEMORY_UNAVAILABLE_FEATURE,
   MAX_RECALLED_MEMORIES,
   MemoryEntry,
   MemoryPolicy,
 } from '../../../../src/modules/agent-harness/domain/memory';
+import { MemoryCheckUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
 import { ErasureJob } from '../../../../src/modules/agent-harness/domain/session-erasure';
 import { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 import { ExecutionStore } from '../../../../src/modules/agent-harness/ports/execution-store';
@@ -106,6 +108,7 @@ export function describeMemoryAdmissionContract(
     let clock: ReturnType<typeof contractClock>;
     let store: MemoryStore & MemoryEraser;
     let current: MemoryPolicy;
+    let unreadable: boolean;
     let records: InMemoryRecordReadAccess;
     let memories: MemoryService;
     let settling: Array<Promise<void>>;
@@ -229,12 +232,20 @@ export function describeMemoryAdmissionContract(
       h.setRollout(V2);
       store = await createMemoryStore();
       current = MEMORY_OFF;
+      unreadable = false;
       records = new InMemoryRecordReadAccess();
       memories = new MemoryService({
         store,
-        settings: { read: async () => current },
+        settings: {
+          read: async () => {
+            if (unreadable) throw new Error('policy store down');
+            return current;
+          },
+        },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
+        // As deployed: the worker's fetch re-checks with a short-lived credential of the run's person.
+        actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
       });
       settling = [];
       labelled = [];
@@ -264,6 +275,30 @@ export function describeMemoryAdmissionContract(
       expect(await memories.recallForRun(orgId, admitted.run.runId)).to.deep.equal([]);
     });
 
+    it('a policy that cannot be read at admission: the run is pinned "unavailable", needs a worker that says so, and the person is told', async () => {
+      await setPolicy({ mode: 'user', review: 'auto' });
+      await seed({ ownerId: alice });
+      unreadable = true;
+      const admitted = await send(alice);
+      expect(await pinOf(admitted)).to.deep.equal({ recalled: [], writeScopes: [], unavailable: true });
+      const claimed = await h.claim(admitted.run);
+      expect(claimed.requires?.features).to.include.members([GOVERNED_MEMORY_FEATURE, MEMORY_UNAVAILABLE_FEATURE]);
+      const subject = await backend.executionStore.readClaimSubject(orgId, admitted.run.runId);
+      expect((subject?.pinned?.spec.extensions?.['x.pipeshub'] as Record<string, unknown>)['memory']).to.deep.equal({
+        recalled: [],
+        writeScopes: [],
+        unavailable: true,
+      });
+      const notices = (await backend.journal.readStream(orgId, admitted.run.sessionId, 0, 100))
+        .filter((event) => event.type === 'x.pipeshub.run.notice')
+        .map((event) => event.data);
+      expect(notices).to.deep.equal([{ code: 'memory_unavailable' }]);
+      unreadable = false;
+      expect(await memories.recallForRun(orgId, admitted.run.runId).then(() => null, (error: unknown) => error)).to.be.instanceOf(
+        MemoryCheckUnavailableError,
+      );
+    });
+
     it('AD-2: policy user, a personal conversation: the actor\'s passing memories are pinned and served', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       records.grant(`Bearer ${alice}`, 'r1');
@@ -286,6 +321,11 @@ export function describeMemoryAdmissionContract(
       expect(served.map((m) => [m.memoryId, m.content, m.label])).to.deep.equal([
         [newer.memoryId, newer.content, newer.label],
         [older.memoryId, older.content, older.label],
+      ]);
+      // Access lost after admission is honoured at the worker's fetch, not only at the next turn.
+      records.revoke(`Bearer ${alice}`, 'r1');
+      expect((await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId)).to.deep.equal([
+        newer.memoryId,
       ]);
     });
 
@@ -907,23 +947,27 @@ export function describeMemoryAdmissionContract(
         expect(got.searched).to.deep.equal([readable.memoryId]);
       });
 
-      it('A1-10 KNOWN-NO-SERVE-RECHECK-revoked-mid-run: access revoked after admission is still served by the worker fetch today (MEM-05j must flip this)', async () => {
+      it('A1-10 LEAK-revoked-mid-run: access revoked after admission is neither searched nor fetched for the run', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         records.grant(`Bearer ${alice}`, 'r1');
         const entry = await seed({ ownerId: alice, label: labelOf('r1'), content: `${TOKEN} from a source.` });
         const admitted = await send(alice, asked(TOKEN));
         await h.claim(admitted.run);
+        expect(
+          (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
+          'fetched while readable',
+        ).to.deep.equal([entry.memoryId]);
         records.revoke(`Bearer ${alice}`, 'r1');
-        // The search re-checks the label as the person; the worker's fetch of the pin does not.
+        // Both re-check the label as the person when they serve it, not only at admission.
         expect(
           (await memories.searchForRun(orgId, admitted.run.runId, TOKEN)).map((m) => m.memoryId),
           'search re-checks access',
         ).to.deep.equal([]);
         expect(
           (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
-          'KNOWN-NO-SERVE-RECHECK fixed: recallForRun now re-checks access; delete this declaration and assert []',
-        ).to.deep.equal([entry.memoryId]);
+          'the worker fetch re-checks access',
+        ).to.deep.equal([]);
       });
 
       /** Proposes `rows` with the given createdAt, a batch at a time (the real stores are slow one by one). */

@@ -2,6 +2,11 @@
 {{- $master := printf "%s-redis-master" .Release.Name }}
 {{- $replica := printf "%s-redis-replicas" .Release.Name }}
 {{- $class := .Values.redis.persistence.storageClass | default .Values.global.storageClass }}
+{{- $tls := include "pipeshub-ai.redisBuiltinTls" . }}
+{{- $probe := `["redis-cli", "ping"]` }}
+{{- if $tls }}
+{{- $probe = printf `["redis-cli", "--tls", "--cacert", %q, "ping"]` (include "pipeshub-ai.storeTlsCaPath" .) }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -82,7 +87,7 @@ spec:
         - name: redis
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.redis.builtin.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.redis.builtin.image.pullPolicy }}
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" true) | nindent 10 }}
           ports:
             - name: redis
               containerPort: 6379
@@ -103,6 +108,16 @@ spec:
             - |
               exec redis-server \
                 --bind 0.0.0.0 \
+                {{- if $tls }}
+                --port 0 \
+                --tls-port 6379 \
+                --tls-cert-file /etc/pipeshub/redis-tls/tls.crt \
+                --tls-key-file /etc/pipeshub/redis-tls/tls.key \
+                --tls-ca-cert-file {{ include "pipeshub-ai.storeTlsCaPath" . }} \
+                --tls-auth-clients no \
+                --tls-replication yes \
+                --tls-protocols "TLSv1.2 TLSv1.3" \
+                {{- end }}
                 --protected-mode yes \
                 --appendonly yes \
                 --appendfsync everysec \
@@ -115,20 +130,34 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if $tls }}
+            - name: redis-tls
+              mountPath: /etc/pipeshub/redis-tls
+              readOnly: true
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+            {{- end }}
           readinessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command: {{ $probe }}
             initialDelaySeconds: 5
             periodSeconds: 5
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command: {{ $probe }}
             initialDelaySeconds: 15
             periodSeconds: 10
           {{- with .Values.redis.builtin.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if $tls }}
+      volumes:
+        - name: redis-tls
+          secret:
+            secretName: {{ .Values.redis.builtin.tls.certSecretName | quote }}
+            defaultMode: 0440
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+      {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -239,7 +268,7 @@ spec:
         - name: redis
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.redis.builtin.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.redis.builtin.image.pullPolicy }}
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" true) | nindent 10 }}
           ports:
             - name: redis
               containerPort: 6379
@@ -260,6 +289,16 @@ spec:
             - |
               exec redis-server \
                 --bind 0.0.0.0 \
+                {{- if $tls }}
+                --port 0 \
+                --tls-port 6379 \
+                --tls-cert-file /etc/pipeshub/redis-tls/tls.crt \
+                --tls-key-file /etc/pipeshub/redis-tls/tls.key \
+                --tls-ca-cert-file {{ include "pipeshub-ai.storeTlsCaPath" . }} \
+                --tls-auth-clients no \
+                --tls-replication yes \
+                --tls-protocols "TLSv1.2 TLSv1.3" \
+                {{- end }}
                 --protected-mode yes \
                 --appendonly yes \
                 --appendfsync everysec \
@@ -273,20 +312,34 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if $tls }}
+            - name: redis-tls
+              mountPath: /etc/pipeshub/redis-tls
+              readOnly: true
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+            {{- end }}
           readinessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command: {{ $probe }}
             initialDelaySeconds: 5
             periodSeconds: 5
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command: {{ $probe }}
             initialDelaySeconds: 15
             periodSeconds: 10
           {{- with .Values.redis.builtin.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if $tls }}
+      volumes:
+        - name: redis-tls
+          secret:
+            secretName: {{ .Values.redis.builtin.tls.certSecretName | quote }}
+            defaultMode: 0440
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+      {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data
