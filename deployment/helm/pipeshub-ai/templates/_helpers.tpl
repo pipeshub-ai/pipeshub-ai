@@ -455,7 +455,7 @@ the raw daemon API with no policy in between, i.e. root on the node.
 {{- end }}
 {{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" }}
   {{- if not (or .Values.sandbox.dind.enabled .Values.config.dockerHost) }}
-    {{- fail "config.sandboxMode is \"broker\" but no Docker daemon is configured for the sandbox broker, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar in the sandbox-broker pod (needs a PRIVILEGED container - see sandbox.dind in values.yaml; the application pods get no daemon); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run; (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; or (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters." }}
+    {{- fail "config.sandboxMode is \"broker\" but no Docker daemon is configured for the sandbox broker, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar in the sandbox-broker pod (needs a PRIVILEGED container - see sandbox.dind in values.yaml; the application pods get no daemon); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run; (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters; or (e) --set config.sandboxMode=off to turn code execution off." }}
   {{- end }}
 {{- end }}
 {{- if .Values.sandbox.dind.enabled }}
@@ -482,7 +482,7 @@ the raw daemon API with no policy in between, i.e. root on the node.
 {{- end }}
 {{- if eq (include "pipeshub-ai.sandboxMode" .) "docker" }}
   {{- if not (or .Values.sandbox.dind.enabled .Values.config.dockerHost) }}
-    {{- fail "config.sandboxMode is \"docker\" but no Docker daemon is configured, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar behind the docker-proxy policy sidecar (needs a PRIVILEGED container - see sandbox.dind in values.yaml); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run, behind the same policy proxy (python -m app.docker_proxy_main); (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; or (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters." }}
+    {{- fail "config.sandboxMode is \"docker\" but no Docker daemon is configured, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar behind the docker-proxy policy sidecar (needs a PRIVILEGED container - see sandbox.dind in values.yaml); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run, behind the same policy proxy (python -m app.docker_proxy_main); (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters; or (e) --set config.sandboxMode=off to turn code execution off." }}
   {{- end }}
 {{- end }}
 {{- end }}
@@ -546,7 +546,12 @@ Emitting the canonical spelling into the env var keeps both layers reading
 the same thing.
 */}}
 {{- define "pipeshub-ai.sandboxMode" -}}
-{{- $raw := .Values.config.sandboxMode | default "" | toString -}}
+{{- $value := .Values.config.sandboxMode -}}
+{{- /* YAML 1.1 reads an unquoted `sandboxMode: off` as boolean false, which `default` would treat as unset. */ -}}
+{{- if and (kindIs "bool" $value) (not $value) -}}
+{{- $value = "off" -}}
+{{- end -}}
+{{- $raw := $value | default "" | toString -}}
 {{- $mode := $raw | trim | lower -}}
 {{- $brokerImage := eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")) "true" -}}
 {{- if eq $mode "" -}}
@@ -554,8 +559,8 @@ the same thing.
        the image has one. */ -}}
 {{- $mode = ternary "broker" "docker" (and $brokerImage (eq (include "pipeshub-ai.hardened" .) "true")) -}}
 {{- end -}}
-{{- if not (has $mode (list "local" "docker" "e2b" "broker")) -}}
-  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: broker, local, docker, e2b." $raw) -}}
+{{- if not (has $mode (list "local" "docker" "e2b" "broker" "off")) -}}
+  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: broker, local, docker, e2b, off." $raw) -}}
 {{- end -}}
 {{- if and (eq $mode "broker") (not $brokerImage) -}}
   {{- fail (printf "config.sandboxMode=broker, but image.capabilities (%q) does not list sandbox-broker: the image is older than the sandbox broker. Use config.sandboxMode=docker, or an image that has it." (.Values.image.capabilities | default "none" | toString)) -}}
@@ -642,21 +647,63 @@ it cannot read is returned unchanged.
 {{- end -}}
 
 {{/*
-How many pods share one external Docker daemon, when each must size its
-code sandbox cap to its share of it: the most pods that can run, with
-config.dockerHost set, sandbox.capacity.maxTotal empty, and more than one
-pod. Empty otherwise.
+How many pods share one Docker daemon, when each must size its code sandbox
+cap to its share of it: the most pods that can run, when there is more than
+one, and either config.dockerHost set with sandbox.capacity.maxTotal empty,
+or the sandbox broker's daemon (ADR-CAP-02: the broker enforces
+sandbox.capacity.maxTotal, or the size of its daemon, on every sandbox, and
+each pod takes its share of that). Empty otherwise.
 */}}
 {{- define "pipeshub-ai.sandboxCapacityDivisor" -}}
-{{- if and (eq (include "pipeshub-ai.sandboxPath" .) "external") (not (include "pipeshub-ai.sandboxMaxTotal" .)) -}}
+{{- $path := include "pipeshub-ai.sandboxPath" . -}}
+{{- if or (hasPrefix "broker" $path) (and (eq $path "external") (not (include "pipeshub-ai.sandboxMaxTotal" .))) -}}
 {{- $pods := include "pipeshub-ai.maxReplicas" . | int -}}
 {{- if gt $pods 64 -}}
+{{- if hasPrefix "broker" $path -}}
+{{- fail (printf "%d pods share the sandbox broker's Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (replicaRange.max or replicaCount)" $pods) -}}
+{{- end -}}
 {{- fail (printf "%d pods share one external Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (replicaRange.max or replicaCount) or set sandbox.capacity.maxTotal" $pods) -}}
 {{- end -}}
 {{- if gt $pods 1 -}}
 {{- $pods -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The capacity variables the sandbox broker sizes its ceiling with
+(ADR-CAP-02), read the way the app reads them: sandbox.capacity.maxTotal and
+the sizing knobs, and with the broker's own dind sidecar its limits, as the
+app pod's dind path passes them. Empty values are left out (sized).
+*/}}
+{{- define "pipeshub-ai.brokerCapacityEnv" -}}
+{{- if and .Values.sandbox.dind.enabled (not .Values.config.dockerHost) }}
+- name: SANDBOX_HOST_MEMORY_BYTES
+  valueFrom:
+    resourceFieldRef:
+      containerName: dind
+      resource: limits.memory
+      divisor: "1"
+- name: SANDBOX_HOST_CPU_MILLIS
+  valueFrom:
+    resourceFieldRef:
+      containerName: dind
+      resource: limits.cpu
+      divisor: "1m"
+- name: SANDBOX_MEMORY_SHARE
+  value: {{ .Values.sandbox.capacity.memoryShare | default "0.9" | quote }}
+{{- end }}
+{{- with (include "pipeshub-ai.sandboxMaxTotal" .) }}
+- name: SANDBOX_MAX_TOTAL
+  value: {{ . | quote }}
+{{- end }}
+{{- range $name, $key := dict "SANDBOX_MIN_TOTAL" "minTotal" "SANDBOX_CPU_FACTOR" "cpuFactor" "SANDBOX_HOST_PID_LIMIT" "pidLimit" }}
+{{- $value := index $.Values.sandbox.capacity $key }}
+{{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+- name: {{ $name }}
+  value: {{ $value | toString | quote }}
+{{- end }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -2374,9 +2421,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
             {{- end }}
             # Coding sandbox. The service has no default: unset, unknown, or
-            # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
+            # "local" without SANDBOX_ALLOW_LOCAL drops the code tools. "off"
+            # reaches it empty for that reason.
             - name: SANDBOX_MODE
-              value: {{ include "pipeshub-ai.sandboxMode" . | quote }}
+              value: {{ ternary "" (include "pipeshub-ai.sandboxMode" .) (eq (include "pipeshub-ai.sandboxMode" .) "off") | quote }}
             - name: SANDBOX_ALLOW_LOCAL
               value: {{ include "pipeshub-ai.sandboxAllowLocal" . | quote }}
             - name: SANDBOX_DOCKER_IMAGE
@@ -2385,6 +2433,14 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.sandboxAllowNetwork | quote }}
             - name: SANDBOX_EGRESS_NETWORK
               value: {{ .Values.config.sandboxEgressNetwork | quote }}
+            {{- with .Values.config.sandboxPipIndexUrl }}
+            - name: SANDBOX_PIP_INDEX_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.sandboxNpmRegistry }}
+            - name: SANDBOX_NPM_REGISTRY
+              value: {{ . | quote }}
+            {{- end }}
             - name: SANDBOX_EGRESS_ALLOW_CIDRS
               value: {{ .Values.config.sandboxEgressAllowCidrs | default "" | quote }}
             - name: SANDBOX_EGRESS_DNS_SERVERS
@@ -2398,7 +2454,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # pod with a Docker daemon; this pod has none.
             - name: SANDBOX_BROKER_BACKEND
               value: {{ include "pipeshub-ai.sandboxBrokerUrl" . | quote }}
-            {{- else }}
+            {{- else if ne (include "pipeshub-ai.sandboxMode" .) "off" }}
             {{- with (include "pipeshub-ai.dockerHost" .) }}
             - name: DOCKER_HOST
               value: {{ . | quote }}
