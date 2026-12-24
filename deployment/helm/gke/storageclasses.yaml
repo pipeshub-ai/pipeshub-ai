@@ -1,0 +1,24 @@
+# The classes values-gke.yaml names. Both keep the disk or file share when a claim is deleted (Retain).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: pipeshub-gke-ssd
+provisioner: pd.csi.storage.gke.io
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+parameters:
+  type: pd-ssd
+---
+# ReadWriteMany for the app volume (Filestore). `network` must name the cluster's VPC network.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: pipeshub-gke-rwx
+provisioner: filestore.csi.storage.gke.io
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+parameters:
+  tier: standard
+  network: default
