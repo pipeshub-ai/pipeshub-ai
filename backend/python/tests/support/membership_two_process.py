@@ -19,6 +19,8 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from app.core import org_context
+from app.services.permissions.fakes import InMemoryStampGraph
+from app.services.permissions.ports import StampApp, StampNode
 from app.services.vector_db import membership as membership_mod
 from app.services.vector_db import membership_seq as seq
 from app.services.vector_db.membership import (
@@ -93,6 +95,16 @@ class SharedGraph:
 
     async def get_edges_from_node(self, *a: Any, **k: Any) -> list:
         return []
+
+    def permission_stamp_graph(self) -> InMemoryStampGraph:
+        """The one record, in the connector the shared dict names now, whose membership admits it."""
+        app = self.shared["connector"]
+        group = f"rg-{app}"
+        return InMemoryStampGraph(ORG, {app: StampApp("GOOGLE_DRIVE", True, False)}, {
+            app: StampNode(app, "app", app),
+            group: StampNode(group, "group", app, parents=(app,), belongs_app=True),
+            RECORD: StampNode(RECORD, "record", app, parents=(group,), inherits=frozenset({group}), groups=(group,), vrid=self.shared["vrid"], belongs_app=True),
+        })
 
 
 class SharedVectorStore:
@@ -233,7 +245,7 @@ class TwoProcessWorld:
         self.monkeypatch = monkeypatch   # process 1's environment changes go through it, so the test's teardown restores them
         self.vrid = f"vr-two-process-{uuid.uuid4().hex[:10]}"   # a key of its own: the store outlives a test
         self.manager = mp.get_context("spawn").Manager()
-        self.shared = self.manager.dict({"connector": "A", "mark_doc": None, "outcomes": []})
+        self.shared = self.manager.dict({"connector": "A", "vrid": self.vrid, "mark_doc": None, "outcomes": []})
         self.points = self.manager.dict()
         self.release = self.manager.Event()   # process 1 -> process 2: start your changes
         self.done = self.manager.Event()      # process 2 -> process 1: finished
