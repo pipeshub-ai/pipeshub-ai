@@ -114,6 +114,9 @@
  "harness/0003_execution.py": {
   "formatted-sql": 2
  },
+ "graph/0044_sync_lookups.py": {
+  "ban-drop-function": 2
+ },
  "harness/0003_execution.sql": {
   "prefer-bigint-over-int": 5
  },
