@@ -63,6 +63,17 @@ def report_source_throttled(status: int, delay: float) -> None:
     report_throttled(delay)
 
 
+def report_source_answered(status: int) -> None:
+    """Tell the running sync, if any, that the source answered, so a long read between two writes is not shown as stalled."""
+    if status not in range(200, 400):
+        return
+    from app.connectors.core.sync.sync_progress import current_sync_progress
+
+    progress = current_sync_progress()
+    if progress is not None:
+        progress.touch()
+
+
 class ResiliencePolicy:
     """Rate limit, backoff gate, and retry knobs shared by one connector.
 

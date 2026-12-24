@@ -10,9 +10,11 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httplib2
 import httpx
 import pytest
 
@@ -43,6 +45,10 @@ from app.connectors.core.sync.sync_runner import (
     record_failed_start,
     run_sync_task,
 )
+from app.sources.client.google.send_safe_http import SendSafeHttp
+from app.sources.client.http.http_client import HTTPClient
+from app.sources.client.http.http_request import HTTPRequest
+from app.sources.client.microsoft.send_safe_middleware import SendReportHandler
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _LOG = logging.getLogger("test")
@@ -250,6 +256,39 @@ def test_a_quiet_run_is_shown_as_stalled_unless_it_is_throttled() -> None:
         _doc(syncProgress=json.dumps({"runId": "r1", "lastActivityAt": old, "throttledUntil": now + 60_000})), now
     )
     assert waiting["stalled"] is False and waiting["throttledUntil"] == now + 60_000
+
+
+async def _through_the_http_client(status: int) -> None:
+    client = HTTPClient(token="t")
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(status)))
+    await client.execute(HTTPRequest(method="GET", url="https://source.example/page"))
+
+
+async def _through_the_graph_client(status: int) -> None:
+    transport = httpx.MockTransport(lambda _request: httpx.Response(status))
+    await SendReportHandler().send(httpx.Request("GET", "https://graph.microsoft.com/v1.0/users"), transport)
+
+
+async def _through_the_google_client(status: int) -> None:
+    answer = (httplib2.Response({"status": str(status)}), b"")
+    with patch.object(httplib2.Http, "request", lambda *_a, **_k: answer):
+        await asyncio.to_thread(SendSafeHttp().request, "https://www.googleapis.com/drive/v3/files")
+
+
+@pytest.mark.parametrize("call", [_through_the_http_client, _through_the_graph_client, _through_the_google_client])
+async def test_a_long_read_between_two_writes_is_not_a_stall_while_the_source_answers(call: Callable[[int], Awaitable[None]]) -> None:
+    """A connector that saves pages in batches reads for many minutes with nothing to count."""
+    quiet_since = get_epoch_timestamp_in_ms() - STALL_AFTER_MS - 1000
+    progress = SyncProgress(connector_id="c1", run_id="r1", full=False, last_activity_at=quiet_since)
+    token = set_current_sync_progress(progress)
+    try:
+        await call(503)
+        assert progress.last_activity_at == quiet_since, "a source that only fails is not headway"
+        await call(200)
+        assert progress.last_activity_at > quiet_since + STALL_AFTER_MS
+    finally:
+        reset_current_sync_progress(token)
+    await call(200)  # outside a sync there is nothing to tell
 
 
 def test_an_expired_throttle_is_not_shown() -> None:
