@@ -70,3 +70,19 @@ def test_a_writer_that_always_loses_raises_and_a_malformed_document_is_an_outage
     config.data = {k: {"keys": {"a": "half"}} for k in config.data}
     with pytest.raises(cov.CoverageUnreadable):
         asyncio.run(cov.CoverageStore(config).load("org", "conn-1"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("first_seen", [True, False], ids=["key-past-the-first-chunk-was-recorded", "key-new-to-the-catalog"])
+def test_a_key_that_moves_into_a_finished_chunk_reads_building_until_a_full_pass_reads_it(first_seen: bool) -> None:
+    # Chunk places are by position: removing a field from chunk 1 moves the first key past it into chunk 1. No
+    # unchanged record was read with that key, so `indexed` would answer "no value" for every one of them.
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    before = [_defn(i) for i in range(CHUNK_SIZE + (1 if first_seen else 0))]
+    asyncio.run(store.record_pass("org", "conn-1", before, {1}))
+    moved = _defn(CHUNK_SIZE)
+    after = [*before[1:CHUNK_SIZE], moved]
+    got = asyncio.run(store.record_pass("org", "conn-1", after, set()))
+    assert got[moved.key] == cov.BUILDING
+    assert got[after[0].key] == cov.INDEXED
+    assert asyncio.run(store.record_pass("org", "conn-1", after, {1}))[moved.key] == cov.INDEXED
