@@ -3449,7 +3449,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const known = newReadable();
           for (const id of ['rec-1', 'rec-2']) known.asked.add(`i:${id}`);
           for (const id of opens) known.ids.add(id);
-          const seen = await redactMessagesFor(undefined, viewerOf(reader, org), rows as unknown as ViewerMessage[], () => owner, { known, agentChat });
+          const seen = await redactMessagesFor(undefined as never, viewerOf(reader, org), rows as unknown as ViewerMessage[], () => owner, { known, agentChat });
           return seen
             .filter((m) => m.messageType !== 'user_query')
             .map((m) => ((m as { answerHidden?: unknown }).answerHidden === undefined ? 'shown' : 'hidden'));
