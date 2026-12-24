@@ -86,7 +86,10 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import Permission
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+)
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.nextcloud.nextcloud import (
     NextcloudClient,
@@ -2783,8 +2786,20 @@ class NextcloudConnector(BaseConnector):
     ) -> None:
         """Find by ID a folder owed its contents that is no longer at ``path``: where it is now
         goes in ``moved_away``; one that can't be looked up stays owed. A deleted one is dropped.
-        Either way but the last, its ID goes in ``resolved``."""
+        Either way but the last, its ID goes in ``resolved``.
+
+        A miss alone is not a deletion: a folder in storage that is unavailable drops out of the
+        search too. It is dropped once its record is gone, as applying its deletion leaves it.
+        """
         found, href = await self._find_in_nextcloud_by_id(file_id)
+        if found is False and await self._still_stored(file_id):
+            # Owed still, without holding the feed back: its deletion, if that is what it was, is
+            # in the feed, and the next retry after it is applied finds the record gone.
+            if unfinished_subtrees is not None:
+                unfinished_subtrees.add((path, file_id))
+            else:
+                failed[path] = f"the folder (ID {file_id}) left this path and the search by ID does not find it"
+            return
         if found is not None:
             resolved.add(file_id)
         if found:
@@ -2793,6 +2808,14 @@ class NextcloudConnector(BaseConnector):
             failed[path] = f"the folder (ID {file_id}) left this path and could not be looked up by ID"
             if unfinished_subtrees is not None:
                 unfinished_subtrees.add((path, file_id))
+
+    async def _still_stored(self, file_id: str) -> bool:
+        """Whether a live record of ``file_id`` is stored; a read that fails counts as yes."""
+        try:
+            record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, file_id)
+        except Exception:
+            return True
+        return record is not None and is_live_record(record)
 
     def _filtered_out(self, entry: dict) -> bool:
         return bool(entry.get('file_id')) and not entry.get('is_collection') and not self._should_include_file(entry)

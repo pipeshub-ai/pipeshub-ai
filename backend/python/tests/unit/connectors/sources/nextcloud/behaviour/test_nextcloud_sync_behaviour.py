@@ -52,6 +52,7 @@ from app.sources.client.nextcloud.nextcloud import (
 )
 from app.sources.client.resilience import ResiliencePolicy
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource
+from tests.support.log_capture import logged_line
 
 CONNECTOR_ID = "nextcloud-1"
 BASE = "https://cloud.example.com"
@@ -1078,7 +1079,7 @@ class TestIncrementalSync:
     async def test_a_folder_that_leaves_its_path_before_its_contents_are_read_is_followed(
             self, server, db, store, then) -> None:
         connector = await synced(server, db, store)
-        server.move_in("Handover", {"plan.txt": b"plan"})
+        handover = server.move_in("Handover", {"plan.txt": b"plan"})
         list_tree = connector._list_tree
 
         async def gone_before_it_is_listed(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
@@ -1096,6 +1097,12 @@ class TestIncrementalSync:
         else:
             assert "plan.txt" not in db.names()
             assert store.cursor() == str(read_up_to), "a deletion holds nothing back"
+            # A miss alone is not a deletion (unavailable storage drops out of the search too): owed
+            # until the deletion in the feed is applied and the folder's record is gone.
+            assert store.checkpoint().get("pending_subtree_ids") == [handover.file_id]
+            await sync(connector)  # applies the deletion from the feed: the folder's record goes
+            assert "Handover" not in db.names()
+            await sync(connector)  # the retry after it finds no record and drops the folder
         assert not store.checkpoint().get("pending_subtrees")
 
     async def test_a_path_keeps_both_folders_it_owes_when_another_one_takes_it(self, server, db, store) -> None:
@@ -1230,6 +1237,30 @@ class TestIncrementalSync:
         owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
         assert ("/Docs/Handover", handover.file_id) in owed
 
+    async def test_an_owed_folder_its_id_search_misses_under_a_readable_parent_stays_owed(
+            self, server, db, store) -> None:
+        # Gone from its path under a parent that reads fine, and missed by the ID search: moved into
+        # storage that is unavailable looks the same as deleted, so it stays owed until one is known.
+        connector = await synced(server, db, store)
+        handover = server.move_in("Docs/Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+        db.fail_write_for.clear()
+        server.move("Docs/Handover", "Offline/Handover")
+        find = connector._find_in_nextcloud_by_id
+        connector._find_in_nextcloud_by_id = AsyncMock(return_value=(False, ""))
+
+        await sync(connector)
+
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert handover.file_id in {i for _, i in owed}, "a miss alone does not drop it"
+
+        connector._find_in_nextcloud_by_id = find  # its storage is back
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Offline/Handover/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
     @pytest.mark.parametrize("sibling_moved_in", [False, True], ids=["its-own-contents", "a-stored-sibling-moved-in"])
     async def test_a_full_listing_keeps_a_folder_followed_under_a_folder_it_did_not_read(
             self, server, db, store, sibling_moved_in) -> None:
@@ -1256,11 +1287,8 @@ class TestIncrementalSync:
         logs = capture_logs(connector)
         assert await sync(connector), "the full listing must finish for what it keeps to be tested"
 
-        assert any(
-            r.levelno == logging.WARNING and "Elsewhere/Reports" in r.getMessage()
-            and "it moved under a folder this listing did not read" in r.getMessage()
-            for r in logs
-        ), "Reports is reported as a folder this listing could not read"
+        # Reports is reported, once, as a folder this listing could not read.
+        logged_line(logs, logging.WARNING, "Elsewhere/Reports", "it moved under a folder this listing did not read")
 
         assert db.path_of("q1.pdf") == "Docs/Reports/q1.pdf", "kept as stored, not saved under an unread parent"
         assert db.path_of("plan.txt") == "Docs/Team/plan.txt", "kept as stored, not removed for a 404 there"
