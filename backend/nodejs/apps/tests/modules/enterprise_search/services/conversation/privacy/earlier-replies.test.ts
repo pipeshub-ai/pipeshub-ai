@@ -123,7 +123,7 @@ describe('replies an answer gave before its last one, by reader', () => {
     expect(view.content).to.equal('quince')
     expect(view.parts).to.deep.equal([
       { type: 'text', content: 'THE STORY' },
-      { type: 'user_input', content: 'Now say quince', messageSeq: 1, askedBy: DANA },
+      { type: 'user_input', content: 'Now say quince', messageSeq: 1, askedByOther: true },
       LAST,
     ])
     expect(view.activityWithheld, 'the search is still left out').to.equal(true)
@@ -218,7 +218,7 @@ describe('replies an answer gave before its last one, by reader', () => {
 
     it('Bob is given her replies by the rule for another person, not as his own', async () => {
       const open = await read(BOB, copy(WHOLE), mine)
-      expect(open.parts).to.deep.include({ type: 'user_input', content: 'Now say quince', messageSeq: 1, askedBy: DANA })
+      expect(open.parts).to.deep.include({ type: 'user_input', content: 'Now say quince', messageSeq: 1, askedByOther: true })
       expect(textOf(open)).to.include('THE STORY')
       // He could open the source when he made the copy, and cannot now.
       const closed = await read(BOB, copy(WHOLE), { ...mine, opens: [] })
@@ -228,7 +228,7 @@ describe('replies an answer gave before its last one, by reader', () => {
 
     it('Carol, with whom he shares it on, is given them only when she can open what the run read', async () => {
       const open = await read(CAROL, copy(WHOLE), mine)
-      expect(open.parts).to.deep.include({ type: 'user_input', content: 'Now say quince', messageSeq: 1, askedBy: DANA })
+      expect(open.parts).to.deep.include({ type: 'user_input', content: 'Now say quince', messageSeq: 1, askedByOther: true })
       expect(textOf(await read(CAROL, copy(WHOLE), { ...mine, opens: [] }))).to.not.include('STORY')
       expect(textOf(await read(CAROL, copy(undefined), mine))).to.not.include('STORY')
     })
@@ -237,6 +237,14 @@ describe('replies an answer gave before its last one, by reader', () => {
       const back = { session: sessionOf(BOB, DANA) }
       expect(textOf(await read(DANA, copy(WHOLE), back))).to.include('THE STORY')
       expect(textOf(await read(DANA, copy(undefined), back))).to.not.include('STORY')
+      expect((await read(DANA, copy(WHOLE), back)).parts).to.deep.include({ type: 'user_input', content: 'Now say quince', messageSeq: 1, askedByOther: false })
+    })
+
+    it('who added the message is told to nobody, on a hidden answer neither', async () => {
+      for (const who of [BOB, CAROL])
+        for (const row of [copy(WHOLE), copy(undefined), { ...copy(WHOLE), sourceRemoved: true }])
+          for (const asked of [mine, { ...mine, opens: [] }])
+            expect(JSON.stringify((await read(who, row, asked)).parts ?? [])).to.not.include(DANA)
     })
   })
 })

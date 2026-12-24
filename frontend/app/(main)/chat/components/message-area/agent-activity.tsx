@@ -34,7 +34,6 @@ import { createMarkdownComponents } from './answer-content';
 import { McpUnavailableNotices, mcpHeldTools, mcpUnusedGroups } from './mcp-unavailable-notices';
 import { jobClock } from '@/lib/harness-jobs/jobs';
 import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
-import { useUserStore } from '@/lib/store/user-store';
 import { CONFIDENCE_TRAILER_RE, earlierReplies, earlierReplyText, isRowless } from '../../utils/earlier-replies';
 import { processMarkdownContent } from '../../utils/process-markdown-content';
 import {
@@ -983,8 +982,6 @@ export function RunNotices({ parts }: { parts: MessagePart[] | undefined }) {
 
 export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queuedNote?: string }) {
   const { t } = useTranslation();
-  const me = useUserStore((s) => s.profile?.userId);
-  const byAnother = part.askedBy !== undefined && part.askedBy !== me;
   return (
     <Box
       data-testid={queuedNote ? 'steering-queued' : 'steering-message'}
@@ -997,7 +994,7 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
       }}
     >
       <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginBottom: 2 }}>
-        {byAnother ? t('chat.steering.asker') : t('chat.steering.you')}
+        {part.askedByOther === true ? t('chat.steering.asker') : t('chat.steering.you')}
       </Text>
       <Text as="div" size="2" style={{ color: 'var(--slate-12)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {part.content ?? ''}

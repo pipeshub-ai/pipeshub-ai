@@ -1642,8 +1642,16 @@ export const historyTurns = (
     return [historyTurn(msg, parts, askResults)];
   }
   // A copy of another person's answer: what the run said earlier is that person's, and judged for each reader.
-  if (parts.some((part) => isTakenInput(part) && part.askedBy !== undefined)) {
-    return [historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults)];
+  if (
+    parts.some(
+      (part) =>
+        isTakenInput(part) &&
+        (part.askedBy !== undefined || part.askedByOther !== undefined),
+    )
+  ) {
+    return [
+      historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults),
+    ];
   }
   const turns: HistoryTurn[] = [];
   let segment: IMessagePart[] = [];

@@ -6719,7 +6719,8 @@ export async function withEarlierReplies<M extends object>(
       (view.parts as unknown[]).map((part) => (isPlain(part) ? part : null)),
     );
     if (lists[n]?.every((id) => open.has(id)) !== true) {
-      out[i] = { ...view, parts: last } as M;
+      const lastOnly: Plain = { ...view, parts: last };
+      out[i] = lastOnly as M;
       return;
     }
     const by = rowAuthorOf(row, turnOwnerOf(row, opts.ownerId));
@@ -6749,13 +6750,32 @@ export async function withEarlierReplies<M extends object>(
         ...row,
         parts: parts.filter((part) => !isTakenInput(part)),
       });
-    out[i] = {
+    const whole: Plain = {
       ...rest,
       ...(withheld && { activityWithheld }),
       parts: [...earlier, ...last],
-    } as M;
+    };
+    out[i] = whole as M;
   });
   return out;
+}
+
+/** `view` with each message added to its run saying only whether `userId` added it: who else did is not told. */
+function withoutAskerIds<T extends object>(view: T, userId: string): T {
+  const parts = (view as Plain).parts;
+  if (
+    !Array.isArray(parts) ||
+    !parts.some((part) => isPlain(part) && 'askedBy' in part)
+  )
+    return view;
+  return {
+    ...view,
+    parts: (parts as unknown[]).map((part) => {
+      if (!isPlain(part) || !('askedBy' in part)) return part;
+      const { askedBy, ...rest } = part;
+      return { ...rest, askedByOther: idOf(askedBy) !== userId };
+    }),
+  };
 }
 
 export interface ReaderViewOptions extends VisibleRowsOptions {
@@ -6819,14 +6839,15 @@ export async function readerView<M extends object>(
     opts,
     known,
   );
+  const shown = await withEarlierReplies(viewer, rows, views, {
+    ownerId: opts.ownerId ?? idOf(session?.userId),
+    known,
+    appConfig: opts.appConfig,
+    timeoutMs: opts.timeoutMs,
+    deps: opts.deps,
+  });
   return {
-    rows: await withEarlierReplies(viewer, rows, views, {
-      ownerId: opts.ownerId ?? idOf(session?.userId),
-      known,
-      appConfig: opts.appConfig,
-      timeoutMs: opts.timeoutMs,
-      deps: opts.deps,
-    }),
+    rows: shown.map((view) => withoutAskerIds(view, viewer.userId)),
     verdicts,
   };
 }

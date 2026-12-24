@@ -15839,11 +15839,11 @@ components:
           type: boolean
           description: |
             On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
-        askedBy:
-          type: string
+        askedByOther:
+          type: boolean
           description: |
-            On a `user_input` part of an answer someone else reads, or keeps a copy of: the id of the user who added
-            the message.
+            On a `user_input` part of an answer someone else reads, or keeps a copy of: whether someone other than the
+            reader added the message.
         answerHidden:
           allOf:
             - $ref: '#/components/schemas/HiddenAnswer'

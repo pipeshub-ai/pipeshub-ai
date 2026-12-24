@@ -160,7 +160,7 @@ export function foreignEarlier(
       ? []
       : [
           {
-            id: `${EARLIER}${index}`,
+            id: `${EARLIER}${String(index)}`,
             label: {
               complete: true,
               sources: ids.map((recordId) => ({
