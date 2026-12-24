@@ -134,6 +134,11 @@ class RunScope:
             self._own.add(path)
             self._unflushed += 1
 
+    async def confirm_stored(self, path: str) -> None:
+        """``confirm``, for a scope whose run lives outside this process (the endpoint's): it persists the confirmation
+        there, so a manifest written by another request of the run lists it."""
+        self.confirm(path)
+
     async def note(self, store: _ManifestStore, path: str, *, opens: bool) -> None:
         """Records a key the run used. Opens the manifest before the run's first object."""
         if path not in self._seen:

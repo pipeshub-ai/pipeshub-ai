@@ -262,6 +262,20 @@ class RepoIndex:
             last = page[-1][0]
             yield [row[1] for row in page]
 
+    def unchanged_record_ids(self, *, batch: int = 5000) -> Iterator[list[str]]:
+        """The ids of the live records whose file the listing still has with the same content, a page at a time."""
+        self._need_complete()
+        last = b""
+        while True:
+            page = self.db.execute(
+                "SELECT s.path, s.record_id FROM stored s JOIN kept k ON k.path = s.path AND k.sha = s.sha"
+                " WHERE NOT s.trashed AND NOT s.placeholder AND s.path > ? ORDER BY s.path LIMIT ?", (last, batch)
+            ).fetchall()
+            if not page:
+                return
+            last = page[-1][0]
+            yield [row[1] for row in page]
+
     def prune_set(self) -> Iterator[StoredRow]:
         """Stored rows whose path the listing did not keep. Refused until the index is complete."""
         self._need_complete()

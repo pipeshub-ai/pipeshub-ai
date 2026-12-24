@@ -698,7 +698,7 @@ Every store starts only with its credential, and the app refuses to start agains
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
 | etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
 
-On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
+On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. With no profile set, they exit the same way on a new install (an empty data volume), so a fresh `docker compose up` without `install.sh` gets no open store; set `PIPESHUB_HARDENED=false` to choose the compatibility profile there. An existing store with no profile set, and the compatibility profile, are unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
 
 An interactive `./install.sh --upgrade` on the compatibility profile offers to switch to the hardened one (Enter accepts). Switching generates the missing store passwords, adds MongoDB's root user to its volume before MongoDB starts with authentication (the data is not changed), and keeps the app port where it is published: an install on every interface gets `APP_BIND_ADDRESS=0.0.0.0` written to `.env` (set `127.0.0.1` to keep it on this machine). Only a new install binds `127.0.0.1` by default. When MongoDB already has its root user but `.env` has no `MONGO_PASSWORD`, the switch stops before it writes or stops anything and says to set the password first. `PIPESHUB_HARDENED=true ./install.sh --upgrade --yes` switches without a prompt; `--yes` alone, or a run with no terminal, keeps the profile.
 
@@ -725,15 +725,17 @@ The app's MongoDB name and password go into its connection string as written, so
 digits and `. _ ~ -` in them (the installer generates hex) and refuses any other before it writes the user.
 
 An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
-PostgreSQL does) lasts across restarts. An existing user of that name with a role on any other database (`admin`
-included) is not the app's: `mongodb-users` refuses it and leaves it unchanged.
+PostgreSQL does) lasts across restarts. It gets the `collMod` role back only while MongoDB is the store: while the
+`docstore_fence` collection's fence reads `retired`, it is left off, and going back to MongoDB gives it back. An existing user of that name with a role on any other database (`admin`
+included) is not the app's: `mongodb-users` refuses it and leaves it unchanged. `arango-users` likewise refuses an existing
+account with access to any database but `es` (`_system` included).
 
 `./install.sh --upgrade` keeps an existing install's app on the administrator's logins and says so.
 `./install.sh --upgrade --store-users` generates the passwords, and the next start creates the logins and moves the
 app to them; the data stays where it is. Run it before a move to PostgreSQL. The move's scripts
 (`scripts/docstore-migrate.sh` and the scripts that use it) then hand the migration tool the administrator's MongoDB
-login for that run only: the tool lists every connection and takes the app's write role away at the switch, which the
-app's login may not do. `docker-compose.mongo-app-user.yml` from an earlier release is retired: it put that login in the
+login for that run only: the tool lists every connection and takes the app's write role away at the switch, with its
+`collMod` role (a TTL index's expiry decides what MongoDB deletes), which the app's login may not do. `docker-compose.mongo-app-user.yml` from an earlier release is retired: it put that login in the
 app's container, and listed in `PIPESHUB_COMPOSE_OVERRIDES` it now stops Compose and says to remove it. To go back, empty `MONGO_APP_USERNAME`,
 `MONGO_APP_PASSWORD`, `ARANGO_APP_USERNAME` and `ARANGO_APP_PASSWORD` in `.env` and restart. An app image from before
 this release cannot use the ArangoDB login (it asks `_system` for its database), so go back before you roll such an

@@ -39,10 +39,19 @@ import {
 } from '../../../../src/libs/context/orgContext';
 import { configurePg } from '../../../../src/libs/db';
 import { ensurePgRuntime } from '../../../../src/libs/db/runtime-boot';
-import { getIdentityPort } from '../../../../src/libs/repositories/identity';
-import { getOrgRepository } from '../../../../src/libs/repositories/org';
+import {
+  getIdentityPort,
+  setIdentityPort,
+} from '../../../../src/libs/repositories/identity';
+import {
+  getOrgRepository,
+  setOrgRepository,
+} from '../../../../src/libs/repositories/org';
 import { PgUnitOfWork } from '../../../../src/libs/repositories/pg';
-import { getUserRepository } from '../../../../src/libs/repositories/user';
+import {
+  getUserRepository,
+  setUserRepository,
+} from '../../../../src/libs/repositories/user';
 
 /**
  * The licence on a real PostgreSQL: its settings store, and the seat count from the user table, as the periodic check
@@ -56,6 +65,13 @@ describe('the licence on PostgreSQL', () => {
   const env: NodeJS.ProcessEnv = {};
   let restoreKeys: () => void;
   let orgId: string;
+
+  /** Each repository keeps the store it was first asked for, which another suite in this run may have done on MongoDB. */
+  const forgetRepositories = () => {
+    setIdentityPort();
+    setOrgRepository();
+    setUserRepository();
+  };
 
   const install = (seats: number) => {
     const day = (n: number) => new Date(Date.now() + n * DAY_MS).toISOString();
@@ -108,6 +124,7 @@ describe('the licence on PostgreSQL', () => {
     }
     configurePg(undefined);
     ensurePgRuntime();
+    forgetRepositories();
     setLicenseStore(null);
     restoreKeys = useLicenseKeysForTesting([
       pair.publicKey.export({ format: 'pem', type: 'spki' }),
@@ -151,6 +168,7 @@ describe('the licence on PostgreSQL', () => {
     restoreKeys?.();
     setLicenseStore(null);
     configurePg(undefined);
+    forgetRepositories();
     for (const [name, value] of Object.entries(env)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -178,7 +196,7 @@ describe('the licence on PostgreSQL', () => {
     expect(await defaultStore.read(PERMISSION_SYNC_LICENCE_KEY)).to.deep.equal(
       status.permissionSync,
     );
-    expect(Date.parse(status.permissionSync.until!) - Date.now())
+    expect(Date.parse(status.permissionSync!.until!) - Date.now())
       .to.be.greaterThan((SEAT_WARNING_DAYS - 1) * DAY_MS)
       .and.at.most(SEAT_WARNING_DAYS * DAY_MS);
 
