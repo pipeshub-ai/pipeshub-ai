@@ -14290,6 +14290,12 @@ components:
               - $ref: '#/components/schemas/AppliedFilterNode'
               - $ref: '#/components/schemas/RedactedSource'
           description: Applied record filter nodes selected alone
+        narrowed:
+          type: boolean
+          description: |
+            Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
+            goes on with the project's own sources when `false`, and with the lists here, less the sources the question
+            named (`mentioned`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
         people:
           type: array
           maxItems: 5
@@ -34285,8 +34291,10 @@ paths:
       summary: Whether the vector database has the memory to keep search fast
       description: |
         Estimates the memory search needs to stay fast (quantized vectors, HNSW
-        graph, sparse index and payload indexes of every collection, plus about
-        2 GiB for Qdrant itself) and compares it with the memory Qdrant has.
+        graph, sparse index and payload indexes of every collection, with 20%
+        headroom, plus Qdrant's own memory: the resident memory it reports, or
+        about 2 GiB when that cannot be read) and compares it with the memory
+        Qdrant has.
         The memory figure is `QDRANT_MEMORY_LIMIT`, which compose and Helm set
         from the same value as Qdrant's container limit; without it, the host RAM
         Qdrant reports can only prove a shortfall. Advisory: it never changes a
@@ -34313,12 +34321,18 @@ paths:
                     enum:
                       - ok
                       - insufficient
+                      - layout_cold
                       - unknown
                       - unsupported
                     description: |
                       `insufficient` when the estimate exceeds the memory Qdrant has and
-                      the index is at least 1 GiB; `unknown` when the memory Qdrant has is
-                      not known well enough to say it is enough.
+                      the index is at least 1 GiB; `layout_cold` when it is not `insufficient`
+                      but part of what every search reads (a quantized copy or an HNSW graph)
+                      is held in Qdrant's cold memory tier, so searches read it from disk (a
+                      placement warning: below 1 GiB a shortfall is not reported, so it does
+                      not say the index fits);
+                      `unknown` when the memory Qdrant has is not known well enough to say
+                      it is enough.
                   neededBytes:
                     type: integer
                     format: int64
@@ -34335,12 +34349,16 @@ paths:
                   availableSource:
                     type: string
                     nullable: true
-                    description: '`configured` (QDRANT_MEMORY_LIMIT) or `host` (the RAM Qdrant reports)'
+                    description: '`configured` (QDRANT_MEMORY_LIMIT), `reported` (the container limit Qdrant 1.20+ reports) or `host` (the RAM an older Qdrant reports)'
                   points:
                     type: integer
                     format: int64
                   nodes:
                     type: integer
+                  coldHotPathBytes:
+                    type: integer
+                    format: int64
+                    description: Bytes of the quantized copies and HNSW graphs held in the cold tier (counted in `indexBytes`); 0 when none.
                   writeNeededBytes:
                     type: integer
                     format: int64

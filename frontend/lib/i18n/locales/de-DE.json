@@ -78,6 +78,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Denkt nach…",
+    "takingLonger": "Das dauert länger als üblich. Sie können weiter warten oder abbrechen.",
     "refiningResponse": "Antwort wird verfeinert…",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "durableStreamLost": "Die Verbindung ist abgebrochen, aber die Antwort wird weiter erstellt. Laden Sie die Seite neu, um sie zu sehen.",
@@ -1316,6 +1317,8 @@
     "downloadCsv": "Als CSV herunterladen",
     "loadFailedTitle": "Dieser Chat konnte nicht geladen werden",
     "loadFailedDescription": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    "loadRefusedTitle": "Dieser Chat ist nicht verfügbar",
+    "loadRefusedDescription": "Er wurde möglicherweise gelöscht, oder Sie haben keinen Zugriff darauf.",
     "toasts": {
       "stopStreamTitle": "Wird gestoppt…",
       "stopStreamDescription": "Die Antwort wird in Kürze gestoppt. Eine bereits erzeugte Teilantwort bleibt erhalten.",
@@ -2067,6 +2070,8 @@
       "keysHintTick": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · Alt+Eingabe zum Ankreuzen · → öffnet eine Quelle · Esc zum Schließen",
       "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut.",
       "projectFiles": "Projektdateien",
+      "internalSearchOff": "Die interne Suche ist aus, daher werden die gewählten Quellen nicht durchsucht.",
+      "internalSearchTurnOn": "Interne Suche einschalten",
       "notInProject": "Nicht in diesem Projekt, daher nicht gesendet: {{names}}",
       "projectSourcesFailed": "Einige Projektquellen konnten nicht geladen werden.",
       "someSourcesNotSearched": "Einige Quellen wurden nicht durchsucht. Öffnen Sie eine Quelle, um darin zu suchen."
@@ -2105,6 +2110,8 @@
       "description": "Prüfen Sie den Link oder fragen Sie die Person, die ihn geteilt hat.",
       "back": "Zurück zu den Chats"
     },
+    "loadOlderMessages": "Ältere Nachrichten laden",
+    "loadOlderMessagesFailed": "Ältere Nachrichten konnten nicht geladen werden. Versuchen Sie es erneut.",
     "latestMessages": "Neueste Nachrichten",
     "questionRail": "Fragen in diesem Chat",
     "sendFeedback": "Feedback senden",
@@ -6371,7 +6378,9 @@
         "title": "Der Suchindex passt nicht in den Arbeitsspeicher der Vektordatenbank",
         "message": "Der Suchindex braucht etwa {{needed}} GB Arbeitsspeicher, um schnell zu bleiben; die Vektordatenbank hat etwa {{available}} GB. Suchen lesen deshalb von der Festplatte und werden noch langsamer, wenn mehrere gleichzeitig laufen.",
         "messageHost": "Der Suchindex braucht etwa {{needed}} GB Arbeitsspeicher, um schnell zu bleiben; der Server der Vektordatenbank hat insgesamt nur etwa {{available}} GB. Suchen lesen deshalb von der Festplatte und werden noch langsamer, wenn mehrere gleichzeitig laufen.",
-        "guide": "Leitfaden zur Größe der Vektordatenbank"
+        "guide": "Leitfaden zur Größe der Vektordatenbank",
+        "layoutColdTitle": "Ein Teil des Suchindex wird von der Festplatte gelesen",
+        "layoutColdMessage": "Ein Teil dessen, was jede Suche liest, liegt auf der Festplatte. Suchen sind daher langsamer als nötig. Der Leitfaden zur Dimensionierung erklärt, wie er im Arbeitsspeicher bleibt."
       }
     },
     "tenants": {

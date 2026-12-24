@@ -112,6 +112,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     editionPolicies: true,
     aclVersions: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),
+    verifications: new MongoCitationVerificationStore(),
     storeRawAppliedFilters: async (sessionId, appliedFilters) => {
       const { matchedCount } = await ChatSessionMessage.collection.updateMany(
         { sessionId: new mongoose.Types.ObjectId(sessionId) },
