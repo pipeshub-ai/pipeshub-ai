@@ -19871,6 +19871,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/test_inject_only_where_needed.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/test_mcp_route_scopes.py",
      "level": "unit",
      "markers": []

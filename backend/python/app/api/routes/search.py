@@ -7,7 +7,6 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
-from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
@@ -872,7 +871,6 @@ def _announce_search_end(
 
 # Node's POST /search accepts semantic:read or semantic:write.
 @router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
-@inject
 async def search(
     request: Request,
     body: SearchQuery,
@@ -1317,7 +1315,6 @@ def _has_filters(filters: dict[str, Any] | None) -> bool:
 
 
 @router.post("/retrieve", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
-@inject
 async def retrieve(
     request: Request,
     body: RetrieveQuery,
