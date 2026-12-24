@@ -167,6 +167,7 @@ def zendesk_connector(mock_logger, mock_data_entities_processor,
     connector._fetch_custom_status_labels = AsyncMock(return_value={})
     # Groups sync before tickets, so the cache is populated by then.
     connector._group_id_to_data = {"7": {"id": 7, "name": "Technical Support"}}
+    connector.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True))  # the account check has its own tests
     # Tickets and articles each keep their own checkpoint; tests that assert on one
     # override these.
     _stateful_sync_points(connector)
@@ -2234,8 +2235,8 @@ class TestIncrementalCursor:
 
 
 class TestCacheSideloads:
-    def test_ignores_entries_without_id(self, zendesk_connector) -> None:
-        zendesk_connector._cache_sideloads({"users": [{"email": "x@acme.com"}]})
+    async def test_ignores_entries_without_id(self, zendesk_connector) -> None:
+        await zendesk_connector._cache_sideloads({"users": [{"email": "x@acme.com"}]})
         assert zendesk_connector._user_id_to_data == {}
 
 
@@ -5144,23 +5145,23 @@ class TestEndUsersComeFromTheTicketPages:
         assert datasource.show_ticket.await_args.kwargs["include"] == "users"
         assert "end@customer.com" in {p.email for p in permissions}
 
-    def test_sideload_cache_is_bounded(self, zendesk_connector) -> None:
+    async def test_sideload_cache_is_bounded(self, zendesk_connector) -> None:
         with patch("app.connectors.sources.zendesk.connector.SIDELOADED_USER_CACHE_SIZE", 3):
             for user_id in range(1, 6):
-                zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
+                await zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
 
         assert list(zendesk_connector._sideloaded_users) == ["3", "4", "5"]
 
-    def test_a_user_seen_again_is_kept_over_an_older_one(self, zendesk_connector) -> None:
+    async def test_a_user_seen_again_is_kept_over_an_older_one(self, zendesk_connector) -> None:
         with patch("app.connectors.sources.zendesk.connector.SIDELOADED_USER_CACHE_SIZE", 3):
             for user_id in (1, 2, 3, 1, 4):
-                zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
+                await zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
 
         assert list(zendesk_connector._sideloaded_users) == ["3", "1", "4"]
 
-    def test_staff_record_wins_over_a_sideload(self, zendesk_connector) -> None:
+    async def test_staff_record_wins_over_a_sideload(self, zendesk_connector) -> None:
         zendesk_connector._user_id_to_data = {"1": {"id": 1, "role": "admin"}}
-        zendesk_connector._cache_sideloads({"users": [{"id": 1, "role": "end-user"}]})
+        await zendesk_connector._cache_sideloads({"users": [{"id": 1, "role": "end-user"}]})
 
         assert zendesk_connector._user_data(1)["role"] == "admin"
 
@@ -5497,7 +5498,7 @@ class TestFolderReaders:
     own grants; tickets never inherit from their folder."""
 
     @staticmethod
-    def _page(connector, *, public_comment=True) -> None:
+    async def _page(connector, *, public_comment=True) -> None:
         datasource = _ready(connector)
         comments = [{"id": 1, "public": True, "body": "hi"}] if public_comment else []
         datasource.list_comments = AsyncMock(
@@ -5506,7 +5507,7 @@ class TestFolderReaders:
         connector._user_id_to_data = {
             "1": {"id": 1, "role": "agent", "email": "agent@acme.com"},
         }
-        connector._cache_sideloads({"users": [
+        await connector._cache_sideloads({"users": [
             {"id": 900, "email": "end@customer.com", "role": "end-user"},
             {"id": 901, "email": "cc@customer.com", "role": "end-user"},
         ]})
@@ -5576,7 +5577,7 @@ class TestFolderReaders:
         await zendesk_connector._prepare_ticket_folders([
             (_ticket_folder("group_7", "Tier 3 escalations"), [zendesk_connector._all_tickets_permission()]),
         ])
-        self._page(zendesk_connector)
+        await self._page(zendesk_connector)
 
         await zendesk_connector._process_ticket_batch([self._ticket()])
 
@@ -7621,3 +7622,95 @@ def test_full_sync_coverage_is_complete_before_any_skip(zendesk_connector) -> No
     zendesk_connector._skip("tickets")
     assert zendesk_connector.full_sync_coverage().complete is False
     assert zendesk_connector._skipped_this_sync == ["custom role access", "tickets"]
+
+
+class TestEndUserGrantsNameTheAccount:
+    """A grant to a re-used address is written only when it names the account holding it now, so end-user grants
+    carry the Zendesk user id the ticket names, and every end user a page names goes through the address check."""
+
+    def test_an_end_user_grant_names_the_zendesk_user_the_ticket_names(self, zendesk_connector) -> None:
+        zendesk_connector._user_data = lambda uid: {"id": uid, "email": f"cc{uid}@acme.com"}
+        perms = zendesk_connector._record_permissions(
+            7, {"email": "req@acme.com"}, requester_id=41, collaborators=[42],
+        )
+        users = {(p.email, p.external_id) for p in perms if p.entity_type == EntityType.USER}
+        assert users == {("req@acme.com", "41"), ("cc42@acme.com", "42")}
+        sideloaded = zendesk_connector._record_permissions(7, {"id": 43, "email": "side@acme.com"})
+        assert [(p.email, p.external_id) for p in sideloaded if p.entity_type == EntityType.USER] == [
+            ("side@acme.com", "43")
+        ]
+
+    @staticmethod
+    def _accounts(connector, processor):
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+        from tests.support.in_memory_config import InMemoryConfigService
+
+        processor.get_app_user_links = AsyncMock(return_value=[])
+        processor.remove_user_access_to_connector = AsyncMock(return_value=2)
+        connector.source_accounts = SourceAccounts(processor, "zd-conn-1", InMemoryConfigService(), logging.getLogger("t"))
+        return connector.source_accounts
+
+    @staticmethod
+    def _end_user(user_id: int, email: str = "end@example.com", **extra: object) -> dict:
+        return {"users": [{"id": user_id, "email": email, "role": "end-user", **extra}]}
+
+    async def test_an_end_user_who_takes_an_end_users_address_takes_only_its_own_grants(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        accounts = self._accounts(zendesk_connector, mock_data_entities_processor)
+        await zendesk_connector._cache_sideloads(self._end_user(900))
+        mock_data_entities_processor.remove_user_access_to_connector.assert_not_awaited()
+
+        await zendesk_connector._cache_sideloads(self._end_user(950))       # the address passed to another end user
+
+        mock_data_entities_processor.remove_user_access_to_connector.assert_awaited_once()
+        assert mock_data_entities_processor.remove_user_access_to_connector.await_args.args[:2] == (
+            "zd-conn-1", "end@example.com")
+        assert accounts.holds("end@example.com", "950") and not accounts.holds("end@example.com", "900")
+        await zendesk_connector._cache_sideloads(self._end_user(900, active=False))   # deleted: never takes it back
+        await zendesk_connector._cache_sideloads(self._end_user(900, suspended=True))
+        assert accounts.holds("end@example.com", "950") and not accounts.holds("end@example.com", "900")
+
+    async def test_without_a_licence_a_failed_account_read_does_not_stop_the_page(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """No grant is written without a licence, so the end-user check is skipped and the page's tickets still sync."""
+        zendesk_connector.source_accounts = MagicMock(before_grants=AsyncMock(return_value=False))
+        mock_data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+
+        await zendesk_connector._cache_sideloads(self._end_user(900))
+
+        zendesk_connector.source_accounts.before_grants.assert_not_awaited()
+        assert "900" in zendesk_connector._sideloaded_users
+
+        mock_data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
+        with pytest.raises(RuntimeError, match="stored users could not be read"):
+            await zendesk_connector._cache_sideloads(self._end_user(901))
+
+    async def test_an_end_user_who_takes_an_agents_address_gets_its_own_grants_once(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+
+        accounts = self._accounts(zendesk_connector, mock_data_entities_processor)
+        agent = AppUser(app_name=Connectors.ZENDESK, connector_id="zd-conn-1", source_user_id="1",
+                        email="agent@acme.com", full_name="agent")
+        assert await accounts.before_link([agent])                           # the agent listing
+
+        await zendesk_connector._cache_sideloads(self._end_user(31, "agent@acme.com"))
+        for page in range(3):                                                 # later pages
+            await zendesk_connector._cache_sideloads({"users": [
+                {"id": 31, "email": "agent@acme.com", "role": "end-user"},
+                {"id": 100 + page, "email": f"other{page}@example.com", "role": "end-user"}]})
+        zendesk_connector.source_accounts = SourceAccounts(                  # the next run
+            mock_data_entities_processor, "zd-conn-1", accounts.config_service, logging.getLogger("t"))
+        await zendesk_connector._cache_sideloads(self._end_user(31, "agent@acme.com"))
+
+        mock_data_entities_processor.remove_user_access_to_connector.assert_awaited_once()
+        await zendesk_connector.source_accounts.ensure_loaded()
+        assert zendesk_connector.source_accounts.holds("agent@acme.com", "31")
+        assert not zendesk_connector.source_accounts.holds("agent@acme.com", "1")
