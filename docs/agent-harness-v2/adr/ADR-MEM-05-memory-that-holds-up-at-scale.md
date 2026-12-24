@@ -5,17 +5,8 @@
 - Evidence: a code map of memory on main and a three-track review (vendors with Anthropic first; open-source systems
   read to the code, with benchmark evidence; safety, privacy and governance), December 2026, extending the
   2026-11-28 review ADR-MEM-03 used. A second pass on 2026-12-13 re-checked every decision here against the newer
-  independent benchmarks and the enterprise products. Sources are listed at the end. Vendor-produced numbers are
+  independent benchmarks and the enterprise products. Sources are listed at the end of Decision. Vendor-produced numbers are
   marked [V]; work not peer reviewed is marked as a preprint.
-
-## Status
-
-**Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions and again after an independent design review
-(Amendments). Draft for the owner's review. Nothing here is built.
-
-**Superseded in part by [ADR-MEM-06](./ADR-MEM-06-the-record-is-the-memory.md)** (see its table "What happens to
-ADR-MEM-05"): D8, D12 and three "Not doing" entries are superseded; D5 (its place in the context), D7, D10, D11, the serving rule and the "no new
-model call" consequence are amended; everything else stands.
 
 ## Context
 
@@ -554,7 +545,8 @@ Invariants:
   conversation, so a replay stays true; it goes when that conversation is deleted. Delete and delete all say so.
 - The export holds what the person's Memories page shows them, in a documented machine-readable format. It says how
   many memories it leaves out because the person can no longer open their sources; it is not a copy of everything
-  stored.
+  stored. This count and the delete prompt's below are the only withheld counts that ADR-MEM-06 (E10)
+  allows.
 - A memory is held by the conversations it was learned in (D3). Deleting a conversation forgets exactly the memories
   whose set is that conversation alone, unless the person keeps them, and removes it from every other set, in one
   step per memory. A memory another remaining conversation also taught stays, as a fact stored twice stays today. A
@@ -647,7 +639,7 @@ knowledge graph (the ids live in the row; no graph write is needed).
   - D1 adds follow-up cases to the recall suite with the query built from the last two user messages.
   - It ships only if they pass without lowering the 40-of-40 lexical cases.
 
-## Rollout
+### Rollout
 
 All four phases are OSS. Each phase starts only when the one before it has its measurements; complexity is added
 only when a measurement asks for it (owner, 2026-12-13): measure first, lexical search in the store before any
@@ -668,7 +660,7 @@ org memory, and metering. OSS provides only inert seams for it: `AGENT_HARNESS_M
 (`application/memory-service.ts`), the memory service an edition binds. A new seam lands in OSS only if it does
 nothing there.
 
-## Consequences
+### Consequences
 
 - A one-current-copy guarantee for personal memories on both document stores, settled in transactions, with
   migrations and the shared contract suite; existing duplicates are merged before the guarantee is enforced. No
@@ -694,114 +686,7 @@ nothing there.
 - Edition: everything above is personal memory and stays OSS. Admin controls and the features customers pay for
   (Rollout) are EE.
 
-## Owner amendments
-
-- 2026-12-05: the owner asked for the design ("go ahead and draft the next memory design.. do proper research").
-- 2026-12-06: the owner asked to trim the ADR to decisions and invariants; mechanisms move to the build PRs.
-- 2026-12-13: the owner decided, after the December memory research:
-  1. Memory stays harness-only for now: no classic-chat path; with the Labs flag off the product is as before.
-  2. Deleting a conversation: the person chooses which memories learned in it to keep, default forget (today's
-     behaviour). The prompt says why it asks and shows the memories learned there (D11). The owner first chose
-     default keep, then default forget once told that today's rule already erases them.
-  3. Expiry of unreviewed proposals is a retention policy and therefore EE only; OSS keeps them until the person
-     acts.
-  4. D1's gates and D8's trigger stand as recommended. The long-term design is built from first principles and its
-     complexity rolled out gradually: measure first, lexical search in the store before any embedding, embeddings
-     only if the pre-registered trigger trips (Rollout). D8's dense leg moves into the memory row; the embedding
-     model stays open.
-  - Rule: admin controls and features customers pay for (org enable or disable, review policy, retention and TTL,
-    audit, admin visibility and DSAR, shared org or team memory, metering) are EE only. OSS gets edition-neutral code
-    and inert seams.
-
-## Amendments after design review r1 (2026-12-13)
-
-An independent design review read the ADR against the code on main and ran its own probes (ranking parity, the
-stores' text tokenisers, a partial unique index on both stores, score against corpus size, the two normalisers,
-listing cost, and the statistics of the gates). Its findings changed these decisions:
-
-1. **D4: an edit keeps its sources.** An edit used to become a correction with a first-party label, which dropped
-   the memory's sources and let restricted text reach engines and shared answers. A correction now keeps its target's
-   label sources, conversations and learned date; only its wording, origin and integrity are the person's.
-2. **D2: no store-side search.** Ranking only a store's candidates is not today's BM25, the stores' text indexes
-   drop words today's tokeniser keeps, and a cap on candidates lets label-failing memories crowd out servable ones.
-   A run now reads its current memories whole (the bound keeps that small) and ranks them with today's code, the
-   label check moves past failing memories, and corrections and the person's own acceptances are not stalled by the
-   bound.
-3. **D3 and D11: memories record the conversations they were learned in.** Storing a fact once, with conversation
-   delete forgetting by default and erasure following supersession, would have erased facts another conversation
-   still taught. Deleting a conversation now forgets only what no remaining conversation holds, and never leaves a
-   pointer to an erased correction.
-4. **D3: settlement order and atomicity.** A correction and its target change in one transaction, target first; a
-   correction equal to another memory still retires its target; a uniqueness conflict is a per-row outcome, never an
-   error that stalls the run's settlement.
-5. **D3: a person's own statement wins over a waiting proposal**, and a restatement racing a delete ends in review.
-   Otherwise planted text could make a fact unlearnable.
-6. **D10 and the serving rule: every hand-off is listed**, including resumed attempts, the after-turn pass and
-   engines' lookups through the Tool Gateway. Context 12 was wrong that engines get only source-free memories: their
-   instructions do, their lookups do not. What cannot be withdrawn, and what an outage of the check does, are stated.
-7. **D11: the keep list is durable and exact**: stored with the deletion request, resolved to the current version at
-   erasure, kept memories stripped of the deleted conversation's ids, and only memories the person can still read
-   shown by text. Closing the prompt cancels the delete. Delete all, export and the per-conversation switch now say
-   what they do not cover.
-8. **D1: gates sized for their claims.** Each gate has a case count and a decision rule on its confidence bound;
-   gates that pass by refusing are paired with their opposite; duplicates are defined; tuning and gating use separate
-   cases. D8's labels come from a random sample, and its window runs until the counts are reached.
-9. **D9: the floor does not depend on how many memories a person has**, and is tuned and judged on separate cases.
-10. **D6: the endorsement rule judges sources, not preferences**, in every product language; destinations are
-    normalised before matching; memories accepted before the rule are checked once.
-11. **D3: a restatement may move a fact into the profile**, so existing role and team facts can reach D5's layer.
-12. Smaller corrections: one normaliser (`memoryKey`) with shared test vectors; the agent-memory rule is a check at
-    settlement, not a store rule; an edit shows both dates.
-
-The owner then adopted the recommendations on delete all's choice about relearning (a reset by default), the D8
-window and random sampling, and an older version coming back for review when its correction's conversation is
-deleted.
-
-## Amendments after design review r2 (2026-12-13)
-
-A second review ran interleavings on both stores and probes of the new mechanisms. Its findings changed these
-decisions:
-
-1. **D3: settlement locks what it reads.** At PostgreSQL's default isolation an erasure could delete the twin under a
-   settling restatement and its update change nothing, losing the fact; MongoDB raised a conflict instead. The
-   transaction now locks the rows it reads, and a write that changes no row is a conflict to retry on both stores.
-2. **D3 and D11: an empty set means held by the person.** Erasure forgets exactly the memories whose set is the
-   deleted conversation alone, so memories kept earlier and older memories are never swept up.
-3. **D11: no surviving memory names a deleted conversation or its runs**, including memories another conversation
-   keeps alive.
-4. **D3: a delete is one transaction**, so a restatement never joins a memory halfway through being deleted.
-5. **D3: review and delete act only on current rows**, so rejecting a withdrawn proposal cannot bury a current fact.
-6. **D11: an older version comes back through D3's rule**, so it cannot collide with a current copy or stall erasure.
-7. **D3: a target retires only if still current**, so two corrections of one memory cannot both become current.
-8. **D9: the floor ignores memories that share no word with the request**; its word weights use a fixed reference
-   size instead of the person's total.
-9. **D1: what passing takes is stated**, and "not shown" blocks the change it gates.
-10. **D2: memories store their tokens**, since reading and re-tokenising a whole set on MongoDB would likely miss the
-    latency budget.
-11. **D11: keeping a memory removes only the deleted conversation's claim.**
-12. **D3: the surviving copy keeps the higher kind.**
-
-## Amendments after design review r3 (2026-12-13)
-
-A third review found no design blocker and four conditions for the build:
-
-1. **D3: one lock order.** Two corrections that cross (London replacing Paris while Paris replaces London) deadlocked
-   when each locked its twin before its target. A settlement now takes all its locks at once, ordered by memory id,
-   and a deadlock or serialization failure is retried like any conflict.
-2. **D3: the learned-in set is a set.** A retried write could add a conversation twice, which an exact-set match would
-   then never erase. Writes add only what is absent, and erasure matches a set whose every entry is the deleted
-   conversation.
-3. **D2: mixed tokeniser versions.** A reader re-tokenises memories stored under another version, writers stamp
-   their own, and a background job finishes the change, so a deploy or backfill never changes ranking silently.
-4. **D9: a minimum word weight.** One common word no longer serves every memory that holds it; one rare word still
-   does. Chosen over only describing the behaviour, because a vague one-word message is exactly where distractors
-   cost most.
-
-The owner confirmed the delete-all, D8, restore and live-suite decisions, that a restatement settled just before a
-delete goes with the deleted fact, and the effective pass bars; the live suite's nightly schedule is set from a
-measured pilot cost.
-
-## Sources
+### Sources
 
 Vendors (Anthropic first):
 
@@ -881,3 +766,126 @@ Where the evidence is weak:
   of an endorsement, so it is a floor.
 - The AEPD and CNIL documents were read through summaries, and Microsoft's own pages disagree on whether Purview
   retention covers Copilot memory.
+
+## As built
+Nothing is built.
+
+## Deviations
+None: nothing is built.
+
+## Owner amendments
+
+- 2026-12-05: the owner asked for the design ("go ahead and draft the next memory design.. do proper research").
+- 2026-12-06: the owner asked to trim the ADR to decisions and invariants; mechanisms move to the build PRs.
+- 2026-12-13: the owner decided, after the December memory research:
+  1. Memory stays harness-only for now: no classic-chat path; with the Labs flag off the product is as before.
+  2. Deleting a conversation: the person chooses which memories learned in it to keep, default forget (today's
+     behaviour). The prompt says why it asks and shows the memories learned there (D11). The owner first chose
+     default keep, then default forget once told that today's rule already erases them.
+  3. Expiry of unreviewed proposals is a retention policy and therefore EE only; OSS keeps them until the person
+     acts.
+  4. D1's gates and D8's trigger stand as recommended. The long-term design is built from first principles and its
+     complexity rolled out gradually: measure first, lexical search in the store before any embedding, embeddings
+     only if the pre-registered trigger trips (Rollout). D8's dense leg moves into the memory row; the embedding
+     model stays open.
+  - Rule: admin controls and features customers pay for (org enable or disable, review policy, retention and TTL,
+    audit, admin visibility and DSAR, shared org or team memory, metering) are EE only. OSS gets edition-neutral code
+    and inert seams.
+
+### Amendments after design review r1 (2026-12-13)
+
+An independent design review read the ADR against the code on main and ran its own probes (ranking parity, the
+stores' text tokenisers, a partial unique index on both stores, score against corpus size, the two normalisers,
+listing cost, and the statistics of the gates). Its findings changed these decisions:
+
+1. **D4: an edit keeps its sources.** An edit used to become a correction with a first-party label, which dropped
+   the memory's sources and let restricted text reach engines and shared answers. A correction now keeps its target's
+   label sources, conversations and learned date; only its wording, origin and integrity are the person's.
+2. **D2: no store-side search.** Ranking only a store's candidates is not today's BM25, the stores' text indexes
+   drop words today's tokeniser keeps, and a cap on candidates lets label-failing memories crowd out servable ones.
+   A run now reads its current memories whole (the bound keeps that small) and ranks them with today's code, the
+   label check moves past failing memories, and corrections and the person's own acceptances are not stalled by the
+   bound.
+3. **D3 and D11: memories record the conversations they were learned in.** Storing a fact once, with conversation
+   delete forgetting by default and erasure following supersession, would have erased facts another conversation
+   still taught. Deleting a conversation now forgets only what no remaining conversation holds, and never leaves a
+   pointer to an erased correction.
+4. **D3: settlement order and atomicity.** A correction and its target change in one transaction, target first; a
+   correction equal to another memory still retires its target; a uniqueness conflict is a per-row outcome, never an
+   error that stalls the run's settlement.
+5. **D3: a person's own statement wins over a waiting proposal**, and a restatement racing a delete ends in review.
+   Otherwise planted text could make a fact unlearnable.
+6. **D10 and the serving rule: every hand-off is listed**, including resumed attempts, the after-turn pass and
+   engines' lookups through the Tool Gateway. Context 12 was wrong that engines get only source-free memories: their
+   instructions do, their lookups do not. What cannot be withdrawn, and what an outage of the check does, are stated.
+7. **D11: the keep list is durable and exact**: stored with the deletion request, resolved to the current version at
+   erasure, kept memories stripped of the deleted conversation's ids, and only memories the person can still read
+   shown by text. Closing the prompt cancels the delete. Delete all, export and the per-conversation switch now say
+   what they do not cover.
+8. **D1: gates sized for their claims.** Each gate has a case count and a decision rule on its confidence bound;
+   gates that pass by refusing are paired with their opposite; duplicates are defined; tuning and gating use separate
+   cases. D8's labels come from a random sample, and its window runs until the counts are reached.
+9. **D9: the floor does not depend on how many memories a person has**, and is tuned and judged on separate cases.
+10. **D6: the endorsement rule judges sources, not preferences**, in every product language; destinations are
+    normalised before matching; memories accepted before the rule are checked once.
+11. **D3: a restatement may move a fact into the profile**, so existing role and team facts can reach D5's layer.
+12. Smaller corrections: one normaliser (`memoryKey`) with shared test vectors; the agent-memory rule is a check at
+    settlement, not a store rule; an edit shows both dates.
+
+The owner then adopted the recommendations on delete all's choice about relearning (a reset by default), the D8
+window and random sampling, and an older version coming back for review when its correction's conversation is
+deleted.
+
+### Amendments after design review r2 (2026-12-13)
+
+A second review ran interleavings on both stores and probes of the new mechanisms. Its findings changed these
+decisions:
+
+1. **D3: settlement locks what it reads.** At PostgreSQL's default isolation an erasure could delete the twin under a
+   settling restatement and its update change nothing, losing the fact; MongoDB raised a conflict instead. The
+   transaction now locks the rows it reads, and a write that changes no row is a conflict to retry on both stores.
+2. **D3 and D11: an empty set means held by the person.** Erasure forgets exactly the memories whose set is the
+   deleted conversation alone, so memories kept earlier and older memories are never swept up.
+3. **D11: no surviving memory names a deleted conversation or its runs**, including memories another conversation
+   keeps alive.
+4. **D3: a delete is one transaction**, so a restatement never joins a memory halfway through being deleted.
+5. **D3: review and delete act only on current rows**, so rejecting a withdrawn proposal cannot bury a current fact.
+6. **D11: an older version comes back through D3's rule**, so it cannot collide with a current copy or stall erasure.
+7. **D3: a target retires only if still current**, so two corrections of one memory cannot both become current.
+8. **D9: the floor ignores memories that share no word with the request**; its word weights use a fixed reference
+   size instead of the person's total.
+9. **D1: what passing takes is stated**, and "not shown" blocks the change it gates.
+10. **D2: memories store their tokens**, since reading and re-tokenising a whole set on MongoDB would likely miss the
+    latency budget.
+11. **D11: keeping a memory removes only the deleted conversation's claim.**
+12. **D3: the surviving copy keeps the higher kind.**
+
+### Amendments after design review r3 (2026-12-13)
+
+A third review found no design blocker and four conditions for the build:
+
+1. **D3: one lock order.** Two corrections that cross (London replacing Paris while Paris replaces London) deadlocked
+   when each locked its twin before its target. A settlement now takes all its locks at once, ordered by memory id,
+   and a deadlock or serialization failure is retried like any conflict.
+2. **D3: the learned-in set is a set.** A retried write could add a conversation twice, which an exact-set match would
+   then never erase. Writes add only what is absent, and erasure matches a set whose every entry is the deleted
+   conversation.
+3. **D2: mixed tokeniser versions.** A reader re-tokenises memories stored under another version, writers stamp
+   their own, and a background job finishes the change, so a deploy or backfill never changes ranking silently.
+4. **D9: a minimum word weight.** One common word no longer serves every memory that holds it; one rare word still
+   does. Chosen over only describing the behaviour, because a vague one-word message is exactly where distractors
+   cost most.
+
+The owner confirmed the delete-all, D8, restore and live-suite decisions, that a restatement settled just before a
+delete goes with the deleted fact, and the effective pass bars; the live suite's nightly schedule is set from a
+measured pilot cost.
+
+## Status
+
+**Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions and again after an independent design review
+(Amendments). Draft for the owner's review. Nothing here is built.
+
+**Superseded in part by [ADR-MEM-06](./ADR-MEM-06-the-record-is-the-memory.md)** (see its table "What happens to
+ADR-MEM-05"): D8, D12 and three "Not doing" entries are superseded; D5 (its place in the context), D7, D10, D11, the serving rule and the "no new
+model call" consequence are amended; everything else stands. D11's withheld counts in the
+export and the delete prompt stand unchanged, as the one exception to ADR-MEM-06 E10.

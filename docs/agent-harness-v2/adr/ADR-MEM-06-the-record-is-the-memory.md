@@ -9,18 +9,9 @@
   entries of its "Not doing" list (search over past conversations, bi-temporal data, a memory graph). The full
   table is under "What happens to ADR-MEM-05".
 - Evidence: the public memory benchmarks and the papers that analyse them, the code on main, and three rounds of
-  independent design review with probes. Sources are listed at the end, each checked against its primary page.
+  independent design review with probes. Sources are listed at the end of Decision, each checked against its primary page.
   Work not peer reviewed is marked as a preprint. Every external figure is as its source reports it; none was
   re-run by us.
-
-## Status
-
-**Proposed** (2026-12-13; rewritten as one record on 2026-12-14, and extended the same day with citations as the
-source of truth, chat records, verification, confidence and bi-temporal validity, and corrected after a review
-of those against the code, after reviews against seven further
-requirements: scope, tiers, context safety, write tools, lazy tool loading, a context budget, and reach through
-the knowledge graph, semantic search and exact text search). Nothing here is built. Every expected score in this
-ADR is an estimate, not a result.
 
 ## Context
 
@@ -141,7 +132,7 @@ them made by removing something.
     differently (`memoryKey` against `_key` in `memory_extraction.py`); and the Mongo harness conversation writer
     writes the conversation models directly, past the conversation repository.
 
-## Terms
+### Terms
 
 - **Part.** One version of one message part: `user` (the person's text) or `answer` (the assistant's text).
 - **Origin.** How a range of a `user` part got there: typed, pasted, attached, or unknown.
@@ -243,7 +234,8 @@ see the gate); a raw, unmanaged vector collection; relation triples and graph di
 
 Decision: a `user` part's label is its attachments' sources. An `answer` part's label is its run's own-work
 label without the memory it was given. Each conversation keeps one growing reference set of the holders it was
-ever given, and each answer records that set as of its run.
+ever given, and each answer records the holders that reached its run. Who else may read that answer is checked
+against that record whenever it is shown, not only when it is written.
 
 Invariants:
 
@@ -259,9 +251,43 @@ Invariants:
 - A `remember` proposal from a conversation that was given memory carries the reference set, unless it is a
   verbatim span of the person's message. When a referenced holder is erased, the kept memory is put to the
   person.
+- **The reader check.** The audience rule (E7) holds when memory is served. A conversation's audience can widen
+  later: a share, a move into a project, a team added. So a reader other than the answer's actor sees an answer
+  only while every holder that reached it passes for that reader. The check runs each time the answer is shown,
+  with the reader's own identity, on every surface that shows it: the conversation read, the live stream, a
+  fork, an export of the conversation, and the history and summary given to another participant's run. It is
+  the per-reader check that turn labels already get for record sources (`passingTurns`), extended to holders.
+- A holder passes for a reader who is in the current audience of a conversation that holds it. For a part,
+  that is a conversation holding its content key. For a kept memory, it is a conversation it was learned in,
+  and its source label must also pass. A kept memory held by no conversation passes only for its author. An
+  erased holder never passes.
+- An answer that fails is shown as the stub a turn gets when its record label fails: no text, no holder, no
+  count, and nothing to say that memory was the reason. The check fails closed when it cannot run. A set past
+  the reference cap counts as unknown and passes only for the actor. The actor always sees their own answers
+  (E8).
+- The holders that reached a run are the ones it was given plus the recorded sets of every turn and summary its
+  model saw. In a one-person conversation that is the conversation's growing set, so a restatement two turns
+  later carries the holders with it. Another participant's run sees only the turns that pass for them, so its
+  answers do not inherit holders that person cannot read.
+- **Release.** The actor may release one answer, or every answer the conversation holds so far, to the
+  conversation's readers. A release covers only the actor's own statements and kept memories. Record sources
+  in a label are still checked per reader, and an erased holder still never passes. A release is journaled, can
+  be withdrawn, and is never inferred from a share. Where the control appears is the sharing feature's decision.
+  Memory supplies only the check and the release.
 
 Rejected: turn-level label joins for memory (labels grow without bound and memory decays with ordinary record
-churn); model-written lineage; per-answer references (a restatement two turns later escapes).
+churn); model-written lineage; per-answer references that stop at the answer that was served (a restatement two
+turns later escapes). For a conversation whose audience widens later:
+- withholding memory from every conversation that could be shared: every conversation can be, so memory would
+  be off everywhere, or the person would have to promise never to share;
+- checking only at the moment of a share, or rewriting the transcript then: a move into a project or a team
+  added widens the audience with no share, a holder erased later would still show, and the actor would lose
+  their own record;
+- a warning and consent at share time as the protection: the sharer cannot see which answers drew on which
+  statements, and one moment's consent does not cover later changes to the audience. A sharing screen may still
+  warn, on top of the check;
+- trusting the model to leave memory out of what it writes, or gating only citation text: a restatement does
+  not cite.
 
 ### E5. Claims come only from what the person typed
 
@@ -331,7 +357,8 @@ Invariants, each checked at the moment of serving:
 - A policy, switch or directory that cannot be read makes memory unavailable for that run: nothing is injected,
   tools answer "incomplete", writes stay pending. It is never read as "off" or as "always review".
 - **Any memory serve makes the run private for the flow rule**, so a later outward send is held, whichever came
-  first. That fact is not part of the answer's label, so other readers of the conversation still see the answer. A proposal to a scope with a wider audience than what the run was served is refused or goes to the
+  first. That fact is not part of the answer's label: which readers see the answer is decided by E4's reader
+  check, not by the flow rule. A proposal to a scope with a wider audience than what the run was served is refused or goes to the
   person's own review.
 
 Rejected: a check of the actor against a scope without the run (a tool could name another agent's or
@@ -352,8 +379,9 @@ Invariants:
 - The guarantee: the authority is erased in the deleting transaction and nothing erased is served from then on;
   an orphan in a projection lives at most one period.
 - What cannot be withdrawn is said plainly: text a model already saw; answers already written, including
-  restatements in a conversation's own transcript and what a rebuilt summary takes from them; an engine's
-  instruction file.
+  restatements in a conversation's own transcript and what a rebuilt summary takes from them, for their actor
+  and for readers who already saw them (any other reader gets E4's reader check, where an erased holder never
+  passes); an engine's instruction file.
 
 ### E9. Currency: what is true now is computed at read, by a published rule
 
@@ -371,7 +399,8 @@ Invariants:
 - Candidates rank by time said; an event time is only the start of validity. A negation ends the value it
   negates. Different values said on the same day are a conflict, returned together.
 - Imported claims never outrank first-party ones. Kept memories are shown beside the result, not ranked.
-- A newer claim that cannot be shown, or an unobserved message in scope, makes the result incomplete.
+- A newer claim that cannot be shown, or a part in scope that is not observed (pending, failed or
+  unobservable, E6), makes the result incomplete.
 
 ### E10. Three outcomes, and cite or abstain
 
@@ -381,7 +410,18 @@ Invariants:
 
 - "Nothing in memory" is said only when every call returned none. None requires the partition's projection to
   have caught up with the authority.
-- No count of withheld items is returned anywhere.
+- An exact answer (every item matching a predicate: a count, sum, list, order or time) is complete only when
+  every part in its scope and period is observed (E6). If any part is pending, failed or unobservable, the
+  outcome is incomplete and gives the state as its reason. The confirmed rows go with it as a lower bound ("at
+  least"), never as the total. The same holds for none: no rows with an unobserved part in scope is incomplete,
+  not none.
+- No count of withheld items is returned to a model, in an answer, a hook, a tool result or the journal. The only
+  exception is the person's own controls over their own memory, ADR-MEM-05 D11. The export says how many of
+  their kept memories it leaves out because they can no longer open the sources, and the conversation-delete
+  prompt counts the memories it would forget that they cannot see. Each number is fixed by an act the person
+  chose (export everything, delete this conversation), not by a query they can vary. It covers only memories
+  learned in that person's own conversations, so it is not an oracle on content. Without the number, an export
+  would claim to be complete when it is not, and the person would lose memories they were never told about.
 - Statements that rest on memory cite ids; a citation of something not served is stripped.
 - Precedence is stated to the model: what the person says now, then records the run read for facts about the
   organisation, then memory.
@@ -428,8 +468,10 @@ Invariants:
   convention and the resolved range is shown.
 - When the request asks for a count, a sum, a list, an order or a time, the pre-run step runs the typed query
   through both steps (candidate rows, then confirmation) and gives the confirmed result, never a ranked sample
-  to count from. If the deadline does not allow both steps, it says so ("did not look", with the reason) and
-  the tool stays available; it never gives unconfirmed candidates as if they were the answer.
+  to count from. Confirmation also checks that every part in scope is observed (E6). A part that is pending,
+  failed or unobservable makes the result incomplete with that reason, and the rows go with it as a lower bound
+  (E10). If the deadline does not allow both steps, it says so ("did not look", with the reason) and the tool
+  stays available; it never gives unconfirmed candidates as if they were the answer.
 - A hook never gives: an observed instruction (it acts only after promotion and review); contextual, pasted,
   unknown-origin or imported items; another conversation's answers; anything of external integrity, which is
   also never quoted.
@@ -458,7 +500,8 @@ Invariants:
   scanned under a limit.
 - The typed query is the path for every count, sum, list, order and time question, with no minimum number of
   events. Its rows are events the person said they did. It works in two steps (candidate rows, then
-  confirmation), filters by when a thing happened, and pages by cursor.
+  confirmation, which includes the observation check of E10), filters by when a thing happened, and pages by
+  cursor.
 
 ### E13. The audit record holds references, not text
 
@@ -698,7 +741,7 @@ Invariants:
 Rejected: recency and use counts as confidence; an end date or a "superseded at" stamped on the older record (it
 reveals that a private statement exists, and cannot be undone when the newer one is deleted).
 
-## What happens to ADR-MEM-05
+### What happens to ADR-MEM-05
 
 | ADR-MEM-05 item | Disposition | In this ADR |
 | --- | --- | --- |
@@ -709,27 +752,28 @@ reveals that a private statement exists, and cannot be undone when the newer one
 | D5 the small profile | Kept; its place in the context amended | E18 |
 | D7 the per-answer disclosure | Kept; reads the audit record | E13 |
 | D8 conditional embeddings; the rule that personal memory never uses the vector interface | Superseded; their protections kept as invariants | E3 |
-| D11 personal controls; delete asks, default forget | Kept. The delete prompt also lists kept memories whose lineage names the deleted conversation; a run's journal keeps references, not text | E4, E13 |
+| D11 personal controls; delete asks, default forget | Kept. The delete prompt also lists kept memories whose lineage names the deleted conversation; a run's journal keeps references, not text. D11's two withheld counts (the export's and the delete prompt's) are kept, named in E10 as the only exception to its rule against withheld counts | E4, E10, E13 |
 | D12 lineage to the fact | Superseded by provenance per part | E4 |
 | Not doing: search over past conversations; bi-temporal data; a memory graph | Superseded, within the limits of E1, E5, E9 and E3 | — |
 | Not doing: offline consolidation; decay; procedural memory; classic chat | Kept; "decay" reworded | E2 |
 | "No new model call" | Amended: one background call per batch of the person's messages | E5, E6 |
 | Shared memory: not here, four bars | Kept; the scope port is the seam | E14, E16 |
 
-## Tests that pin the decisions
+### Tests that pin the decisions
 
 Each test has a negative control that must fail; the reviewer of each build PR checks that it does.
 
 | Area | What is shown | Control that must fail |
 | --- | --- | --- |
 | Provenance (E4) | Labels bounded by the part; revoking a record removes exactly what read it; references inherited at any depth; a share widens the audience and still serves; memory-off suspends and a regenerate erases | A turn-level join; per-answer references; a share that suspends |
+| Readers added later (E4) | An answer that used memory, and a restatement two turns later, is a stub for a reader added by a share, a move or a team, on the read, the stream, a fork, an export and another participant's run history; the actor still sees it; a release shows it while record sources are still checked per reader; an erased holder hides it again | A check at share time only; a check of citations only; a release that covers record sources |
 | No self-reading (E5) | A deleted fact does not return through a restatement; an event is counted once; an old value is not current; claim text uses only names in its supports; `remember` from a card is put to the person | A writer that reads answers; a quote-only check |
 | Mutable conversations (E1, E6) | Regenerate, fork, move, share; every writer goes through the seam; dropped change rows are repaired; a move changes no key and re-extracts nothing | Ingestion by message id; a scope in the key |
 | Serving (E7, E16) | Served-into audience is a subset of said-in audience, in random worlds; a private project conversation never reaches an open one; every scope, run kind and path of the rule table; the author keeps their own words; another author's agent gets nothing without opt-in; with the change consumer stopped a delete stops serving at once | A container chain; a check without the run |
 | Flow (E7) | A send after a memory serve is held, in both orders; a proposal to a wider audience reaches only the person | Memory reported as public |
 | Erasure (E8) | An orphan is gone within one period; an erased owner is swept; no other conversation's journal names a deleted one | A write without verification; no sweep |
 | Currency (E9) | Hand-written worlds, including negation, import, a start date older than an earlier statement, a personal fact said in a project, two budgets in two projects | A single global order |
-| Outcomes (E10, E12) | No withheld count; a scan limit or a lagging index is incomplete; grep equals a real grep over the export or is incomplete, on four stores, including two-character patterns in scripts without spaces | A bare "no results"; analysed-text candidates |
+| Outcomes (E10, E12) | No withheld count, except D11's export and delete prompt; a count or a none with a pending, failed or unobservable part in scope is incomplete, its rows a lower bound; a scan limit or a lagging index is incomplete; grep equals a real grep over the export or is incomplete, on four stores, including two-character patterns in scripts without spaces | A bare "no results"; analysed-text candidates |
 | Context (E11, E17, E18) | Pasted text is never the person's claim; a contextual claim is never injected; budgets hold at four window sizes with kept instructions kept; the request's cached share is unchanged by cards after the first call; a summary is rebuilt after an erasure, and a restatement by the model remains as documented | No origin; cards in the per-request tail |
 | Tools (E12, E19) | One line when memory is not needed, per mode; a discovered call equals a direct call; the write tools still work in an older conversation; a correction leaves a count unchanged and survives an extractor change | A renamed tool; a correction as a second claim |
 | Graph (E3) | No record, entity-neighbour, degree or untyped traversal method returns a memory item on three stores; a cross-partition read returns nothing | An edge on an org node |
@@ -741,7 +785,7 @@ Each test has a negative control that must fail; the reviewer of each build PR c
 | Pushed recall (E11, E12) | A personal question with no cue word has its evidence in the first request; three to six events across conversations are all in the packet, in full, and an item the assistant suggested is not among them; a private statement is never pushed into a conversation others read; no query carries an account name | Cards behind a cue; snippets; an unlabelled card |
 | Gates (E15) | The gate file is refused without sample, clusters, test, bound and measured power | An unpowered gate |
 
-## Rollout
+### Rollout
 
 Each phase starts only when the one before it has its measurements.
 
@@ -754,7 +798,8 @@ Each phase starts only when the one before it has its measurements.
 | V4 Engines | The command line for engines; a neighbour-expansion test | — |
 | V5 Suite and release | The enterprise suite's live slices; the pollution gate's second half; leader re-runs; the release report | Suite gate |
 
-- V0 measures on real conversations: label sizes and the gate's cost; hook latency per store; the share of
+- V0 measures on real conversations: label sizes and the gate's cost; the reader check's cost on the largest
+  shared conversations; hook latency per store; the share of
   answers that stay servable; journal bytes per turn; the variance the scale gates need; the size of the exact
   text field on each store; conversations by container; and cost per model call.
 - V1 begins with the module boundary (E14) and the write seam (E6), before any feature leans on them.
@@ -762,7 +807,7 @@ Each phase starts only when the one before it has its measurements.
   bound, the promotion threshold, the pollution gate's bounds and the scale gates' targets.
 - ADR-MEM-05's remaining work continues as planned; kept memory is untouched.
 
-## Consequences
+### Consequences
 
 - **The person's conversation text is copied into vector stores and sent to the org's embedding provider.**
   Memory off for a conversation excludes it.
@@ -782,13 +827,15 @@ Each phase starts only when the one before it has its measurements.
   revisions.
 - A run that was served memory is private for the flow rule; outward sends after it ask, as after any private
   read.
+- When a conversation is shared, moved or opened to a team after its answers used memory, the new readers see
+  those answers as hidden until the person releases them. Answers that used no memory show as before.
 - The standing layer moves into the cacheable part of the context.
 - New for people: a tree of what memory holds, hide and correct per item, a way to add a memory, a switch per
   agent for agents they did not author, and pasted text marked in the composer.
 - Observed instructions never act on their own.
 - Routes stay in `pipeshub-openapi.yaml`; new UI in every locale.
 
-## Rejected alternatives
+### Rejected alternatives
 
 - **Extracted facts as the only store.** Measured losses against raw history are large.
 - **Claims from assistant and tool text.** E5.
@@ -809,7 +856,7 @@ Each phase starts only when the one before it has its measurements.
 - **Extracting memories from documents in bulk.** E21: memory would read what tools returned.
 - **Confidence from recency or use.** E24.
 
-## One-way doors
+### One-way doors
 
 - Conversation text in vector stores and at the embedding provider.
 - The part-version and content-key scheme: citations and journals reference these ids.
@@ -820,7 +867,7 @@ Each phase starts only when the one before it has its measurements.
 - Published numbers and their method.
 - The import route: limited to the person's own data and audited, or it forges history.
 
-## Open, and not verified
+### Open, and not verified
 
 - Nothing here was run except power computations. External figures are as their sources report them.
 - Whether one read of the conversation store can return part version, container and audience on both stores,
@@ -839,9 +886,11 @@ Each phase starts only when the one before it has its measurements.
 - Whether a revision token covers every block of a record, and whether a record's internal id for content is
   stable across its revisions.
 - No calibration data exists; the confidence design is not a result.
+- Until E4's reader check is built, a kept memory served to a private run follows ADR-MEM-05: a reader added
+  later sees the answer when its record label passes for them, including a memory that has no record sources.
 - The benchmark's judge and rubrics for contradiction questions. No target rests on a guess about them.
 
-## Sources
+### Sources
 
 Benchmarks and datasets (licences as their repository or dataset card states them):
 
@@ -892,3 +941,23 @@ Where the evidence is weak:
 - The reading-format gain was measured on GPT-4o; it may be nothing for a stronger reader, which is why notes
   before the answer are an ablation.
 - The fact-only comparison (49.00 against 82.40) does not name the LongMemEval variant it ran.
+
+## As built
+Nothing is built.
+
+## Deviations
+None: nothing is built.
+
+## Owner amendments
+None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.
+
+## Status
+
+**Proposed** (2026-12-13; rewritten as one record on 2026-12-14, and extended the same day with citations as the
+source of truth, chat records, verification, confidence and bi-temporal validity, and corrected after a review
+of those against the code, after reviews against seven further
+requirements: scope, tiers, context safety, write tools, lazy tool loading, a context budget, and reach through
+the knowledge graph, semantic search and exact text search; amended on 2026-12-24 after review: readers of a
+conversation shared later (E4), counts that wait for observation (E10, E11) and the withheld counts the person's own
+export and delete prompt keep (E10)). Nothing here is built. Every expected score in this
+ADR is an estimate, not a result.
