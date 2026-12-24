@@ -38,9 +38,9 @@ import {
   EventType,
   SyncAction,
   UserAddedEvent,
-  UserDeletedEvent,
   UserUpdatedEvent,
 } from './entity_events.service';
+import { transferProjects, userDeletedEvent } from './user-lifecycle.service';
 import {
   SERVICE_ACCOUNT_ROLE,
   buildServiceAccountEmail,
@@ -549,6 +549,10 @@ export class ServiceAccountsService {
     // An account is an ordinary user record, so it may have added its own actions and MCP servers (main #4324).
     await this.personalInstances?.eraseUser(orgId, idOf(account));
 
+    // What the account made goes to the admin who removes it, as a removed person's things do: its projects here, and
+    // its knowledge bases, agents and skills by the event below. No restore gives them back.
+    if (by !== undefined) await transferProjects(orgId, idOf(account), by);
+
     // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
     if (
       !(await getUserRepository().markDeleted(orgId, account._id, {
@@ -568,16 +572,13 @@ export class ServiceAccountsService {
       everyGroup: true,
     });
 
-    const deletedPayload: UserDeletedEvent = {
-      orgId,
-      userId: idOf(account),
-      email: account.email,
-    };
-    await this.publish({
-      eventType: EventType.DeleteUserEvent,
-      timestamp: Date.now(),
-      payload: deletedPayload,
-    });
+    await this.publish(
+      userDeletedEvent(
+        { orgId, _id: account._id, email: account.email },
+        'delete',
+        { heirUserId: by ?? null },
+      ),
+    );
   }
 
   /**

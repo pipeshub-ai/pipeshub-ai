@@ -33,6 +33,7 @@ import { serviceRowExtras } from '@/config';
 import { ServiceReason } from './service-reason';
 import { buildInfraServices, type Deployment, type ServiceMeta } from './infra-services';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { appLocale } from '@/lib/utils/app-locale';
 
 // ========================================
 // Service metadata
@@ -312,7 +313,7 @@ export default function ServicesPage() {
   }
 
   const lastCheckedLabel = localLastChecked
-    ? t('workspace.services.lastChecked', { time: new Date(localLastChecked).toLocaleTimeString() })
+    ? t('workspace.services.lastChecked', { time: new Date(localLastChecked).toLocaleTimeString(appLocale()) })
     : null;
 
   return (

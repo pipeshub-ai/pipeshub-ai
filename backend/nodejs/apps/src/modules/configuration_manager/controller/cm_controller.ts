@@ -25,6 +25,18 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import { Logger } from '../../../libs/services/logger.service';
 import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
+import {
+  azureSettingsForService,
+  decodeStoredStorageSettings,
+  restoreStorageSecretPlaceholders,
+  storageSettingsForAdmin,
+  swapStoredStorageSettings,
+} from '../utils/storageSettings';
+import {
+  AZURE_CHECK_FAILED_MESSAGE,
+  AZURE_CHECK_UNAVAILABLE_MESSAGE,
+  checkAzureBlobAccess,
+} from '../../storage/utils/azure-health-check.util';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
@@ -44,6 +56,7 @@ import {
   safeCause,
 } from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
+import { ValidationError } from '../../../libs/errors/validation.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
   googleWorkspaceBusinessCredentialsSchema,
@@ -127,6 +140,7 @@ import {
   PLATFORM_FEATURE_FLAGS,
 } from '../constants/constants';
 import { DURABLE_AGENT_FLAG } from '../utils/flag-overrides';
+import { docStore } from '../../../libs/repositories/store-select';
 import { REASONING_EFFORT_VALUES } from '../../enterprise_search/constants/constants';
 import {
   getPlatformSettingsForSave,
@@ -209,6 +223,7 @@ import {
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
+import { correctedEndpoint } from '../utils/ai-model-health';
 import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
 import {
   currentOrgContext,
@@ -249,9 +264,12 @@ type SlackBotStore = {
 };
 
 
-/** Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. */
-function shouldHideSecrets(): boolean {
-  return process.env.HIDE_SECRET_CONFIG !== 'false';
+/**
+ * Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. An access
+ * token or OAuth app never reads them: "false" is for the admin at the settings page.
+ */
+function shouldHideSecrets(req: AuthenticatedUserRequest): boolean {
+  return process.env.HIDE_SECRET_CONFIG !== 'false' || isDelegatedClient(req);
 }
 
 async function requesterIsOrgAdmin(
@@ -338,10 +356,29 @@ export const createStorageConfig =
         configPaths.storageService,
       );
       const storageType = req.body.storageType;
-      let config: Record<string, any> = {};
-      // config coming from file
-      config = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
+      const encryption = EncryptionService.getInstance(
+        configManagerConfig.algorithm,
+        configManagerConfig.secretKey,
+      );
+      // A credential sent back as the placeholder the read gave keeps the stored one.
+      const restore = await restoreStorageSecretPlaceholders(
+        req.body as Record<string, unknown>,
+        async () => {
+          const raw: string | null =
+            (await keyValueStoreService.get<string>(
+              configPaths.storageService,
+            )) ?? null;
+          return {
+            raw,
+            settings: decodeStoredStorageSettings(
+              parseKvObject(raw ?? '{}') as Record<string, unknown>,
+              (cipherText) => encryption.decrypt(cipherText),
+            ),
+          };
+        },
+      );
+      const config: Record<string, any> = restore.config;
       // Process configuration based on storage type
       switch (storageType.toLowerCase()) {
         case storageTypes.S3.toLowerCase(): {
@@ -391,7 +428,16 @@ export const createStorageConfig =
             res.status(400).json({
               error: {
                 code: 'HTTP_BAD_REQUEST',
-                message: buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
+                // With a kept key pair the vendor's text would name the principal the read
+                // masks, so only the failed capabilities are said.
+                message: buildS3HealthCheckErrorMessage(
+                  restore.keptStoredCredential
+                    ? s3HealthCheck.checks.map(({ capability, passed }) => ({
+                        capability,
+                        passed,
+                      }))
+                    : s3HealthCheck.checks,
+                ),
                 requestId: req.context?.requestId,
               },
             });
@@ -402,6 +448,20 @@ export const createStorageConfig =
             configManagerConfig.algorithm,
             configManagerConfig.secretKey,
           ).encrypt(JSON.stringify(s3Config));
+
+          // A kept credential was read before the check above: swap only that
+          // value (409 otherwise).
+          if (restore.keptStoredCredential) {
+            await swapStoredStorageSettings(
+              keyValueStoreService,
+              restore.storedRaw,
+              {
+                storageType: storageTypes.S3,
+                s3: encryptedS3Config,
+              },
+            );
+            break;
+          }
 
           await replaceConfig(
             keyValueStoreService,
@@ -416,12 +476,61 @@ export const createStorageConfig =
         }
 
         case storageTypes.AZURE_BLOB.toLowerCase(): {
+          // Checked before anything is stored: a key Azure refuses never replaces one that works.
+          const azureCheck = await checkAzureBlobAccess(
+            config.azureBlobConnectionString
+              ? {
+                  azureBlobConnectionString: config.azureBlobConnectionString,
+                  containerName: config.containerName,
+                }
+              : {
+                  endpointProtocol: config.endpointProtocol || 'https',
+                  accountName: config.accountName,
+                  accountKey: config.accountKey,
+                  endpointSuffix: config.endpointSuffix || 'core.windows.net',
+                  containerName: config.containerName,
+                },
+          );
+          if (azureCheck !== 'accepted') {
+            // Answered here, as the S3 check's refusal is: the check's WARN line is the
+            // failure's record, so the error middleware does not log it a second time.
+            const refused = azureCheck === 'refused';
+            markRequestError(res, refused ? 'bad_request' : 'unavailable');
+            res.status(refused ? 400 : 503).json({
+              error: {
+                code: refused ? 'HTTP_BAD_REQUEST' : 'HTTP_SERVICE_UNAVAILABLE',
+                message: refused
+                  ? AZURE_CHECK_FAILED_MESSAGE
+                  : AZURE_CHECK_UNAVAILABLE_MESSAGE,
+                requestId: req.context?.requestId,
+              },
+            });
+            return;
+          }
           if (config.azureBlobConnectionString) {
             const encryptedAzureBlobConnectionString =
               EncryptionService.getInstance(
                 configManagerConfig.algorithm,
                 configManagerConfig.secretKey,
-              ).encrypt(config.azureBlobConnectionString);
+              ).encrypt(
+                // The container is stored with it: the adapter needs both.
+                JSON.stringify({
+                  azureBlobConnectionString: config.azureBlobConnectionString,
+                  containerName: config.containerName,
+                }),
+              );
+
+            if (restore.keptStoredCredential) {
+              await swapStoredStorageSettings(
+                keyValueStoreService,
+                restore.storedRaw,
+                {
+                  storageType: storageTypes.AZURE_BLOB,
+                  azureBlob: encryptedAzureBlobConnectionString,
+                },
+              );
+              break;
+            }
 
             await replaceConfig(
               keyValueStoreService,
@@ -444,6 +553,18 @@ export const createStorageConfig =
               configManagerConfig.algorithm,
               configManagerConfig.secretKey,
             ).encrypt(JSON.stringify(azureBlobConfig));
+
+            if (restore.keptStoredCredential) {
+              await swapStoredStorageSettings(
+                keyValueStoreService,
+                restore.storedRaw,
+                {
+                  storageType: storageTypes.AZURE_BLOB,
+                  azureBlob: encryptedAzureBlobConfig,
+                },
+              );
+              break;
+            }
 
             await replaceConfig(
               keyValueStoreService,
@@ -522,6 +643,39 @@ export const getStorageConfig =
 
       const configManagerConfig = loadConfigurationManagerConfig();
 
+      const knownType = [
+        storageTypes.S3,
+        storageTypes.AZURE_BLOB,
+        storageTypes.LOCAL,
+      ].includes(String(storageType));
+      if (userId && knownType) {
+        // An admin gets every setting but no secret: each stored one is the placeholder.
+        const stored = decodeStoredStorageSettings(
+          parsedConfig as Record<string, unknown>,
+          (cipherText) =>
+            EncryptionService.getInstance(
+              configManagerConfig.algorithm,
+              configManagerConfig.secretKey,
+            ).decrypt(cipherText),
+        );
+        if (!stored) {
+          throw new BadRequestError('Storage config not found');
+        }
+        res
+          .status(200)
+          .json({
+            ...storageSettingsForAdmin(stored),
+            ...((await isStoragePending(
+              storageConfig,
+              (_req as AuthenticatedUserRequest).user?.orgId,
+            ))
+              ? { confirmPending: true }
+              : {}),
+          })
+          .end();
+        return;
+      }
+
       if (storageType === storageTypes.S3) {
         const encryptedS3Config = parsedConfig.s3;
 
@@ -533,17 +687,6 @@ export const getStorageConfig =
 
           const { accessKeyId, secretAccessKey, region, bucketName } =
             JSON.parse(s3Config) as Partial<Record<string, string>>;
-          const useIamRole =
-            resolveS3Credentials({ accessKeyId, secretAccessKey }).kind !==
-            'explicit';
-          // An admin's settings page sees where files go, never the keys.
-          if (userId) {
-            res
-              .status(200)
-              .json({ storageType, useIamRole, region, bucketName })
-              .end();
-            return;
-          }
           res
             .status(200)
             .json({
@@ -566,50 +709,18 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          const storedAzureBlob = EncryptionService.getInstance(
-            configManagerConfig.algorithm,
-            configManagerConfig.secretKey,
-          ).decrypt(encryptedAzureBlobConfig);
-          // A config saved as a connection string is not JSON and holds the key: a person gets the type alone.
-          if (userId && !storedAzureBlob.startsWith('{')) {
-            res.status(200).json({ storageType }).end();
-            return;
+          const stored = decodeStoredStorageSettings(
+            parsedConfig as Record<string, unknown>,
+            (cipherText) =>
+              EncryptionService.getInstance(
+                configManagerConfig.algorithm,
+                configManagerConfig.secretKey,
+              ).decrypt(cipherText),
+          );
+          if (stored?.storageType !== 'azureBlob') {
+            throw new BadRequestError('Storage config not found');
           }
-          const azureBlobConfig = JSON.parse(storedAzureBlob) as Partial<
-            Record<string, string>
-          >;
-
-          const {
-            endpointProtocol,
-            accountName,
-            accountKey,
-            endpointSuffix,
-            containerName,
-          } = azureBlobConfig;
-          if (userId) {
-            res
-              .status(200)
-              .json({
-                storageType,
-                endpointProtocol,
-                accountName,
-                endpointSuffix,
-                containerName,
-              })
-              .end();
-            return;
-          }
-          res
-            .status(200)
-            .json({
-              storageType,
-              endpointProtocol,
-              accountName,
-              accountKey,
-              endpointSuffix,
-              containerName,
-            })
-            .end();
+          res.status(200).json(azureSettingsForService(stored.azureBlob)).end();
           return;
         } else {
           throw new BadRequestError('Storage config not found');
@@ -805,7 +916,7 @@ export const getSmtpConfig =
       const smtpConfig = await getParsedSmtpConfig(keyValueStoreService);
       if (smtpConfig) {
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskSmtpConfig(smtpConfig) : smtpConfig)
@@ -1130,6 +1241,75 @@ export const getInternalSlackBotConfigs =
     }
   };
 
+const SLACK_BOT_AGENT_UNVERIFIABLE =
+  "We couldn't check the selected agent, so the Slack Bot wasn't saved. Please try again in a few seconds.";
+const SLACK_BOT_AGENT_NOT_FOUND =
+  "This agent doesn't exist, or you don't have access to it. Select another agent.";
+const SLACK_BOT_AGENT_TIMEOUT_MS = 10_000;
+
+/**
+ * Refuses a bot linked to an agent the caller cannot open. The agent a bot is linked to already is not asked about:
+ * another admin, who may not open it, can still rename the bot or change its secrets.
+ */
+export const requireSlackBotAgent =
+  (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { agentId } = req.body as { agentId?: string };
+      if (!agentId) {
+        next();
+        return;
+      }
+      const { configId } = req.params;
+      if (configId) {
+        const { configs } = await getSlackBotStore(keyValueStoreService);
+        const saved = configs.find((config) => config.id === configId);
+        if (saved?.agentId === agentId) {
+          next();
+          return;
+        }
+      }
+      const unverifiable = (cause: unknown): ServiceUnavailableError =>
+        withCause(
+          markClientSafe(
+            new ServiceUnavailableError(SLACK_BOT_AGENT_UNVERIFIABLE),
+          ),
+          cause,
+        );
+      const { statusCode } = await new AIServiceCommand({
+        uri: `${appConfig.aiBackend}/api/v1/agent/${encodeURIComponent(agentId)}`,
+        method: HttpMethod.GET,
+        headers: {
+          Authorization: req.headers.authorization ?? '',
+          'Content-Type': 'application/json',
+        },
+        timeoutMs: SLACK_BOT_AGENT_TIMEOUT_MS,
+      })
+        .execute()
+        .catch((error: unknown) => {
+          throw unverifiable(safeCause(error));
+        });
+      if (statusCode === 403 || statusCode === 404) {
+        throw new ValidationError(SLACK_BOT_AGENT_NOT_FOUND, [
+          {
+            field: 'body.agentId',
+            message: SLACK_BOT_AGENT_NOT_FOUND,
+            code: 'VALIDATION_ERROR',
+            value: '',
+          },
+        ]);
+      }
+      if (statusCode !== 200) throw unverifiable({ status: statusCode });
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+
 export const createSlackBotConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -1299,6 +1479,20 @@ const withoutHarnessFlags = <T>(flags: Record<string, T>): Record<string, T> =>
 export const AGENT_HARNESS_OFF_MESSAGE =
   'The agent harness is not enabled on this install. Set AGENT_HARNESS_WORKER_ENABLED=true and restart to use it.';
 
+/** Each flag the install's document store cannot serve (ChatCompareFeature refuses it too), and why. */
+export const unavailableFlags = (
+  env: EnvFlagEnvironment,
+): Map<string, string> =>
+  new Map(
+    docStore(env) === 'postgres'
+      ? PLATFORM_FEATURE_FLAGS.flatMap((f) =>
+          f.unavailableOnPostgres !== undefined
+            ? [[f.key, f.unavailableOnPostgres]]
+            : [],
+        )
+      : [],
+  );
+
 /** What a Labs save decides, for its audit entry: the settings it sends, by path; never `expected`. */
 const labsDecision = (save: {
   fileUploadMaxSizeBytes?: unknown;
@@ -1351,6 +1545,13 @@ export const setPlatformSettings =
         throw new BadRequestError(AGENT_HARNESS_OFF_MESSAGE, {
           reasonCode: 'agent_harness_off',
         });
+      }
+      for (const [key, reason] of unavailableFlags(env)) {
+        if (featureFlags?.[key] === true) {
+          throw new BadRequestError(reason, {
+            reasonCode: 'feature_unavailable',
+          });
+        }
       }
       const orgId = String(currentOrgContext().orgId);
       // Read for a save: an admin's explicit replacement starts from the defaults when the stored settings cannot be read.
@@ -1517,9 +1718,21 @@ export const getAvailablePlatformFeatureFlags =
     // Labs UI.
     // `previousDefault` only reads settings saved before overrides (UX1); the page never needs it.
     const harnessOn = agentHarnessSwitchedOn(env);
+    const unavailable = unavailableFlags(env);
     const flags = PLATFORM_FEATURE_FLAGS.filter(
       (f) => !f.hidden && (harnessOn || f.requiresAgentHarness !== true),
-    ).map(({ previousDefault: _previous, ...flag }) => flag);
+    ).map(
+      ({
+        previousDefault: _previous,
+        unavailableOnPostgres: _onPostgres,
+        ...flag
+      }) => ({
+        ...flag,
+        ...(unavailable.has(flag.key)
+          ? { unavailableReason: unavailable.get(flag.key) }
+          : {}),
+      }),
+    );
     res.status(200).json({ flags }).end();
   };
 
@@ -1545,6 +1758,7 @@ export const getEffectivePlatformFeatureFlags =
       const { featureFlags } = await getPlatformSettingsFromStore(
         keyValueStoreService,
       );
+      for (const key of unavailableFlags(env).keys()) featureFlags[key] = false;
       if (!agentHarnessSwitchedOn(env)) {
         // ADR-OPS-06: the browser shows nothing of the harness; the fields stay for clients that read them.
         res
@@ -1667,9 +1881,7 @@ export const getMicrosoftAuthConfig =
 
       if (authConfig) {
         const hideSecrets =
-          applyMasking &&
-          (shouldHideSecrets() || isDelegatedClient(req)) &&
-          !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskMicrosoftAuthConfig(authConfig) : authConfig)
@@ -1748,9 +1960,7 @@ export const getGoogleAuthConfig =
           ).decrypt(encryptedAuthConfig),
         );
         const hideSecrets =
-          applyMasking &&
-          (shouldHideSecrets() || isDelegatedClient(req)) &&
-          !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskGoogleAuthConfig(authConfig) : authConfig)
@@ -2266,7 +2476,7 @@ export const getGoogleWorkspaceCredentials =
   ) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const hideSecrets =
-      applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+      applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
     const shown = (config: Record<string, unknown>): Record<string, unknown> =>
       hideSecrets
         ? maskConnectorSecrets(config, GOOGLE_WORKSPACE_CREDENTIAL_SECRET_KEYS)
@@ -2545,7 +2755,7 @@ export const getGoogleWorkspaceOauthConfig =
           ).decrypt(encryptedGoogleWorkSpaceConfig),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2589,7 +2799,7 @@ export const getAtlassianOauthConfig =
           ).decrypt(encryptedAtlassianConfig),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2667,7 +2877,7 @@ export const getAtlassianCredentials =
           ).decrypt(encryptedAtlassianCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2746,7 +2956,7 @@ export const getOneDriveCredentials =
           ).decrypt(encryptedOneDriveCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2825,7 +3035,7 @@ export const getSharePointCredentials =
           ).decrypt(encryptedSharePointCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -3732,7 +3942,10 @@ export const streamEmbeddingDownloadProgress =
           res.write(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`);
         }
 
-        if (payload.status === 'ready' || payload.status === 'failed') {
+        // `not_found`: nothing prepares this model, so nothing more will come.
+        if (
+          ['ready', 'failed', 'not_found'].includes(payload.status as string)
+        ) {
           break;
         }
       } catch (error: any) {
@@ -3943,6 +4156,7 @@ export const addAIModelProvider =
         isReasoning,
         contextLength,
         ...localityMark(locality),
+        correctEndpoint: true,
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -3995,6 +4209,9 @@ export const addAIModelProvider =
         return;
       }
 
+      // The check passed only with /v1 added to the endpoint: save the one that works.
+      const endpoint = correctedEndpoint(aiResponseData.data, configuration);
+
       const modelFriendlyName = configuration.modelFriendlyName;
       let modelKey = '';
       await aiModelsRepository(keyValueStoreService, save, req, [
@@ -4011,7 +4228,9 @@ export const addAIModelProvider =
 
         const newConfig = {
           provider,
-          configuration,
+          configuration: endpoint
+            ? { ...configuration, endpoint }
+            : configuration,
           modelKey,
           isMultimodal,
           isDefault,
@@ -4109,15 +4328,7 @@ export const updateAIModelProvider =
         });
         return;
       }
-      const {
-        provider,
-        configuration,
-        isMultimodal = false,
-        isReasoning = false,
-        isDefault = false,
-        contextLength,
-        locality,
-      } = req.body;
+      const { provider, configuration, locality } = req.body;
 
       // Validate required fields
       if (!provider || !configuration) {
@@ -4150,6 +4361,20 @@ export const updateAIModelProvider =
       }
       const targetModel = located.model;
       const targetModelType = located.modelType;
+      // A field the request leaves out stays as it is stored.
+      const sent = req.body as Partial<
+        Pick<
+          AIModelConfiguration,
+          'isMultimodal' | 'isReasoning' | 'isDefault' | 'contextLength'
+        >
+      >;
+      const isMultimodal = sent.isMultimodal ?? targetModel.isMultimodal;
+      const isReasoning = sent.isReasoning ?? targetModel.isReasoning;
+      const isDefault = sent.isDefault ?? targetModel.isDefault;
+      const contextLength =
+        sent.contextLength === undefined
+          ? targetModel.contextLength
+          : sent.contextLength;
 
       // Verify the model type matches if provided
       if (modelType && targetModelType !== modelType) {
@@ -4259,6 +4484,8 @@ export const updateAIModelProvider =
         ...localityMark(
           locality === undefined ? targetModel.locality : locality,
         ),
+        // Only an endpoint the request sets: correcting a stored one would read below as a moved destination.
+        correctEndpoint: 'endpoint' in incoming,
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4290,12 +4517,13 @@ export const updateAIModelProvider =
         activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
         isRateLimitOnlyUpdate(targetModel, {
           configuration: mergedConfiguration as Record<string, unknown>,
-          isDefault: isDefault as boolean,
-          isMultimodal: isMultimodal as boolean,
-          isReasoning: isReasoning as boolean,
-          contextLength: contextLength as number | null | undefined,
+          isDefault,
+          isMultimodal,
+          isReasoning,
+          contextLength,
         });
 
+      let correctedTo: string | undefined;
       if (!rateLimitOnly) {
         const aiCommandOptions: AICommandOptions = {
           uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
@@ -4336,6 +4564,10 @@ export const updateAIModelProvider =
           });
           return;
         }
+        // The check passed only with /v1 added: save that endpoint. Kept apart from `incoming`, so the
+        // destination checks in the write below still compare what was sent: the correction is that
+        // endpoint with /v1, not a move, and reading it as one refused a resent endpoint with 409.
+        correctedTo = correctedEndpoint(aiResponseData.data, configuration);
       }
 
       // Taking the default off the model that embeds hands embedding to
@@ -4424,13 +4656,40 @@ export const updateAIModelProvider =
           forwardingCredentialsCleared =
             moved && hasForwardingCredentials(latestSaved);
           current.model.configuration = mergeAiModelCredentials(
-            configuration,
+            correctedTo
+              ? { ...configuration, endpoint: correctedTo }
+              : configuration,
             moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
-          current.model.isMultimodal = isMultimodal;
-          current.model.isDefault = isDefault;
-          current.model.isReasoning = isReasoning;
-          current.model.contextLength = contextLength || null;
+          // A connection sends one key to one endpoint: a member saved with /v1 alone would make the next
+          // rotation refuse the whole connection, so that member takes a connection of its own instead.
+          if (correctedTo && current.model.connectionId) {
+            const connectionId: unknown = current.model.connectionId;
+            const correctedConfiguration = current.model.configuration;
+            const siblingElsewhere = AI_MODEL_TYPES.some((type) =>
+              (latest[type] ?? []).some(
+                (entry) =>
+                  entry.connectionId === connectionId &&
+                  entry.modelKey !== modelKey &&
+                  aiModelDestinationsDiffer(
+                    correctedConfiguration,
+                    (entry.configuration as
+                      Record<string, unknown> | undefined) ?? {},
+                  ),
+              ),
+            );
+            if (siblingElsewhere) {
+              current.model.connectionId = randomUUID();
+            }
+          }
+          if (sent.isMultimodal !== undefined)
+            current.model.isMultimodal = sent.isMultimodal;
+          if (sent.isDefault !== undefined)
+            current.model.isDefault = sent.isDefault;
+          if (sent.isReasoning !== undefined)
+            current.model.isReasoning = sent.isReasoning;
+          if (sent.contextLength !== undefined)
+            current.model.contextLength = sent.contextLength || null;
           if (modelFriendlyName !== undefined) {
             current.model.modelFriendlyName = modelFriendlyName;
           }
@@ -4443,7 +4702,7 @@ export const updateAIModelProvider =
           localityRemoved =
             locality === undefined &&
             revalidateLocality(current.modelType, current.model);
-          if (isDefault) {
+          if (sent.isDefault) {
             for (const config of latest[current.modelType] ?? []) {
               if (config.modelKey !== modelKey) {
                 config.isDefault = false;
@@ -5301,7 +5560,7 @@ export const getWebSearchProviders =
       // may read their API keys or server addresses.
       const isAdmin = await requesterIsOrgAdmin(req);
       const hideSecrets =
-        !isAdmin || (shouldHideSecrets() && !canRevealSecrets(req));
+        !isAdmin || (shouldHideSecrets(req) && !canRevealSecrets(req));
       const mask = isAdmin
         ? maskWebSearchProvider
         : maskWebSearchProviderForMember;

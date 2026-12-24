@@ -37,7 +37,7 @@ R, G = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The bookkeeping exists only while the scope fields are on; the tests that show it off switch the setting back."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 HARMLESS = _HARMLESS_WRITERS
 
@@ -661,6 +661,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # A deleted user's ownership passing to an heir: user-to-resource permission edges, never hierarchy, group or inherit edges
     ("app/services/principal_lifecycle/user_transfer.py", "batch_create_edges"): "the heir's OWNER permission edge",
     ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the deleted user's permission edge",
+    ("app/services/principal_lifecycle/user_handover.py", "batch_delete_edges"): "a former owner's user-to-app edge, not a record or group",
     # erases a deleted organisation's whole graph: no connector of it is left to be current
     ("app/services/principal_lifecycle/org_purge.py", "delete_org_data_page"): "erases the deleted organisation's graph, connectors included",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_create_edges"): "the heir's owner edge on a skill, not a record",
@@ -952,7 +953,7 @@ async def _a_sync_through_the_store(provider: MagicMock) -> None:
 
 
 async def test_with_the_setting_off_the_store_makes_exactly_the_calls_it_made_before(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     provider = _recording_provider()
     await _a_sync_through_the_store(provider)
     called = {c[0] for c in provider.mock_calls if "." not in c[0]}
@@ -972,9 +973,9 @@ async def test_with_the_setting_on_the_same_sync_reads_and_bumps(monkeypatch: py
 
 
 async def test_the_setting_is_read_when_the_block_opens(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     off = GraphTransactionStore(MagicMock(), "t", explicit=True)
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     on = GraphTransactionStore(MagicMock(), "t", explicit=True)
     assert (off.tracked, on.tracked) == (False, True)
 

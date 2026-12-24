@@ -151,6 +151,42 @@ describe('handlers that trigger an access notification', () => {
     });
   });
 
+  it('names the shared collection and links to it, and still tells people when its name cannot be read', async () => {
+    const execute = sinon.stub(ConnectorServiceCommand.prototype, 'execute');
+    execute.onFirstCall().resolves({
+      statusCode: 201,
+      data: { success: true, addedUsers: [OTHER] },
+    } as any);
+    execute
+      .onSecondCall()
+      .resolves({ statusCode: 200, data: { name: 'Plans' } } as any);
+    const share = () =>
+      inRequestOrg(createKBPermission({ connectorBackend: 'http://c' } as any))(
+        req({
+          params: { kbId: 'kb1' },
+          body: { userIds: [OTHER], role: 'READER' },
+        }),
+        res,
+        next,
+      );
+    await share();
+    await settle();
+    expect(emit.firstCall.args[1].data).to.include({
+      name: 'Plans',
+      link: '/knowledge-base/?nodeType=app&nodeId=kb1',
+    });
+
+    execute.onCall(2).resolves({
+      statusCode: 201,
+      data: { success: true, addedUsers: [OTHER] },
+    } as any);
+    execute.onCall(3).rejects(new Error('down'));
+    await share();
+    await settle();
+    expect(sent()).to.have.length(2);
+    expect(next.called).to.equal(false);
+  });
+
   it('createKBPermission tells no one when everyone already had that access', async () => {
     await callWith(
       createKBPermission,
@@ -238,10 +274,20 @@ describe('handlers that trigger an access notification', () => {
       ['collection.deleted', [OTHER]],
     ]);
     expect(emit.firstCall.args[1].data.name).to.equal('Docs');
+    // One bucket for both calls: someone shared directly and through a team is one notice, across a minute's turn too.
+    expect(emit.secondCall.args[1].data.bucket).to.equal(
+      emit.firstCall.args[1].data.bucket,
+    );
     expect(res.json.firstCall.args[0]).to.deep.equal({
       success: true,
       message: 'deleted',
     });
+  });
+
+  it('keeps the bucket a caller passes, so two calls about one change share a dedupe key', async () => {
+    notifyAccess('x', ORG, [MEMBER], ACTOR, { subjectId: 's', bucket: 7 });
+    await settle();
+    expect(emit.firstCall.args[1].data.bucket).to.equal(7);
   });
 
   it('deleteKnowledgeBase tells no one when the delete was refused', async () => {

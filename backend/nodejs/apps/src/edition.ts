@@ -22,6 +22,9 @@ export const VECTOR_STORE_REBUILD_AVAILABLE = true;
  */
 export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['oauth'];
 
+/** Sign-in methods a saved policy may name but no sign-in flow of this edition implements; a new policy can't name one. */
+export const UNSUPPORTED_SIGN_IN_METHODS: readonly string[] = ['github'];
+
 /** Sign-in methods this edition offers under another name. */
 export const RENAMED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
   azureAd: 'microsoft',
@@ -157,6 +160,14 @@ export const EXTRA_FEATURE_FLAG_SAFE_VALUES: Readonly<
 > = {};
 
 /**
+ * Configuration keys this build stores as plain JSON beyond the shared
+ * registry's `unencryptedKeys` (exact unscoped paths). Merged into
+ * `UNENCRYPTED_KEYS` in `libs/secrets/secretKeys`; a key the shared registry
+ * already classifies is refused there. Here there are none.
+ */
+export const EXTRA_UNENCRYPTED_KEYS: readonly string[] = [];
+
+/**
  * The edition this build stamps on an empty store at start-up (`enforceDataEdition`, libs/config/data-edition.ts).
  * Editions keep their configuration in different layouts, so a build reading another edition's data finds it empty.
  */
@@ -200,7 +211,8 @@ export const DEFAULT_METRICS_PUSH_URL: string =
  * a build may change those tools there (add arguments, wrap a handler), and add hooks to the HTTP client the
  * @pipeshub-ai/mcp tools call the API with (the code-graph and entity tools do not use it). It cannot add a tool: the controller removes any tool that was not served before the hook ran, since the write
  * switch, the scope step-up and the admin's tool list know only the catalog's tools. Those checks have already judged the
- * tool by its name, so a change must keep what the tool does within its class: a read tool stays read-only and needs no
+ * tool by its name, and the listing filter reads each of this app's tools' `readOnlyHint` after this hook, so a change
+ * must keep that hint and what the tool does within its class: a read tool stays read-only and needs no
  * scope its name does not map to. The admin's tool list shows the package's own arguments, not added ones. Typed
  * `unknown` so this file stays import-free; the MCP controller passes the server, the client and the request. This build changes nothing.
  */

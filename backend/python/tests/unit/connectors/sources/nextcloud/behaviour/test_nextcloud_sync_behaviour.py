@@ -2977,6 +2977,20 @@ class TestChecklistAudit:
         assert files and {r.indexing_status for r in files} == {ProgressStatus.AUTO_INDEX_OFF.value}
         assert all(r.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value for r in db.records.values() if not r.is_file)
 
+    async def test_with_manual_indexing_on_a_file_someone_asks_for_is_queued(self, server, db, store) -> None:
+        seed_drive(server)
+        manual = {"indexing": {"values": {"enable_manual_sync": {"operator": "is", "type": "boolean", "value": True}}}}
+        connector = await make_connector(server, db, store, config={**auth_config(server), "filters": manual})
+        assert await sync(connector)
+        server.change("readme.txt", b"v2")
+
+        await connector.reindex_records([db.by_name("readme.txt"), db.by_name("notes.txt")])
+
+        assert [(r.record_name, r.indexing_status) for r in db.content_updates] == [
+            ("readme.txt", ProgressStatus.QUEUED.value), ("notes.txt", ProgressStatus.QUEUED.value),
+        ], "changed or not, the publish is not skipped"
+        assert db.by_name("cat.png").indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+
     def test_the_manual_indexing_switch_is_declared(self) -> None:
         fields = NextcloudConnector._connector_metadata["config"]["filters"]["indexing"]["schema"]["fields"]
         assert [f["name"] for f in fields] == ["enable_manual_sync"]

@@ -48,7 +48,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import Record
+from app.models.entities import Record, answered_link
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.error_class import error_text, log_failure
@@ -194,8 +194,10 @@ def _record_to_match(
             id=record.id or "",
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
-            connector_name=record.connector_name.value if record.connector_name else None,
-            web_url=None if record.hide_weburl else record.weburl,
+            # The record's app (else the name its document held), never a parser's default.
+            connector_name=record.source_label,
+            web_url=answered_link(record.weburl, record.hide_weburl, record.link_source, record.id,
+                                  connector_id=record.connector_id),
             indexing_status=_lookup_status(
                 record.indexing_status, getattr(record, "is_file", None), record.mime_type,
             ),
@@ -209,7 +211,10 @@ def _record_to_match(
             name=record.get("recordName") or record.get("name") or "",
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
-            web_url=record.get("webUrl"),
+            web_url=answered_link(
+                record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"),
+                record.get("id") or record.get("_key"), connector_id=record.get("connectorId"),
+            ),
             indexing_status=_lookup_status(
                 record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
             ),
@@ -370,8 +375,15 @@ class RecordResolver:
                     match.record_type = node.get("recordType")
                 if not match.connector_name:
                     match.connector_name = node.get("connector")
-                if not match.web_url:
-                    match.web_url = node.get("webUrl")
+                if node.get("hideWeburl"):
+                    # The node read carries the hide flag on every store; a URL-index row standing in does not.
+                    match.web_url = None
+                elif not match.web_url:
+                    match.web_url = answered_link(
+                        node.get("webUrl"), node.get("hideWeburl"), node.get("connector"), match.id,
+                        connector_id=node.get("connectorId"),
+                        is_record=node.get("nodeType") in (None, "record", "folder"),
+                    )
                 if not match.name:
                     match.name = node.get("name", "")
                 gated.append(match)

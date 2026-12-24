@@ -217,8 +217,8 @@ export interface ListAccess {
   shareRows: boolean;
   /** Chats shared to these projects, which the caller can view (never archived ones). */
   projectIds: readonly string[];
-  /** Leaves out every chat in a project: the sidebar's shared list, whose project chats are in their project's list. */
-  noProjectChats?: boolean;
+  /** Leaves out the chats in these projects: the sidebar's shared list, for the projects whose own list the caller can open. */
+  excludedProjectIds?: readonly string[];
 }
 
 /** Who a list shows chats to: the default policy's rule, or a policy's own condition (MongoDB only). */
@@ -348,6 +348,8 @@ export interface TurnSessionPatch {
   failReason?: string;
   /** With a failed status: who asked the run that failed. */
   failedRunBy?: string;
+  /** Writes only while the session is still in progress with no activity after this time (epoch ms). */
+  onlyIfIdleSince?: number;
   /** Clears a failure left by an earlier turn. */
   clearFailReason?: boolean;
   /** Only fields that are neither undefined nor null are written. */
@@ -807,6 +809,18 @@ export interface DeletedSessionCursor {
   id: string;
 }
 
+/** Keyset position of the temporary-chat sweep, which reads every org: `(expiresAt in ms, id)`. */
+export interface ExpiredTemporaryCursor {
+  expiresAt: number;
+  id: string;
+}
+
+/** An expired temporary chat of any org, with the org and owner its clean-up acts for. */
+export interface ExpiredTemporaryDto extends ExpiredTemporaryCursor {
+  orgId: string;
+  userId: string;
+}
+
 /** A deleted session of any org, as the chat lifecycle sweeps list it. */
 export interface DeletedSessionDto {
   orgId: string;
@@ -842,6 +856,14 @@ export class SessionExistsError extends Error {
     super('A conversation with this id already exists');
     this.name = 'SessionExistsError';
   }
+}
+
+/** A session in progress and when it last showed a sign of life (epoch ms). */
+export interface IdleRunSession {
+  orgId: string;
+  id: string;
+  userId: string;
+  lastActivityAt: number;
 }
 
 /** A deleted session written before deletes recorded `deletedAt` (epoch ms fields). */
@@ -914,25 +936,50 @@ export interface AudienceDescriptor {
   openProject?: string;
 }
 
+/** A conversation's state now: whether it is live, its memory switch, where it sits and who can read it. */
+export interface ConversationStateDto {
+  /** Not deleted. */
+  live: boolean;
+  temporary: boolean;
+  /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
+  memoryOn: boolean;
+  ownerId: string;
+  agentKey: string | null;
+  projectId: string | null;
+  audience: AudienceDescriptor;
+}
+
 /** A message's current version and the state of its conversation, as one batched read gives them. */
 export interface PartVersionDto {
   messageId: string;
   sessionId: string;
   /** Moves on every write that changes the row's text (`content`, `parts`); 0 for a row never rewritten. */
   contentRev: number;
+  /** The row's text as read with `contentRev`, in the same read: a reader registers this text at this revision. */
+  content: string;
+  parts?: unknown;
+  /** The rest of what names the row's words (type, time said, who said them), from the same read. */
+  messageType: string;
+  createdAt?: number;
+  senderId?: string;
+  authorUserId?: string;
+  requestedBy?: string;
+  foreignTurn?: boolean;
+  metadata?: Record<string, unknown>;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;
-  session: {
-    /** Not deleted. */
-    live: boolean;
-    temporary: boolean;
-    /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
-    memoryOn: boolean;
-    ownerId: string;
-    agentKey: string | null;
-    projectId: string | null;
-    audience: AudienceDescriptor;
-  };
+  session: ConversationStateDto;
+}
+
+/** A conversation's state with the session fields a reader takes in the same read, so all of them are one snapshot. */
+export interface SessionStateDto extends ConversationStateDto {
+  sessionId: string;
+  /** Null when the conversation is in no project. */
+  projectVisibility: 'private' | 'project' | null;
+  /** The session's change counter. */
+  rev: number;
+  /** Null on an older row that records none. */
+  sessionType: 'chat' | 'agent' | null;
 }
 
 export interface ConversationRepository {
@@ -1307,11 +1354,15 @@ export interface ConversationRepository {
     actor: SessionActor,
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null>;
-  /** Expired temporary rows the sweep can delete. */
+  /**
+   * Temporary chats of every org past their expiry, by (expiresAt, id) after `after`. A deleted one is left out: it
+   * belongs to the deleted-chat purge or the erasure it was handed to, and `hardDeleteTemporary` never removes it.
+   */
   listExpiredTemporary(
     now: Date,
+    after: ExpiredTemporaryCursor | null,
     limit: number,
-  ): Promise<Array<{ id: string; orgId: string; userId: string }>>;
+  ): Promise<ExpiredTemporaryDto[]>;
   /**
    * The owner pins or unpins their own chat. Pinning an archived chat finds nothing; unpinning always works so a stale pin can be
    * cleared. Neither changes `updatedAt`. Repeating either is a no-op that still returns the row.
@@ -1399,11 +1450,20 @@ export interface ConversationRepository {
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
+  /**
+   * Sessions of every org still in progress whose last activity is between the two times (epoch ms), oldest first. Left
+   * out: a durable session, which waits on a person for as long as they take and is closed by its own engine, and a
+   * session whose run holds a lease, which has its own expiry.
+   */
+  listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]>;
 
   /**
    * A turn's terminal write: only the fields `patch` names, while the session is not deleted (and, with
-   * `leaseRunId`, while that run still holds its lease). False when nothing matched. A store that keeps no leases
-   * refuses a `leaseRunId`.
+   * `leaseRunId`, while that run still holds its lease). False when nothing matched.
    */
   patchTurnSession(
     id: string,
@@ -1716,6 +1776,14 @@ export interface ConversationRepository {
     messageIds: readonly string[],
   ): Promise<PartVersionDto[]>;
   /**
+   * The state `currentPartVersions` gives with each message, for conversations by id: so a conversation with no live
+   * message still says who can read it. A conversation the org does not hold is left out. Read from the primary.
+   */
+  currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]>;
+  /**
    * Turns the conversation's memory switch on or off, with its change row. Its owner only; false when no such
    * conversation of the org is theirs (a deleted one included), and then nothing is written.
    */
@@ -1899,14 +1967,17 @@ export interface ConversationRepository {
     orgId: string,
     userId: string,
   ): Promise<Array<{ sessionId: string; shared: boolean }>>;
-  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. */
+  /**
+   * The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer
+   * holds a share of them; the ids moved. In a transaction, a session another transfer moved first is not among them.
+   */
   transferOwners(
     orgId: string,
     ids: readonly string[],
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number>;
+  ): Promise<string[]>;
   /** Marks the sessions deleted with their erasure asked for at `at` (an earlier request's time stands); how many there were. */
   markDeletedForErasure(
     orgId: string,

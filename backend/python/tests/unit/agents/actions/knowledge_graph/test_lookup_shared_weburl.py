@@ -121,3 +121,16 @@ async def test_a_copy_that_cannot_be_built_does_not_hide_the_others() -> None:
 
     assert [m.id for m in result.matches] == [SECOND.id]
     assert result.not_found_identifiers == []
+
+
+async def test_a_url_row_read_alone_keeps_a_hidden_link_hidden() -> None:
+    """When neither the typed nor the base record can be read, the URL-index row stands in: it carries the link but not the
+    hide flag, so the link shown is the one the node access answers, which honours the flag."""
+    graph = _graph([], readable=set(), extra_rows=[{"id": "rec-hidden", "recordType": "FILE", "webUrl": URL}])
+    graph.get_knowledge_hub_node_access.side_effect = lambda node_id, **_: {
+        "id": node_id, "nodeType": "record", "webUrl": None, "hideWeburl": True}
+
+    result = await _resolver(graph).resolve_many([URL])
+
+    assert [m.id for m in result.matches] == ["rec-hidden"]
+    assert result.matches[0].web_url is None

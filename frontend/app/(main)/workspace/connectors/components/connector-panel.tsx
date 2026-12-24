@@ -1,6 +1,5 @@
 'use client';
 
-import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
@@ -29,6 +28,7 @@ import { SelectRecordsPage } from './select-records-page';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useConnectorsStore } from '../store';
+import { AuthenticateSkeleton, AuthorizeSkeleton, ConfigureSkeleton } from './setup-form-skeletons';
 import { ConnectorsApi } from '../api';
 import {
   isNoneAuthType,
@@ -1208,7 +1208,23 @@ export function ConnectorPanel() {
 
             {/* Loading replaces only the body, so the tab bar (and its sliding underline) stays mounted */}
             {isLoading ? (
-              <FormFieldsSkeleton label={t('workspace.connectors.loadingConfig')} />
+              <Box style={{ paddingTop: 16 }}>
+                {panelActiveTab === 'configure' ? (
+                  <ConfigureSkeleton label={t('workspace.connectors.loadingConfig')} />
+                ) : panelActiveTab === 'authorize' ? (
+                  <AuthorizeSkeleton label={t('workspace.connectors.loadingConfig')} />
+                ) : (
+                  <AuthenticateSkeleton
+                    label={t('workspace.connectors.loadingConfig')}
+                    creating={!panelConnectorId}
+                    authType={
+                      selectedAuthType || panelConnector?.authType || panelConnector?.supportedAuthTypes?.[0] || ''
+                    }
+                    authMethods={panelConnector?.supportedAuthTypes?.length ?? 0}
+                    docLinks={panelConnector?.documentationLinks?.length ?? 0}
+                  />
+                )}
+              </Box>
             ) : (
             <Box style={{ paddingTop: 16 }}>
               <Tabs.Content value="authenticate">
@@ -1255,6 +1271,8 @@ export function ConnectorPanel() {
         connectorName={connectorName || connectorTypeName}
         actionLabel={t('workspace.connectors.disableFirstDialog.actions.saveConfig')}
         disabledNoticeSource={connectorType}
+        forConfigSave
+        recordsWhenOff={panelConnector?.recordsWhenOff}
         onProceed={performSaveConfig}
         container={connectorPanelNestedModalHost}
       />
@@ -1269,6 +1287,8 @@ export function ConnectorPanel() {
         connectorName={connectorName || connectorTypeName}
         actionLabel={t('workspace.connectors.disableFirstDialog.actions.saveAuth')}
         disabledNoticeSource={connectorType}
+        forConfigSave
+        recordsWhenOff={panelConnector?.recordsWhenOff}
         onProceed={() => saveEditedAuth(shownAuthAwaitingDisable.connectorId, shownAuthAwaitingDisable.auth)}
         container={connectorPanelNestedModalHost}
       />
