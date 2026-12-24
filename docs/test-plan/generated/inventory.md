@@ -1764,6 +1764,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 ### APR Approvals, interactions, flow guard and unknown effects
 
+- `backend/nodejs/apps/tests/modules/agent-harness/answers-after-a-closed-source.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/approval-deadline-qa.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/approval-pattern.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/approvals-parity.test.ts` unit

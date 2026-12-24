@@ -8427,6 +8427,11 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/answers-after-a-closed-source.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/approval-deadline-qa.test.ts",
      "level": "unit",
      "markers": []

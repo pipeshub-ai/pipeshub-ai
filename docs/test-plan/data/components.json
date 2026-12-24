@@ -2138,6 +2138,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/turn-filters.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sources-read.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sources-given.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/answers-after-a-closed-source.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ux2-import-label.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/run-projector-approvals.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/ux1-approval-reason.test.ts",
