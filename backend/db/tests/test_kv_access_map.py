@@ -115,7 +115,7 @@ READS = {
         # the key fence: compared on every encrypted write (encrypted_store.py); its own lease kept at start (boot_keys.py), an upsert
         "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
         _OWN_LEASE: ("app/config/key_fence.py::write_lease", "lease_key(fp, instance)"),
-        # the record index projector (indexing_main.py runs it): the catalog it projects with, the coverage it marks, its own state (platform_0028)
+        # the record index projector (indexing_main.py runs it): the catalog it projects with, the coverage it marks, its own state (platform_0030)
         "/services/attributeCatalog/*": ("app/modules/attributes/catalog_store.py::GenerationalCatalogStore._pointer", "self._scope_dir(org_id, scope) + _POINTER"),
         "/services/attributeCoverage/*": ("app/modules/attributes/coverage.py::CoverageStore.load", "_key(org_id, connector_id)"),
         "/services/recordIndex/projector/*": ("app/modules/record_index/projector_state.py::ConfigProjectorState._get", "get_config(key"),
@@ -125,6 +125,8 @@ READS = {
         # a deleteRecord the consumer gave up on records its conversation redaction intent there (platform_0023): the write is an
         # upsert, which row security checks against the read policy too; the reads are the intent module's own
         "/services/janitor/conversationRecordRedaction/pending/*": ("app/connectors/services/conversation_redaction_intents.py::due_entries", "DIRECTORY"),
+        # the memory projector's watermarks (platform_0026): indexing hosts the projector, which reads and writes them
+        "/services/memory_index/watermark/*": ("app/modules/memory_index/watermarks.py::ProjectionWatermarks._read", "get_config(key, use_cache=False"),
     },
 }
 
@@ -141,6 +143,8 @@ _COMMON_NOT_READ = {
     "/services/connectors/*": _CONN, "/services/oauth/*": _CONN, "/services/oauth-code-claims/*": _CONN,
     "/services/oauths/*": _TOOLS, "/services/toolset*": _TOOLS,
     "/services/api-toolsets*": _TOOLS, "/services/mcp*": _TOOLS, "/services/agents/*": _QUERY, "/services/webSearch": _QUERY,
+    "/services/agent-tool-confirmations*": "admin confirmations of service account agents' tools (agent_tool_confirmation.py): query's "
+                                          "agents and the connectors service's routes",
     "/services/aiModelApiModes": "read only by query, which creates the store at start (query_main.py::initialize_container); elsewhere get_llm_api_mode_store() is None",
     "/services/systemPrompts": _QUERY, "/services/demoData/*": "demo data markers: the connectors service and query's retrieval",
     "/services/softDeletePurge/*": _CJOBS, "/services/storageRelease/*": _CJOBS, "/services/lateWriteSweep/*": _CJOBS,
@@ -181,6 +185,8 @@ NOT_READ = {
            "/services/vectordb/*": "vector collection settings: indexing and query",
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",
            "/services/entityCleanup/*": "cleanup intents: the connectors service and indexing",
+           "/services/memory_index/*": "the memory projector's watermarks (platform_0026): indexing reads and writes them, the connectors "
+                                       "service's org purge erases them; reachable here through the org purge (org_purge.py)",
            "/services/indexing/pointsRepair/*": "points repair state: indexing (indexing_main.py runs the repair) and the org purge in the connectors service",
            "/services/endpoints": "service URLs: read by query, indexing and the connectors service (caller_role.py is not mounted here)",
            "/services/storage": "storage settings: the Node API and indexing's blob reads",

@@ -127,7 +127,8 @@ async def test_a_url_row_read_alone_keeps_a_hidden_link_hidden() -> None:
     """When neither the typed nor the base record can be read, the URL-index row stands in: it carries the link but not the
     hide flag, so the link shown is the one the node access answers, which honours the flag."""
     graph = _graph([], readable=set(), extra_rows=[{"id": "rec-hidden", "recordType": "FILE", "webUrl": URL}])
-    graph.get_knowledge_hub_node_access.side_effect = lambda node_id, **_: {"id": node_id, "nodeType": "record", "webUrl": None}
+    graph.get_knowledge_hub_node_access.side_effect = lambda node_id, **_: {
+        "id": node_id, "nodeType": "record", "webUrl": None, "hideWeburl": True}
 
     result = await _resolver(graph).resolve_many([URL])
 

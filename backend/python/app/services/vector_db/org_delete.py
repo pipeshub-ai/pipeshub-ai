@@ -7,7 +7,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.services.vector_db.collections import CollectionType, sanitize_collection_name
+from app.services.vector_db.collections import (
+    FIXED_NAME_TYPES,
+    CollectionType,
+    sanitize_collection_name,
+)
 from app.services.vector_db.const.const import VECTOR_DB_ENTITIES_COLLECTION_NAME
 from app.services.vector_db.strategy import IncompleteCollectionContext, RecordContext
 
@@ -67,7 +71,7 @@ async def delete_per_org_collection(
         return await delete_filtered(logger, org_id, registry, vector_db)
 
     # Gate 3: collection must be managed
-    managed = await registry.list_managed_collections(fresh=True)
+    managed = await registry.list_managed_collections(fresh=True, strict=True)
     if collection_name not in {m.name for m in managed}:
         logger.warning(
             "Safety gate failed: collection '%s' not in manifest — "
@@ -82,10 +86,14 @@ async def delete_per_org_collection(
 
 
 async def delete_filtered(
-    logger: Logger, org_id: str, registry: CollectionRegistry, vector_db: IVectorDBService
+    logger: Logger, org_id: str, registry: CollectionRegistry, vector_db: IVectorDBService,
+    *, types: frozenset[CollectionType] | None = None,
 ) -> None:
-    """Delete the org's vector points via an orgId filter in every managed collection that can hold them."""
-    names = org_collections(org_id, registry, await registry.list_managed_collections(fresh=True))
+    """Delete the org's vector points via an orgId filter in every managed collection that can hold them (of ``types`` only, when given)."""
+    managed = await registry.list_managed_collections(fresh=True, strict=True)
+    if types is not None:
+        managed = [m for m in managed if m.collection_type in {t.value for t in types}]
+    names = org_collections(org_id, registry, managed)
     if not names:
         logger.info("No managed collections found for filtered delete")
         return
@@ -114,6 +122,8 @@ async def delete_org_vectors(
         own = False
     if own:
         await delete_per_org_collection(logger, org_id, registry, vector_db)
+        # A collection named by its type alone (memory) is shared by every org whatever the records strategy: the org's points go by filter.
+        await delete_filtered(logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
     else:
         await delete_filtered(logger, org_id, registry, vector_db)
     # The record index is outside the manifest too (one collection for every org, keyed by orgId).
@@ -147,7 +157,7 @@ async def count_org_vectors(
     if not org_id:
         raise ValueError("count_org_vectors needs an org_id")
     # Entity points carry the explicit key; record points get the prefix added.
-    targets = dict.fromkeys(org_collections(org_id, registry, await registry.list_managed_collections(fresh=True)), "orgId")
+    targets = dict.fromkeys(org_collections(org_id, registry, await registry.list_managed_collections(fresh=True, strict=True)), "orgId")
     entity_collection = await _entity_collection(org_id, vector_db, entity_store)
     if entity_collection is not None:
         targets.setdefault(entity_collection, _ENTITY_ORG_KEY)

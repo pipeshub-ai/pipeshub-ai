@@ -8,10 +8,12 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 from app.services.graph_db.deletion_log import LOGGED_COLLECTIONS
 
 PY = Path(__file__).resolve().parents[4]
-MIGRATION = PY.parent / "db" / "versions" / "graph" / "0046_deletion_log.sql"
+MIGRATION = PY.parent / "db" / "versions" / "graph" / "0047_deletion_log.sql"
 POSTGRES = PY / "app" / "services" / "graph_db" / "postgres"
 
 
@@ -50,7 +52,7 @@ def test_every_purge_unit_writes_its_scope_row() -> None:
     assert "await _purge_scope(tx, org, SCOPE_ORG, None)" in org_page
 
 
-ATTR_REV_MIGRATION = PY.parent / "db" / "versions" / "graph" / "0045_record_attr_rev.sql"
+ATTR_REV_MIGRATION = PY.parent / "db" / "versions" / "graph" / "0046_record_attr_rev.sql"
 
 
 def test_the_trigger_writes_only_while_the_release_switch_is_on() -> None:
@@ -79,6 +81,8 @@ _WHOLE_DOC = re.compile(r"SET doc = (EXCLUDED\.doc|\$\d+(::jsonb)?|jsonb_strip_n
 #: Statements that write a whole node document, and why no record loses its attrRev or claims there.
 _WHOLE_DOC_NODE_WRITES = {
     "graph.replace_named_entity_values": "named entity value nodes, never records",
+    "graph.import_nodes": "a copy from another graph store writes the source's whole document, its claims and attrRev included; "
+                          "the trigger counts attrRev on from the stored row",
 }
 
 
@@ -131,3 +135,32 @@ def test_every_migration_transaction_carries_the_release_switch() -> None:
     env = (MIGRATOR / "env.py").read_text()
     begin = env.split('@event.listens_for(engine, "begin")', 1)[1].split("\n\n", 1)[0]
     assert "set_config('pipeshub.attr_rev_write', '{attr_rev_write_setting()}', true)" in begin
+
+
+class _AbortingTx:
+    """A transaction a failed statement aborted: every later statement raises until the rollback."""
+
+    def __init__(self) -> None:
+        self.aborted = False
+        self.statements: list[str] = []
+
+    async def execute(self, sql: str, *args: object) -> None:
+        if self.aborted:
+            raise RuntimeError("current transaction is aborted, commands ignored until end of transaction block")
+        self.statements.append(sql)
+
+
+async def test_a_failed_connector_delete_raises_its_own_error_not_the_scope_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db import attr_rev
+    from app.services.graph_db.postgres import delete
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    tx = _AbortingTx()
+
+    async def failing(tx_: _AbortingTx, org: str, connector_id: str) -> dict:
+        tx_.aborted = True
+        raise LookupError("the delete's own failure")
+
+    monkeypatch.setattr(delete, "_delete_connector", failing)
+    with pytest.raises(LookupError, match="own failure"):
+        await delete._delete_connector_logged(tx, "org-1", "conn-1")

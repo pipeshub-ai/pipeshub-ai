@@ -1,0 +1,18 @@
+{
+  "format": "pipeshub-license",
+  "keyId": "integration-tests",
+  "license": {
+    "version": 1,
+    "licenseId": "lic_integration_tests",
+    "licensee": "PipesHub integration tests",
+    "type": "trial",
+    "seats": "unlimited",
+    "features": [
+      "permissionSync"
+    ],
+    "startDate": "2026-01-01T00:00:00.000Z",
+    "endDate": "2099-01-01T00:00:00.000Z",
+    "issuedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "signature": "4jxwyn7i1zTo-x6zggYpgCkqdWbz4oA4OofaKGerfHSKL7dzHYO5ovIffPxbgftK_jqCWC8SQwOizwN5wwwADQ"
+}

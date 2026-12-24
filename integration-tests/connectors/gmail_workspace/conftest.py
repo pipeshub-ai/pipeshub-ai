@@ -5,7 +5,8 @@
 ``gmail_ws`` is class-scoped: it builds the simulated Workspace (gmail_sim.env's users, and a service account
 whose key this run generated), makes sure the test users exist in PipesHub and are active in its graph, creates
 a Gmail Workspace connector with that service account, runs the first sync, and on teardown deletes the
-connector and checks its graph is gone.
+connector and checks its graph is gone. The connector leaves indexing off, unless the class sets
+``MANUAL_INDEXING = False`` because its tests search for the mail.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest_asyncio
 
@@ -29,11 +30,15 @@ from helper.graph_provider_utils import wait_for_sync_completion  # type: ignore
 from helper.source_credentials import source_unavailable  # type: ignore[import-not-found]
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
+if TYPE_CHECKING:
+    import pytest
+
 logger = logging.getLogger("gmail-workspace-conftest")
 
 
 @pytest_asyncio.fixture(scope="class", loop_scope="session")
 async def gmail_ws(
+    request: pytest.FixtureRequest,
     pipeshub_client: PipeshubClient,
     users_client: Any,
     graph_provider: GraphProviderProtocol,
@@ -54,7 +59,7 @@ async def gmail_ws(
         instance_name=f"gmail-ws-{uuid.uuid4().hex[:8]}",
         scope="team",
         config={"auth": {"adminEmail": env.admin_email, "serviceAccountJson": env.service_account_json},
-                "filters": connector_filters()},
+                "filters": connector_filters(manual_indexing=getattr(request.cls, "MANUAL_INDEXING", True))},
         auth_type="CUSTOM",
     )
     connector_id = instance.connector_id

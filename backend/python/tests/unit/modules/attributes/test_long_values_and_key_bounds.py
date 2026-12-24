@@ -22,6 +22,7 @@ from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query.evaluate import evaluate
 from app.modules.retrieval.record_query.model import FieldCondition
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import logged_line
 
 SHARED = "s" * 256
 FIRST, SECOND = SHARED + "a" * 44, SHARED + "b" * 44
@@ -100,6 +101,6 @@ def test_catalog_lines_name_the_org_when_no_org_context_is_bound(caplog: pytest.
                             connector_id="j-1")
     with caplog.at_level(logging.DEBUG, logger="app.modules.attributes.catalog_store"):
         asyncio.run(store.save_scope("org-7", "j-1", [d]))
-    saved = [r for r in caplog.records if r.getMessage() == "attribute_catalog.saved"]
-    assert saved and all(getattr(r, "target_org_id", None) == "org-7" for r in saved)
+    saved = logged_line(caplog.records, logging.DEBUG, "attribute_catalog.saved")
+    assert getattr(saved, "target_org_id", None) == "org-7"
 

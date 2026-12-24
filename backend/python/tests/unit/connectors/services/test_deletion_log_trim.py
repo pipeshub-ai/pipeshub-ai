@@ -95,3 +95,19 @@ def test_the_loop_ticks_hourly() -> None:
 def test_rows_outlive_a_week_long_reader_outage() -> None:
     # the log's reader may be down over a weekend or a slow release; two days dropped rows it still needed
     assert RETENTION_S >= 7 * 86_400
+
+
+class _FailsOnSecondPage(Graph):
+    async def trim_deletion_log(self, org_id: str, *, before_ms: int, limit: int) -> int:
+        if len(self.calls) == 1:
+            self.calls.append((org_id, before_ms, limit))
+            raise RuntimeError("store down")
+        return await super().trim_deletion_log(org_id, before_ms=before_ms, limit=limit)
+
+
+async def test_pages_removed_before_a_failing_page_are_counted() -> None:
+    # each page is its own transaction, so the first page's rows are gone even though the second page failed
+    graph = _FailsOnSecondPage({"a": PAGE * 3})
+    out = await _trimmer(graph, Lock()).tick()
+    assert out == {"orgs": 1, "removed": PAGE, "failed": 1}
+    assert graph.rows["a"] == PAGE * 2

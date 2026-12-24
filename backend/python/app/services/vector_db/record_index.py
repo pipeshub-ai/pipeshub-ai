@@ -24,9 +24,16 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
-from app.services.permissions.scope_fields import ScopeFields
+from app.services.permissions.scope_fields import SCOPE_KEYS, ScopeFields
+from app.services.vector_db import scope_expr as sx
+from app.services.vector_db.const.const import (
+    CONNECTOR_IDS_FIELD,
+    RECORD_GROUP_IDS_FIELD,
+    ROOT_RECORD_GROUP_IDS_FIELD,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -49,6 +56,11 @@ ATTR_DATE_FIELD = "attr_date"
 ELEMENT_KEY = "k"
 ELEMENT_VALUE = "v"
 KW_SEPARATOR = "="
+
+
+#: The scope part of a document: what the scope rewrite, back-fill and sweep write, under ``scopeFence``. The membership fields belong to it
+#: because a ``container`` stamp is read through them. Every other field is the attribute part, which those jobs never write.
+SCOPE_PART_KEYS = (*SCOPE_KEYS, CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD, ROOT_RECORD_GROUP_IDS_FIELD)
 
 
 def kw_term(key: str, value: str) -> str:
@@ -113,23 +125,45 @@ class NoneOf:
 IndexCondition = KeywordIn | NumberRange | DateRange | AllOf | AnyOf | NoneOf
 
 
+class ScopeArm(str, Enum):
+    """Which of the scope's sets a query reads (`scope_expr`: the three sets partition every document).
+
+    ``admitted``: the documents a trusted stamp admits, the only set a caller may count as readable by itself. ``undecided``: the
+    documents no stamp decides, which only the graph may admit. ``candidates``: the two together, one query for both tiers."""
+
+    ADMITTED = "admitted"
+    UNDECIDED = "undecided"
+    CANDIDATES = "candidates"
+
+
 @dataclass(frozen=True)
 class RecordIndexQuery:
-    """Records of ``org_id`` matching ``where`` (None: every record) that ``scope`` admits.
+    """Records of ``org_id`` matching ``where`` (None: every record) in ``arm`` of ``scope``.
 
     ``scope`` is required: a query with no viewer is refused rather than run unfiltered. Its ``defer`` is
-    always cleared: a deferring scope admits every point its stamps do not decide (a ``legacy`` stamp, a
-    connector outside ``current``, or every point when it trusts nothing) and leaves them to a search's own
-    permission arms, which no query of this index has. Cleared, those points are not admitted."""
+    always cleared: a deferring scope admits every point its stamps do not decide and leaves them to a search's
+    own permission arms, which no query of this index has. The undecided documents are asked for by ``arm``."""
 
     org_id: str
     scope: ScopeFilter
     where: IndexCondition | None = None
     connector_ids: tuple[str, ...] = ()
+    arm: ScopeArm = ScopeArm.ADMITTED
 
     def __post_init__(self) -> None:
         if self.scope.defer:
             object.__setattr__(self, "scope", replace(self.scope, defer=False))
+
+    def scope_tree(self) -> sx.Node:
+        if self.arm is ScopeArm.UNDECIDED:
+            return sx.undecided(self.scope)
+        if self.arm is ScopeArm.CANDIDATES:
+            return sx.candidates(self.scope)
+        return sx.stamp_admits(self.scope)
+
+
+class TooManyMatches(RuntimeError):
+    """A listing would pass its limit; the caller takes another path (graph admission, `deadline`), never a part of the list."""
 
 
 @dataclass
@@ -142,6 +176,10 @@ class WriteOutcome:
     completed: bool
     written: int = 0
     status: str = ""
+    #: The record ids an `upsert` inserted (absent before it, and not inserted first by another writer).
+    inserted: frozenset[str] = frozenset()
+    #: The token an `upsert` stored with the documents it inserted, which `write_scope(..., insert_id=)` matches.
+    insert_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,7 +225,44 @@ class RecordIndex(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def upsert(self, documents: Sequence[RecordIndexDocument]) -> WriteOutcome:
+    async def exists(self) -> bool:
+        """Whether the collection was ever made: an index nobody built holds no document to stamp."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def upsert(self, documents: Sequence[RecordIndexDocument], *, fence: int) -> WriteOutcome:
+        """A document that is absent is inserted whole, with ``scopeFence`` = ``fence`` (a time in microseconds taken before the graph read its
+        scope part was computed from). One that is present takes the attribute part only: its scope part belongs to the scope rewrite,
+        back-fill and sweep. The outcome's ``inserted`` names the documents this call inserted: one another writer inserted first is not
+        among them."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None,
+                          insert_id: str | None = None, unchanged: Mapping[str, Mapping[str, Any]] | None = None) -> WriteOutcome:
+        """The scope part (``SCOPE_PART_KEYS``) of these records' documents, by record id, only where the stored ``scopeFence`` is below
+        ``fence``; the stored fence becomes ``fence``. ``fence`` None writes whatever fence is stored and leaves it (the stale marker). A record
+        with no document gets none. ``insert_id`` (an `upsert`'s ``WriteOutcome.insert_id``) also requires the document to be that call's
+        insert, in the same conditional write: one deleted and inserted again by another writer since is left alone. ``unchanged`` (a
+        `read_scope` answer) requires each document to still carry the ``scopeFence`` and ``insertId`` it had in that read, an absent one
+        matching absent: a document written or inserted again since is left to that writer."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def read_scope(self, org_id: str, record_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The scope part, ``scopeFence`` and ``insertId`` of these records' documents of ``org_id``; a record with no document is absent."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def unstamped_ids(self, org_id: str, connector_id: str, *, version: int, generation: int, limit: int) -> list[str]:
+        """Up to ``limit`` records of the connector whose document carries no stamp of this field version and scope generation (never
+        stamped, the stale marker, an older version or generation): what the sweep stamps. A ``legacy`` stamp of the current version is a
+        decision (the record is refused) and is not listed."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def record_ids(self, query: RecordIndexQuery, *, limit: int) -> list[str]:
+        """The ids of the matching records in the query's arm, every one of them: `TooManyMatches` past ``limit``, never a cut list."""
         raise NotImplementedError
 
     @abstractmethod

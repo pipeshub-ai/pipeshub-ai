@@ -9,6 +9,7 @@ overrides the source's; a disagreement is reported (``conflict``), never resolve
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -110,12 +111,16 @@ def parse_extracted_claims(extracted_attributes: object, key: str) -> list[Extra
             if not isinstance(claim, Mapping) or "v" not in claim:
                 continue
             try:
+                confidence = float(claim.get("c", 0.0))
+                if not math.isfinite(confidence):
+                    # NaN compares false both ways, so it would hold whatever place it had in the ranking.
+                    continue
                 out.append(ExtractedClaim(
-                    value=claim["v"], confidence=float(claim.get("c", 0.0)), extractor=str(claim.get("x", "")),
+                    value=claim["v"], confidence=confidence, extractor=str(claim.get("x", "")),
                     review=Review(claim.get("r", Review.DRAFT.value)), content_rev=str(claim.get("cr", "")),
                     model=str(claim.get("m", "")), observed_at=int(claim.get("t", 0)),
                 ))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
     return out
 

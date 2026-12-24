@@ -50,6 +50,30 @@ async def _upsert_seconds(provider: object, org: str, keys: list[str], *, caller
     return time.perf_counter() - started
 
 
+async def _arango_computed_values(provider: object, *, put: list | None = None) -> list:
+    """The records collection's computed values; with ``put``, set them first. Outside the timed upserts: a properties change
+    takes the collection's exclusive lock."""
+    client = provider.http_client
+    url = f"{client.base_url}/_db/{client.database}/_api/collection/{CollectionNames.RECORDS.value}/properties"
+    session = await client._get_session()
+    if put is not None:
+        async with session.put(url, json={"computedValues": put}) as resp:
+            assert resp.status == 200, f"computed values not set (HTTP {resp.status})"
+    async with session.get(url) as resp:
+        assert resp.status == 200, f"collection properties not read (HTTP {resp.status})"
+        return list((await resp.json()).get("computedValues") or [])
+
+
+async def _switch(provider: object, backend: str, on: bool, monkeypatch: pytest.MonkeyPatch, original: list) -> None:
+    """The release switch as a release ships it: off, ArangoDB has no attrRev or changedAt computed values either (the
+    Python flag alone leaves the store-side work in both measurements)."""
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", on)
+    if backend == "arango":
+        ours = {cv["name"] for cv in attr_rev.ATTR_REV_COMPUTED_VALUES}
+        others = [cv for cv in original if cv.get("name") not in ours]
+        await _arango_computed_values(provider, put=others + attr_rev.ATTR_REV_COMPUTED_VALUES if on else others)
+
+
 @pytest.mark.parametrize("caller_txn", [False, True], ids=["own", "caller"])
 @pytest.mark.parametrize("n", [100, 300, 500])
 @pytest.mark.parametrize("backend", ["neo4j", "arango", "postgres"])
@@ -58,11 +82,16 @@ async def test_the_switch_costs_the_batch_upsert_at_most_the_ratio(
     async with store_with_claims(backend, monkeypatch) as (provider, org):
         keys = [str(uuid.uuid4()) for _ in range(n)]
         await provider.batch_upsert_records([_ticket(org, k) for k in keys])
+        original = await _arango_computed_values(provider) if backend == "arango" else []
         times: dict[bool, list[float]] = {False: [], True: []}
-        for i in range(ROUNDS):
-            for switch in (False, True):
-                monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
-                times[switch].append(await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=f"n{i}{switch}"))
+        try:
+            for i in range(ROUNDS):
+                for switch in (False, True):
+                    await _switch(provider, backend, switch, monkeypatch, original)
+                    times[switch].append(await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=f"n{i}{switch}"))
+        finally:
+            if backend == "arango":
+                await _arango_computed_values(provider, put=original)
         off, on = min(times[False]), min(times[True])
         logger.warning("attr_rev.write_cost backend=%s n=%d caller_txn=%s off_s=%.3f on_s=%.3f ratio=%.2f",
                        backend, n, caller_txn, off, on, on / off)

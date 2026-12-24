@@ -36,12 +36,17 @@ class FullSyncCoverage:
     may still be there, so nothing is unlinked; a retry would see no more, so none
     is owed. Overrides ``complete``, except that a complete run still gives each
     group whose members it read exactly those members.
+
+    ``read_failed``: whether an error left part of the source unread. ``None``
+    means ``not complete``. Set it when a quick sync is not ``complete`` by design
+    (it reads a list of changes): such a run must not be shown as incomplete.
     """
 
     complete: bool = True
     window_start_ms: int | None = None
     windowed_group_types: frozenset[str] = frozenset()
     lists_everything: bool = True
+    read_failed: bool | None = None
 
 
 #: Not a collection: the records whose permission edges this full sync has

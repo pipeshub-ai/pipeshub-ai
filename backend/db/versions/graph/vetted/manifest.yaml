@@ -838,8 +838,8 @@ functions:
                OR jsonb_typeof(n.doc->'propsSrc') IS DISTINCT FROM 'number' OR n.doc->'propsSrc' < st.s)
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector
 
-# ---- the record index's feed (graph_0048) ----------------------------------------------------------------------------------------------------
-# The record index reads a connector's records by the store's write clock (changedAt, set with attrRev by graph_0045's trigger) and, for its full
+# ---- the record index's feed (graph_0049) ----------------------------------------------------------------------------------------------------
+# The record index reads a connector's records by the store's write clock (changedAt, set with attrRev by graph_0046's trigger) and, for its full
 # pass, by id; each row is the id and the two counters, as jsonb (a body may not cast row data). Row-level security keeps the range and the keyset
 # out of a policy-bound statement's index conditions, so these are vetted reads.
 
@@ -1200,3 +1200,43 @@ functions:
       RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRevisionId' = p_revision_id
         LIMIT 100;
+
+# ---- the records that owe a version-time read (graph_0045) ------------------------------------------------------------------------------
+# One page of a connector's records that carry sourceVersionPendingAt, newest marker first, strictly below (p_before_at, p_before_id), by the partial index
+# nodes_record_version_time_pending (keyed by the jsonb value: numbers order numerically). Row-level security keeps the bound and the keyset out of a
+# policy-bound statement's index conditions, so a page there read every owed row of the org; the connector leads the order for the same reason.
+# The connector is compared in ucs_basic, the index's key: no other index has it, so none can be traded for this one (by default collation several
+# (org_id, connectorId, …) indexes tied with it on cost, and the planner then read the connector's whole range and sorted it).
+  - name: graph.records_version_time_pending
+    class: read
+    scope: org
+    grants: [pipeshub_connectors]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_limit, type: int, range: [1, 1000]}
+      - {name: p_before_at, type: bigint, nullable: true, default: "NULL"}
+      - {name: p_before_id, type: text, default: "''", length: [0, 200]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND (n.doc->>'connectorId') COLLATE ucs_basic = p_connector_id AND n.doc->>'sourceVersionPendingAt' IS NOT NULL
+          AND (p_before_at IS NULL OR (n.doc->'sourceVersionPendingAt', n.id COLLATE ucs_basic) < (to_jsonb(p_before_at), p_before_id COLLATE ucs_basic))
+        ORDER BY (n.doc->>'connectorId') COLLATE ucs_basic DESC, n.doc->'sourceVersionPendingAt' DESC, n.id COLLATE ucs_basic DESC LIMIT p_limit;
+
+  # How many of a connector's records owe a version-time read, by the same index.
+  - name: graph.records_version_time_pending_count
+    class: read
+    scope: org
+    grants: [pipeshub_connectors]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+    returns: bigint
+    no_org: "0"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN (SELECT count(*) FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND (n.doc->>'connectorId') COLLATE ucs_basic = p_connector_id AND n.doc->>'sourceVersionPendingAt' IS NOT NULL);

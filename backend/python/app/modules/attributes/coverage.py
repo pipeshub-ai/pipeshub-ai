@@ -118,13 +118,19 @@ class CoverageStore:
 
     async def record_pass(self, org_id: str, connector_id: str, definitions: Iterable[AttributeDefinition],
                           done_chunks: Iterable[int]) -> dict[str, str]:
-        """After a pass: the keys of ``definitions`` planned with ``done_chunks`` finished, plus the chunks already
-        finished (a key ``indexed`` before stays so). Keys no longer in the catalog are dropped."""
+        """After a pass: the keys of ``definitions`` planned with ``done_chunks`` finished. A key ``indexed`` before stays
+        so; a key that was not (new, or back after a pass without it) is ``building`` until a pass finishes its chunk,
+        even when the other keys of that chunk are indexed. Keys no longer in ``definitions`` are dropped.
+
+        ``indexed`` is carried per key, not per chunk, because chunk places are by position: removing a key moves the
+        keys after it, so a chunk's other keys being indexed says nothing about a key that just entered it. Carrying it
+        per key is enough while two things hold: the document holds exactly the keys the connector fetches (at most
+        ``CHUNK_SIZE``, so all in chunk 1), and only chunk 1 is read. A connector that reads more chunks needs the
+        chunk placement stored first, so an indexed key cannot move to a chunk whose values its records never had."""
         ordered = list(definitions)
-        chunks = chunk_of(ordered)
 
         def mutate(current: dict[str, str]) -> dict[str, str]:
-            finished = set(done_chunks) | {chunks[k] for k, v in current.items() if v == INDEXED and k in chunks}
-            return plan(ordered, finished, current)
+            planned = plan(ordered, set(done_chunks), current)
+            return {k: INDEXED if v == BUILDING and current.get(k) == INDEXED else v for k, v in planned.items()}
 
         return await self.update(org_id, connector_id, mutate)
