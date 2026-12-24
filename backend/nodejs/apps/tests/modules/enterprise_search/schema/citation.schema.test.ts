@@ -312,14 +312,14 @@ describe('enterprise_search/schema/citation.schema', () => {
       const metadataSchema = Citation.schema.path('metadata').schema
       const rvPath = metadataSchema!.path('recordVersion')
       expect(rvPath).to.exist
-      expect(rvPath.defaultValue).to.equal(0)
+      expect((rvPath as unknown as { defaultValue: unknown }).defaultValue).to.equal(0)
     })
 
     it('should have previewRenderable with default true', () => {
       const metadataSchema = Citation.schema.path('metadata').schema
       const prPath = metadataSchema!.path('previewRenderable')
       expect(prPath).to.exist
-      expect(prPath.defaultValue).to.equal(true)
+      expect((prPath as unknown as { defaultValue: unknown }).defaultValue).to.equal(true)
     })
   })
 
