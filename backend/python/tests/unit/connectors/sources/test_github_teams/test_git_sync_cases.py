@@ -521,8 +521,52 @@ async def test_the_stall_streak_outlives_a_rebuilt_connector_and_the_switch_to_r
     assert await g.fetch_blobs(repo, {meta.split()[2]: [path]}) is False
     assert fetches[0] == before, "an index-time read tried git first after the switch to per-file reads"
     again, _ = rig.repos()
+    again.git._stalled_syncs[g.key_of(repo.id)] = 1  # what a worker that last loaded before the switch still holds
     await again.git._ensure_learned()
+    await again.git._load_stalled(g.key_of(repo.id))
     assert not again.git._stalled_syncs, "the cleared streak was not saved"
+
+
+async def test_a_worker_reads_the_stall_count_another_worker_saved_and_saves_only_its_own_repository(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two workers hold the same connector: each sync starts from the repository's count as stored, not the copy its worker
+    loaded earlier, and its save writes that repository's count alone, never an older copy of another repository's."""
+    from app.connectors.core.base.content_cache import learned
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+    from tests.support.config_double import bridge_cas
+
+    bridge_cas(rig.kv)  # a store that saves, as the configuration service does
+    real = ContentCache.fetch_chunk
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    repo = rig.source.repo()
+    first, _ = rig.repos()
+    second, _ = rig.repos()
+    key = first.git.key_of(repo.id)
+    other = first.git.key_of("other-repo")
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST - 1):
+        assert await first._full_sync(repo, rig.source.head()) is False
+    await second.git._ensure_learned()  # the second worker has loaded the account before the host recovers
+    monkeypatch.setattr(ContentCache, "fetch_chunk", real)
+    assert await second._full_sync(repo, rig.source.head()) is True  # the host recovered: the streak ends
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    first.git._stalled_syncs[other] = 0
+    await first.git._save_learned(other)  # the first worker's sync of another repository saves
+    stored = await learned.stalled_syncs(
+        rig.kv, str(first.git.c.data_entities_processor.org_id), first.git._learned_for, first.git.host.connector_type,
+        connector_id=str(first.git.c.connector_id), repo_id=key.repo_id,
+    )
+    assert stored == 0, "a save of another repository wrote back an older copy of this repository's count"
+    assert await first._full_sync(repo, rig.source.head()) is False
+    assert first.git.stats.source == "git" and first.git._stalled_syncs.get(key) == 1, "the sync counted from a stale copy"
 
 
 async def test_a_silent_host_costs_four_waits_per_sync_however_many_chunks_the_repository_has(
@@ -546,6 +590,32 @@ async def test_a_silent_host_costs_four_waits_per_sync_however_many_chunks_the_r
 
     monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
     monkeypatch.setattr(repos.git, "_chunk_wants", lambda _key: 50)  # the 150 held files are three plans
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+    assert fetches[0] == MAX_FIRST_BYTE_KILLS, fetches
+    assert repos.git.stats.deferred == 150 and repos.git.stats.rest == 0
+
+
+async def test_a_silent_host_costs_four_waits_per_sync_when_every_plan_is_one_file(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan of one file cannot halve, so it stops after its retry: the kills must count across plans, or each of the
+    repository's one-file plans would wait twice on a silent host."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        MAX_FIRST_BYTE_KILLS,
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    fetches = [0]
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        fetches[0] += 1
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    monkeypatch.setattr(repos.git, "_chunk_wants", lambda _key: 1)  # the 150 held files are 150 one-file plans
     assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
     assert fetches[0] == MAX_FIRST_BYTE_KILLS, fetches
     assert repos.git.stats.deferred == 150 and repos.git.stats.rest == 0

@@ -28,6 +28,7 @@ from enum import Enum
 from typing import IO, TYPE_CHECKING, Final, Protocol, TypeVar
 
 from app.connectors.core.base.content_cache import layout, lifecycle
+from app.connectors.core.base.content_cache.content_fetch import FirstByteKills
 from app.connectors.core.base.content_cache.git_host import (
     EMPTY_TREE,
     is_unauthorized,
@@ -864,7 +865,8 @@ async def content_steps(
     or ``None`` to defer it to the next sync (see ``wait_or_defer``). A refusal never sends blobs to per-file REST.
     The fetch's time limits come from the cache's own liveness rule (``ContentCache(liveness=...)``)."""
     cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99, model=model, max_wants=max_wants)
-    silent = False  # a plan gave up on a silent host: its kills bound the whole sync, so the later plans fetch nothing
+    kills = FirstByteKills()  # one count over all the plans: a silent host costs MAX_FIRST_BYTE_KILLS waits per sync
+    silent = False  # a plan gave up on a silent host: the later plans, and admission retries, fetch nothing
 
     async def budget() -> Budget:
         if refresh is not None:
@@ -876,14 +878,14 @@ async def content_steps(
         plan = cursor.next(await budget())
         if plan is None:
             return
-        if silent and not plan.below_floor:
-            yield ContentStep(StepKind.DEFERRED, plan.shas, {}, plan, "silent", "stalled:first_byte")
-            continue
-        members = members_for(plan.shas) if members_for is not None else None
+        members = members_for(plan.shas) if members_for is not None and not silent else None
         waited = 0.0
         while plan is not None:
+            if silent and not plan.below_floor:
+                yield ContentStep(StepKind.DEFERRED, plan.shas, {}, plan, "silent", "stalled:first_byte")
+                break
             starved: list[ChunkPlan] = []
-            parts = cache.fetch_plan(key, plan, stop=stop, budget=await budget(), members=members)
+            parts = cache.fetch_plan(key, plan, stop=stop, budget=await budget(), members=members, kills=kills)
             async with contextlib.aclosing(parts):
                 async for part in parts:
                     _check(stop)

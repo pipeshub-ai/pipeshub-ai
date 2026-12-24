@@ -547,17 +547,30 @@ class GitSync:
         if kv is None:
             self._learned_for = account
             return
-        rates, rss, stalled = await learned.load(
+        rates, rss = await learned.load(
             kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap, self.host.connector_type,
-            connector_id=str(self.c.connector_id),
         )
         # What this process saw before the load was observed first-hand: it goes on top of the saved history.
         for kind, values in self.rates.to_dict().items():
             for value in values:
                 rates.observe(kind, value)
         self.rates, self.rss = rates, rss
-        self._stalled_syncs = {**{self.key_of(repo_id): n for repo_id, n in stalled.items()}, **self._stalled_syncs}
         self._learned_for = account  # only after the load: a load that was cancelled leaves the next sync to do it
+
+    async def _load_stalled(self, key: RepoKey) -> None:
+        """The repository's stalled-sync count as stored now: another worker's sync of it may have counted or ended it since
+        this instance last did. Without a saved record (or a readable store) the count this instance kept stands."""
+        kv = getattr(self.c, "config_service", None)
+        if kv is None or self._learned_for is None:
+            return
+        n = await learned.stalled_syncs(
+            kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.host.connector_type,
+            connector_id=str(self.c.connector_id), repo_id=key.repo_id,
+        )
+        if n:
+            self._stalled_syncs[key] = n
+        elif n == 0:
+            self._stalled_syncs.pop(key, None)
 
     async def _lease(self, key: RepoKey) -> Lease | None:
         """The one gate in front of every way into git (listing, history, blob reads, content fetches, tree diffs): a lease on
@@ -634,12 +647,13 @@ class GitSync:
         logger.warning("github.git_sync.cache_dropped kind=%s detail=%s", failure.kind, failure.detail)
         await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, key)
 
-    async def _save_learned(self) -> None:
+    async def _save_learned(self, key: RepoKey) -> None:
+        """Saves the account's rates and ``key``'s stalled-sync count alone (the sync that just ran is the only one it knows)."""
         kv = getattr(self.c, "config_service", None)
         if kv is not None and self._learned_for is not None:
             await learned.save(
                 kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss, self.host.connector_type,
-                connector_id=str(self.c.connector_id), stalled={key.repo_id: n for key, n in self._stalled_syncs.items()},
+                connector_id=str(self.c.connector_id), stalled={key.repo_id: self._stalled_syncs.get(key, 0)},
             )
 
     def _hold_listing(self, key: RepoKey, fetch: FetchObservation) -> None:
@@ -1045,6 +1059,7 @@ class GitSync:
             return None  # its git host was dead on the first listing: the REST path, git again on the exponential spacing
         self._note_sync(key)
         await self._ensure_learned()
+        await self._load_stalled(key)
         lease = await self._lease(key)
         if lease is None:
             return None
@@ -1077,7 +1092,7 @@ class GitSync:
         finally:
             self._finish(run)
             lease.release()  # before the drop: a repository in use is not dropped
-            await self._save_learned()
+            await self._save_learned(key)
             await self._drop_if_refused(key, refused)
 
     async def _full_sync(
