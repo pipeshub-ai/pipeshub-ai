@@ -68,7 +68,7 @@ async def create_pool(
             min_size=min(min_size, max_size),
             max_size=max_size,
             max_inactive_connection_lifetime=idle_seconds,
-            connection_class=PooledConnection,
+            connection_class=PooledConnection,  # no reset= here: asyncpg would call _reset() instead and idle_since would stop updating
             statement_cache_size=statement_cache_size,
             server_settings={"application_name": application_name},
         )

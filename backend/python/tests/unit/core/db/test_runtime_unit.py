@@ -102,6 +102,20 @@ def test_pooled_connection_sends_no_client_reset() -> None:
     assert PooledConnection.get_reset_query(object()) == ""  # type: ignore[arg-type]
 
 
+async def test_a_connection_going_back_to_the_pool_restarts_its_idle_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """asyncpg calls ``reset`` on every release: the ping's idle time counts from there, not from when the connection was opened."""
+    async def no_reset(self: object, *, timeout: float | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(asyncpg.Connection, "reset", no_reset)
+    monkeypatch.setattr(asyncpg.Connection, "__del__", lambda self: None)  # built without a socket: nothing to close
+    con = PooledConnection.__new__(PooledConnection)
+    con.idle_since = before = time.monotonic() - 300
+    await con.reset(timeout=1)
+    assert con.idle_since >= before + 300
+    del con
+
+
 def test_uow_has_no_org_parameter() -> None:
     import inspect
 

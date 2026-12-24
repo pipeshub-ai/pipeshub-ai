@@ -172,7 +172,8 @@ async def test_a_pooled_connection_whose_path_was_dropped_while_idle_is_replaced
     for stream in ("upstream", "downstream"):                       # its path now drops everything; nothing closes it
         toxiproxy.toxic("pg", "timeout", stream, timeout=0)
     fresh = env.dsn("query", toxiproxy.proxy("pg2", toxiproxy.upstreams["pg"]))
-    db._pool.set_connect_args(fresh, **db._pool._connect_kwargs)    # a new connection takes a new, healthy path
+    # a new connection takes a new, healthy path; the pool's other connect arguments (command_timeout, ...) are passed back unchanged
+    db._pool.set_connect_args(fresh, **db._pool._connect_kwargs)
     t0 = time.monotonic()
     with _org():
         async with asyncio.timeout(HUNG_S):
