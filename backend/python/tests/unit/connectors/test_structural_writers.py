@@ -287,7 +287,7 @@ def _gone_connector_store() -> tuple[GraphDataStore, MagicMock]:
     provider.increment_node_field = AsyncMock(return_value=None)
     provider.get_document = AsyncMock(return_value=None)
     provider.is_write_conflict = provider.is_transient_error = MagicMock(return_value=False)
-    for name in ("delete_records_recursive", "delete_single_record", "batch_upsert_nodes", "begin_transaction", "commit_transaction", "rollback_transaction"):
+    for name in ("delete_records_recursive", "delete_single_record", "batch_upsert_nodes", "batch_upsert_records", "batch_upsert_record_permissions", "begin_transaction", "commit_transaction", "rollback_transaction"):
         setattr(provider, name, AsyncMock())
     return GraphDataStore(MagicMock(), provider), provider
 
@@ -300,16 +300,53 @@ async def test_what_was_written_late_for_a_connector_that_is_gone_can_be_removed
     provider.commit_transaction.assert_awaited_once()
 
 
-@pytest.mark.parametrize("also_removes", [False, True])
-async def test_any_other_write_under_a_connector_that_is_gone_still_fails(also_removes: bool) -> None:
+async def _moves_a_record(tx) -> None:
+    await tx.batch_upsert_nodes([{"_key": "r2", "accessRule": "RESTRICTED"}], "records")
+
+
+async def _makes_a_record(tx) -> None:
+    tx.graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[])
+    await tx.batch_upsert_nodes([{"_key": "r2", "connectorId": "c1"}], "records")
+
+
+async def _renames_a_record(tx) -> None:
+    await tx.batch_upsert_records([MagicMock(id="r2", connector_id="c1", access_rule="OPEN", permission_model=None, is_deleted=False,
+                                             is_placeholder=False, parent_external_record_id=None)])
+
+
+async def _adds_a_second_grant(tx) -> None:
+    tx._structures_of = AsyncMock(return_value={("records", "r2"): "granted"})
+    await tx.batch_upsert_record_permissions("r2", [])
+
+
+async def _removes_and_keeps_the_children(tx) -> None:
+    await tx.delete_records_recursive(["r3"], "c1", cascade_children=False)
+
+
+async def test_a_write_that_moves_structure_under_a_connector_that_is_gone_still_fails() -> None:
     from app.services.permissions.structure_generation import ScopeGenerationError
 
     store, provider = _gone_connector_store()
     with pytest.raises(ScopeGenerationError):
         async with store.transaction() as tx:
-            if also_removes:
-                await tx.delete_records_recursive(["r1"], "c1")
-            await tx.batch_upsert_nodes([{"_key": "r2", "accessRule": "RESTRICTED"}], "records")
+            await _moves_a_record(tx)
+    provider.commit_transaction.assert_not_awaited()
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "write", [_moves_a_record, _makes_a_record, _renames_a_record, _adds_a_second_grant, _removes_and_keeps_the_children])
+async def test_a_removal_with_any_other_write_under_a_connector_that_is_gone_still_fails(write, first: bool) -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            if first:
+                await write(tx)
+            await tx.delete_records_recursive(["r1"], "c1")
+            if not first:
+                await write(tx)
     provider.commit_transaction.assert_not_awaited()
 
 

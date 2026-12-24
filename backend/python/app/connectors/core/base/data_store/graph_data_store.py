@@ -459,7 +459,8 @@ class StructuralMarks(set):
     """The connectors a transaction changed structurally. ``add(connector, root)`` says the change reaches only the subtree of one record
     (its own place, inheritance, group, rule or first/last grant); ``add(connector)`` says it reaches the connector as a whole (a delete, a
     group, a writer that names no node). One whole-connector change makes the connector's change a whole one, whatever else was added.
-    ``removes`` says the change removed records or groups for good and nothing else."""
+    ``removes`` says the change only removed records or groups for good; ``kept`` holds the connectors anything else was written under, moved
+    structure or not."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -488,7 +489,7 @@ class StructuralMarks(set):
         self.kept.clear()
 
     def only_removed(self, connector: str) -> bool:
-        """Whether everything this transaction changed under the connector is gone with it."""
+        """Whether this transaction removed something under the connector and wrote nothing else there."""
         return connector in self and connector not in self.kept
 
     def subtree_roots(self, connector: str) -> set[str] | None:
@@ -583,7 +584,7 @@ class GraphTransactionStore(TransactionStore):
         transaction back. The bump is a classified write of its own (it is the bookkeeping itself).
 
         A connector that no longer exists has no stamps, so a transaction that only removed what was left under it (records a sync wrote
-        late) goes through without a bump. Anything else written under such a connector still fails."""
+        late) goes through without a bump. One that also wrote anything else under it, or changed what is there, still fails."""
         from app.services.permissions.structure_generation import (
             ScopeConnectorGone,
             bump_generation_in,
@@ -2357,6 +2358,7 @@ def _wrap_structural(name: str, targets: Callable[[dict], list[tuple[str, str | 
         # a node that does not exist yet has no stamp that could go stale: only existing nodes count
         candidates = [t for t in nodes if t not in self.new_nodes]
         existing = await self._connectors_of(candidates)
+        self.structural_connectors.kept.update(existing.values())
         before = await self._structures_of(list(existing))
         # The providers report the edges their statements really created. An edge another transaction removed after the read above
         # and this write put back looks unchanged to the comparison, but it was created.
@@ -2388,7 +2390,7 @@ def _wrap_connector_writer(name: str, connector_of: Callable[[dict], str | None]
         bound.apply_defaults()
         connector_id = connector_of(dict(bound.arguments))
         if connector_id:
-            self.structural_connectors.add(str(connector_id), removes=name == "delete_records_recursive")
+            self.structural_connectors.add(str(connector_id), removes=name == "delete_records_recursive" and bound.arguments["cascade_children"])
         return await original(self, *args, **kwargs)
 
     setattr(GraphTransactionStore, name, wrapper)
@@ -2476,6 +2478,7 @@ def _wrap_upsert(name: str, collection: str, fields: dict[str, str], items_arg: 
         bound.apply_defaults()
         items = [i for i in bound.arguments[items_arg] if getattr(i, "id", None) and getattr(i, "connector_id", None)]
         stored = await self._stored(collection, [i.id for i in items])
+        self.structural_connectors.kept.update(str(i.connector_id) for i in items)
         for item in items:
             doc = stored.get(item.id)
             if doc is None:
@@ -2501,12 +2504,15 @@ def _wrap_patch(name: str) -> None:
         bound.apply_defaults()
         collection = bound.arguments["collection"]
         if collection in (_R, _G):
+            self.structural_connectors.kept.update(str(n["connectorId"]) for n in bound.arguments["nodes"] if n.get("connectorId"))
             nodes = [(n, n.get("_key") or n.get("id")) for n in bound.arguments["nodes"] if any(k in n for k in _RULE_FIELDS)]
             stored = await self._stored(collection, [i for _, i in nodes if i])
             for node, node_id in nodes:
                 if not node_id:
                     continue
                 doc = stored.get(node_id)
+                if doc and doc.get("connectorId"):
+                    self.structural_connectors.kept.add(str(doc["connectorId"]))
                 if doc is None:
                     self.new_nodes.add((collection, node_id))
                 elif doc.get("connectorId") and (changed := {k for k in _RULE_FIELDS if k in node and _differs(doc, k, node[k])}):
