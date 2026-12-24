@@ -455,7 +455,7 @@ the raw daemon API with no policy in between, i.e. root on the node.
 {{- end }}
 {{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" }}
   {{- if not (or .Values.sandbox.dind.enabled .Values.config.dockerHost) }}
-    {{- fail "config.sandboxMode is \"broker\" but no Docker daemon is configured for the sandbox broker, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar in the sandbox-broker pod (needs a PRIVILEGED container - see sandbox.dind in values.yaml; the application pods get no daemon); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run; (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; or (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters." }}
+    {{- fail "config.sandboxMode is \"broker\" but no Docker daemon is configured for the sandbox broker, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar in the sandbox-broker pod (needs a PRIVILEGED container - see sandbox.dind in values.yaml; the application pods get no daemon); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run; (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters; or (e) --set config.sandboxMode=off to turn code execution off." }}
   {{- end }}
 {{- end }}
 {{- if .Values.sandbox.dind.enabled }}
@@ -482,7 +482,7 @@ the raw daemon API with no policy in between, i.e. root on the node.
 {{- end }}
 {{- if eq (include "pipeshub-ai.sandboxMode" .) "docker" }}
   {{- if not (or .Values.sandbox.dind.enabled .Values.config.dockerHost) }}
-    {{- fail "config.sandboxMode is \"docker\" but no Docker daemon is configured, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar behind the docker-proxy policy sidecar (needs a PRIVILEGED container - see sandbox.dind in values.yaml); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run, behind the same policy proxy (python -m app.docker_proxy_main); (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; or (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters." }}
+    {{- fail "config.sandboxMode is \"docker\" but no Docker daemon is configured, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar behind the docker-proxy policy sidecar (needs a PRIVILEGED container - see sandbox.dind in values.yaml); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run, behind the same policy proxy (python -m app.docker_proxy_main); (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters; or (e) --set config.sandboxMode=off to turn code execution off." }}
   {{- end }}
 {{- end }}
 {{- end }}
@@ -546,7 +546,12 @@ Emitting the canonical spelling into the env var keeps both layers reading
 the same thing.
 */}}
 {{- define "pipeshub-ai.sandboxMode" -}}
-{{- $raw := .Values.config.sandboxMode | default "" | toString -}}
+{{- $value := .Values.config.sandboxMode -}}
+{{- /* YAML 1.1 reads an unquoted `sandboxMode: off` as boolean false, which `default` would treat as unset. */ -}}
+{{- if and (kindIs "bool" $value) (not $value) -}}
+{{- $value = "off" -}}
+{{- end -}}
+{{- $raw := $value | default "" | toString -}}
 {{- $mode := $raw | trim | lower -}}
 {{- $brokerImage := eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")) "true" -}}
 {{- if eq $mode "" -}}
@@ -554,8 +559,8 @@ the same thing.
        the image has one. */ -}}
 {{- $mode = ternary "broker" "docker" (and $brokerImage (eq (include "pipeshub-ai.hardened" .) "true")) -}}
 {{- end -}}
-{{- if not (has $mode (list "local" "docker" "e2b" "broker")) -}}
-  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: broker, local, docker, e2b." $raw) -}}
+{{- if not (has $mode (list "local" "docker" "e2b" "broker" "off")) -}}
+  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: broker, local, docker, e2b, off." $raw) -}}
 {{- end -}}
 {{- if and (eq $mode "broker") (not $brokerImage) -}}
   {{- fail (printf "config.sandboxMode=broker, but image.capabilities (%q) does not list sandbox-broker: the image is older than the sandbox broker. Use config.sandboxMode=docker, or an image that has it." (.Values.image.capabilities | default "none" | toString)) -}}
@@ -642,21 +647,63 @@ it cannot read is returned unchanged.
 {{- end -}}
 
 {{/*
-How many pods share one external Docker daemon, when each must size its
-code sandbox cap to its share of it: the most pods that can run, with
-config.dockerHost set, sandbox.capacity.maxTotal empty, and more than one
-pod. Empty otherwise.
+How many pods share one Docker daemon, when each must size its code sandbox
+cap to its share of it: the most pods that can run, when there is more than
+one, and either config.dockerHost set with sandbox.capacity.maxTotal empty,
+or the sandbox broker's daemon (ADR-CAP-02: the broker enforces
+sandbox.capacity.maxTotal, or the size of its daemon, on every sandbox, and
+each pod takes its share of that). Empty otherwise.
 */}}
 {{- define "pipeshub-ai.sandboxCapacityDivisor" -}}
-{{- if and (eq (include "pipeshub-ai.sandboxPath" .) "external") (not (include "pipeshub-ai.sandboxMaxTotal" .)) -}}
+{{- $path := include "pipeshub-ai.sandboxPath" . -}}
+{{- if or (hasPrefix "broker" $path) (and (eq $path "external") (not (include "pipeshub-ai.sandboxMaxTotal" .))) -}}
 {{- $pods := include "pipeshub-ai.maxReplicas" . | int -}}
 {{- if gt $pods 64 -}}
+{{- if hasPrefix "broker" $path -}}
+{{- fail (printf "%d pods share the sandbox broker's Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (replicaRange.max or replicaCount)" $pods) -}}
+{{- end -}}
 {{- fail (printf "%d pods share one external Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (replicaRange.max or replicaCount) or set sandbox.capacity.maxTotal" $pods) -}}
 {{- end -}}
 {{- if gt $pods 1 -}}
 {{- $pods -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The capacity variables the sandbox broker sizes its ceiling with
+(ADR-CAP-02), read the way the app reads them: sandbox.capacity.maxTotal and
+the sizing knobs, and with the broker's own dind sidecar its limits, as the
+app pod's dind path passes them. Empty values are left out (sized).
+*/}}
+{{- define "pipeshub-ai.brokerCapacityEnv" -}}
+{{- if and .Values.sandbox.dind.enabled (not .Values.config.dockerHost) }}
+- name: SANDBOX_HOST_MEMORY_BYTES
+  valueFrom:
+    resourceFieldRef:
+      containerName: dind
+      resource: limits.memory
+      divisor: "1"
+- name: SANDBOX_HOST_CPU_MILLIS
+  valueFrom:
+    resourceFieldRef:
+      containerName: dind
+      resource: limits.cpu
+      divisor: "1m"
+- name: SANDBOX_MEMORY_SHARE
+  value: {{ .Values.sandbox.capacity.memoryShare | default "0.9" | quote }}
+{{- end }}
+{{- with (include "pipeshub-ai.sandboxMaxTotal" .) }}
+- name: SANDBOX_MAX_TOTAL
+  value: {{ . | quote }}
+{{- end }}
+{{- range $name, $key := dict "SANDBOX_MIN_TOTAL" "minTotal" "SANDBOX_CPU_FACTOR" "cpuFactor" "SANDBOX_HOST_PID_LIMIT" "pidLimit" }}
+{{- $value := index $.Values.sandbox.capacity $key }}
+{{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+- name: {{ $name }}
+  value: {{ $value | toString | quote }}
+{{- end }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -1047,6 +1094,106 @@ The volume and mount behind etcdEnv. Call the volume with (dict "root" . "client
 {{- end -}}
 
 {{/*
+TLS to the data stores. The CA that signed the stores' server certificates, from storeTls.ca, is mounted at
+storeTlsCaPath in every pod that connects to a store; a store with TLS on verifies its server against it.
+*/}}
+{{- define "pipeshub-ai.storeTlsCaDir" -}}/etc/pipeshub/store-tls{{- end -}}
+{{- define "pipeshub-ai.storeTlsCaPath" -}}{{ include "pipeshub-ai.storeTlsCaDir" . }}/ca.crt{{- end -}}
+
+{{- define "pipeshub-ai.storeTlsCaSet" -}}
+{{- $ca := (.Values.storeTls | default dict).ca | default dict -}}
+{{- if or $ca.secretName $ca.configMapName }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.redisBuiltinTls" -}}
+{{- if and .Values.redis.builtin.enabled ((.Values.redis.builtin.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.mongodbBuiltinTls" -}}
+{{- if and .Values.mongodb.builtin.enabled ((.Values.mongodb.builtin.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.neo4jTls" -}}
+{{- if and .Values.neo4j.enabled ((.Values.neo4j.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.qdrantTls" -}}
+{{- if ((.Values.qdrant.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
+{{/* Fails the render on a TLS setting that would start pods unable to connect, or connect without verifying. */}}
+{{- define "pipeshub-ai.validateStoreTls" -}}
+{{- $ca := (.Values.storeTls | default dict).ca | default dict -}}
+{{- if and $ca.secretName $ca.configMapName }}
+{{- fail "storeTls.ca: set secretName or configMapName, not both" }}
+{{- end }}
+{{- if and (include "pipeshub-ai.redisBuiltinTls" .) (eq (toString .Values.redis.clientTls.rejectUnauthorized) "false") }}
+{{- fail "redis.clientTls.rejectUnauthorized=false with redis.builtin.tls: the clients always verify the chart's Redis against storeTls.ca" }}
+{{- end }}
+{{- range $store := list "redis" "mongodb" }}
+{{- $builtin := (index $.Values $store).builtin }}
+{{- if and $builtin.enabled (($builtin.tls | default dict).enabled) }}
+{{- if not $builtin.tls.certSecretName }}
+{{- fail (printf "%s.builtin.tls.enabled needs %s.builtin.tls.certSecretName: a kubernetes.io/tls Secret (tls.crt, tls.key) for the server" $store $store) }}
+{{- end }}
+{{- if not (include "pipeshub-ai.storeTlsCaSet" $) }}
+{{- fail (printf "%s.builtin.tls.enabled needs storeTls.ca (secretName or configMapName): the CA the clients verify the server against" $store) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $store := list "neo4j" "qdrant" }}
+{{- if eq $store "neo4j" | ternary (include "pipeshub-ai.neo4jTls" $) (include "pipeshub-ai.qdrantTls" $) }}
+{{- if not (index $.Values $store).tls.certSecretName }}
+{{- fail (printf "%s.tls.enabled needs %s.tls.certSecretName: a kubernetes.io/tls Secret (tls.crt, tls.key) for the server" $store $store) }}
+{{- end }}
+{{- if not (include "pipeshub-ai.storeTlsCaSet" $) }}
+{{- fail (printf "%s.tls.enabled needs storeTls.ca (secretName or configMapName): the CA the clients verify the server against" $store) }}
+{{- end }}
+{{- $serverKeys := eq $store "neo4j" | ternary (list "NEO4J_server_bolt_tls__level" "NEO4J_dbms_ssl_policy_bolt_" "NEO4J_server_http_enabled") (list "QDRANT__SERVICE__ENABLE_TLS" "QDRANT__SERVICE__VERIFY_HTTPS_CLIENT_CERTIFICATE" "QDRANT__TLS__" "QDRANT__CLUSTER__P2P__ENABLE_TLS") }}
+{{- range $key, $_ := ((index $.Values $store).env | default dict) }}
+{{- range $serverKeys }}
+{{- if hasPrefix (lower .) (lower $key) }}
+{{- fail (printf "%s.env sets %s with %s.tls on: the chart sets the server's TLS listener, and a value here would replace it" $store $key $store) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $prefix := printf "%s_TLS_" (upper $store) }}
+{{- range $.Values.extraEnv }}
+{{- if and (kindIs "map" .) (hasPrefix $prefix (toString (.name | default ""))) }}
+{{- fail (printf "extraEnv sets %s with %s.tls on: the chart sets the clients' TLS settings, and they always verify the chart's %s against storeTls.ca" .name $store (title $store)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "pipeshub-ai.storeTlsMount" -}}
+{{- if include "pipeshub-ai.storeTlsCaSet" . }}
+- name: store-tls-ca
+  mountPath: {{ include "pipeshub-ai.storeTlsCaDir" . }}
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "pipeshub-ai.storeTlsVolume" -}}
+{{- if include "pipeshub-ai.storeTlsCaSet" . }}
+{{- $ca := .Values.storeTls.ca }}
+- name: store-tls-ca
+  {{- if $ca.secretName }}
+  secret:
+    secretName: {{ $ca.secretName | quote }}
+  {{- else }}
+  configMap:
+    name: {{ $ca.configMapName | quote }}
+  {{- end }}
+    items:
+      - key: {{ $ca.key | default "ca.crt" | quote }}
+        path: ca.crt
+    defaultMode: 0444
+{{- end }}
+{{- end -}}
+
+{{/*
 Redis client settings, for every process that reads the KV store or the broker.
 */}}
 {{- define "pipeshub-ai.redisEnv" -}}
@@ -1084,7 +1231,8 @@ component derives its own Redis ACL login from its key.
 {{- else if $ext.enabled }}
 {{- $_ := set $redis "host" "" }}
 {{- end }}
-{{- if and $ext.enabled $root.Values.redis.clientTls.enabled }}
+{{- $clientTls := or (and $ext.enabled $root.Values.redis.clientTls.enabled) (include "pipeshub-ai.redisBuiltinTls" $root) }}
+{{- if $clientTls }}
 {{- $_ := set $redis "scheme" "rediss" }}
 {{- end }}
 {{- $_ := set $redis "target" (printf "%s:%s" (get $redis "host") (get $redis "port")) }}
@@ -1136,11 +1284,11 @@ component derives its own Redis ACL login from its key.
 - name: REDIS_PROVIDER_MODULE
   value: {{ $root.Values.redis.providerModule | default "" | quote }}
 - name: REDIS_TLS_ENABLED
-  value: {{ $root.Values.redis.clientTls.enabled | default false | quote }}
+  value: {{ or $root.Values.redis.clientTls.enabled (eq (include "pipeshub-ai.redisBuiltinTls" $root) "true") | quote }}
 - name: REDIS_TLS_REJECT_UNAUTHORIZED
   value: {{ $root.Values.redis.clientTls.rejectUnauthorized | default true | quote }}
 - name: REDIS_TLS_CA_PATH
-  value: {{ $root.Values.redis.clientTls.caPath | default "" | quote }}
+  value: {{ $root.Values.redis.clientTls.caPath | default (ternary (include "pipeshub-ai.storeTlsCaPath" $root) "" (eq (include "pipeshub-ai.storeTlsCaSet" $root) "true")) | quote }}
 {{- end -}}
 
 {{/*
@@ -1838,8 +1986,8 @@ it lists no ports, or a TCP port entry (an omitted protocol is TCP) with no port
 other than the app's other ports (a named port matches the selected pod's port of that name: `backend` is 3001, and a name
 the chart does not declare may be a sidecar's); a UDP or SCTP entry does not reach the app's TCP port.
 It admits the range when it has no `from`, or a peer with only empty selectors, or an ipBlock that overlaps a trusted CIDR
-(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers, which the app policy admits on 3001,
-are read the same way. Empty when there is none.
+(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers and, with the route on, httpRoute.proxies
+peers, which the app policy admits on 3001, are read the same way. Empty when there is none.
 */}}
 {{- define "pipeshub-ai.openAppIngressRule" -}}
 {{- $trusted := list -}}
@@ -1904,15 +2052,21 @@ are read the same way. Empty when there is none.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* networkPolicy.ingressControllers render as peers on 3001 and 8088: read them as sources the same way. */ -}}
-{{- range $i, $peer := (.Values.networkPolicy.ingressControllers | default list) -}}
+{{- /* networkPolicy.ingressControllers, and httpRoute.proxies while the route is on, render as peers on 3001 and 8088: read
+them as sources the same way. */ -}}
+{{- $peerLists := list (dict "name" "networkPolicy.ingressControllers" "peers" .Values.networkPolicy.ingressControllers) -}}
+{{- if (.Values.httpRoute).enabled -}}
+{{- $peerLists = append $peerLists (dict "name" "httpRoute.proxies" "peers" .Values.httpRoute.proxies) -}}
+{{- end -}}
+{{- range $list := $peerLists -}}
+{{- range $i, $peer := ($list.peers | default list) -}}
 {{- if not $found -}}
 {{- if not (kindIs "map" $peer) -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- else if $peer.ipBlock -}}
 {{- $block := include "pipeshub-ai.cidrBits" (toString (dig "cidr" "" $peer.ipBlock)) -}}
 {{- if not $block -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- else -}}
 {{- $b := splitList "/" $block -}}
 {{- range $trusted -}}
@@ -1920,13 +2074,14 @@ are read the same way. Empty when there is none.
 {{- if eq (len (first $t)) (len (first $b)) -}}
 {{- $m := min (atoi (last $t)) (atoi (last $b)) -}}
 {{- if eq (substr 0 (int $m) (first $t)) (substr 0 (int $m) (first $b)) -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- else if eq (include "pipeshub-ai.peerSelectsAll" $peer) "true" -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -2286,6 +2441,23 @@ main app pod and the parsing pod): ports, stores, queues, secrets. Lines carry
 their final indentation (12 spaces), so include it directly after `env:` on the same line. The caller
 adds what is specific to its role after it (the main pod: Node and the agent harness).
 */}}
+{{- /* The reranker's key, for the app pods only: search runs there, and the parsing pods (which share appEnv) never call it.
+An extraEnv entry of the same name wins. */}}
+{{- define "pipeshub-ai.rerankerKeyEnv" }}
+{{- $extraNames := list }}
+{{- range .Values.extraEnv }}
+{{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+{{- end }}
+{{- $secret := (.Values.config.reranker | default dict).apiKeySecret | default dict }}
+{{- if and (or $secret.name $secret.key) (not (has "RERANKER_API_KEY" $extraNames)) }}
+            - name: RERANKER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "config.reranker.apiKeySecret.name is required with its key" $secret.name | quote }}
+                  key: {{ required "config.reranker.apiKeySecret.key is required with its name" $secret.key | quote }}
+{{- end }}
+{{- end }}
+
 {{- define "pipeshub-ai.appEnv" }}
             # Core environment settings
             - name: PORT
@@ -2374,9 +2546,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
             {{- end }}
             # Coding sandbox. The service has no default: unset, unknown, or
-            # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
+            # "local" without SANDBOX_ALLOW_LOCAL drops the code tools. "off"
+            # reaches it empty for that reason.
             - name: SANDBOX_MODE
-              value: {{ include "pipeshub-ai.sandboxMode" . | quote }}
+              value: {{ ternary "" (include "pipeshub-ai.sandboxMode" .) (eq (include "pipeshub-ai.sandboxMode" .) "off") | quote }}
             - name: SANDBOX_ALLOW_LOCAL
               value: {{ include "pipeshub-ai.sandboxAllowLocal" . | quote }}
             - name: SANDBOX_DOCKER_IMAGE
@@ -2385,6 +2558,14 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.sandboxAllowNetwork | quote }}
             - name: SANDBOX_EGRESS_NETWORK
               value: {{ .Values.config.sandboxEgressNetwork | quote }}
+            {{- with .Values.config.sandboxPipIndexUrl }}
+            - name: SANDBOX_PIP_INDEX_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.sandboxNpmRegistry }}
+            - name: SANDBOX_NPM_REGISTRY
+              value: {{ . | quote }}
+            {{- end }}
             - name: SANDBOX_EGRESS_ALLOW_CIDRS
               value: {{ .Values.config.sandboxEgressAllowCidrs | default "" | quote }}
             - name: SANDBOX_EGRESS_DNS_SERVERS
@@ -2398,7 +2579,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # pod with a Docker daemon; this pod has none.
             - name: SANDBOX_BROKER_BACKEND
               value: {{ include "pipeshub-ai.sandboxBrokerUrl" . | quote }}
-            {{- else }}
+            {{- else if ne (include "pipeshub-ai.sandboxMode" .) "off" }}
             {{- with (include "pipeshub-ai.dockerHost" .) }}
             - name: DOCKER_HOST
               value: {{ . | quote }}
@@ -2703,6 +2884,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   key: neo4j-password
             - name: NEO4J_DATABASE
               value: {{ .Values.neo4j.auth.database | quote }}
+            {{- if include "pipeshub-ai.neo4jTls" . }}
+            # bolt:// with these, not bolt+s://: a +s URI trusts only the system store, never storeTls.ca.
+            - name: NEO4J_TLS_ENABLED
+              value: "true"
+            - name: NEO4J_TLS_CA_PATH
+              value: {{ include "pipeshub-ai.storeTlsCaPath" . | quote }}
+            - name: NEO4J_TLS_REJECT_UNAUTHORIZED
+              value: "true"
+            {{- end }}
             {{- end }}
             
             # Message broker config
@@ -2765,9 +2955,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.mongodbSecretName" . }}
                   key: mongodb-password
+            {{- if include "pipeshub-ai.mongodbBuiltinTls" . }}
+            {{- $mongoRsParam = printf "%s&tls=true&tlsCAFile=%s" $mongoRsParam (include "pipeshub-ai.storeTlsCaPath" .) }}
+            {{- end }}
             - name: MONGO_URI
               value: "mongodb://$(MONGO_USERNAME):$(MONGO_PASSWORD)@{{ $mongoHost }}:27017/?authSource=admin{{ $mongoRsParam }}"
             {{- else }}
+            {{- if include "pipeshub-ai.mongodbBuiltinTls" . }}
+            {{- $mongoRsParam = printf "%s&tls=true&tlsCAFile=%s" $mongoRsParam (include "pipeshub-ai.storeTlsCaPath" .) }}
+            {{- end }}
             - name: MONGO_URI
               value: "mongodb://{{ $mongoHost }}:27017/{{ if $mongoRsParam }}?{{ trimPrefix "&" $mongoRsParam }}{{ end }}"
             {{- end }}
@@ -2792,6 +2988,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: "6334"
             - name: QDRANT_PORT
               value: "6333"
+            {{- if include "pipeshub-ai.qdrantTls" . }}
+            - name: QDRANT_TLS_ENABLED
+              value: "true"
+            - name: QDRANT_TLS_CA_PATH
+              value: {{ include "pipeshub-ai.storeTlsCaPath" . | quote }}
+            {{- end }}
             {{- with (((.Values.qdrant).resources).limits).memory }}
             # Qdrant cannot see its own memory limit; the app compares the search
             # index's size with it (docs/deployment/vector-db-sizing.md).
@@ -2841,6 +3043,38 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ toString $value | quote }}
             {{- end }}
             {{- end }}
+            {{- $slow := (.Values.logging | default dict).slowQuery | default dict }}
+            {{- $slowQueryEnv := dict
+                  "DB_SLOW_QUERY_MS" $slow.ms
+                  "DB_SLOW_QUERY_LEVEL" $slow.level
+                  "DB_SLOW_QUERY_STATEMENT" $slow.statement
+                  "DB_SLOW_QUERY_PARAMETERS" $slow.parameters }}
+            {{- range $name, $value := $slowQueryEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
+            {{- $extraNames := list }}
+            {{- range .Values.extraEnv }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+            {{- end }}
+            {{- $reranker := .Values.config.reranker | default dict }}
+            {{- $composeEnv := dict
+                  "HIDE_EMAIL" .Values.config.hideEmail
+                  "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
+                  "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
+                  "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
+                  "RERANKER_URL" $reranker.url
+                  "RERANKER_MODEL" $reranker.model
+                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat }}
+            {{- range $name, $value := $composeEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") (not (has $name $extraNames)) }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
 
             - name: HOME
               value: /home/user
@@ -2851,11 +3085,6 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /data/pipeshub/local-repos
             # Files kept with Local storage (uploads, record copies, skills) must
             # outlive the pod; under HOME they went with it.
-            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
-            {{- $extraNames := list }}
-            {{- range .Values.extraEnv }}
-            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
-            {{- end }}
             {{- if not (has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames) }}
             - name: PIPESHUB_LOCAL_STORAGE_DIR
               value: /data/pipeshub/local-storage
@@ -2875,6 +3104,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /root/.cache/ms-playwright
 
             {{- $trustProxy := .Values.trustProxy | default (ternary "1" "" .Values.ingress.enabled) }}
+            {{- /* An explicit 0 or false trusts no proxy: only an unset value falls back to the route's. */}}
+            {{- if and (.Values.httpRoute).enabled (not $trustProxy) (or (kindIs "invalid" .Values.trustProxy) (eq (toString .Values.trustProxy) "")) }}
+            {{- $trustProxy = .Values.httpRoute.trustProxy }}
+            {{- end }}
             {{- if $trustProxy }}
             - name: TRUST_PROXY
               value: {{ $trustProxy | quote }}
@@ -3167,3 +3400,40 @@ NOTES says when it was shortened.
 {{- $room := sub (int .Values.terminationGracePeriodSeconds) $drain -}}
 {{- max 0 (min (int .Values.preStopSleepSeconds) $room) -}}
 {{- end -}}
+
+{{/*
+The paid-call endpoint of the application pods: the Service the parsing pods call, and its port. The endpoint runs in the
+application pods of this release only (they alone carry the pod label pipeshub.ai/paid-calls), so a pod of an older
+release, rolling beside them, never receives a call.
+*/}}
+{{- define "pipeshub-ai.paidCallsName" -}}
+{{- printf "%s-paid-calls" (include "pipeshub-ai.fullname" . | trunc 52 | trimSuffix "-") -}}
+{{- end }}
+
+{{- define "pipeshub-ai.paidCallsPort" -}}8094{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsSecret" -}}{{ ((.Values.parsing).paidCalls).tlsSecretName | default "" }}{{- end }}
+{{- define "pipeshub-ai.paidCallsScheme" -}}{{ if include "pipeshub-ai.paidCallsTlsSecret" . }}https{{ else }}http{{ end }}{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsMount" -}}
+{{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+- name: paid-calls-tls
+  mountPath: /etc/paid-calls-tls
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsVolume" -}}
+{{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+- name: paid-calls-tls
+  secret:
+    secretName: {{ include "pipeshub-ai.paidCallsTlsSecret" . | quote }}
+    defaultMode: 0440
+{{- end }}
+{{- end }}
+
+{{/* parsing.podMode, validated: only the two values the parsing service accepts. */}}
+{{- define "pipeshub-ai.podMode" -}}
+{{- $mode := .Values.parsing.podMode | default "remoteLegacy" | toString -}}
+{{- if not (has $mode (list "remoteLegacy" "remotePaidCore")) -}}
+{{- fail (printf "parsing.podMode=%q is not one of: remoteLegacy, remotePaidCore" $mode) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end }}

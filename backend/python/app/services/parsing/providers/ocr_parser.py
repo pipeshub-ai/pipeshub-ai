@@ -18,6 +18,9 @@ from app.modules.parsers.pdf.ocr_resolution import (
     PAGE_MARKDOWN_PROVIDERS,
     resolve_configured_ocr,
 )
+from app.services.paid_calls.caps import AiMode, OcrRoute
+from app.services.paid_calls.context import RemoteRecord, current_remote_record
+from app.services.paid_calls.remote_vlm import remote_page_reader
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -97,6 +100,20 @@ class OCRParser:
         if resolved.private:
             raise OcrRefusedInPrivateModeError()
 
+    async def _read_in_core(self, remote: RemoteRecord, content: bytes) -> dict[str, Any]:
+        """The record's pages read by the trusted core, under the plan core signed: nothing here reads the AI mode or
+        the AI models. A route this process does not run itself is refused exactly as the in-process route refuses it."""
+        caps = remote.paid.plan()
+        if caps.mode is AiMode.PRIVATE or caps.ocr.route in (OcrRoute.REFUSED, OcrRoute.CPU_LOCAL, OcrRoute.GPU_LOCAL):
+            raise OcrRefusedInPrivateModeError()
+        if caps.ocr.route is not OcrRoute.VLM:
+            raise MultimodalModelNotConfiguredError(
+                "No multimodal LLM found in configuration. VLM OCR requires a multimodal LLM. Please configure at least "
+                "one multimodal LLM.",
+                details={"required": "multimodal LLM"},
+            )
+        return await self._handler.process_document(content, remote_pages=remote_page_reader(remote))
+
     def supported_formats(self) -> list[str]:
         return ["pdf"]
 
@@ -106,11 +123,17 @@ class OCRParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-        await self._refuse_in_private_mode(config)
-        handler = await self._handler_for_org()
-        # Again after the settings read, which can take a while: a workspace that turned private meanwhile sends nothing.
-        await self._refuse_in_private_mode(config)
-        ocr_result = await handler.process_document(content)
+        remote = current_remote_record()
+        if remote is not None:
+            # The core's signed plan decides the route here, so the org's AI settings are not read.
+            handler = self._handler
+            ocr_result = await self._read_in_core(remote, content)
+        else:
+            await self._refuse_in_private_mode(config)
+            handler = await self._handler_for_org()
+            # Again after the settings read, which can take a while: a workspace that turned private meanwhile sends nothing.
+            await self._refuse_in_private_mode(config)
+            ocr_result = await handler.process_document(content)
 
         provider_name = getattr(handler, "provider", "")
 

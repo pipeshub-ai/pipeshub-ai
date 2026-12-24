@@ -120,6 +120,9 @@ services:
       # Public endpoints
       - CONNECTOR_PUBLIC_BACKEND=${CONNECTOR_PUBLIC_BACKEND:-}
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
+      # The key of the tests' own licence (integration-tests/helper/test_license.json); its private half was not kept.
+      # Released images ignore this variable: they trust only the keys built into them.
+      - PIPESHUB_LICENSE_PUBLIC_KEY=${PIPESHUB_LICENSE_PUBLIC_KEY:-MCowBQYDK2VwAyEA0ZrEl5svKHzCtKDRh2JQBkOCI4kphPYVe0w+M+RYu5U=}
 
       # Internal service URLs
       - QUERY_BACKEND=http://localhost:8000
@@ -323,6 +326,8 @@ services:
       - CONTENT_DOCUMENT_DATES=${CONTENT_DOCUMENT_DATES:-}
       - RELEVANCE_ORDERED_CONTEXT=${RELEVANCE_ORDERED_CONTEXT:-}
       - FUSION_RECORD_CUT=${FUSION_RECORD_CUT:-}
+      # on: filter searches by connector and collection; blank keeps the record-scoped path.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
       - ANSWER_COMPOSITION_RULES=${ANSWER_COMPOSITION_RULES:-}
       - THOROUGH_RETRIEVAL=${THOROUGH_RETRIEVAL:-}
       - MULTI_STEP_ANSWER_RULES=${MULTI_STEP_ANSWER_RULES:-}
@@ -908,9 +913,16 @@ services:
         record_opened() {
           release="$${1:-$$(qdrant_release)}"
           is_release "$$release" || return 1
-          command -v bash >/dev/null 2>&1 || return 1
-          bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
+          if [ "$${QDRANT__SERVICE__ENABLE_TLS:-false}" = true ]; then
+            command -v openssl >/dev/null 2>&1 || return 1
+            printf 'GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n' \
+              | openssl s_client -quiet -connect "127.0.0.1:$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | sed -n 1p \
+              | grep ' 200' >/dev/null || return 1
+          else
+            command -v bash >/dev/null 2>&1 || return 1
+            bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
+              _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
+          fi
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
           [ "$$(first_line "$$marker")" = "$$release" ] || return 0
           if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then

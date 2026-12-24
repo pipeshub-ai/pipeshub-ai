@@ -13,6 +13,8 @@ export const TokenScopes = Object.freeze({
   AGENT_ERASE: 'agent:erase',
   // The usage report and budget notices asking the query service for one org's agent names (WP-51).
   AGENT_NAMES: 'agent:names',
+  // Citation checks asking the query service's verifier about one org's citations (MEM-V2-CIT-3b).
+  CITATION_VERIFY: 'citation:verify',
   VALIDATE_EMAIL: 'email:validate',
   ENTITY_USER_WRITE: 'entity:user:write',
   ORG_EMAIL_VERIFY: 'org:email:verify',
@@ -42,6 +44,9 @@ export const TokenScopes = Object.freeze({
   // Node user and org deletion -> connectors: erase the principal's personal
   // toolset and MCP instances (C-14); the org is the token's.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Node's memory reconciliation -> connectors: the org's chat-record nodes in
+  // memory's own graph collection (memory v2 CHAT-3); the org is the token's.
+  MEMORY_GRAPH: 'memory:graph',
   // Connectors' abandoned-upload sweep -> Node: which of the org's chat
   // attachments a message carries. Never accepted by the Python services.
   CONVERSATION_ATTACHMENT_REFS: 'conversation:attachment-refs',

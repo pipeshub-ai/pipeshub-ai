@@ -702,12 +702,10 @@ async def test_an_ocr_provider_saved_without_its_credentials_refuses_the_record(
 
 @pytest.mark.asyncio
 async def test_a_mode_that_turned_private_after_the_plan_sends_nothing(pdf: bytes) -> None:
-    from types import SimpleNamespace
-
     handler = _stub_handler()
-    modes = [SimpleNamespace(private=False), SimpleNamespace(private=True)]
+    modes = [False, True]
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
-            patch.object(page_ocr, "indexing_mode", AsyncMock(side_effect=modes)):
+            patch.object(page_ocr, "mode_is_private", AsyncMock(side_effect=modes)):
         _, read = await _read(pdf)
     assert handler.process_document.await_count == 0
     assert (read.ocr_pages, read.unread_pages) == ([], [2])
@@ -721,10 +719,10 @@ def _failure_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
 async def test_a_mode_that_turned_private_after_the_plan_is_no_ocr_failure(pdf: bytes, caplog: pytest.LogCaptureFixture) -> None:
     """Nothing was sent, so nothing failed: the pages are named unread and no failure line (an alert) is written."""
     handler = _stub_handler()
-    modes = [SimpleNamespace(private=False), SimpleNamespace(private=True)]
+    modes = [False, True]
     caplog.set_level(logging.INFO)
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
-            patch.object(page_ocr, "indexing_mode", AsyncMock(side_effect=modes)):
+            patch.object(page_ocr, "mode_is_private", AsyncMock(side_effect=modes)):
         _, read = await _read(pdf)
     assert read.unread_pages == [2]
     assert _failure_lines(caplog) == []

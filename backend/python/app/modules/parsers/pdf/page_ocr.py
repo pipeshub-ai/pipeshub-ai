@@ -41,8 +41,11 @@ from app.modules.parsers.pdf.pdf_inspection import (
     has_scanned_page,
     textless_pages,
 )
-from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.paid_cache.orphan import RecordGone
+from app.services.paid_calls.accessors import mode_is_private
+from app.services.paid_calls.caps import OcrRoute
+from app.services.paid_calls.context import current_remote_record
+from app.services.paid_calls.remote_vlm import remote_page_reader
 from app.services.resource_governor.kinds import ParseKind
 from app.utils import error_class
 from app.utils.aimodels import is_multimodal_llm
@@ -86,6 +89,8 @@ def must_propagate(error: Exception) -> bool:
     are read on the next attempt. A page the model refuses is not one of them: that page is listed, the others are read.
     """
     from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+    from app.services.paid_calls.interface import PaidCallsLeaves
+    from app.services.paid_calls.tripwire import PaidCallOutsideCore
 
     return isinstance(
         error,
@@ -97,6 +102,8 @@ def must_propagate(error: Exception) -> bool:
             RecordGone,
             OcrBackendError,
             OcrProviderMisconfiguredError,
+            PaidCallsLeaves,
+            PaidCallOutsideCore,
         ),
     )
 
@@ -223,7 +230,7 @@ class PageOcrPlan:
                     len(extracted),
                 )
                 unread(extracted, "no_model")
-            elif (await indexing_mode()).private:
+            elif await mode_is_private():
                 # The mode is read again here: it may have changed since the plan was made, and an OCR provider that is a
                 # remote service must not receive the pages of a private org.
                 logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(extracted)})
@@ -238,7 +245,10 @@ class PageOcrPlan:
                         source.path if isinstance(source, SpoolHandle) else source,
                         extracted, label="page-ocr-extract", size=size, kind=ParseKind.INSPECT,
                     )
-                    result = await self.handler.process_document(subset)
+                    remote = current_remote_record()
+                    result = await self.handler.process_document(
+                        subset, **({"remote_pages": remote_page_reader(remote)} if remote is not None else {}),
+                    )
                 except Exception as e:
                     # A first death of the parse worker keeps the record's one retry, here as at detection.
                     if must_propagate(e) or worker_deaths.is_retrying_death(e):
@@ -398,12 +408,22 @@ async def plan_page_ocr(
         return PageOcrPlan(scan, None, logger)
     # Read before any model is built, and raised as it is: an outage is retried, a mode this release does not know is
     # the admin's to fix, and neither sends anything.
-    if (await indexing_mode()).private:
+    if await mode_is_private():
         # Nothing is sent. ``private_ocr_done``: the generic OCR route already decided every page of this file (and named
         # the ones it could not read), so this step adds nothing. Otherwise (the parsing service, which gets the file
         # as it was) the pages found here are left as parsed and named as unread.
         logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(scan.selected)})
         return PageOcrPlan(empty if private_ocr_done else scan, None, logger)
+    remote = current_remote_record()
+    if remote is not None:
+        # A remote record follows its plan's OCR route, as the in-process route follows the org's settings. ``vlm``: the pages
+        # are read in core, which holds the org's models (the pod reads no AI setting); the handler only carries the
+        # strategy's page loop and ``apply`` hands it core's page reader. Any other route has no model that reads a page:
+        # no handler, so the pages are left as parsed and named unread, exactly as in process. (``azure_di`` records are not
+        # remote until core serves that route.)
+        if remote.paid.plan().ocr.route is not OcrRoute.VLM:
+            return PageOcrPlan(scan, None, logger)
+        return PageOcrPlan(scan, OCRHandler(logger, OCRProvider.VLM_OCR.value, config=config, contain_page_refusals=True), logger)
     try:
         handler = await _vlm_ocr_handler(config, logger)
     except Exception as e:

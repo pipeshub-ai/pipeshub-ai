@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Heading, SegmentedControl, Text } from '@radix-ui/themes';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
+import { toast } from '@/lib/store/toast-store';
 import { useFeatureFlagGuard } from '@/lib/hooks/use-feature-flag-guard';
 import {
   selectAgentHarnessEnabled,
@@ -13,7 +14,8 @@ import {
 import { LoadState } from '../../ai-accounts/components/load-state';
 import { SettingsSection } from '../../components/settings-section';
 import { SettingsPageContainer } from '../../components/settings-page-container';
-import type { MemoryFilter } from '../api';
+import { isHarnessError, refusalText, toHarnessError } from '../../harness-ui/refusal';
+import { MEMORY_REFUSALS, type MemoryFilter } from '../api';
 import { useMemoriesStore } from '../store';
 import { MemoryRow } from './memory-row';
 import { RememberSwitch } from './remember-switch';
@@ -31,7 +33,7 @@ export function MyMemories() {
   const { t } = useTranslation();
   const { ready } = useFeatureFlagGuard(selectAgentHarnessOn);
   const saving = useFeatureFlagsStore(selectAgentHarnessEnabled);
-  const { own, filter, loadOwn, loadRemember, editOwn, reviewOwn, removeOwn } = useMemoriesStore();
+  const { own, quotes, filter, loadOwn, loadRemember, editOwn, reviewOwn, removeOwn } = useMemoriesStore();
 
   useEffect(() => {
     if (!ready) return;
@@ -40,6 +42,19 @@ export function MyMemories() {
   }, [ready, loadOwn, loadRemember]);
 
   if (!ready) return null;
+
+  /** A refused card shows why itself, unless the reload took it off the list (decided in another tab) or failed. */
+  const decide = async (memoryId: string, work: Promise<void>) => {
+    try {
+      await work;
+    } catch (failure) {
+      const { own: now } = useMemoriesStore.getState();
+      if (now.status !== 'ready' || !now.data.some((m) => m.memoryId === memoryId)) {
+        toast.error(refusalText(t, MEMORY_REFUSALS, isHarnessError(failure) ? failure : toHarnessError(failure, true)));
+      }
+      throw failure;
+    }
+  };
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
@@ -88,17 +103,23 @@ export function MyMemories() {
                 </Text>
               ) : (
                 <Flex direction="column" gap="3">
-                  {memories.map((memory) => (
-                    <MemoryRow
-                      key={memory.memoryId}
-                      memory={memory}
-                      actions={{
-                        edit: (content) => editOwn(memory.memoryId, content),
-                        review: (decision) => reviewOwn(memory.memoryId, decision),
-                        remove: () => removeOwn(memory.memoryId),
-                      }}
-                    />
-                  ))}
+                  {memories.map((memory) => {
+                    const head = memory.targetChanged?.currentMemoryId;
+                    return (
+                      <MemoryRow
+                        key={memory.memoryId}
+                        memory={memory}
+                        currentVersion={
+                          head ? (memories.find((m) => m.memoryId === head)?.content ?? quotes[head] ?? null) : null
+                        }
+                        actions={{
+                          edit: (content) => decide(memory.memoryId, editOwn(memory.memoryId, content, head)),
+                          review: (decision) => decide(memory.memoryId, reviewOwn(memory.memoryId, decision, head)),
+                          remove: () => removeOwn(memory.memoryId),
+                        }}
+                      />
+                    );
+                  })}
                 </Flex>
               )
             }

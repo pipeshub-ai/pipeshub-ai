@@ -4,6 +4,7 @@
 database layer of the chokepoint; this layer makes the decision explicit and reviewable. ``no_projection``: the method writes collections or fields kg
 does not hold, with the reason. A new writer that appears in neither list fails ``test_the_registry_lists_every_writer_of_the_provider``; one that
 runs unclassified at run time raises in tests (``PG_KG_GUARD=strict``) and is logged and counted otherwise (its changes are captured regardless).
+A method that writes only another graph table (the deletion log) is not listed: neither the source scan nor the run-time hook sees its statements.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_update_nodes": (PROJECTED, ""),
     "batch_upsert_app_users": (PROJECTED, ""),
     "set_directory_link": (PROJECTED, ""),
+    "set_connector_declaration": (NO_PROJECTION, "a connector's declaration of what its records carry: kg holds no field of it"),
     "batch_upsert_node_relations": (NO_PROJECTION, _CODE),
     "batch_upsert_nodes": (PROJECTED, ""),
     "batch_upsert_records": (PROJECTED, ""),
@@ -57,6 +59,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "ensure_app_membership": (PROJECTED, ""),
     "ensure_nodes": (NO_PROJECTION, _CODE),
     "ensure_team_app_edge": (PROJECTED, ""),
+    "import_nodes": (PROJECTED, ""),
     "increment_node_field": (NO_PROJECTION, "the counter that serializes an app's structural writes (scopeProjectionGeneration): kg holds no field of it"),
     "remove_authenticated_as": (PROJECTED, ""),
     "remove_listed_authenticator_links": (PROJECTED, ""),
@@ -91,6 +94,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "take_back_kept_record_group": (PROJECTED, ""), "claim_push_record": (PROJECTED, ""),
     "record_purge_failure": (NO_PROJECTION, "purge attempt counters of a trashed record"),
     "update_nodes_if": (PROJECTED, ""),
+    "compare_and_set_nodes": (PROJECTED, ""),
     "delete_org_data_page": (PROJECTED, ""),
     "delete_nodes_if": (PROJECTED, ""),
     "retag_push_record": (NO_PROJECTION, "the external revision tag of a pushed record: not an access field"),
