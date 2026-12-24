@@ -60,6 +60,12 @@ class _Source:
         assert not getattr(self.harness, "incomplete", False)
         assert not self.harness.http.unrouted, self.harness.http.unrouted
 
+    def full_sync_next(self) -> None:
+        """Before a full sync the runner drops the checkpoints, but for those a connector stores to be kept."""
+        points = self.trash.graph.sync_points
+        for key in [key for key, point in points.items() if not point.get("keepOnFullSync")]:
+            del points[key]
+
 
 def _windowed(harness: Any, key: str, after: datetime) -> None:  # noqa: ANN401
     harness.config["filters"] = {"sync": {"values": {
@@ -221,6 +227,20 @@ class _DriveStories(RestoredItemContract):
         assert source.trash.where("f1") == LIVE
         assert source.trash.row("f1")["recordName"] == "final.txt"
 
+    async def test_a_shortcut_does_not_bring_back_a_file_that_is_still_in_drives_trash(self, source: _Source) -> None:
+        """Drive answers for a file in its trash when it is asked for by id, and so is the target of a shortcut."""
+        world = source.harness.world
+        world.add_shortcut("link", "Link to plan", parent=source.root, owner=source.owner, target_id="f1")
+        await self.deleted_at_the_source(source)
+
+        world.rename("link", "Old plan")      # the shortcut changed, so its target is read again
+        await source.sync()
+        assert source.trash.where("f1") == TRASH
+
+        source.restore()
+        await source.sync()
+        assert source.trash.where("f1") == LIVE
+
     async def test_a_folder_moved_back_into_the_selected_folders_brings_its_files(self, source: _Source) -> None:
         world, trash = source.harness.world, source.trash
         for folder in ("picked", "elsewhere"):
@@ -307,7 +327,9 @@ class TestWorkspaceDrive(_DriveStories):
         assert source.trash.where("f1") == LIVE
         assert source.trash.readers("f1") == {ALICE, BOB, CAROL}
 
-    @pytest.mark.parametrize("unread", ["they cannot be read", "the drive is left out of the listing"])
+    @pytest.mark.parametrize("unread", [
+        "they cannot be read", "the drive is left out of the listing", "it is left out in a full sync",
+    ])
     async def test_a_file_waits_while_the_members_of_its_shared_drive_are_unknown(self, source: _Source, unread: str) -> None:
         """A file inherits its shared drive, which keeps the members it had when it is not written in a sync. Bob may be
         out of the drive by now."""
@@ -325,6 +347,8 @@ class TestWorkspaceDrive(_DriveStories):
             http.fail("GET", "/drive/v3/files/team/permissions", 503, "backendError")
         else:
             _drives_listed_without(source.harness, "team")
+        if unread == "it is left out in a full sync":
+            source.full_sync_next()
         world.untrash("roadmap")
         await source.harness.sync()
         assert trash.group_readers("team") == {ALICE, BOB}

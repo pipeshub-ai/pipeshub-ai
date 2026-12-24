@@ -2380,7 +2380,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             SYNCED_SHARED_DRIVES_SYNC_POINT_KEY,
             # Known drives still listed stay remembered even when the drive filter now
             # excludes them, so their record group is still removed if they are deleted later.
-            {"driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids))},
+            # A full sync remembers them too, or a drive its listing leaves out would look like one never synced.
+            {
+                "keepOnFullSync": True,
+                "driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids)),
+            },
         )
 
     async def _note_kept_shared_drive(self, drive_id: str) -> None:
