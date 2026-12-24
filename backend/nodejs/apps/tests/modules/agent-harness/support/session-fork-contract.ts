@@ -52,6 +52,7 @@ import { WorkspaceObjectBytes } from '../../../../src/modules/agent-harness/port
 import { WorkspaceRepository } from '../../../../src/modules/agent-harness/ports/workspace-store';
 import { UNAVAILABLE_ARTIFACT_MARKER } from '../../../../src/modules/agent-harness/projection/artifact-access';
 import { recordCitation } from './citations';
+import { sourcesAsStored } from './source-views';
 import { sealedHistoryTurns } from '../../../../src/modules/enterprise_search/utils/utils';
 import type { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 
@@ -961,7 +962,14 @@ export function describeSessionForkContract<Tx>(
       });
 
       describe('the sources a copied turn was asked with', () => {
-        afterEach(() => resetVisibility());
+        let restoreViews: () => void;
+        beforeEach(() => {
+          restoreViews = sourcesAsStored();
+        });
+        afterEach(() => {
+          restoreViews();
+          resetVisibility();
+        });
         const KB = { id: 'kb-1', name: 'Plan HERON', nodeType: 'collection', connector: 'KB' };
         const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }];
         const CLOSED = { redacted: true, name: 'Restricted source' };

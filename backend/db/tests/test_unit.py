@@ -4,10 +4,11 @@ import json
 import re
 from pathlib import Path
 
+import psycopg
 import pytest
 import yaml
 
-from db import epoch_lint, lint, locations, migrate, released_heads
+from db import epoch_lint, lint, locations, migrate, released_heads, restore_window
 from db.boot_assert import schema_problems
 
 
@@ -703,7 +704,7 @@ def test_pooler_is_refused(monkeypatch):
 
 def test_schema_requirements_from_the_tree():
     from db import schema_requirements
-    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 25, "code": 25}}
+    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 26, "code": 26}}
     with pytest.raises(SystemExit):
         schema_requirements.requirements(["nope"])
 
@@ -1373,6 +1374,46 @@ def test_lint_reads_backslash_escapes_in_an_e_string(tmp_path, sql, flagged):
     py.write_text('revision = "graph_0003"\n\n\ndef upgrade():\n    op.execute(' + repr(sql) + ')\n')
     assert any("may DROP INDEX" in m for m in lint.lint_revision(py, {"graph": 2})) is flagged, sql
 
+
+
+class _LostAtUnlock:
+    """A migrate connection that is direct and takes the window lock, then is lost before the unlock."""
+    class info:
+        backend_pid = 7
+
+    def execute(self, query, *args):
+        if "advisory_unlock" in query:
+            raise psycopg.OperationalError("the connection is lost")
+        return type("Cursor", (), {"fetchone": lambda _: (7,) if "pg_backend_pid" in query else (True,)})()
+
+
+def test_a_window_step_error_is_not_masked_by_a_failed_unlock():
+    with pytest.raises(ValueError, match="the step failed"):
+        with restore_window._window_step(_LostAtUnlock()):
+            raise ValueError("the step failed")
+    with pytest.raises(psycopg.OperationalError):          # a step that succeeded still reports the lost connection
+        with restore_window._window_step(_LostAtUnlock()):
+            pass
+
+
+@pytest.mark.parametrize("autocommit, status", [(False, "INTRANS"), (True, "INTRANS"), (False, "IDLE")])
+def test_the_read_rule_check_refuses_a_migrate_connection_in_a_transaction(autocommit, status):
+    """Its pg_proc reads see a fresh snapshot only outside a transaction; inside one they would see a stale row and miss a
+    replacement, so the check refuses before it reads."""
+    reads = []
+
+    class InTransaction:
+        info = type("Info", (), {"transaction_status": getattr(psycopg.pq.TransactionStatus, status)})()
+
+        def execute(self, query, *args):
+            reads.append(query)
+            return type("Cursor", (), {"fetchone": lambda _: (1, "1", "SELECT true")})()
+    conn = InTransaction()
+    conn.autocommit = autocommit
+    with pytest.raises(restore_window.Refused, match="outside a transaction"):
+        with restore_window._rule_unchanged(conn):
+            pass
+    assert reads == []
 
 
 def test_the_lock_report_holds_a_session_only_while_an_attempt_has_one(monkeypatch):

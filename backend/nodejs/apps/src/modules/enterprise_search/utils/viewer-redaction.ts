@@ -869,7 +869,8 @@ export const sourceIdsOf = (filters: object | undefined): string[] =>
   filterLists(filters).flatMap(([, l]) => l.flatMap(refIds));
 /**
  * Another person's `appliedFilters` as someone who did not send the message may see them, on the page and in a copy
- * of their own: without the people, and each source `ok` does not name as readable without its name and id.
+ * of their own: without the people, and each source `ok` does not name as readable without its name and id. One a view
+ * already replaced keeps what it says and is worded like the rest: a copy is shown as its owner's own, chips by name.
  */
 export const othersFiltersFor = <F extends object>(
   filters: F,
@@ -881,7 +882,13 @@ export const othersFiltersFor = <F extends object>(
   ...Object.fromEntries(
     filterLists(filters).map(([k, l]) => [
       k,
-      l.map((e) => (refVisible(e, ok) ? e : restrictedRef())),
+      l.map((e) =>
+        !refVisible(e, ok)
+          ? restrictedRef()
+          : isMarker(e)
+            ? { ...restrictedRef(), ...e }
+            : e,
+      ),
     ]),
   ),
 });

@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 7;
+export const REGISTRY_VERSION = 8;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -149,6 +149,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   svg: 'image/svg+xml',
   swift: 'text/x-swift',
   tar: 'application/x-tar',
+  tif: 'image/tiff',
   tiff: 'image/tiff',
   ts: 'application/typescript',
   tsv: 'text/tab-separated-values',
@@ -181,6 +182,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
 
 export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'bash',
+  'bmp',
   'c',
   'cc',
   'cfg',
@@ -195,6 +197,7 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'docx',
   'dotx',
   'epub',
+  'gif',
   'go',
   'h',
   'hpp',
@@ -230,6 +233,8 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'sh',
   'svg',
   'swift',
+  'tif',
+  'tiff',
   'ts',
   'tsv',
   'tsx',
@@ -270,4 +275,4 @@ export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
 };
 
 export const CONTENT_SHA256 =
-  '4dc0cdd4ea401a1efb084857b8046dd1b017b1f4489def1c107b30c14706b426';
+  '8342b12019691503dfddf0dc6f017ce3cb3f7b134933a2a02a9386eae7014d23';
