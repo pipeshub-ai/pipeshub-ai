@@ -13,11 +13,15 @@ def read_sample(point: dict) -> list[dict]:
     return [json.loads(e) for e in point.get("edgeBuildGapSample") or []]
 
 
+class CypherTypeError(Exception):
+    """Like ``neo4j.exceptions.CypherTypeError``: not a builtin ``TypeError`` (its bases are Neo4jError, Exception)."""
+
+
 def reject_maps(data: dict) -> None:
     """What Neo4j does with a map property, or a list holding one (``CypherTypeError``): every store must take what it takes."""
     for field, value in data.items():
         if isinstance(value, dict) or (isinstance(value, (list, tuple)) and any(isinstance(v, dict) for v in value)):
-            raise TypeError(f"Property values can only be of primitive types or arrays thereof ({field})")
+            raise CypherTypeError(f"Property values can only be of primitive types or arrays thereof ({field})")
 
 
 class FakeSyncPoints:

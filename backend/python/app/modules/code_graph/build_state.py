@@ -21,7 +21,7 @@ from uuid import uuid4
 from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -662,6 +662,12 @@ class BuildStateStore:
     async def settle_failed(self, org_id: str, record_group_id: str, *, lease_token: str,
                             now_ms: int, error: BaseException) -> bool:
         """Count the failure and schedule the retry, or give up (O-5). The build stays owed."""
+        # Lazy: edge_builder is a heavy module.
+        from app.modules.code_graph.edge_builder import EdgeBuildAbortedError
+
+        # Our own abort message holds counts only; any other error's text can quote what a store was sent (file paths).
+        reason = str(error)[:500] if isinstance(error, EdgeBuildAbortedError) else failure_reason(error)
+
         def data(now: BuildState) -> dict[str, Any]:
             failures = now.attempts + 1
             retry_at = self._retry.next_attempt_at(failures, now_ms)
@@ -671,8 +677,7 @@ class BuildStateStore:
                 "edgeBuildPending": True,
                 "edgeBuildAttempts": failures,
                 "edgeBuildNextAttemptAt": retry_at,
-                # The type only: a store's error text can quote the values it was sent (file paths).
-                "edgeBuildLastError": type(error).__name__,
+                "edgeBuildLastError": reason,
             }
         return await self._settle(org_id, record_group_id, lease_token, data)
 

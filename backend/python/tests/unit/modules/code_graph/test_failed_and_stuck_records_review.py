@@ -19,7 +19,11 @@ from app.modules.code_graph.build_state import (
 )
 from app.modules.code_graph.edge_builder import EdgeBuildResult
 from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
-from tests.unit.modules.code_graph.sync_point_fakes import read_sample, stored_sample
+from tests.unit.modules.code_graph.sync_point_fakes import (
+    CypherTypeError,
+    read_sample,
+    stored_sample,
+)
 from tests.unit.modules.code_graph.test_failed_and_stuck_records import (
     HOUR,
     OWED,
@@ -529,7 +533,7 @@ class _RefusesTheSample(_Repo):
 
     async def update_sync_point_if(self, sync_point_key, expected, sync_point_data, collection) -> bool:
         if sync_point_data.get("edgeBuildGapSample"):
-            raise TypeError(f"Property values can only be of primitive types: {sync_point_data['edgeBuildGapSample']}")
+            raise CypherTypeError(f"Property values can only be of primitive types: {sync_point_data['edgeBuildGapSample']}")
         return await super().update_sync_point_if(sync_point_key, expected, sync_point_data, collection)
 
 
@@ -550,19 +554,35 @@ async def test_a_sample_the_store_refuses_settles_the_build_without_it_and_logs_
         assert "secret" not in rec.getMessage() and "secret" not in repr(rec.__dict__), rec.getMessage()
 
 
-@pytest.mark.asyncio
-async def test_a_failed_settle_stores_the_error_type_not_its_text() -> None:
+async def _settle_failed_with(error: BaseException) -> str:
     graph = _Repo({"a": ("COMPLETED", "src/a.py")})
     graph.points[KEY] = {**OWED, "edgeBuildLeaseToken": "tok"}
-    store = BuildStateStore(graph)
-    await store.settle_failed("org", "g", lease_token="tok", now_ms=T0, error=TypeError("bad value 'src/secret.py'"))
-    assert graph.points[KEY]["edgeBuildLastError"] == "TypeError"
+    await BuildStateStore(graph).settle_failed("org", "g", lease_token="tok", now_ms=T0, error=error)
+    return graph.points[KEY]["edgeBuildLastError"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_settle_stores_the_failure_reason_not_the_error_text() -> None:
+    assert await _settle_failed_with(TypeError("bad value 'src/secret.py'")) == "internal (TypeError)"
+
+
+@pytest.mark.asyncio
+async def test_a_driver_error_text_never_reaches_last_error() -> None:
+    stored = await _settle_failed_with(CypherTypeError("Property values can only be primitive: ['src/secret.py']"))
+    assert "secret" not in stored and "CypherTypeError" in stored
+
+
+@pytest.mark.asyncio
+async def test_an_aborted_build_keeps_its_own_count_message() -> None:
+    from app.modules.code_graph.edge_builder import EdgeBuildAbortedError
+    message = "stored facts unreadable for 6 of 10 files; keeping the existing edges"
+    assert await _settle_failed_with(EdgeBuildAbortedError(message)) == message
 
 
 def test_the_sample_is_stored_as_strings_a_neo4j_property_can_hold() -> None:
     """B1: a map in a property list is refused by Neo4j (the shared fake refuses it too)."""
     from tests.unit.modules.code_graph.sync_point_fakes import reject_maps
-    with pytest.raises(TypeError):
+    with pytest.raises(CypherTypeError):
         reject_maps({"edgeBuildGapSample": [{"path": "a", "status": "FAILED"}]})
     sample = stored_sample([{"path": "a", "status": "FAILED"}])
     reject_maps({"edgeBuildGapSample": sample})
