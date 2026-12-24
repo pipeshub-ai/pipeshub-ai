@@ -317,7 +317,7 @@ async def test_the_page_runs_on_its_generic_plan_from_the_first_run(pg_db) -> No
                  "jsonb_build_object('relationshipType', 'CALLS') FROM generate_series(1, 5000) g", org)
     p = PostgresGraphProvider(logging.getLogger("hop"), pg_db)
     with _bound(org):
-        t = await p.begin_transaction([], [])
+        t = await p.begin_snapshot()      # a write transaction shares plans by itself, which would hide a page that does not
     try:
         after = ""
         for _ in range(8):
@@ -339,18 +339,20 @@ async def test_a_page_read_in_a_callers_transaction_leaves_its_settings_as_they_
     await _admin("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) SELECT $1, 'nodeRelations', 'blocks', 'c' || g, 'blocks', 'hub', 'CALLS', "
                  "jsonb_build_object('relationshipType', 'CALLS') FROM generate_series(1, 100) g", org)
     p = PostgresGraphProvider(logging.getLogger("hop"), pg_db)
-    names = ("enable_bitmapscan", "enable_seqscan", "max_parallel_workers_per_gather", "plan_cache_mode", "enable_sort", "jit")
+    # The page itself sets none of these values, so a setting it does not put back shows.
+    callers = {"enable_bitmapscan": "on", "enable_seqscan": "on", "max_parallel_workers_per_gather": "2", "plan_cache_mode": "force_custom_plan", "enable_sort": "on", "jit": "on"}
     with _bound(org):
         t = await p.begin_transaction([], [])
     try:
         async def settings(tx) -> list[str]:
-            return [await tx.fetchval("SELECT current_setting($1)", n) for n in names]
+            return [await tx.fetchval("SELECT current_setting($1)", n) for n in callers]
         with _bound(org):
+            await p._txn(t).run(lambda tx: tx.fetch("SELECT set_config(n, v, true) FROM unnest($1::text[], $2::text[]) AS s(n, v)", list(callers), list(callers.values())))
             before = await p._txn(t).run(settings)
             rows = await p.get_neighbors_for_nodes_by_relationship_types(["hub"], "blocks", ["CALLS"], "inbound", limit=10, after="", transaction=t)
             rows += await p.get_neighbors_for_nodes_by_relationship_types(["hub"], "blocks", ["CALLS"], "inbound", limit=10, after=rows[-1]["cursor"], transaction=t)
             after = await p._txn(t).run(settings)
-        assert len(rows) == 20 and before == after and after[0] == "on" and after[3] != "force_generic_plan", (before, after)
+        assert len(rows) == 20 and before == after == list(callers.values()), (before, after)
     finally:
         with _bound(org):
             await p.rollback_transaction(t)

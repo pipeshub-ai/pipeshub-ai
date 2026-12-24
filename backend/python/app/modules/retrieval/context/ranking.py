@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import TYPE_CHECKING, Any, Final
 
@@ -31,6 +32,17 @@ def rank_units(units: list[Unit], limit: int | None = None) -> list[Unit]:
         )
     ]
     return ranked if limit is None else ranked[: max(limit, 0)]
+
+
+def carrying_order(units: list[Unit]) -> list[Unit]:
+    """Copies of ``units`` whose scores sort into the order given: each keeps its score, raised where needed to just
+    above the ones after it. For an order a reranker chose, since what cuts or trims later ranks by score."""
+    top = -math.inf
+    carried: list[Unit] = []
+    for unit in reversed(units):
+        top = max(unit_score(unit) or 0.0, math.nextafter(top, math.inf))
+        carried.append({**unit, "score": top})
+    return carried[::-1]
 
 
 def code_first(units: list[Unit], records: Mapping[str, Any]) -> list[Unit]:
