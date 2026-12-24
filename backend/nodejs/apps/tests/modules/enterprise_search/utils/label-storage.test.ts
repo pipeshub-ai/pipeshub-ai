@@ -17,7 +17,7 @@ import { labelContentHash } from '../../../../src/modules/enterprise_search/serv
 import { LEGACY_LABEL_VER } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label.types'
 import type { IAIResponse, IChatSessionDocument } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { InMemoryChatStore, settle } from '../controller/chat-test-harness'
-import { appConfig, Flow, flows, RUN, Run, startStream } from '../controller/streaming-flows'
+import { appConfig, Flow, flows, RUN, Run, startStream, overFailure } from '../controller/streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { asRequestUser } from '../../../helpers/request-org-context'
@@ -104,7 +104,7 @@ describe('answer labels in storage', () => {
   describe('a run that fails', () => {
     for (const flow of flows) {
       it(`${flow.name}: the label the AI backend sent with its error is stored on the error row, and never sent on`, async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('RUN_ERROR', { runId: RUN, message: 'The model is down.', code: 'internal_error', provenance: DANAS_LABEL })
         run.ai.finish()
         await run.res.ended
@@ -119,7 +119,7 @@ describe('answer labels in storage', () => {
       })
 
       it(`${flow.name}: an error sent with no label leaves the row its asker's alone`, async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         run.ai.send('RUN_ERROR', { runId: RUN, message: 'The model is down.', code: 'internal_error' })
         run.ai.finish()
         await run.res.ended
