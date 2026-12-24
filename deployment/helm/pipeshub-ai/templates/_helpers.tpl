@@ -3178,6 +3178,23 @@ release, rolling beside them, never receives a call.
 {{- end }}
 
 {{- define "pipeshub-ai.paidCallsPort" -}}8094{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsSecret" -}}{{ ((.Values.parsing).paidCalls).tlsSecretName | default "" }}{{- end }}
+{{- define "pipeshub-ai.paidCallsScheme" -}}{{ if include "pipeshub-ai.paidCallsTlsSecret" . }}https{{ else }}http{{ end }}{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsMount" -}}
+{{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+- name: paid-calls-tls
+  mountPath: /etc/paid-calls-tls
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsVolume" -}}
+{{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+- name: paid-calls-tls
+  secret:
+    secretName: {{ include "pipeshub-ai.paidCallsTlsSecret" . | quote }}
+    defaultMode: 0440
+{{- end }}
+{{- end }}
 
 {{/* parsing.podMode, validated: only the two values the parsing service accepts. */}}
 {{- define "pipeshub-ai.podMode" -}}

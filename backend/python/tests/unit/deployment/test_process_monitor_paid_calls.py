@@ -38,3 +38,8 @@ def test_a_malformed_flag_stops_the_container_before_anything_is_waited_for(tmp_
 def test_the_port_follows_paid_calls_port(tmp_path: pathlib.Path) -> None:
     _, lines, out = _run(tmp_path, "0", {"PAID_CALLS_ENABLED": "true", "PAID_CALLS_PORT": "9094"})
     assert any("localhost:9094/health" in ln for ln in lines), out
+
+
+def test_a_mounted_certificate_makes_the_health_wait_use_https(tmp_path: pathlib.Path) -> None:
+    _, lines, out = _run(tmp_path, "0", {"PAID_CALLS_ENABLED": "true", "PAID_CALLS_TLS_CERT_FILE": "/etc/paid-calls-tls/tls.crt"})
+    assert any("https://localhost:8094/health" in ln for ln in lines), out

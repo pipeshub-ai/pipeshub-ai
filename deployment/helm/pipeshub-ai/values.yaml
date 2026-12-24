@@ -1704,6 +1704,13 @@ parsing:
   # application first (the endpoint and its Service selector ship in it), then set remotePaidCore. Rolling back is
   # setting remoteLegacy; the cache keys are the same. Nothing else is accepted.
   podMode: remoteLegacy
+  # The paid-call hop carries the parse grant, the run reference and page images across the pod network. With
+  # paidCalls.tlsSecretName set, the endpoint serves HTTPS and the parsing pods call https://<service> and check its
+  # certificate against the secret's ca.crt. The secret holds tls.crt, tls.key and ca.crt, in the release's namespace; the
+  # certificate must name the <fullname>-paid-calls Service (<name>, <name>.<namespace>.svc). Empty: plain HTTP, which is
+  # for a cluster whose pod network is already encrypted (a service mesh with mTLS, or an encrypting CNI).
+  paidCalls:
+    tlsSecretName: ""
   # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
   # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
   # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in

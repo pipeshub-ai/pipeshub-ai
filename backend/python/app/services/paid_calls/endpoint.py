@@ -80,6 +80,7 @@ from app.services.paid_calls.run_state import RedisRunScope, RunState, RunStore
 from app.services.paid_calls.table_sites import check_variables
 from app.services.paid_calls.vlm_page import read_vlm_page
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
+from harness_core.contracts.canonical_json import CanonicalJsonError, canonical_digest
 
 if TYPE_CHECKING:
     from app.services.paid_calls.ceilings import SpendCeilings
@@ -422,7 +423,10 @@ async def table_call(
         variables = body.get("variables")
         site = check_variables(purpose, variables)
         _state, run_id, scope = await _open_scope(deps, grant, run_ref or "")
-        digest = hashlib.sha256(json.dumps([purpose.value, variables], sort_keys=True).encode()).hexdigest()
+        try:
+            digest = canonical_digest([purpose.value, variables]).removeprefix("sha256:")
+        except CanonicalJsonError:
+            raise PaidCallRefused("bad_variables") from None
         rows = len(variables["keys"]) if purpose is TablePurpose.TABLE_ROWS else 0
 
         async def charge(_kind: str) -> None:

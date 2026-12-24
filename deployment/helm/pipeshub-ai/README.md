@@ -1022,10 +1022,17 @@ stays unavailable, that parse fails as a transient error and is retried like any
 `MAX_DELIVERY_ATTEMPTS` (default 3), because the parse had already started and the record itself may be what made the
 endpoint fail. An outage that outlasts those attempts fails the record; reindex it once the endpoint is back.
 
-The parsing pods call the endpoint over plain HTTP inside the cluster, as they do the chart's other internal services.
-The call carries a short-lived parse grant bound to one record, and page images or table text. Where pod-to-pod traffic
-must be encrypted, run a service mesh with mTLS between the parsing and application pods. An HTTPS endpoint is verified
-against its configured host name, never a pod's address.
+The call carries a short-lived parse grant bound to one record, and page images or table text, so the hop should be
+encrypted. Two ways, one of which is required where pod-to-pod traffic is not already encrypted:
+
+- `parsing.paidCalls.tlsSecretName`: a Secret in the release's namespace with `tls.crt`, `tls.key` and `ca.crt`. The
+  endpoint then serves HTTPS, and the parsing pods call `https://<fullname>-paid-calls:8094` and verify its certificate
+  against `ca.crt` (verification is never off). The certificate must name the Service (`<fullname>-paid-calls`,
+  `<fullname>-paid-calls.<namespace>.svc`). An HTTPS endpoint is verified against its configured host name, never a
+  pod's address. Rotate by replacing the Secret and restarting the application and parsing pods.
+- Leave it empty (plain HTTP, as the chart's other internal Services) only on a cluster whose pod network is encrypted: a
+  service mesh with mTLS between the parsing and application pods, or an encrypting CNI. NetworkPolicy limits who can
+  connect; it does not encrypt.
 
 Upgrade in this order: roll the application first (it ships the endpoint, its Service and the pod label the Service
 selects, so a pod of the previous release never receives a call), then set `parsing.podMode=remotePaidCore`. To go back,

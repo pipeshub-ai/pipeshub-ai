@@ -131,7 +131,10 @@ cpu_ticks() {
 # wait_ready <name> <pid> <health url>: 0 once the URL answers, 1 if the process died, hung or took too long.
 wait_ready() {
     local name=$1 pid=$2 url=$3
-    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit
+    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit insecure_loopback=""
+    # The paid-call endpoint serves a certificate for its Service name; this check dials its own pod over loopback, so it
+    # checks that the port answers, not who does.
+    case "$url" in https://localhost[:/]*) insecure_loopback="-k" ;; esac
 
     log "Waiting for $name health check..."
     while true; do
@@ -139,7 +142,7 @@ wait_ready() {
         request_limit=$((STARTUP_MAX_SECONDS - (SECONDS - began)))
         [ "$request_limit" -le "$STARTUP_STALL_SECONDS" ] || request_limit=$STARTUP_STALL_SECONDS
         [ "$request_limit" -ge 1 ] || request_limit=1
-        if curl -s -f --max-time "$request_limit" "$url" > /dev/null 2>&1; then
+        if curl -s -f $insecure_loopback --max-time "$request_limit" "$url" > /dev/null 2>&1; then
             log "$name health check passed after $((SECONDS - began))s!"
             return 0
         fi
@@ -362,6 +365,10 @@ model_gateway_enabled() {
 # parsing.enabled; it is off everywhere else.
 paid_calls_enabled() {
     env_flag PAID_CALLS_ENABLED false
+}
+
+paid_calls_scheme() {
+    if [ -n "${PAID_CALLS_TLS_CERT_FILE:-}" ]; then echo https; else echo http; fi
 }
 
 spawn_paid_calls() {
@@ -636,7 +643,7 @@ wait_url_ready() {
 # The endpoint is waited for here, once, like the services above; it is not part of continuous readiness (a pod
 # whose endpoint restarts stays Ready, and the monitor restarts the endpoint below).
 if paid_calls_enabled; then
-    await_services "Paid-call endpoint" "$PAID_CALLS_PID" "http://localhost:${PAID_CALLS_PORT:-8094}/health" || exit 1
+    await_services "Paid-call endpoint" "$PAID_CALLS_PID" "$(paid_calls_scheme)://localhost:${PAID_CALLS_PORT:-8094}/health" || exit 1
 fi
 
 # The first failed wait ends the monitor, as it did when the waits were serial.

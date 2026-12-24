@@ -59,6 +59,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', 'AI_SETTINGS_UNAVAILABLE_REASON'): 1,  # a key of a 424 answer's details, not a record's reason
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
     ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
+    ('api/routes/parsing.py', 'dict', "'paid_calls_unavailable'"): 1,  # a 424 answer's detail the indexing side retries on; never a record's reason
+    ('api/routes/parsing.py', 'dict', 'reason'): 1,  # the detail of a 422 refusal of a paid call, named by the paid-call error contract
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/skills.py', 'dict', 'r'): 2,  # why an imported package leaves a file out: the import preview's answer, never a record's
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
@@ -402,6 +404,10 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'retry_reason(last_exception)'): 1,
     ('services/messaging/lease.py', 'attribute', 'reason'): 1,
     ('services/messaging/postgres/consumer.py', 'dict', "'claim_lost'"): 1,
+    ('services/paid_calls/caps.py', 'dict', 'self.ocr.reason'): 1,  # a field of the plan's wire form, the OCR route's name for its choice; never a record's
+    ('services/paid_calls/grant.py', 'attribute', 'reason'): 1,  # why a parse grant was rejected, in the error answer; never a record's
+    ('services/paid_calls/interface.py', 'attribute', 'reason'): 1,  # why the endpoint refused a call, in the error answer; never a record's
+    ('services/paid_calls/paths.py', 'dict', 'type(exc).__name__'): 1,  # the counter key of a record's path in the health answer; never a record's
     ('services/parsing/wait_reason.py', 'dict', 'None'): 3,
     ('services/parsing/wait_reason.py', 'dict', 'WAITING_FOR_PARSING_CAPACITY'): 2,
     ('services/permissions/errors.py', 'attribute', 'reason'): 1,

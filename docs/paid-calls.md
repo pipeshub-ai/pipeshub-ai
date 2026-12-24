@@ -40,6 +40,7 @@ parser asks for a purpose; it never names a model, a prompt or a cache key. Two 
 - One endpoint process per application pod, with its own admission by bytes in flight (`admission.py`), not inside indexing.
 - The Service selects the pod label `pipeshub.ai/paid-calls`, which only this release's application pods carry, so a pod
   of the previous release never receives a call. The chart cannot compare versions (one image, no `lookup` under GitOps).
+- The hop is encrypted by `parsing.paidCalls.tlsSecretName` (`PAID_CALLS_TLS_CERT_FILE` and `PAID_CALLS_TLS_KEY_FILE` on the endpoint, `PAID_CALLS_CA_FILE` on the client; one of the two files alone stops the start). Without it the hop is plain HTTP and the cluster must encrypt its pod network. Certificate checks are never turned off.
 - `usagePayer`, budgets and usage are edition seams; the shared code names none of them.
 
 ## Tests

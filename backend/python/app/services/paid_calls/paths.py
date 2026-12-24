@@ -20,6 +20,7 @@ import collections
 import ipaddress
 import logging
 import os
+import ssl
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PAID_CALLS_URL_ENV = "PAID_CALLS_URL"
+#: The authority an HTTPS endpoint's certificate must chain to (PEM). Unset: the system's trust store.
+PAID_CALLS_CA_ENV = "PAID_CALLS_CA_FILE"
 DEFAULT_PAID_CALLS_URL = "http://localhost:8094"
 
 #: The OCR routes core serves. ``azure_di`` waits for the rebase on the OCR resolver; ``gpu_local`` stays legacy.
@@ -77,11 +80,17 @@ def _endpoint_resolver(url: str) -> Callable[[], Any]:
 def new_remote_client() -> RemotePaidCalls:
     url = os.environ.get(PAID_CALLS_URL_ENV, DEFAULT_PAID_CALLS_URL)
     client = httpx.AsyncClient(
+        verify=_verify_setting(os.environ.get(PAID_CALLS_CA_ENV, "").strip()),
         timeout=httpx.Timeout(300.0, connect=3.0),
         # No kept-alive connection: each call is balanced again, so a pod that stopped serving is not pinned.
         limits=httpx.Limits(max_keepalive_connections=0),
     )
     return RemotePaidCalls(base_urls=_endpoint_resolver(url), client=client, tls_server_name=tls_server_name(url))
+
+
+def _verify_setting(ca_file: str) -> ssl.SSLContext | bool:
+    """Certificate verification against the configured authority; the system's store when none is named. Never off."""
+    return ssl.create_default_context(cafile=ca_file) if ca_file else True
 
 
 def tls_server_name(url: str) -> str | None:

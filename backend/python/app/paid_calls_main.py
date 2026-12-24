@@ -6,7 +6,8 @@ cache, under the grant's identity. See ``app/services/paid_calls/AGENTS.md``.
 """
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+import os
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
@@ -35,6 +36,20 @@ from app.utils.process_hardening import mark_process_non_dumpable
 
 logger = logging.getLogger("paid_calls_main")
 
+#: The endpoint serves TLS when the pod mounts a certificate and key (the chart's ``parsing.paidCalls.tlsSecretName``): the
+#: grant, the run reference and the page images cross the cluster network on this hop.
+TLS_CERT_ENV = "PAID_CALLS_TLS_CERT_FILE"
+TLS_KEY_ENV = "PAID_CALLS_TLS_KEY_FILE"
+
+
+def tls_options(env: Mapping[str, str]) -> dict[str, str]:
+    """uvicorn's TLS arguments from the environment: none for plain HTTP, both files for TLS. One of the two is a
+    misconfiguration that stops the start rather than serving a plaintext port the operator believes is encrypted."""
+    cert, key = env.get(TLS_CERT_ENV, "").strip(), env.get(TLS_KEY_ENV, "").strip()
+    if bool(cert) != bool(key):
+        raise RuntimeError(f"{TLS_CERT_ENV} and {TLS_KEY_ENV} must be set together")
+    return {"ssl_certfile": cert, "ssl_keyfile": key} if cert else {}
+
 check_runtime_settings()
 
 # The same DI container as the other model-calling services: a configuration service over the encrypted store.
@@ -58,6 +73,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app_container = await _get_initialized_container()
     config_service = app_container.config_service()
     app_logger = app_container.logger()
+    from app.modules.indexing.replay_set import check_main_redis_eviction_policy
+
+    # Run state, the reply memo and the spend counters live in this Redis: an evicting policy would drop them mid-run.
+    await check_main_redis_eviction_policy(config_service, app_logger, "paid_calls")
     from app.modules.pipeline.ai_mode import install_indexing_gate
 
     install_indexing_gate(config_service)
@@ -99,6 +118,7 @@ def run(host: str | None = None, port: int | None = None) -> None:
         host=host or bind_host(),
         port=port if port is not None else bind_port(8094, "PAID_CALLS_PORT"),
         log_level="info",
+        **tls_options(os.environ),
     )
 
 

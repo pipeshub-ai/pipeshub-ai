@@ -123,6 +123,33 @@ class PaidCalls(unittest.TestCase):
         _, env = parsing_pod(*ON)
         self.assertFalse({"PAID_CALLS_TABLE_CALLS_PER_RECORD", "PAID_CALLS_TABLE_ROWS_PER_RECORD"} & set(env))
 
+    def test_a_tls_secret_encrypts_the_hop_on_both_sides(self) -> None:
+        tls = ("--set", "parsing.paidCalls.tlsSecretName=paid-calls-tls")
+        rendered = docs(*ON, *tls)
+        pod = app_pod(rendered)
+        env = {e["name"]: e.get("value") for e in pod["spec"]["containers"][0]["env"]}
+        self.assertEqual(env["PAID_CALLS_TLS_CERT_FILE"], "/etc/paid-calls-tls/tls.crt")
+        self.assertEqual(env["PAID_CALLS_TLS_KEY_FILE"], "/etc/paid-calls-tls/tls.key")
+        parsing = next(d for d in rendered if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-parsing"))
+        parsing_spec = parsing["spec"]["template"]["spec"]
+        parsing_env = {e["name"]: e.get("value") for e in parsing_spec["containers"][0]["env"]}
+        self.assertEqual(parsing_env["PAID_CALLS_URL"], "https://ci-pipeshub-ai-paid-calls:8094")
+        self.assertEqual(parsing_env["PAID_CALLS_CA_FILE"], "/etc/paid-calls-tls/ca.crt")
+        for spec in (pod["spec"], parsing_spec):
+            volume = next(v for v in spec["volumes"] if v["name"] == "paid-calls-tls")
+            self.assertEqual(volume["secret"]["secretName"], "paid-calls-tls")
+            mount = next(m for m in spec["containers"][0]["volumeMounts"] if m["name"] == "paid-calls-tls")
+            self.assertEqual((mount["mountPath"], mount["readOnly"]), ("/etc/paid-calls-tls", True))
+
+    def test_without_a_tls_secret_the_hop_is_plain_http_and_mounts_nothing(self) -> None:
+        rendered = docs(*ON)
+        pod = app_pod(rendered)
+        names = {e["name"] for e in pod["spec"]["containers"][0]["env"]}
+        self.assertFalse({"PAID_CALLS_TLS_CERT_FILE", "PAID_CALLS_TLS_KEY_FILE"} & names)
+        self.assertNotIn("paid-calls-tls", [v["name"] for v in pod["spec"]["volumes"]])
+        _, env = parsing_pod(*ON)
+        self.assertNotIn("PAID_CALLS_CA_FILE", env)
+
 
 if __name__ == "__main__":
     unittest.main()

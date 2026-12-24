@@ -168,7 +168,11 @@ spec:
             - name: PARSING_POD_MODE
               value: {{ include "pipeshub-ai.podMode" . | quote }}
             - name: PAID_CALLS_URL
-              value: {{ printf "http://%s:%s" (include "pipeshub-ai.paidCallsName" .) (include "pipeshub-ai.paidCallsPort" .) | quote }}
+              value: {{ printf "%s://%s:%s" (include "pipeshub-ai.paidCallsScheme" .) (include "pipeshub-ai.paidCallsName" .) (include "pipeshub-ai.paidCallsPort" .) | quote }}
+            {{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+            - name: PAID_CALLS_CA_FILE
+              value: /etc/paid-calls-tls/ca.crt
+            {{- end }}
             # The pod runs no Node app. The stored endpoints name Node as http://localhost:3001 (its own pod's address), so the
             # service puts this address over the Node-served ones: the application Service, which serves Node on 3001.
             - name: PIPESHUB_NODE_ENDPOINT
@@ -220,6 +224,7 @@ spec:
               mountPath: /root/.local
             {{- /* appEnv names the etcd client certificate and the root-key file; both live here as on the app pods. */}}
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -282,6 +287,7 @@ spec:
       {{- end }}
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         - name: app-logs
           emptyDir: {}
