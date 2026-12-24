@@ -459,6 +459,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
 )
@@ -8486,6 +8487,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return self._neo4j_to_arango_node(results[0]["u"], CollectionNames.USERS.value, in_place=True)
         return None
 
+    @reads_changed_peers_again
     async def apply_verified_user_email(
         self,
         user_id: str,

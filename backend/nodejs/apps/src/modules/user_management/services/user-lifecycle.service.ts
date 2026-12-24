@@ -132,6 +132,7 @@ export async function transferProjects(
   heirUserId: string,
   onlyIds?: string[],
   signal?: AbortSignal,
+  onMemberDropped?: (projectId: string, role: HeirProjectRole['role']) => void,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
   return getProjectRepository().transferOwner(
@@ -140,6 +141,7 @@ export async function transferProjects(
     heirUserId,
     onlyIds,
     signal,
+    onMemberDropped,
   );
 }
 
@@ -235,23 +237,23 @@ async function removeAsOrg(
     return { heirUserId: null, handedOverProjects: [], heirProjectRoles: [] };
   const heirUserId = await pickHeir(orgId, userId, opts.actorUserId);
   await handOverUserApps(orgId, userId, heirUserId);
-  // Read before the move, which drops the new owner's member row.
-  const owned =
-    heirUserId || opts.deleteData ? await ownedProjects(orgId, userId) : [];
   const onlyIds = opts.deleteData
-    ? owned.filter(isSharedProject).map((p) => p._id)
+    ? (await ownedProjects(orgId, userId))
+        .filter(isSharedProject)
+        .map((p) => p._id)
     : undefined;
+  // From the move itself: a member who left just before it is not put back by a restore.
+  const heirProjectRoles: HeirProjectRole[] = [];
   const handedOverProjects = heirUserId
-    ? await transferProjects(orgId, userId, heirUserId, onlyIds)
+    ? await transferProjects(
+        orgId,
+        userId,
+        heirUserId,
+        onlyIds,
+        undefined,
+        (projectId, role) => heirProjectRoles.push({ projectId, role }),
+      )
     : [];
-  const heirProjectRoles = owned.flatMap((p) => {
-    const role = p.members.find(
-      (m) => m.principalType === 'user' && m.principalId === heirUserId,
-    )?.role;
-    return role && handedOverProjects.includes(p._id)
-      ? [{ projectId: p._id, role }]
-      : [];
-  });
   return { heirUserId, handedOverProjects, heirProjectRoles };
 }
 
@@ -278,29 +280,32 @@ export async function giveBackProjects(
     const owned = new Map(
       (await ownedProjects(orgId, userId)).map((p) => [p._id, p]),
     );
-    for (const { projectId, role } of heirProjectRoles) {
+    // What the heir is there by now stays.
+    const missing = heirProjectRoles.filter(({ projectId }) => {
       const project = owned.get(projectId);
-      // Put back once; what the heir is there by now stays.
-      if (
-        !project ||
-        !ids.includes(projectId) ||
-        memberKbRole(project, heirUserId)
-      )
-        continue;
+      return (
+        project && ids.includes(projectId) && !memberKbRole(project, heirUserId)
+      );
+    });
+    // Each is put back once: from here on a member the owner removes is not put back by another run.
+    const keep = async (left: HeirProjectRole[]): Promise<void> => {
+      if (purge.restoredAt !== undefined)
+        await getUserRepository().setOpenRestore(
+          orgId,
+          userId,
+          purge.restoredAt,
+          left.length > 0 ? { ...rest, heirProjectRoles: left } : rest,
+        );
+    };
+    if (missing.length < heirProjectRoles.length) await keep(missing);
+    for (const [i, { projectId, role }] of missing.entries()) {
       await projects.upsertMembers(
         projectId,
         [{ principalId: heirUserId, principalType: 'user', role }],
         userId,
       );
+      await keep(missing.slice(i + 1));
     }
-    // From here on a member the owner removes is not put back by another run.
-    if (purge.restoredAt !== undefined)
-      await getUserRepository().setOpenRestore(
-        orgId,
-        userId,
-        purge.restoredAt,
-        rest,
-      );
   }
   // Read after the members are back: their rows say what the heir still is there.
   const linked = await projects.listWithLinkedKb(orgId, ids);

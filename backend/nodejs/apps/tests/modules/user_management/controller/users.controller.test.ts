@@ -3319,8 +3319,8 @@ describe('UserController', () => {
 
       beforeEach(() => {
         order = [];
-        // The person is the caller here, so another admin is the heir.
-        (MongoUserRepository.prototype.listAdminIds as sinon.SinonStub).resolves([heir]);
+        // An admin other than the person removed: there is an heir.
+        req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
         mockUser.purge = { heirUserId: heir, handedOverProjects: ['p1'], restoredAt: 7 };
         sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
         sinon.stub(Users, 'updateOne').resolves({} as any);
@@ -4269,8 +4269,10 @@ describe('UserController', () => {
       const events = mockEventService.publishEvent.getCalls().map((call: sinon.SinonSpyCall) => call.args[0].payload);
       const of = (id: string) => events.find((p: { userId: string }) => p.userId === id);
       expect(of('du1')).to.deep.include({ restored: true, heirUserId: heir, returnedCollections: [{ id: 'kb1', heirRole: null }] });
-      expect(of('du2')).to.include({ restored: true });
-      expect(of('du2')).to.not.have.any.keys('heirUserId', 'returnedCollections');
+      // Nothing came back with this one, and the event says so. Every other field is what a consumer that does not know the list reads.
+      expect(of('du2')).to.deep.equal({
+        orgId: req.user.orgId, userId: 'du2', email: 'other@test.com', syncAction: 'immediate', restored: true, returnedCollections: [],
+      });
     });
 
     describe('two people restored at once', () => {
@@ -4375,6 +4377,10 @@ describe('UserController', () => {
           transferOwner: sinon.stub().resolves([]), // the earlier request moved it
           listWithLinkedKb: sinon.stub().resolves([{ _id: 'p1', userId: id, linkedKnowledgeBaseId: 'kb1', members: [] }]),
         } as never);
+        sinon.stub(UserCredentials, 'find').returns({
+          select: () => ({ lean: () => ({ exec: async () => [] }) }),
+        } as any);
+        sinon.stub(UserGroups, 'updateOne').resolves({} as any);
         mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
       });
 
@@ -4391,12 +4397,6 @@ describe('UserController', () => {
           req.body = { emails: [open.email], groupIds: [] };
           stubActorAsOrgAdmin();
           sinon.stub(Users, 'find').resolves([{ ...open, hasLoggedIn }] as any);
-          sinon.stub(UserGroups, 'updateOne').resolves({} as any);
-          sinon.stub(UserCredentials, 'find').returns({
-            select: sinon.stub().returnsThis(),
-            lean: sinon.stub().returnsThis(),
-            exec: sinon.stub().resolves([]),
-          } as any);
           await controller.addManyUsers(req, res, next);
           expect(mockEventService.publishEvent.callCount).to.equal(1);
           expectFinished();

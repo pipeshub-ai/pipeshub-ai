@@ -11,6 +11,7 @@ import type {
   ProjectDto,
   ProjectListQuery,
   ProjectMemberInput,
+  ProjectMemberRole,
   ProjectPatch,
   ProjectRepository,
 } from './types';
@@ -396,6 +397,7 @@ export class MongoProjectRepository implements ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]> {
     const filter = {
       orgId: new Types.ObjectId(orgId),
@@ -418,15 +420,21 @@ export class MongoProjectRepository implements ProjectRepository {
     // One conditional write per project: a concurrent transfer that moved it first is not reported twice.
     for (const { _id } of owned) {
       signal?.throwIfAborted();
-      const r = await Project.updateOne(
+      const before = await Project.findOneAndUpdate(
         { ...filter, _id },
         {
           $set: { userId: to },
           // The owner is implicit, never a member row.
           $pull: { members: { principalType: 'user', principalId: to } },
         },
+        { new: false },
+      ).lean();
+      if (!before) continue;
+      moved.push(String(_id));
+      const row = before.members.find(
+        (m) => m.principalType === 'user' && String(m.principalId) === toUserId,
       );
-      if (r.modifiedCount === 1) moved.push(String(_id));
+      if (row) onMemberDropped?.(String(_id), row.role);
     }
     return moved;
   }

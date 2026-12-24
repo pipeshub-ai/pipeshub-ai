@@ -2376,8 +2376,9 @@ export class UserController {
       if (!req.user) {
         throw new NotFoundError('User not found');
       }
-      const org = await getOrgRepository().getLive(req.user.orgId as string);
-      const user = await getUserRepository().getForEdit(req.user.orgId, id);
+      const orgId = req.user.orgId;
+      const org = await getOrgRepository().getLive(orgId as string);
+      const user = await getUserRepository().getForEdit(orgId, id);
       if (!user) {
         throw new NotFoundError('User not found');
       }
@@ -2392,15 +2393,14 @@ export class UserController {
           'This account is deactivated. Reactivate it before you send the invite again.',
         );
       }
-
-      const email = user?.email;
-      const inviter = req.user?.fullName as string | undefined;
-      const userId = req.user?.userId;
-      const orgId = req.user?.orgId;
       if (user.purge?.restoredAt !== undefined) {
         const failure = await this.finishRestore(orgId as string, user);
         if (failure) throw failure;
       }
+
+      const email = user?.email;
+      const inviter = req.user?.fullName as string | undefined;
+      const userId = req.user?.userId;
       const authToken = fetchConfigJwtGenerator(
         userId as string,
         orgId as string,
@@ -3234,8 +3234,9 @@ export class UserController {
     let returned: Partial<UserAddedEvent> = {};
     try {
       const returnedCollections = await giveBackProjects(orgId, userId, purge);
+      returned = { returnedCollections };
       if (returnedCollections.length > 0 && purge?.heirUserId)
-        returned = { heirUserId: purge.heirUserId, returnedCollections };
+        returned.heirUserId = purge.heirUserId;
     } catch (error) {
       report('Projects not given back to the restored user', error);
       returned = { projectsToFollow: true };

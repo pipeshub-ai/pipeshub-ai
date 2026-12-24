@@ -132,7 +132,7 @@ async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looke
     svc._schedule_connector_link = MagicMock()
     assert await svc._handle_user_added(_event(restored=True)) is True
     assert give_back.await_args.args[2:] == ("org-1", "u1", "uk")
-    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": {}, "projects_to_follow": False}
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": None, "projects_to_follow": False}
     assert order == ["give_back", "default_kb"]
     # Any other add of a known user (a rename, an invite resent) reads no record.
     assert await svc._handle_user_added(_event()) is True
@@ -140,8 +140,10 @@ async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looke
     projects = [{"id": "kb-1", "heirRole": "WRITER"}, {"id": "kb-2", "heirRole": None}]
     assert await svc._handle_user_added(_event(restored=True, heirUserId="admin1", returnedCollections=projects)) is True
     assert give_back.await_args.kwargs == {"heir_user_id": "admin1", "returned": {"kb-1": "WRITER", "kb-2": None}, "projects_to_follow": False}
+    assert await svc._handle_user_added(_event(restored=True, returnedCollections=[])) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": {}, "projects_to_follow": False}
     assert await svc._handle_user_added(_event(restored=True, projectsToFollow=True)) is True
-    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": {}, "projects_to_follow": True}
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": None, "projects_to_follow": True}
 
 
 @pytest.mark.parametrize(("kind", "deletes"), [("service", 1), ("human", 0)])

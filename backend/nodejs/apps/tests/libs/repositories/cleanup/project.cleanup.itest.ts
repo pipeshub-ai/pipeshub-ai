@@ -17,7 +17,11 @@ describeStores('project clean-up', (s) => {
     const gone = await projects.create(org, from, { ...base, name: 'Gone' });
     await projects.markDeleted(gone._id, from);
     const elsewhere = await projects.create(s.newId(), from, { ...base, name: 'Other org' });
-    expect(await projects.transferOwner(org, from, to)).to.deep.equal([p._id]);
+    const alone = await projects.create(org, from, { ...base, name: 'Nobody else' });
+    const dropped: string[][] = [];
+    const ids = await projects.transferOwner(org, from, to, undefined, undefined, (id, role) => dropped.push([id, role]));
+    expect(ids).to.have.members([p._id, alone._id]);
+    expect(dropped, 'the row of the new owner, and nobody else\'s').to.deep.equal([[p._id, 'editor']]);
     const moved = await projects.getLive(p._id);
     expect(moved).to.include({ userId: to });
     expect(moved!.members.map((m) => m.principalId)).to.deep.equal([viewer]);
