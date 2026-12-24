@@ -19,6 +19,7 @@ from app.sandbox.artifact_cleanup import (
     stop_cleanup_task,
 )
 from app.sandbox.roots import BROKER, sandbox_root
+from tests.support.eventually import until
 from tests.support.settle import settle
 
 
@@ -663,10 +664,7 @@ class TestTheLoopRepairsPendingArtifacts:
 
         task = mod.start_cleanup_task(graph, blob_store)
         try:
-            async def repaired_or_failed() -> None:
-                while graph.records["art-1"].get("reason") is not None and not errors() and not task.done():
-                    await asyncio.sleep(0.01)
-            await settle(repaired_or_failed())
+            assert await until(lambda: graph.records["art-1"].get("reason") is None or bool(errors()) or task.done())
         finally:
             mod.stop_cleanup_task()
             with contextlib.suppress(asyncio.CancelledError):
@@ -682,7 +680,12 @@ class TestTheLoopRepairsPendingArtifacts:
     async def test_the_loop_does_not_run_under_the_org_of_its_caller(self, monkeypatch) -> None:
         """The task starts detached: work started from inside a request never serves every later pass as that org."""
         import app.sandbox.artifact_cleanup as mod
-        from app.core.org_context import MissingOrgContext, OrgContext, bind, current_or_system
+        from app.core.org_context import (
+            MissingOrgContext,
+            OrgContext,
+            bind,
+            current_or_system,
+        )
 
         seen: list[str] = []
 
@@ -698,10 +701,7 @@ class TestTheLoopRepairsPendingArtifacts:
         with bind(OrgContext("org-1", "user-1", "user", "jwt", "r-1")):
             task = mod.start_cleanup_task()
         try:
-            async def swept() -> None:
-                while not seen:
-                    await asyncio.sleep(0.01)
-            await settle(swept())
+            assert await until(lambda: bool(seen))
         finally:
             mod.stop_cleanup_task()
             with contextlib.suppress(asyncio.CancelledError):

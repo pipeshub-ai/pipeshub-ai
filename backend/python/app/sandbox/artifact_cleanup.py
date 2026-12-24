@@ -19,6 +19,8 @@ import shutil
 import time
 from typing import Any
 
+from app.core.org_context import spawn_detached
+from app.core.org_jobs import for_each_org
 from app.sandbox import roots
 
 logger = logging.getLogger(__name__)
@@ -138,6 +140,18 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any) -> i
     return reconciled
 
 
+async def _reconcile_each_org(graph_provider: Any, blob_store: Any) -> int:  # noqa: ANN401
+    """``reconcile_pending_artifacts`` once per org, under that org's context: the store answers a records read only
+    for the org it is bound to. Returns how many artifacts were repaired."""
+    repaired: list[int] = []
+
+    async def one(_org_id: str) -> None:
+        repaired.append(await reconcile_pending_artifacts(graph_provider, blob_store))
+
+    await for_each_org(graph_provider, "artifact_reconcile", one, logger)
+    return sum(repaired)
+
+
 def _get_ttl_seconds() -> int:
     try:
         hours = float(os.environ.get("ARTIFACT_TEMP_TTL_HOURS", str(DEFAULT_TTL_HOURS)))
@@ -217,7 +231,7 @@ async def _cleanup_loop(graph_provider: Any = None, blob_store: Any = None) -> N
                 logger.info("Artifact cleanup: removed %d expired directories", total_removed)
 
             if graph_provider is not None and blob_store is not None:
-                reconciled = await reconcile_pending_artifacts(graph_provider, blob_store)
+                reconciled = await _reconcile_each_org(graph_provider, blob_store)
                 if reconciled > 0:
                     logger.info("Artifact cleanup: reconciled %d pending artifacts", reconciled)
 
@@ -241,7 +255,7 @@ def start_cleanup_task(graph_provider: Any = None, blob_store: Any = None) -> as
     if _cleanup_task is not None and not _cleanup_task.done():
         return _cleanup_task
 
-    _cleanup_task = asyncio.create_task(_cleanup_loop(graph_provider, blob_store))
+    _cleanup_task = spawn_detached(_cleanup_loop(graph_provider, blob_store), name="artifact_cleanup")
     return _cleanup_task
 
 
