@@ -40,6 +40,33 @@ describe('CIT-3: recording the verifier results', () => {
     expect(version).to.equal(MAX_WRITE_ATTEMPTS);
   });
 
+  it("a result that lost to another check's result of the same status and revision is dropped, not written over it", async () => {
+    const row = (version: number, lastVerifiedAt: Date): CitationVerification => ({
+      citationId: 'c1',
+      status: 'verified',
+      lastVerifiedAt,
+      verifiedRevision: null,
+      checks: [],
+      policy: { mode: 'on_event', maxAgeMs: null },
+      lastAttemptAt: lastVerifiedAt,
+      lastAttemptStatus: 'verified',
+      version,
+    });
+    // Read at version 1; another check then recorded verified/null again: only the result's time tells them apart.
+    const reads = [row(1, new Date('2026-12-24T10:00:00.000Z')), row(2, new Date('2026-12-24T10:00:00.250Z'))];
+    let writes = 0;
+    const writer: CitationVerificationWriter = {
+      getVerifications: async () => new Map([['c1', reads.shift()!]]),
+      recordVerification: async () => {
+        writes += 1;
+        return false;
+      },
+    };
+    const slower = { ...result, verifiedRevision: null };
+    expect(await recordVerificationResults(ORG, [slower], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect(writes).to.equal(1);
+  });
+
   it('a write the store refuses costs no other result its write; the failure is counted and logged once, without its text', async () => {
     const warn = sinon.stub(Logger.prototype, 'warn');
     try {

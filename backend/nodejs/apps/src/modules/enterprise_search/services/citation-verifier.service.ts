@@ -21,9 +21,16 @@ export interface RecordedResults {
   failed: number;
 }
 
-/** The part of a row a result is decided against: another check that changed it decided something else. */
+/**
+ * Which recorded result a row holds. `lastVerifiedAt` is the store's time of that result and only a result moves it (a
+ * failed read does not), so a re-check that recorded the same status and revision still reads as another result.
+ */
 const decided = (row: CitationVerification): string =>
-  JSON.stringify([row.status, row.verifiedRevision]);
+  JSON.stringify([
+    row.status,
+    row.verifiedRevision,
+    row.lastVerifiedAt?.getTime() ?? null,
+  ]);
 
 /**
  * Records the verifier's results (MEM-V2-CIT-3; the checks run in the Python verifier, which has the graph and the

@@ -211,6 +211,18 @@ export function describeCitationVerificationContract(
     expect(resultOf(await read(org, 'c1'))).to.deep.equal(theirs);
   });
 
+  it("CIT-3: a result that lost to another check's result of the same status and revision is dropped; theirs stands", async () => {
+    const tokenless = result('c1', { verifiedRevision: null });
+    expect(await store.recordVerification(org, tokenless, none('c1'))).to.equal(true);
+    // The stores keep times to the millisecond; let the other check's result land in a later one.
+    await new Promise((r) => setTimeout(r, 5));
+    const theirs = result('c1', { verifiedRevision: null, checks: [{ step: 'quote', passed: true }] });
+    const writer = interleaved(async () => store.recordVerification(org, theirs, (await read(org, 'c1'))!));
+    const mine = result('c1', { status: 'changed', verifiedRevision: null });
+    expect(await recordVerificationResults(org, [mine], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect(resultOf(await read(org, 'c1'))).to.deep.equal(theirs);
+  });
+
   it('CIT-3: a failed read that lost is not written again', async () => {
     expect(await store.recordVerification(org, result('c1'), none('c1'))).to.equal(true);
     const writer = interleaved(async () => store.recordVerification(org, failedAttempt('c1'), (await read(org, 'c1'))!));
