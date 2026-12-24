@@ -30,6 +30,8 @@ OPERATOR = [
     "--set", "config.allowedOrigins=https://pipeshub.example.com",
     "--set", "httpRoute.hostnames={pipeshub.example.com}",
 ]
+# The step that publishes: the presets install without a route.
+PUBLISH = ["--set", "httpRoute.enabled=true"]
 HARDENED = ["--set", "hardened=true"]
 # The top-level value keys a chart release can already hold in its stored values. A key that is not listed is new,
 # and `helm upgrade --reuse-values` renders the templates without it.
@@ -59,7 +61,18 @@ def docs(*args: str) -> list[dict[str, Any]]:
 
 
 def preset(cloud: str, *args: str) -> list[dict[str, Any]]:
-    return docs("-f", str(CHART / f"values-{cloud}.yaml"), *OPERATOR, *args)
+    return docs("-f", str(CHART / f"values-{cloud}.yaml"), *OPERATOR, *PUBLISH, *args)
+
+
+def app_ingress(rendered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Who the network policy lets reach the app on its public port."""
+    found: list[dict[str, Any]] = []
+    for policy in of(rendered, "NetworkPolicy"):
+        if policy["spec"]["podSelector"].get("matchLabels", {}).get("app.kubernetes.io/component") == "main":
+            for rule in policy["spec"].get("ingress") or []:
+                if any(p.get("port") == 3001 for p in rule.get("ports", [])):
+                    found += rule.get("from", [])
+    return found
 
 
 def of(rendered: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
@@ -96,7 +109,7 @@ class GatewayTemplates(ChartBuilt):
         self.assertFalse(kinds & {"HTTPRoute", "GCPBackendPolicy", "HealthCheckPolicy"}, kinds)
 
     def test_a_route_without_a_gateway_is_refused(self) -> None:
-        out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, "--set", "httpRoute.parentRefs=null")
+        out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, *PUBLISH, "--set", "httpRoute.parentRefs=null")
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("httpRoute.parentRefs is required", out.stderr)
 
@@ -129,7 +142,7 @@ class GatewayTemplates(ChartBuilt):
         for refs in ('[{"name":"pipeshub-gateway"}]', '[{"name":"g","sectionName":"https"},{"name":"g2"}]',
                      '[{"name":"g","port":80}]', '[{"name":"g","sectionName":"http"}]'):
             with self.subTest(refs=refs):
-                out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, "--set-json", f"httpRoute.parentRefs={refs}")
+                out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, *PUBLISH, "--set-json", f"httpRoute.parentRefs={refs}")
                 self.assertNotEqual(out.returncode, 0)
                 self.assertIn("sectionName", out.stderr)
         preset("gke", "--set-json", 'httpRoute.parentRefs=[{"name":"g","port":443}]')
@@ -137,7 +150,7 @@ class GatewayTemplates(ChartBuilt):
     def test_two_routes_never_get_the_same_name(self) -> None:
         # 63 characters ending in "-connector": cutting it to make room for the suffix gives the same name back.
         name = "a" * 53 + "-connector"
-        out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, "--set", f"fullnameOverride={name}",
+        out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, *PUBLISH, "--set", f"fullnameOverride={name}",
                    "--set", "httpRoute.enabled=true", "--set-json", 'httpRoute.connectorHostnames=["c.example.com"]')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("fullnameOverride", out.stderr)
@@ -151,7 +164,7 @@ class GatewayTemplates(ChartBuilt):
     def test_a_name_given_without_braces_is_refused(self) -> None:
         for key in ("hostnames", "connectorHostnames", "parentRefs"):
             with self.subTest(key=key):
-                out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, "--set", f"httpRoute.{key}=one")
+                out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, *PUBLISH, "--set", f"httpRoute.{key}=one")
                 self.assertNotEqual(out.returncode, 0)
                 self.assertIn(f"'httpRoute.{key}={{value}}'", out.stderr)
 
@@ -242,21 +255,24 @@ class Presets(ChartBuilt):
                         ["expected but blocked: ingress-controller"] * 2, problems)
 
     def test_the_network_policy_admits_each_clouds_own_front_end(self) -> None:
-        def peers(cloud: str) -> list[dict[str, Any]]:
-            found: list[dict[str, Any]] = []
-            for policy in of(preset(cloud, *HARDENED), "NetworkPolicy"):
-                if policy["spec"]["podSelector"].get("matchLabels", {}).get("app.kubernetes.io/component") != "main":
-                    continue
-                for rule in policy["spec"].get("ingress") or []:
-                    if any(p.get("port") == 3001 for p in rule.get("ports", [])):
-                        found += rule.get("from", [])
-            return found
-
-        gke = peers("gke")
+        gke = app_ingress(preset("gke", *HARDENED))
         for cidr in ("35.191.0.0/16", "130.211.0.0/22"):
             self.assertIn({"ipBlock": {"cidr": cidr}}, gke)
         self.assertIn({"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "pipeshub-gateway"}}},
-                      peers("aks"))
+                      app_ingress(preset("aks", *HARDENED)))
+
+    def test_until_the_route_is_on_a_preset_opens_nothing(self) -> None:
+        """The first sign-up becomes the administrator: no route, no trusted proxy and no way in for the Gateway."""
+        for cloud in CLOUDS:
+            with self.subTest(cloud=cloud):
+                private = docs("-f", str(CHART / f"values-{cloud}.yaml"), *OPERATOR, *HARDENED)
+                self.assertEqual(of(private, "HTTPRoute") + of(private, "Ingress"), [])
+                self.assertNotIn("TRUST_PROXY", app_env(private))
+                self.assertTrue(of(private, "NetworkPolicy"))
+                self.assertEqual(app_ingress(private), [])
+
+    def test_the_operators_own_proxy_count_wins(self) -> None:
+        self.assertEqual(app_env(preset("gke", "--set-string", "trustProxy=3"))["TRUST_PROXY"], "3")
 
 
 class Guides(ChartBuilt):

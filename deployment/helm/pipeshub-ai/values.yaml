@@ -268,7 +268,7 @@ kbDirectDownload:
 
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
-# means "1" when ingress.enabled, otherwise trust no proxy. Use "2" when an L7
+# means "1" when ingress.enabled, httpRoute.trustProxy when httpRoute.enabled, otherwise trust no proxy. Use "2" when an L7
 # load balancer sits in front of the ingress controller (e.g. GCE, which adds
 # its own X-Forwarded-For entry). Never "true".
 trustProxy: ""
@@ -1957,7 +1957,7 @@ postgresExporter:
 
 # Gateway API routes to the app's Service, for a cluster that routes with a Gateway instead of an Ingress
 # (values-gke.yaml, values-aks.yaml). The Gateway and the HTTPRoute CRD must already exist; the chart creates neither.
-# With ingress.enabled false the app trusts no proxy unless you set trustProxy.
+# The first person to sign up becomes the administrator, so turn it on after you have created your account.
 httpRoute:
   enabled: false
   # The Gateway listeners to attach to, e.g. [{name: pipeshub-gateway, sectionName: https}].
@@ -1968,6 +1968,11 @@ httpRoute:
   connectorHostnames: []
   # Passed to the route rule as is, e.g. {request: 0s} to turn the request timeout off.
   timeouts: {}
+  # The next two take effect only while the route is enabled, so nothing trusts or admits the Gateway before that.
+  # Used for trustProxy when that is empty: the proxies the Gateway puts in front of the app.
+  trustProxy: ""
+  # NetworkPolicy peers the Gateway's traffic comes from, admitted to the app on 3001 and 8088.
+  proxies: []
 
 # GKE Gateway policies on the app's Service (CRDs that exist only on GKE). Empty renders none.
 gke:

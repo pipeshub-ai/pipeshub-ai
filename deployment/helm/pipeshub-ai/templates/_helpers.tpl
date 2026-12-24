@@ -3065,6 +3065,9 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /root/.cache/ms-playwright
 
             {{- $trustProxy := .Values.trustProxy | default (ternary "1" "" .Values.ingress.enabled) }}
+            {{- if and (not $trustProxy) (.Values.httpRoute).enabled }}
+            {{- $trustProxy = .Values.httpRoute.trustProxy }}
+            {{- end }}
             {{- if $trustProxy }}
             - name: TRUST_PROXY
               value: {{ $trustProxy | quote }}

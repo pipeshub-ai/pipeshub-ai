@@ -255,11 +255,21 @@ ingress:
   enabled: false
 
 httpRoute:
-  enabled: true
+  # Off until you have created the first administrator: until then, anyone who can reach the app can become it.
+  enabled: false
   parentRefs:
     - name: pipeshub-gateway
       sectionName: https
   # hostnames are yours: set them in your own values file.
+  # The load balancer appends two X-Forwarded-For entries (the client, then its own address).
+  trustProxy: "2"
+  # The load balancer sends straight to pod IPs (container-native load balancing) from Google's front-end and
+  # health-check ranges. They apply to the global external Gateway; a regional one sends from its proxy-only subnet.
+  proxies:
+    - ipBlock:
+        cidr: 35.191.0.0/16
+    - ipBlock:
+        cidr: 130.211.0.0/22
 
 gke:
   backendPolicy:
@@ -273,23 +283,8 @@ gke:
     timeoutSec: 5
     healthyThreshold: 2
 
-# The load balancer appends two X-Forwarded-For entries (the client, then its own address).
-trustProxy: "2"
-
 # Unset `enabled` follows `hardened`. Needs GKE Dataplane V2 (or network policy enforcement) to take effect.
 networkPolicy:
   enabled: null
+  # The Gateway's own way in is httpRoute.proxies.
   ingressControllers: []
-  # The load balancer sends straight to pod IPs (container-native load balancing) from Google's front-end and
-  # health-check ranges. They apply to the global external Gateway; a regional one sends from its proxy-only subnet.
-  ingress:
-    - from:
-        - ipBlock:
-            cidr: 35.191.0.0/16
-        - ipBlock:
-            cidr: 130.211.0.0/22
-      ports:
-        - protocol: TCP
-          port: 3001
-        - protocol: TCP
-          port: 8088

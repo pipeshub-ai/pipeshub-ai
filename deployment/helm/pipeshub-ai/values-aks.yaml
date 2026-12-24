@@ -257,7 +257,8 @@ ingress:
   enabled: false
 
 httpRoute:
-  enabled: true
+  # Off until you have created the first administrator: until then, anyone who can reach the app can become it.
+  enabled: false
   parentRefs:
     - name: pipeshub-gateway
       namespace: pipeshub-gateway
@@ -266,16 +267,17 @@ httpRoute:
   # No request timeout: a streamed answer can run for minutes.
   timeouts:
     request: 0s
-
-# One proxy, the Gateway's. It sees the client's address only with externalTrafficPolicy Local (the guide).
-trustProxy: "1"
+  # One proxy, the Gateway's. It sees the client's address only with externalTrafficPolicy Local (the guide).
+  trustProxy: "1"
+  # The Gateway's proxy pods run in the Gateway's namespace. Keep it apart from the release's namespace,
+  # whose default-deny would cut them off, and run nothing else in it: every pod there can reach the app.
+  proxies:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: pipeshub-gateway
 
 # Unset `enabled` follows `hardened`. Needs a network policy engine (the guide creates the cluster with Cilium).
 networkPolicy:
   enabled: null
-  # The Gateway's proxy pods run in the Gateway's namespace. Keep it apart from the release's namespace,
-  # whose default-deny would cut them off.
-  ingressControllers:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: pipeshub-gateway
+  # The Gateway's own way in is httpRoute.proxies.
+  ingressControllers: []
