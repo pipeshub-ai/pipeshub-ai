@@ -13,6 +13,7 @@ from app.utils.loop_lag_monitor import (
     loop_held_seconds,
     loop_lag_monitor_from_env,
 )
+from tests.support.eventually import until
 from tests.support.loop_clock import holdable_loop_time
 
 
@@ -115,6 +116,69 @@ def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog) -
     assert "has not run for 2.5s" in warnings[0]
     assert "stuck_in_a_blocking_call" in warnings[0]
     assert monitor.stats()["stalls_with_stack"] == 1
+    # Never started, so it has no CPU clock: the line says so and still carries the stack.
+    assert "(the CPU time of its thread is not available); it is executing:\n" in warnings[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cpu_used", [0.0, 5.9])
+async def test_a_stall_line_gives_the_cpu_time_used_since_the_last_tick(
+    logger, caplog, monkeypatch, cpu_used: float,
+) -> None:
+    clock = _Clock()
+    cpu = _Clock(20.0)
+    monkeypatch.setattr(loop_lag_monitor, "_cpu_seconds", lambda _cpu_clock: cpu.now)
+    # The test makes the watchdog's check itself.
+    monkeypatch.setattr(LoopLagMonitor, "_watch", lambda _self: None)
+    monitor = LoopLagMonitor(logger, "worker", interval=0.01, stack_after=5.0, clock=clock)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            await _yield_to_the_monitor()
+            cpu.now += 3.0  # used before the next tick: not part of the stall
+            seen = monitor.samples
+            await until(lambda: monitor.samples > seen)
+            clock.now += 6.0
+            cpu.now += cpu_used
+            assert monitor.check_stalled() is True
+        finally:
+            monitor.stop()
+
+    [line] = _warnings(caplog)
+    assert f"(its thread used {cpu_used:.1f}s of CPU in the 6.0s since its last tick); it is executing:\n" in line
+
+
+@pytest.mark.skipif(not hasattr(time, "pthread_getcpuclockid"), reason="no per-thread CPU clock on this platform")
+def test_a_threads_cpu_clock_is_read_from_another_thread() -> None:
+    clocks: list[int | None] = []
+    used: list[float] = []
+    ready = threading.Event()
+    release = threading.Event()
+
+    def burn_then_wait() -> None:
+        clocks.append(loop_lag_monitor._current_thread_cpu_clock())
+        while time.thread_time() < 0.05:
+            pass
+        used.append(time.thread_time())
+        ready.set()
+        release.wait(30)
+
+    thread = threading.Thread(target=burn_then_wait)
+    thread.start()
+    try:
+        assert ready.wait(30)
+        read = loop_lag_monitor._cpu_seconds(clocks[0])
+        assert read is not None
+        assert read >= used[0]
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_a_platform_without_thread_cpu_clocks_has_no_reading(monkeypatch) -> None:
+    monkeypatch.delattr(time, "pthread_getcpuclockid", raising=False)
+    assert loop_lag_monitor._current_thread_cpu_clock() is None
+    assert loop_lag_monitor._cpu_seconds(None) is None
 
 
 @pytest.mark.asyncio
