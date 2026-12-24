@@ -405,7 +405,13 @@ async def _sweep_warm(broker: DockerSandboxBroker, stopped: asyncio.Event) -> No
             _ = await broker.resync_egress()
         except Exception as exc:
             # The proxy refuses unknown sandboxes until the next attempt succeeds (fail closed).
-            _LOG.warning("broker.egress_resync_failed", errorType=type(exc).__name__)
+            # A proxy that gave no usable answer leaves the transport or decoding error as the cause; a typed error it
+            # answered has none, and the line then has no causeType.
+            _LOG.warning(
+                "broker.egress_resync_failed",
+                errorType=type(exc).__name__,
+                causeType=type(exc.__cause__).__name__ if exc.__cause__ is not None else None,
+            )
 
 
 async def start_broker_listener(
