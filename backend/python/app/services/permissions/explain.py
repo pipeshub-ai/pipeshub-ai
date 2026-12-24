@@ -276,6 +276,13 @@ class ExplainService:
         """The mismatches kept so far (ids only), oldest first."""
         return list(self.mismatches)
 
+    async def _document(self, node_id: str, collection: str) -> dict:
+        """A failed read is not an absent node: it would give a wrong reason, or call a container restricted."""
+        try:
+            return await self._provider.get_document(node_id, collection, raise_on_error=True) or {}
+        except Exception as exc:
+            raise ViewerScopesUnavailable("graph_error") from exc
+
     async def _facts(self, org_id: str, record_id: str, viewer_key: str) -> tuple[_Facts, StampNode, StampNode | None, object]:
         graph = self._provider.explain_graph()
         nodes = dict(await ScopeProjector(graph)._closure(org_id, [record_id]))
@@ -288,7 +295,7 @@ class ExplainService:
         app: StampApp | None = await graph.app(org_id, app_id) if app_id else None
         if target.kind == "record" and target.origin is None and nodes.get(app_id) is None:
             # The stamp graph does not read the origin; only a record of no connector's app needs it.
-            doc = await self._provider.get_document(record_id, CollectionNames.RECORDS.value) or {}
+            doc = await self._document(record_id, CollectionNames.RECORDS.value)
             target = replace(target, origin=doc.get("origin"))
             nodes[record_id] = target
         who = await self._principals.principal(org_id, viewer_key)
@@ -418,7 +425,7 @@ class ExplainService:
             if i not in readable or n is None:
                 return i, ContainerRef(None)
             collection = {"app": CollectionNames.APPS, "group": CollectionNames.RECORD_GROUPS}.get(n.kind, CollectionNames.RECORDS)
-            doc = await self._provider.get_document(i, collection.value) or {}
+            doc = await self._document(i, collection.value)
             title = doc.get("groupName") or doc.get("recordName") or doc.get("name")
             return i, ContainerRef(str(title) if title else None, i if title else None)
 

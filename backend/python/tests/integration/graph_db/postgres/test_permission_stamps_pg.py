@@ -95,3 +95,10 @@ async def test_every_read_is_by_key_and_a_subtree_deeper_than_the_limit_is_refus
                 await tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
                 await tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
             await pg_db.run(wipe, write=True)
+
+
+async def test_explain_reads_nothing_without_an_org(stamp_layer: StampLayer) -> None:
+    graph = stamp_layer._provider.explain_graph()
+    for read in (graph.nodes("a" * 24, frozenset({"r1"})), graph.app("a" * 24, "c1")):
+        with pytest.raises(ViewerScopesUnavailable):
+            await read

@@ -287,7 +287,7 @@ def _gone_connector_store() -> tuple[GraphDataStore, MagicMock]:
     provider.increment_node_field = AsyncMock(return_value=None)
     provider.get_document = AsyncMock(return_value=None)
     provider.is_write_conflict = provider.is_transient_error = MagicMock(return_value=False)
-    for name in ("delete_records_recursive", "delete_single_record", "batch_upsert_nodes", "batch_upsert_records", "batch_upsert_record_permissions", "begin_transaction", "commit_transaction", "rollback_transaction"):
+    for name in ("delete_records_recursive", "delete_single_record", "batch_upsert_nodes", "batch_update_nodes", "batch_upsert_records", "batch_upsert_record_permissions", "begin_transaction", "commit_transaction", "rollback_transaction"):
         setattr(provider, name, AsyncMock())
     return GraphDataStore(MagicMock(), provider), provider
 
@@ -314,6 +314,10 @@ async def _renames_a_record(tx) -> None:
                                              is_placeholder=False, parent_external_record_id=None)])
 
 
+async def _renames_a_record_by_its_key(tx) -> None:
+    await tx.batch_update_nodes([{"_key": "r2", "recordName": "new"}], "records")
+
+
 async def _adds_a_second_grant(tx) -> None:
     tx._structures_of = AsyncMock(return_value={("records", "r2"): "granted"})
     await tx.batch_upsert_record_permissions("r2", [])
@@ -335,7 +339,7 @@ async def test_a_write_that_moves_structure_under_a_connector_that_is_gone_still
 
 @pytest.mark.parametrize("first", [True, False])
 @pytest.mark.parametrize(
-    "write", [_moves_a_record, _makes_a_record, _renames_a_record, _adds_a_second_grant, _removes_and_keeps_the_children])
+    "write", [_moves_a_record, _makes_a_record, _renames_a_record, _renames_a_record_by_its_key, _adds_a_second_grant, _removes_and_keeps_the_children])
 async def test_a_removal_with_any_other_write_under_a_connector_that_is_gone_still_fails(write, first: bool) -> None:
     from app.services.permissions.structure_generation import ScopeGenerationError
 

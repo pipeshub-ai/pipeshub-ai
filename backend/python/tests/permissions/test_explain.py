@@ -12,10 +12,12 @@ import ast
 import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.services.permissions import explain as ex
+from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.explain import ExplainNotFound, ExplainService
 
 from .graph import Namespace, compile_world
@@ -387,3 +389,10 @@ def test_postgres_explains_access_while_it_refuses_the_stamp_graph() -> None:
     assert isinstance(ExplainService(provider)._provider.explain_graph(), PostgresStampGraph)
     with pytest.raises(NotImplementedError):
         provider.permission_stamp_graph()
+
+
+async def test_a_failed_read_of_a_document_is_no_absent_node() -> None:
+    provider = MagicMock(get_document=AsyncMock(side_effect=ConnectionError("down")))
+    with pytest.raises(ViewerScopesUnavailable):
+        await ExplainService(provider)._document("r1", "records")
+    provider.get_document.assert_awaited_once_with("r1", "records", raise_on_error=True)

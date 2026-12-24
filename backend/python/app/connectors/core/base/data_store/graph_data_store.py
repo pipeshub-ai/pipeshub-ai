@@ -534,6 +534,8 @@ class GraphTransactionStore(TransactionStore):
         self._connector_of: dict[tuple[str, str], str | None] = {}
         # nodes this transaction created: no stamp can be stale for them, whatever edges it then gives them
         self.new_nodes: set[tuple[str, str]] = set()
+        # Patched without a read, as nothing in the patch moves structure: whose they are is asked only when a connector turns out to be gone.
+        self.patched_nodes: set[tuple[str, str]] = set()
 
     async def _connector_of_node(self, collection: str, node_id: str) -> str | None:
         return (await self._connectors_of([(collection, node_id)])).get((collection, node_id))
@@ -598,7 +600,8 @@ class GraphTransactionStore(TransactionStore):
                 try:
                     await bump_generation_in(self, connector_id, self.structural_connectors.subtree_roots(connector_id))
                 except ScopeConnectorGone:
-                    if not self.structural_connectors.only_removed(connector_id) or await self.graph_provider.get_document(
+                    patched = (await self._connectors_of(sorted(self.patched_nodes))).values()
+                    if not self.structural_connectors.only_removed(connector_id) or connector_id in patched or await self.graph_provider.get_document(
                             connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True):
                         raise
         finally:
@@ -2513,15 +2516,17 @@ def _wrap_patch(name: str) -> None:
         bound.apply_defaults()
         collection = bound.arguments["collection"]
         if collection in (_R, _G):
-            self.structural_connectors.kept.update(str(n["connectorId"]) for n in bound.arguments["nodes"] if n.get("connectorId"))
+            for n in bound.arguments["nodes"]:
+                if n.get("connectorId"):
+                    self.structural_connectors.kept.add(str(n["connectorId"]))
+                elif node_id := n.get("_key") or n.get("id"):
+                    self.patched_nodes.add((collection, str(node_id)))
             nodes = [(n, n.get("_key") or n.get("id")) for n in bound.arguments["nodes"] if any(k in n for k in _RULE_FIELDS)]
             stored = await self._stored(collection, [i for _, i in nodes if i])
             for node, node_id in nodes:
                 if not node_id:
                     continue
                 doc = stored.get(node_id)
-                if doc and doc.get("connectorId"):
-                    self.structural_connectors.kept.add(str(doc["connectorId"]))
                 if doc is None:
                     self.new_nodes.add((collection, node_id))
                 elif doc.get("connectorId") and (changed := {k for k in _RULE_FIELDS if k in node and _differs(doc, k, node[k])}):
