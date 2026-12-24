@@ -646,6 +646,9 @@ record_schema = {
             "embedSeconds": {"type": ["number", "null"]},
             "embedUncounted": {"type": ["number", "null"]},
             "embedDone": {"type": ["number", "null"]},
+            # Only while an artifact's record is PENDING_RECONCILE: the run that wrote the version the marker carries ("" for
+            # none), for the repair's bookkeeping entry; cleared with the marker.
+            "pendingVersionRunId": {"type": ["string", "null"]},
         },
         "required": [
             "recordName",
@@ -664,7 +667,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 20
+RECORD_SCHEMA_GENERATION = 21
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

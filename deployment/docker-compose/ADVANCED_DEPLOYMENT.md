@@ -697,6 +697,36 @@ finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` r
 `REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
+#### The app's own store logins
+
+A new install signs the app in to MongoDB and ArangoDB with logins of its own, not as the stores' administrators, and
+adds the logins a move to PostgreSQL uses apart from the app's. The `mongodb-users`, `arango-users` and `neo4j-users`
+services write them at each start from `.env`, before the app starts; a changed password takes a restart.
+
+| Store | App login | Other login | What the app's login may do |
+|---|---|---|---|
+| MongoDB | `MONGO_APP_USERNAME` (`pipeshub_app`), `MONGO_APP_PASSWORD` | the administrator (`MONGO_USERNAME`) | `readWrite` and `collMod` on `MONGO_DB_NAME`; nothing on `admin` or any other database |
+| ArangoDB | `ARANGO_APP_USERNAME` (`pipeshub_app`), `ARANGO_APP_PASSWORD` | `pipeshub_fencer` (`ARANGO_FENCER_PASSWORD`), `_system` access to set the server's read-only mode; `root` | read and write `es`, the app's database (`ARANGO_DB_NAME` in `.env` does not change it), which `arango-users` creates; no access to `_system` |
+| Neo4j | `neo4j` (unchanged) | `pipeshub_migrator` (`NEO4J_MIGRATOR_PASSWORD`) | Neo4j Community has no roles: both may do everything. The migrator can end the app's connections and still sign in. |
+
+The app's MongoDB name and password go into its connection string as written, so `mongodb-users` takes only letters,
+digits and `. _ ~ -` in them (the installer generates hex) and refuses any other before it writes the user.
+
+An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
+PostgreSQL does) lasts across restarts. An existing user of that name with a role on any other database (`admin`
+included) is not the app's: `mongodb-users` refuses it and leaves it unchanged.
+
+`./install.sh --upgrade` keeps an existing install's app on the administrator's logins and says so.
+`./install.sh --upgrade --store-users` generates the passwords, and the next start creates the logins and moves the
+app to them; the data stays where it is. Run it before a move to PostgreSQL. The move's scripts
+(`scripts/docstore-migrate.sh` and the scripts that use it) then hand the migration tool the administrator's MongoDB
+login for that run only: the tool lists every connection and takes the app's write role away at the switch, which the
+app's login may not do. `docker-compose.mongo-app-user.yml` from an earlier release is retired: it put that login in the
+app's container, and listed in `PIPESHUB_COMPOSE_OVERRIDES` it now stops Compose and says to remove it. To go back, empty `MONGO_APP_USERNAME`,
+`MONGO_APP_PASSWORD`, `ARANGO_APP_USERNAME` and `ARANGO_APP_PASSWORD` in `.env` and restart. An app image from before
+this release cannot use the ArangoDB login (it asks `_system` for its database), so go back before you roll such an
+image back. `tests/store_users_test.sh` checks all of this on real containers.
+
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
 then `docker compose up -d`. Redis, Qdrant and Kafka take the new value on restart, and no data is lost. etcd moves to
 TLS by itself.
@@ -1069,7 +1099,7 @@ docker compose -p <project> run --rm --no-deps --entrypoint /usr/local/bin/docke
   -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
 ```
 
-Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a
+Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. When Docling reads its PDF models from a directory (the one in the image, or `DOCLING_ARTIFACTS_PATH`), the check also loads them once, offline, and fails naming that directory and the fix if they do not load within 10 minutes. A damaged image directory passes, with a note, when the model cache holds a copy of Docling's models that loads: the parser then uses that copy. A load that runs out of memory or does not finish fails whatever the cache holds (the parser does not switch to the cache for those), and so does a `DOCLING_ARTIFACTS_PATH` that does not load; for these the check exits 3 and the installer stops without fetching, since a fetch cannot change them. On an air-gapped host, run the fetch on a
 connected machine with `HF_HOME` set to an empty folder and copy that folder into the `<project>_pipeshub_hf_cache` volume; the installer's check then finds the models and
 downloads nothing. A missing model fails its component with an `ai_mode.model_missing` log line that names the
 command.

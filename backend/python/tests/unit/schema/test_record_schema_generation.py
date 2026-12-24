@@ -62,6 +62,10 @@ PINNED = {
     18: "39144a9eaf9e40a7a75552f04e2e87b6e6c14b43d883a41f04d96c51c2103892",  # + indexedRevisionId
     19: "a6c87411d3dff446d9242e08ded83bd9a901b2630f886a0f1ff5f3cc470c92f7",  # + BOX PERSONAL connectorName
     20: "c6021e827436e545fd725c7d46f62eb66cc38f491ae5ff1a1651f20d60c8d795",  # + sourceVersionTimestamp, sourceVersionRevisionId, sourceVersionPendingAt, statedDocumentTimestamp, statedDocumentDateBy, statedDocumentDateVia
+    # Builds of the artifact-repair change stamped 20 for their own rule (19 + pendingVersionRunId:
+    # 87b9478ccd12d6be1281515a67cee1ed928b5c4934956737e64d50668954d975), which collides with main's 20 above and is recorded
+    # here only; 21 is above both.
+    21: "0107e0c89bf8ed7945c3b45f7f95a26e8a464b98b052d071940366c6756eae99",  # + pendingVersionRunId
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
