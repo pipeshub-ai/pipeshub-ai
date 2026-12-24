@@ -167,30 +167,61 @@ clear_inbox() { find "$INBOX" -mindepth 1 -maxdepth 1 ! -name request -exec rm -
 
 # 0 while the lock's owner is still running.
 busy() {
-  local pid started
+  local pid started now
   pid="$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null || true)"
   started="$(sed -n 2p "$LOCK_DIR/owner" 2>/dev/null || true)"
-  [[ "$pid" =~ ^[0-9]+$ && -n "$started" && "$(proc_start "$pid")" == "$started" ]]
+  [[ "$pid" =~ ^[0-9]+$ && -n "$started" ]] || return 1
+  now="$(proc_start "$pid")"
+  [[ -n "$now" ]] || return 1
+  [[ "$now" == "$started" ]] || older_than_lock "$pid"
+}
+
+# 0 when the process was already running when the lock was written. An earlier copy of this helper wrote the start time
+# in its own language and time zone, so the texts can differ for a live owner. A later process given the owner's pid
+# is younger than the file. Unknown counts as older: the lock is kept.
+older_than_lock() { # args: pid
+  local t d=0 h=0 m s written
+  t="$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ' || true)" # [[days-]hours:]minutes:seconds
+  written="$(stat -c %Y "$LOCK_DIR/owner" 2>/dev/null || stat -f %m "$LOCK_DIR/owner" 2>/dev/null || true)"
+  [[ "$t" =~ ^(([0-9]+-)?[0-9]+:)?[0-9]+:[0-9]+$ && "$written" =~ ^[0-9]+$ ]] || return 0
+  if [[ "$t" == *-* ]]; then d="${t%%-*}"; t="${t#*-}"; fi
+  s="${t##*:}"; t="${t%:*}"; m="${t##*:}"
+  if [[ "$t" == *:* ]]; then h="${t%:*}"; fi
+  (( ((10#$d * 24 + 10#$h) * 60 + 10#$m) * 60 + 10#$s + 2 >= $(date +%s) - written ))
 }
 
 # args: pid -> when it started, or "". In one language and time zone, or a lock taken from a login shell looks stale
 # to a run started by the system (and the other way round).
 proc_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
 
+owner_lines() { printf '%s\n%s\n' "$1" "$(proc_start "$1")"; } # args: owner pid
+own_lock() { [[ "$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null)" == "$1" ]]; } # args: owner pid
+
 # 0 when this run holds the lock. The owner is a pid and its start time: after a reboot the pid can belong to
 # another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
 # lock as stale; systemd and launchd never start a second run while one is going, so that only loses the guard.
+# Taking over never removes the directory: two runs can judge the same owner dead, and the slower one must not remove
+# the lock the faster one holds by then. One run at a time (takeover/) replaces the owner, and only the one it judged.
 lock() { # args: [owner pid] (default: this run, and the lock goes when it exits)
-  local pid="${1:-$$}"
-  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  local pid="${1:-$$}" seen claim="$LOCK_DIR/takeover"
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    # noclobber: a run that found the lock without an owner may have taken it over already.
+    (set -C; owner_lines "$pid" >"$LOCK_DIR/owner") 2>/dev/null || return 1
+  else
     # A lock made a moment ago may not have its owner written yet.
     [[ -s "$LOCK_DIR/owner" ]] || sleep 1
+    seen="$(cat "$LOCK_DIR/owner" 2>/dev/null || true)"
     busy && return 1
-    rm -rf "$LOCK_DIR"
-    mkdir "$LOCK_DIR" 2>/dev/null || return 1
+    mkdir "$claim" 2>/dev/null || return 1
+    if [[ "$(cat "$LOCK_DIR/owner" 2>/dev/null || true)" != "$seen" ]] \
+      || ! owner_lines "$pid" >"$claim/owner" || ! mv -f "$claim/owner" "$LOCK_DIR/owner"; then
+      rm -rf "$claim"
+      return 1
+    fi
+    rmdir "$claim"
   fi
-  printf '%s\n%s\n' "$pid" "$(proc_start "$pid")" >"$LOCK_DIR/owner"
-  [[ -n "${1:-}" ]] || trap 'rm -rf "$LOCK_DIR"' EXIT
+  own_lock "$pid" || return 1
+  [[ -n "${1:-}" ]] || trap 'if own_lock "$$"; then rm -rf "$LOCK_DIR"; fi' EXIT
 }
 
 # rollback.sh goes back to the last line here: the release that ran. Not IMAGE_TAG as such: a rolling tag (slim,

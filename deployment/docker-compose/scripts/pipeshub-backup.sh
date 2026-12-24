@@ -76,10 +76,20 @@ env_val() { # args: KEY [file]; the last assignment wins, quotes removed
 }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 free_kb() { df -Pk "$1" | awk 'NR==2 {print $4}'; }
-mval() { sed -n "s/^$1=//p" "$2/manifest.txt" | head -1; }
+mval() { sed -n "/^$1=/{s///p;q;}" "$2/manifest.txt"; } # the first one; no pipe that ends early (pipefail)
 NAME_RE='[A-Za-z0-9][A-Za-z0-9_.-]*'
 REF_RE='[A-Za-z0-9][A-Za-z0-9_./:@-]*'
 LINE_RE="^(format=1|complete=1|created=[0-9]{8}T[0-9]{6}Z|project=[a-z0-9][a-z0-9_-]*|host=$NAME_RE|image_tag=[A-Za-z0-9_.-]*|app_image=$REF_RE|app_image_id=(sha256:[0-9a-f]+)?|app_image_digests=[A-Za-z0-9_./:@ -]*|encryption=(none|age|openssl)|pg_repo=external|image=$NAME_RE $REF_RE|volume=$NAME_RE $NAME_RE [0-9]{1,15}|file=$NAME_RE .+)\$"
+# A new manifest line or encryption value needs a new format number, so that an older script says what it is looking at
+# instead of calling a good backup corrupt. Every later script keeps reading format 1, and encryption=openssl never
+# changes its meaning (BACKUP.md).
+newer_format() { # args: backup; sets newer to why this script cannot read it, else to nothing
+  local n
+  n="$(sed -n 's/^format=//p' "$1/manifest.txt" 2>/dev/null || true)"
+  newer=""
+  [[ "$n" =~ ^[0-9]+$ && "$n" != 1 ]] || return 0   # missing or malformed: the checks call it corrupt
+  newer="written by a newer pipeshub-backup.sh (format $n): use the script from that release"
+}
 # every line has one of these shapes, and the single-valued ones appear once
 valid_manifest() { # args: backup
   local m="$1/manifest.txt" k
@@ -133,6 +143,8 @@ check_sums() { # args: backup
 verify_backup() { # args: backup; checksums, then every archive decrypts and reads to the end
   local b="$1" mode key f
   [ -d "$b" ] || die "no such backup: $b"
+  newer_format "$b"   # first: a later format may checksum differently too
+  [ -z "$newer" ] || die "$b was $newer"
   check_sums "$b" || die "$b is incomplete or corrupt (checksum or manifest check failed)"
   mode="$(mval encryption "$b")"
   if [ "$mode" = none ] && [ -n "$identity$passfile" ] && [ "$allow_plain" != 1 ]; then
@@ -259,8 +271,8 @@ on_exit() {
   fi
   [ -n "$partial" ] && rm -rf "$partial"
   [ -n "$tmp" ] && rm -rf "$tmp"
-  [ -n "$upgrade_lock" ] && rm -rf "$upgrade_lock"
-  [ -n "$lock" ] && [ -z "$left_running" ] && rm -rf "$lock"
+  [ -n "$upgrade_lock" ] && own_lock "$upgrade_lock" && rm -rf "$upgrade_lock"
+  [ -n "$lock" ] && [ -z "$left_running" ] && own_lock "$lock" && rm -rf "$lock"
   # last, so that they are not lost above the Compose output
   if [ -n "$left_out" ]; then
     say "NOT restored, because restore does not write these paths. Copy them yourself:"
@@ -271,9 +283,37 @@ on_exit() {
 }
 # Removes the containers, never a volume (no -v). `restart: always` would otherwise bring them back with Docker.
 remove_containers() { compose rm --stop --force >&2; }
+# args: services that are to start. Adds each one-shot they wait for (service_completed_successfully: a migration, a
+# user setup) whose own dependencies start too. `up --no-deps` would leave those out. The config is only piped, not kept.
+with_one_shots() {
+  local want=" $* " deps svc dep cond other needs rest ok added=1
+  deps="$("$wrapper" -p "$project" config "$@" | awk '
+    /^[^ ]/ { sec = $1; svc = ""; next }
+    sec != "services:" { next }
+    /^  [^ ]/ { svc = $1; sub(/:$/, "", svc); on = 0; next }
+    /^    [^ ]/ { on = ($1 == "depends_on:"); next }
+    on && /^      [^ ]/ { dep = $1; sub(/:$/, "", dep); next }
+    on && /^        condition:/ { print svc, dep, $2 }')" || return 1
+  while [ "$added" = 1 ]; do
+    added=0
+    while read -r svc dep cond; do
+      [ "$cond" = service_completed_successfully ] || continue
+      case "$want" in *" $svc "*) ;; *) continue ;; esac
+      case "$want" in *" $dep "*) continue ;; esac
+      ok=1
+      while read -r other needs rest; do
+        [ "$other" = "$dep" ] || continue
+        case "$want" in *" $needs "*) ;; *) ok=0 ;; esac
+      done <<<"$deps"
+      [ "$ok" = 0 ] || { want="$want$dep "; added=1; }
+    done <<<"$deps"
+  done
+  printf '%s' "$want"
+}
 # The ONLY place that starts containers. Nothing starts while a restore is unfinished (return 2). Containers that exist
-# are started; after a restore removed them they are created. Services that are gone are skipped. No --profile: with every
-# profile on, Compose also wants the optional services that have no container, and starts nothing.
+# are started; after a restore removed them they are created. Services that are gone are skipped. --no-deps: a service
+# that was stopped stays stopped, though another one depends on it (`compose start` would start it too). No --profile:
+# with every profile on, Compose also wants the optional services that have no container, and starts nothing.
 start_stack() {
   if [ -e "$MARKER" ]; then
     say "a restore is unfinished, so the stack is not started. Run the same restore again (with --overwrite)"
@@ -290,11 +330,16 @@ start_stack() {
   done
   [ -n "$want" ] || return 0
   say "starting the stack again"
-  local -a act=(start)
-  [ "$removed" = 0 ] || act=(up -d --pull never --no-build)
+  # shellcheck disable=SC2086 # service names
+  want="$(with_one_shots $want)" || return 1
+  local all="" keep=--no-recreate
+  for svc in $want; do
+    grep -qxF -- "$svc" <<<"$have" && all="$all $svc"
+  done
+  [ "$removed" = 0 ] || keep=""   # there is nothing to keep: create them
   for _ in 1 2 3; do
     # shellcheck disable=SC2086 # service names
-    "$wrapper" -p "$project" "${act[@]}" $want >&2 && return 0
+    "$wrapper" -p "$project" up -d --no-deps --pull never --no-build $keep $all >&2 && return 0
   done
   return 1
 }
@@ -304,12 +349,19 @@ alive() { ps -p "$1" >/dev/null 2>&1 || kill -0 "$1" 2>/dev/null || [ -d "/proc/
 # The lock names its owner (pid and start time), so one left by a power cut or kill -9 is recognised and taken over,
 # with the list of services that run had stopped.
 left_running=""; left_project=""
+owner_lines() { printf '%s\n%s\n' "$$" "$(proc_start "$$")"; }
+own_lock() { [ "$(sed -n 1p "$1/owner" 2>/dev/null)" = "$$" ]; } # args: lock directory
+# Taking over never removes the directory: two runs can judge the same owner dead, and the slower one must not remove
+# the lock the faster one holds by then. One run at a time (takeover/) replaces the owner, and only the one it judged.
 take_lock() {
-  local d="$compose_dir/.backup.lock" pid started old
-  if ! mkdir "$d" 2>/dev/null; then
+  local d="$compose_dir/.backup.lock" seen pid started old now=""
+  if mkdir "$d" 2>/dev/null; then
+    # noclobber: a run that found the lock without an owner may have taken it over already
+    (set -C; owner_lines >"$d/owner") 2>/dev/null || die "another backup or restore is running"
+  else
     [ -s "$d/owner" ] || sleep 1
-    pid="$(sed -n 1p "$d/owner" 2>/dev/null || true)"; started="$(sed -n 2p "$d/owner" 2>/dev/null || true)"
-    local now=""
+    seen="$(cat "$d/owner" 2>/dev/null || true)"
+    pid="$(sed -n 1p <<<"$seen")"; started="$(sed -n 2p <<<"$seen")"
     if [[ "$pid" =~ ^[0-9]+$ ]] && alive "$pid"; then
       now="$(proc_start "$pid")"
       # a live process whose start time cannot be read or compared counts as the owner
@@ -317,19 +369,22 @@ take_lock() {
         die "another backup or restore is running (pid $pid; if it is not, remove $d)"
       fi
     fi
+    mkdir "$d/takeover" 2>/dev/null || die "another backup or restore is taking over the lock (if none is, remove $d)"
+    if [ "$(cat "$d/owner" 2>/dev/null || true)" != "$seen" ]; then
+      rmdir "$d/takeover"
+      die "another backup or restore is running (it has just taken the lock)"
+    fi
+    owner_lines >"$d/takeover/owner" && mv -f "$d/takeover/owner" "$d/owner" || die "could not take the lock $d"
+    rmdir "$d/takeover"
     say "taking over the lock of a run that did not finish"
     [ ! -f "$d/running" ] || left_running="$(tr -c 'A-Za-z0-9_.\n-' ' ' <"$d/running")"
-    left_project="$(grep -xE '[a-z0-9][a-z0-9_-]*' "$d/project" 2>/dev/null | head -1 || true)"
+    left_project="$(sed -nE '/^[a-z0-9][a-z0-9_-]*$/{p;q;}' "$d/project" 2>/dev/null || true)"
     [ ! -e "$d/removed" ] || removed=1
     old="$(cat "$d/tmp" 2>/dev/null || true)"
     case "$old" in */pipeshub-backup.??????) rm -rf "$old" ;; esac   # it holds the rendered configuration
-    rm -rf "$d"; mkdir "$d" || die "could not take the lock $d"
   fi
+  own_lock "$d" || die "another backup or restore is running"
   lock="$d"
-  printf '%s\n%s\n' "$$" "$(proc_start "$$")" >"$lock/owner"
-  [ -z "$left_running" ] || echo "$left_running" >"$lock/running"
-  [ -z "$left_project" ] || echo "$left_project" >"$lock/project"
-  [ "$removed" = 0 ] || : >"$lock/removed"
 }
 # The one-click upgrade helper takes this lock too, and so does ./install.sh --uninstall. Other install.sh runs do not.
 take_upgrade_lock() {
@@ -342,13 +397,16 @@ take_upgrade_lock() {
   fi
   upgrade_lock="$d"
 }
-begin() {
+lock_run() { # this script's lock and a temporary folder, both removed on exit
   trap on_exit EXIT
   trap 'exit 130' INT TERM HUP
   take_lock
-  take_upgrade_lock
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/pipeshub-backup.XXXXXX")"
   echo "$tmp" >"$lock/tmp"
+}
+begin() { # for what stops the stack: the upgrade lock too
+  lock_run
+  take_upgrade_lock
   # a run that was killed left services stopped: bring them back now, whatever happens to this run
   if [ -n "$left_running" ] && [ -n "$left_project" ] && [ ! -e "$MARKER" ]; then
     project="$left_project"; running="$left_running"
@@ -467,7 +525,7 @@ do_create() {
     while IFS=$'\t' read -r n f; do echo "image=$n $f"; done <"$tmp/images"
   } >"$partial/manifest.txt"
   local bad
-  bad="$(LC_ALL=C grep -Ev "$LINE_RE" "$partial/manifest.txt" | head -1 || true)"
+  bad="$(LC_ALL=C grep -Evm1 "$LINE_RE" "$partial/manifest.txt" || true)"
   [ -z "$bad" ] || die "cannot record this in a backup, fix it in .env or the compose files first: $bad"
   # shellcheck disable=SC2086 # volume names
   stop_stack $names
@@ -587,7 +645,8 @@ do_restore() {
   local t names="" extra="" first
   docker volume ls -q --filter "label=com.docker.compose.project=$project" >"$tmp/labelled" || die "could not list the project's volumes"
   for name in $(awk -F'\t' '{print $2}' "$tmp/declared") $(cat "$tmp/labelled"); do
-    key="${name#"${project}"_}"
+    # the key the compose files give it: a volume with its own name: does not carry the project's prefix
+    key="$(awk -F'\t' -v n="$name" '$2 == n {print $1; exit}' "$tmp/declared")"; key="${key:-${name#"${project}"_}}"
     case "$NOT_DATA$keys$extra " in *" $key "*) continue ;; esac
     on_disk "$name" || continue
     first="$(in_volume "$name" :ro find /v -mindepth 1 -print -quit)" || die "could not check whether $name is empty"
@@ -703,6 +762,7 @@ do_restore() {
   if ! cmp -s .env "$tmp/env"; then
     cp .env ".env.before-restore-$stamp"
     cp "$tmp/env" .env.restoring && mv .env.restoring .env || die "could not write .env"
+    read_project   # the secret files are where the restored .env puts them
   fi
   # Secret files and pgBackRest settings go only where may_write allows; anything else is left for the operator.
   while read -r f _; do
@@ -751,6 +811,8 @@ do_list() {
   local d
   while read -r d; do
     [ -n "$d" ] || continue
+    newer_format "$d"
+    [ -z "$newer" ] || { printf '%s  %s\n' "$d" "$newer"; continue; }
     valid_manifest "$d" 2>/dev/null || { printf '%s  unreadable or altered manifest\n' "$d"; continue; }
     printf '%s  tag=%s  encryption=%s  volumes=%s  %s\n' "$d" "$(mval image_tag "$d" 2>/dev/null)" "$(mval encryption "$d" 2>/dev/null)" \
       "$(grep -c '^volume=' "$d/manifest.txt" 2>/dev/null || echo 0)" "$(du -sk "$d" | awk '{print $1 " KiB"}')"
@@ -764,12 +826,15 @@ do_prune() {
   # newest first by the time each one records
   list="$(while read -r d; do printf '%s\t%s\n' "$(mval created "$d" 2>/dev/null)" "$d"; done <<<"$list" | sort -r | cut -f2-)"
   # per project; only backups that pass their checks count, the newest of them is never removed
-  : >"$tmp_counts"
+  : >"$tmp/counts"
   while read -r d; do
+    newer_format "$d"   # neither counted nor removed: this script cannot tell whether it is good
+    if [ -n "$newer" ]; then say "left in place, $newer: $d"; continue; fi
     if ! check_sums "$d"; then say "left in place, fails its check: $d"; continue; fi
     project_="$(mval project "$d")/$(mval host "$d")"
-    echo "$project_" >>"$tmp_counts"
-    good="$(grep -cx -- "$project_" "$tmp_counts")"
+    echo "$project_" >>"$tmp/counts"
+    # fixed strings: a dot in a host name must not match another host's dash
+    good="$(grep -Fcx -- "$project_" "$tmp/counts")"
     total=$((total + 1))
     if [ "$good" -gt 1 ] && [ "$good" -gt "$keep" ]; then rm -rf "$d"; say "removed $d"; fi
   done <<<"$list"
@@ -781,6 +846,6 @@ case "$cmd" in
   verify) [ -n "$src" ] || usage; verify_backup "$src"; echo "OK: $src" ;;
   restore) do_restore ;;
   list) do_list ;;
-  prune) tmp_counts="$(mktemp "${TMPDIR:-/tmp}/pipeshub-prune.XXXXXX")"; trap 'rm -f "$tmp_counts"' EXIT; do_prune ;;
+  prune) lock_run; do_prune ;;   # not while a restore may be reading a backup
   *) usage ;;
 esac

@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -19,11 +20,13 @@ import unittest
 from pathlib import Path
 
 COMPOSE_DIR = Path(__file__).resolve().parent.parent
+# Every process a test starts has a time limit, and so does every wait inside the stubs: a missing fix fails, never hangs.
+LIMIT = 180
 # Volumes that hold no data. A volume is added here only after checking that losing it loses nothing.
 NOT_DATA = {"pg_backup_socket"}
 
 STUB = r'''
-import os, re, shutil, subprocess, sys
+import os, re, shutil, subprocess, sys, time
 from pathlib import Path
 root = Path(os.environ["STUB_ROOT"]); vols = root / "volumes"; labels = root / "labels"
 args = sys.argv[1:]
@@ -40,6 +43,12 @@ def dotenv(k):
     return v
 def running(): return (root / "running").read_text().split()
 def set_running(s): (root / "running").write_text(" ".join(s))
+# "service:dependency:condition" words. Like Compose, `start` and `up` without --no-deps bring the dependencies along.
+DEPS = [d.split(":") for d in env("STUB_DEPS").split()]
+def with_deps(names):
+    out = list(names)
+    for n in out: out += [d for s, d, c in DEPS if s == n and d not in out]
+    return out
 
 if args[0] == "compose":
     rest = args[1:]; every_profile = False; named = None
@@ -49,8 +58,14 @@ if args[0] == "compose":
         else: named = rest[1]
         rest = rest[2:]
     sub = rest[0]
+    if sub == "config" and env("STUB_HOLD") and Path(env("STUB_HOLD")).exists():
+        Path(env("STUB_HOLD") + ".in").write_text("x")
+        end = time.time() + 2 * int(env("STUB_LIMIT"))
+        while Path(env("STUB_HOLD")).exists():
+            if time.time() > end: sys.exit("stub: held for too long")
+            time.sleep(0.05)
     if sub == "config" and "--services" in rest:
-        print("\n".join(["pipeshub-ai", "mongodb", "redis", "qdrant"]))
+        print("\n".join(sorted({"pipeshub-ai", "mongodb", "redis", "qdrant", *[x for s, d, c in DEPS for x in (s, d)]})))
     elif sub == "config":
         if env("STUB_ENV_FILE_REQUIRED") and not Path(dotenv("PGBACKREST_ENV_FILE") or "pgbackrest.env").is_file():
             sys.exit("env file not found")
@@ -68,6 +83,8 @@ if args[0] == "compose":
         print("    volumes:\n      - type: bind\n        source: /var/run/docker.sock\n        target: /var/run/docker.sock")
         for b in env("STUB_BIND").split():
             print(f"      - type: bind\n        source: {b}\n        target: /data/x\n        bind: {{}}")
+        for s, d, c in DEPS:
+            print(f"  {s}:\n    depends_on:\n      {d}:\n        condition: {c}\n        required: true")
         if env("STUB_PG_REPO") == "volume":
             print("  pg-backup:\n    image: stub/pg")
         elif env("STUB_PG_REPO"):
@@ -76,7 +93,8 @@ if args[0] == "compose":
         if dotenv("LOCAL_LLM_API_KEY_FILE"):
             print(f"secrets:\n  local_llm_api_key:\n    name: x\n    file: {Path.cwd() / dotenv('LOCAL_LLM_API_KEY_FILE')}")
         print("volumes:")
-        for k in keys: print(f"  {k}:\n    name: {project}_{k}\n    driver: local")
+        own = dict(x.split("=") for x in env("STUB_VOLUME_NAMES").split())
+        for k in keys: print(f"  {k}:\n    name: {own.get(k, project + '_' + k)}\n    driver: local")
     elif sub == "ps":
         extra = env("STUB_RESTARTING").split() if "restarting" in rest else []
         print("\n".join(running() + extra))
@@ -86,22 +104,21 @@ if args[0] == "compose":
         if "-v" in rest or "--volumes" in rest: sys.exit("stub: rm must never remove volumes")
         for f in ctr.iterdir(): f.unlink()
         set_running([])
-    elif sub == "start":
-        if env("STUB_FAIL_START"): sys.exit(1)
-        if every_profile: sys.exit("arango-users is missing dependency arango")
-        missing = [x for x in rest[1:] if not (ctr / x).exists()]
-        if missing: sys.exit(f"service {missing[0]} has no container to start")
-        once = root / "signalled"
-        if env("STUB_SIGNAL_ON_START") and not once.exists():
-            once.write_text("x"); os.kill(os.getppid(), 15); sys.exit(1)
-        set_running(rest[1:])
-    elif sub == "up":
+    elif sub in ("start", "up"):
         names = [x for i, x in enumerate(rest[1:], 1) if not x.startswith("-") and rest[i - 1] != "--pull"]
+        kept = sub == "start" or "--no-recreate" in rest   # the containers are still there
+        if kept and env("STUB_FAIL_START"): sys.exit(1)
+        if every_profile: sys.exit("arango-users is missing dependency arango")
+        if sub == "start":
+            missing = [x for x in names if not (ctr / x).exists()]
+            if missing: sys.exit(f"service {missing[0]} has no container to start")
         once = root / "signalled"
-        if env("STUB_SIGNAL_ON_UP") and not once.exists():
+        if env("STUB_SIGNAL_ON_START" if kept else "STUB_SIGNAL_ON_UP") and not once.exists():
             once.write_text("x"); os.kill(os.getppid(), 15); sys.exit(1)
-        print("Container stub  Started", file=sys.stderr)
-        for x in names: (ctr / x).write_text("up")
+        if "--no-deps" not in rest: names = with_deps(names)
+        if not kept: print("Container stub  Started", file=sys.stderr)
+        for x in names:
+            if not (ctr / x).exists() or not kept: (ctr / x).write_text("up")
         set_running(names or (root / "before_stop").read_text().split() + ["never-was-running"])
     else: sys.exit("stub: compose " + sub)
 elif args[0] == "volume":
@@ -182,8 +199,9 @@ class Base(unittest.TestCase):
         (self.dir / "docker-compose.yml").write_text(SMALL)
         for f in ("pipeshub-backup.sh", "pipeshub-compose.sh", "pipeshub-updater.sh"):
             shutil.copy(COMPOSE_DIR / "scripts" / f, self.dir / "scripts")
-        if os.environ.get("BACKUP_UNDER_TEST"):
-            shutil.copy(os.environ["BACKUP_UNDER_TEST"], self.dir / "scripts" / "pipeshub-backup.sh")
+        for var, name in (("BACKUP_UNDER_TEST", "pipeshub-backup.sh"), ("UPDATER_UNDER_TEST", "pipeshub-updater.sh")):
+            if os.environ.get(var):
+                shutil.copy(os.environ[var], self.dir / "scripts" / name)
         bindir = self.t / "bin"
         bindir.mkdir()
         for name, text in (("docker", f"#!{sys.executable} -IS\n{STUB}"), ("df", DF)):
@@ -197,7 +215,8 @@ class Base(unittest.TestCase):
         for name in SERVICES:
             (self.root / "containers" / name).write_text("t0")
         self.env = {"PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin", "STUB_ROOT": str(self.root), "STUB_COMPOSE_DIR": str(self.dir),
-                    "DOCKER_HOST": "unix:///nonexistent", "HOME": str(self.t), "TMPDIR": str(self.t)}
+                    "DOCKER_HOST": "unix:///nonexistent", "HOME": str(self.t), "TMPDIR": str(self.t),
+                    "STUB_LIMIT": str(LIMIT)}
         self.assertEqual(shutil.which("docker", path=self.env["PATH"]), str(bindir / "docker"))
         (self.dir / ".env").write_text("COMPOSE_PROJECT_NAME=ph\nIMAGE_TAG=1.0\nSECRET_KEY=topsecret\n")
         for key in self.declared():
@@ -223,9 +242,36 @@ class Base(unittest.TestCase):
     def read(self, key):
         return (self.root / "volumes" / f"ph_{key}" / "file").read_text()
 
+    def start(self, *command, **env):
+        """A run in the background, in its own process group, so that its children go with it."""
+        p = subprocess.Popen(["bash", *map(str, command)], env={**self.env, **env}, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.addCleanup(self.stop, p)
+        return p
+
+    def stop(self, p):
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+        p.communicate(timeout=LIMIT)
+
+    def finish(self, p):
+        try:
+            return p.communicate(timeout=LIMIT)[1]
+        except subprocess.TimeoutExpired:
+            self.fail(f"still running after {LIMIT}s: {p.args[1:]}")
+
+    def wait_for(self, path, p):
+        end = time.time() + LIMIT
+        while not Path(path).exists():
+            if p.poll() is not None:
+                self.fail(f"ended before {path}: {self.finish(p)}")
+            if time.time() > end:
+                self.fail(f"no {path} after {LIMIT}s: {p.args[1:]}")
+            time.sleep(0.05)
+
     def run_(self, *args, rc=0, **env):
         p = subprocess.run(["bash", str(self.dir / "scripts/pipeshub-backup.sh"), *map(str, args)],
-                           env={**self.env, **env}, capture_output=True, text=True, timeout=1200)
+                           env={**self.env, **env}, capture_output=True, text=True, timeout=LIMIT)
         if rc == 0:
             self.assertEqual(p.returncode, 0, p.stderr)
         else:
@@ -641,7 +687,7 @@ class InterruptionTest(Base):
         self.assertTrue((self.root / "upgrade_lock_seen").exists())
         self.assertFalse((self.dir / ".pipeshub-upgrade.lock").exists())
         subprocess.run(["bash", str(self.dir / "scripts/pipeshub-updater.sh"), "--hold", str(os.getpid())],
-                       env=self.env, check=True, capture_output=True, timeout=600)
+                       env=self.env, check=True, capture_output=True, timeout=LIMIT)
         before = len(self.calls())
         self.run_("create", rc=1)
         self.assertNotIn(" stop", self.calls()[before:])
@@ -871,6 +917,272 @@ class ReportingTest(Base):
         lock.mkdir()
         (lock / "owner").write_text("999999\nlong ago\n")
         self.assertNotIn("No such file", self.run_("create").stderr)
+
+class DependencyTest(Base):
+    """A service that was stopped stays stopped, even when a running one depends on it. One-shots still run."""
+
+    DEPS = ("pipeshub-ai:neo4j:service_healthy pipeshub-ai:neo4j-users:service_completed_successfully "
+            "neo4j-users:neo4j:service_healthy pipeshub-ai:mongodb-users:service_completed_successfully "
+            "mongodb-users:mongodb:service_healthy")
+
+    def setUp(self):
+        super().setUp()
+        for name in ("neo4j", "neo4j-users", "mongodb-users"):
+            (self.root / "containers" / name).write_text("exited")
+
+    def test_create_does_not_start_a_stopped_dependency(self):
+        self.create(STUB_DEPS=self.DEPS)
+        self.assertEqual(sorted(self.running()), sorted([*SERVICES, "mongodb-users"]))
+
+    def test_restore_does_not_start_a_stopped_dependency_but_runs_the_one_shots(self):
+        b = self.create(STUB_DEPS=self.DEPS)
+        (self.root / "running").write_text(" ".join(SERVICES))
+        self.run_("restore", b, "--overwrite", STUB_DEPS=self.DEPS)
+        self.assertEqual(sorted(self.running()), sorted([*SERVICES, "mongodb-users"]))
+
+
+class LockTest(Base):
+    # `ps` that stops at its first question about pid 999999, so a run can be held just after it has read the owner
+    PS = """#!/bin/sh
+case "$*" in
+  *999999*) if [ -n "$STUB_PAUSE" ]; then
+      : >"$STUB_PAUSE.ready"; n=0
+      while [ ! -e "$STUB_PAUSE.go" ] && [ "$n" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done
+    fi
+    exit 1 ;;
+  *etime=*) if [ -n "$STUB_ETIME" ]; then echo "$STUB_ETIME"; exit 0; fi ;;
+esac
+exec /bin/ps "$@"
+"""
+
+    def setUp(self):
+        super().setUp()
+        (self.t / "bin/ps").write_text(self.PS)
+        (self.t / "bin/ps").chmod(0o755)
+        self.updater = self.dir / "scripts/pipeshub-updater.sh"
+        self.lock = self.dir / ".backup.lock"
+        self.upgrade_lock = self.dir / ".pipeshub-upgrade.lock"
+
+    def sleeper(self):
+        p = subprocess.Popen(["sleep", "900"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p.pid
+
+    def dead_owner(self, lock):
+        lock.mkdir()
+        (lock / "owner").write_text("999999\nlong ago\n")
+
+    def test_only_one_of_two_runs_takes_over_a_dead_lock(self):
+        self.dead_owner(self.lock)
+        hold = self.t / "hold"
+        hold.write_text("x")
+        self.addCleanup(hold.unlink, missing_ok=True)
+        script = self.dir / "scripts/pipeshub-backup.sh"
+        a = self.start(script, "create", STUB_PAUSE=str(self.t / "a"), STUB_HOLD=str(hold))
+        b = self.start(script, "create", STUB_PAUSE=str(self.t / "b"))
+        self.wait_for(self.t / "a.ready", a)
+        self.wait_for(self.t / "b.ready", b)   # both have read the same dead owner
+        (self.t / "a.go").write_text("x")
+        self.wait_for(f"{hold}.in", a)         # the first holds the lock now
+        (self.t / "b.go").write_text("x")
+        err = self.finish(b)
+        self.assertNotEqual(b.returncode, 0, err)
+        self.assertIn("is running", err)
+        self.assertTrue((self.lock / "owner").exists(), "the second run removed the lock the first one holds")
+        self.assertEqual((self.lock / "owner").read_text().split()[0], str(a.pid))
+        hold.unlink()
+        err = self.finish(a)
+        self.assertEqual(a.returncode, 0, err)
+        self.assertFalse(self.lock.exists())
+
+    def test_only_one_of_two_runs_takes_over_a_dead_upgrade_lock(self):
+        self.dead_owner(self.upgrade_lock)
+        first, second = self.sleeper(), self.sleeper()
+        a = self.start(self.updater, "--hold", first, STUB_PAUSE=str(self.t / "a"))
+        b = self.start(self.updater, "--hold", second, STUB_PAUSE=str(self.t / "b"))
+        self.wait_for(self.t / "a.ready", a)
+        self.wait_for(self.t / "b.ready", b)
+        (self.t / "a.go").write_text("x")
+        self.finish(a)
+        (self.t / "b.go").write_text("x")
+        self.finish(b)
+        self.assertEqual((a.returncode, b.returncode), (0, 1))
+        self.assertEqual((self.upgrade_lock / "owner").read_text().split()[0], str(first))
+        self.assertEqual(os.listdir(self.upgrade_lock), ["owner"])
+
+    def test_a_run_removes_only_its_own_locks(self):
+        hold = self.t / "hold"
+        hold.write_text("x")
+        self.addCleanup(hold.unlink, missing_ok=True)
+        a = self.start(self.dir / "scripts/pipeshub-backup.sh", "create", STUB_HOLD=str(hold))
+        self.wait_for(f"{hold}.in", a)
+        for lock in (self.lock, self.upgrade_lock):
+            (lock / "owner").write_text("12345\nsomeone else\n")
+        hold.unlink()
+        err = self.finish(a)
+        self.assertEqual(a.returncode, 0, err)
+        for lock in (self.lock, self.upgrade_lock):
+            self.assertTrue((lock / "owner").exists(), f"the run removed {lock.name}, which was no longer its own")
+            self.assertEqual((lock / "owner").read_text(), "12345\nsomeone else\n")
+
+    def old_helper_lock(self, pid):
+        # as the helper wrote it before: the start time in the language and time zone of whoever ran it
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                                 env={"TZ": "Asia/Tokyo", "PATH": "/bin:/usr/bin"}, check=True).stdout
+        self.upgrade_lock.mkdir(exist_ok=True)
+        (self.upgrade_lock / "owner").write_text(f"{pid}\n{re.sub(' +', ' ', started.strip(chr(10)))}\n")
+
+    def hold(self, **env):
+        return subprocess.run(["bash", str(self.updater), "--hold", str(os.getpid())], env={**self.env, **env},
+                              capture_output=True, timeout=LIMIT).returncode
+
+    def test_a_live_lock_written_by_the_earlier_helper_is_kept(self):
+        self.old_helper_lock(self.sleeper())
+        before = (self.upgrade_lock / "owner").read_text()
+        p = self.run_("create", rc=1, TZ="Asia/Tokyo")
+        self.assertIn("upgrade or install is running", p.stderr)
+        self.assertEqual((self.upgrade_lock / "owner").read_text(), before)
+        self.assertNotIn(" stop", self.calls())
+
+    def test_a_pid_given_to_a_later_process_is_still_taken_over(self):
+        self.old_helper_lock(self.sleeper())
+        os.utime(self.upgrade_lock / "owner", (1_700_000_000, 1_700_000_000))   # written long before that process
+        self.assertEqual(self.hold(), 0)
+
+    def test_process_age_is_read_in_every_form_ps_prints(self):
+        pid = self.sleeper()
+        for age, etime, kept in ((200_000, "3-00:00:00", True), (200_000, "2-08:00:00", True),
+                                 (200_000, "2-07:00:00", False), (30_000, "08:30:09", True), (30_000, "08:09", False),
+                                 (400, "08:09", True), (600, "08:09", False)):
+            shutil.rmtree(self.upgrade_lock, ignore_errors=True)
+            self.old_helper_lock(pid)
+            then = time.time() - age
+            os.utime(self.upgrade_lock / "owner", (then, then))
+            self.assertEqual(self.hold(STUB_ETIME=etime), 1 if kept else 0, (age, etime))
+
+
+class PruneLockTest(Base):
+    def leftovers(self):
+        return sorted(p.name for p in self.t.glob("pipeshub-*"))
+
+    def test_prune_removes_nothing_while_a_restore_runs(self):
+        names = self.copies(3)
+        hold = self.t / "hold"
+        hold.write_text("x")
+        self.addCleanup(hold.unlink, missing_ok=True)
+        p = self.start(self.dir / "scripts/pipeshub-backup.sh", "restore", self.out / names[0], "--overwrite",
+                       STUB_HOLD=str(hold))
+        self.wait_for(f"{hold}.in", p)
+        err = self.run_("prune", "--keep", "1", rc=1).stderr
+        self.assertIn("is running", err)
+        self.assertEqual(self.backups(), names)
+        hold.unlink()
+        err = self.finish(p)
+        self.assertEqual(p.returncode, 0, err)
+
+    def test_prune_leaves_no_temporary_files_or_lock(self):
+        names = self.copies(3)
+        self.run_("prune", "--keep", "1")
+        self.assertEqual(self.backups(), names[2:])
+        self.assertEqual(self.leftovers(), [])
+        self.assertFalse((self.dir / ".backup.lock").exists())
+
+    def test_prune_after_a_killed_run_starts_nothing_and_keeps_its_list(self):
+        self.copies(2)
+        lock = self.dir / ".backup.lock"
+        lock.mkdir()
+        (lock / "owner").write_text("999999\nlong ago\n")
+        (lock / "running").write_text(" ".join(SERVICES))
+        (lock / "project").write_text("ph\n")
+        (self.root / "running").write_text("")
+        before = len(self.calls())
+        self.run_("prune", "--keep", "1")
+        self.assertEqual(self.calls()[before:], "")
+        self.create()
+        self.assert_clean()
+
+    def test_prune_counts_a_host_name_as_text(self):
+        names = self.copies(2)
+        self.edit_manifest(self.out / names[0], r"^host=.*$", "host=node.example")
+        self.edit_manifest(self.out / names[1], r"^host=.*$", "host=node-example")
+        self.edit_manifest(self.out / names[0], r"^created=.*$", "created=20000101T000000Z")
+        self.edit_manifest(self.out / names[1], r"^created=.*$", "created=20000102T000000Z")
+        self.run_("prune", "--keep", "1")
+        self.assertEqual(self.backups(), names)
+
+class NewerFormatTest(Base):
+    """A later script's backup is good but not readable here: say so, and never treat it as broken."""
+
+    NEWER = "written by a newer pipeshub-backup.sh (format 2): use the script from that release"
+
+    def newer(self, b):
+        # what a later format may do: its own manifest lines, and checksums this script cannot read
+        m = b / "manifest.txt"
+        m.write_text(m.read_text().replace("format=1\n", "format=2\ncompression=zstd\n"))
+        (b / "SHA256SUMS").write_text("sha512 of something\n")
+
+    def test_verify_says_the_backup_is_from_a_newer_script(self):
+        b = self.create()
+        self.newer(b)
+        err = self.run_("verify", b, rc=1).stderr
+        self.assertIn(self.NEWER, err)
+        self.assertNotIn("corrupt", err)
+
+    def test_restore_says_so_before_anything_stops(self):
+        b = self.create()
+        self.newer(b)
+        before = len(self.calls())
+        err = self.run_("restore", b, "--overwrite", rc=1).stderr
+        self.assertIn(self.NEWER, err)
+        self.assertNotIn(" stop", self.calls()[before:])
+
+    def test_list_says_so(self):
+        b = self.create()
+        self.newer(b)
+        out = self.run_("list").stdout
+        self.assertIn(self.NEWER, out)
+        self.assertNotIn("altered", out)
+
+    def test_prune_neither_counts_nor_removes_it(self):
+        names = self.copies(3)
+        self.newer(self.out / names[2])
+        p = self.run_("prune", "--keep", "1")
+        self.assertEqual(self.backups(), names[1:])
+        self.assertIn(self.NEWER, p.stderr)
+        self.assertNotIn("fails its check", p.stderr)
+
+    def test_a_missing_or_malformed_format_is_corrupt(self):
+        b = self.create()
+        good = (b / "manifest.txt").read_text()
+        for new in ("", "format=two\n", "format=\n", "format=2\nformat=3\n"):
+            (b / "manifest.txt").write_text(good.replace("format=1\n", new))
+            self.reseal(b)
+            self.assertIn("corrupt", self.run_("verify", b, rc=1).stderr, repr(new))
+
+
+class RestoredConfigTest(Base):
+    def test_a_volume_with_its_own_name_is_covered_by_its_backup(self):
+        names = {"STUB_VOLUME_NAMES": "redis_data=shared-redis"}
+        (self.root / "volumes" / "ph_redis_data").rename(self.root / "volumes" / "shared-redis")
+        (self.root / "labels" / "shared-redis").write_text("ph")
+        b = self.create(**names)
+        (self.root / "volumes" / "shared-redis" / "file").write_text("live")
+        self.run_("restore", b, "--overwrite", **names)
+        self.assertEqual((self.root / "volumes" / "shared-redis" / "file").read_text(), "data of redis_data")
+
+    def test_the_key_goes_where_the_restored_env_puts_it(self):
+        env = self.dir / ".env"
+        saved = env.read_text() + "LOCAL_LLM_API_KEY_FILE=./local-ai/api-key\n"
+        env.write_text(saved)
+        (self.dir / "local-ai").mkdir()
+        (self.dir / "local-ai/api-key").write_text("sk-1\n")
+        b = self.create()
+        (self.dir / "moved").mkdir()
+        (self.dir / "local-ai/api-key").rename(self.dir / "moved/api-key")
+        env.write_text(saved.replace("./local-ai/api-key", "./moved/api-key"))
+        self.run_("restore", b, "--overwrite")
+        self.assertEqual((self.dir / "local-ai/api-key").read_text(), "sk-1\n")
 
 
 if __name__ == "__main__":

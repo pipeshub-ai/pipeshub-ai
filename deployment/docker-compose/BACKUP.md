@@ -23,12 +23,22 @@ Not included: your own compose override files, custom CA files, data in host dir
 (`create` refuses when it finds a writable one, until you pass `--allow-bind-mounts`), and any database or object store
 you run outside this Compose project. Anonymous volumes are not included either. Back those up separately.
 
-`create` stops the stack while it copies, then starts the services that were running. It checks free space first, for
-the uncompressed size of the volumes. While it runs, it holds the lock of the one-click
-upgrade, and it discards the backup if a container was started during the copy.
+`create` stops the stack while it copies, then starts the services that were running, and runs again the one-off setup
+services they wait for. A service that was stopped stays stopped, even when a running one depends on it. It checks free
+space first, for the uncompressed size of the volumes. While it runs, it holds the lock of the one-click upgrade, and it
+discards the backup if a container was started during the copy.
 
 **Do not run `./install.sh` while a backup or restore is running.** Only `./install.sh --uninstall` is held off by the
 lock. A `docker run --rm` of your own that writes to a volume and exits during the copy is not noticed.
+
+## Backup format
+
+`manifest.txt` starts with `format=1`. A script that meets a higher number says the backup was written by a newer
+`pipeshub-backup.sh`: use the script from that release. `prune` leaves such a backup alone and does not count it.
+
+For whoever changes the script: any new manifest line or encryption value means a new format number, every later script
+keeps reading format 1, and the meaning of `encryption=openssl` (AES-256-CBC, PBKDF2 with 600000 iterations) never
+changes.
 
 ## Encryption and off-host copies
 
@@ -68,7 +78,7 @@ result.
 
 Before it writes any data, `restore` removes the stack's containers (never the volumes). Until it has finished, this
 script does not start the stack, `docker compose start` has nothing to start, and neither does a reboot. After it
-finishes, it creates and starts the services that were running.
+finishes, it creates and starts the services that were running, in the same way as `create`.
 
 **Until a restore has finished, do not run `docker compose up` or `./install.sh`.** Neither checks for an unfinished
 restore: both create new containers and start PipesHub on half-restored data.
@@ -89,7 +99,7 @@ check cannot reserve that space. If replacing the data fails part way, fix the c
 Until a restore finishes, `create` refuses to run (`.restore-incomplete`).
 
 Outside the volumes and `.env`, `restore` writes only `local-ai/api-key` and a `NAME.env` settings file directly in this
-directory, never a file or `local-ai` folder that is a link. A secret or settings file kept anywhere else is not
+directory (where the restored `.env` puts them), never a file or `local-ai` folder that is a link. A secret or settings file kept anywhere else is not
 restored: `restore` ends with the command that copies it from the backup. A new key file is readable by its owner only; `./install.sh --no-pull` sets the owner the services
 need.
 
@@ -105,7 +115,8 @@ age -d -i key.txt -o PATH BACKUP/pgbackrest.env.age
 
 ## After a power cut or a killed run
 
-Run the same command again. A lock left behind is recognised and taken over, and the next run first starts the services
+Run the same command again. A lock left behind is recognised and taken over (if the power cut hit that very moment, the
+command says so and names the lock directory to remove), and the next run first starts the services
 a killed `create` had stopped, even if it then refuses to go on. A service that no longer exists is skipped with a
 warning. A temporary folder `pipeshub-backup.*` under `TMPDIR` holds secrets; the next run removes it.
 
@@ -123,7 +134,7 @@ MAILTO=admin@example.com
 `PATH` must reach `docker` and `age`. Make sure a failed run alerts someone.
 
 Backup names carry the project and the host name, so several hosts can share one folder as long as their host names
-differ. `prune` keeps N backups per project and host. It counts only those whose checksums pass and never removes the newest of them.
+differ. `prune` does not run while a backup or restore from this install is running. It keeps N backups per project and host. It counts only those whose checksums pass and never removes the newest of them.
 Damaged backups are reported and left for you to inspect.
 
 ## PostgreSQL point-in-time recovery
