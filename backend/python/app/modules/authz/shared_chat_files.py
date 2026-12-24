@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import TokenScopes
@@ -36,6 +36,8 @@ _ASK_CHUNK = 200
 # A reader waits on it, so it gives up well before the janitor's calls do.
 _ASK_TIMEOUT_SECONDS = 10.0
 
+_T = TypeVar("_T")
+
 _USERS = CollectionNames.USERS.value
 _RECORDS = CollectionNames.RECORDS.value
 
@@ -52,9 +54,10 @@ class ClosedChatFiles(NamedTuple):
 
 async def without_closed_chat_files(
     graph: IGraphDBProvider, user_key: str, org_id: str, rows: list[dict[str, Any]], transaction: str | None = None,
+    *, timeout: float | None = None,
 ) -> tuple[list[dict[str, Any]], frozenset[str]]:
     """The access check's ``rows`` without the files of chats the user can no longer open, and the ids left out
-    undecided."""
+    undecided. ``timeout`` as in ``check_access``."""
     files = [str(row["id"]) for row in rows if row.get(CHAT_FILE)]
     if not files:
         return rows, frozenset()
@@ -63,20 +66,22 @@ async def without_closed_chat_files(
         closed, undecided = set(files), set[str]()
     elif not get_chat_content_access().graph_grants_chat_content:
         # A chat's grant counts for nothing there: its callers ask the installed access about these files.
-        closed, undecided = set(await _held_through_a_chat(graph, user_key, files, transaction)), set[str]()
+        closed, undecided = set(await _held_through_a_chat(graph, user_key, files, transaction, timeout)), set[str]()
     else:
-        closed, undecided = await closed_chat_files(graph, user_key, org_id, files, transaction)
+        closed, undecided = await closed_chat_files(graph, user_key, org_id, files, transaction, timeout=timeout)
     return [row for row in rows if row["id"] not in closed], frozenset(undecided)
 
 
 async def closed_chat_files(
     graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: Iterable[str], transaction: str | None = None,
+    *, timeout: float | None = None,
 ) -> ClosedChatFiles:
-    """Of chat files the user holds a grant on, those only a chat gave them and no chat opens to them now.
+    """Of chat files the user holds a grant on, those only a chat gave them and no chat opens to them now. ``timeout``:
+    seconds to wait for each read and for each answer of Node's (a transaction's reads keep its own limit).
 
     Raises ``PermissionVerificationUnavailableError`` when the graph or Node can't say: never an answer."""
     try:
-        found = await _closed(graph, user_key, org_id, list(dict.fromkeys(record_ids)), transaction)
+        found = await _closed(graph, user_key, org_id, list(dict.fromkeys(record_ids)), transaction, timeout)
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
@@ -86,16 +91,21 @@ async def closed_chat_files(
     return found
 
 
+async def _read(statement: Awaitable[_T], transaction: str | None, timeout: float | None) -> _T:
+    async with asyncio.timeout(None if transaction else timeout):
+        return await statement
+
+
 async def _held_through_a_chat(
-    graph: IGraphDBProvider, user_key: str, record_ids: list[str], transaction: str | None,
+    graph: IGraphDBProvider, user_key: str, record_ids: list[str], transaction: str | None, timeout: float | None,
 ) -> dict[str, str | None]:
     """Of ``record_ids``, those the user's own grant on is a chat's, each with its owner's key."""
     from app.services.artifact_registry.access import is_direct_share
 
     def edges_of(record_id: str) -> Awaitable[list[dict[str, Any]]]:
-        return graph.get_edges_to_node(
+        return _read(graph.get_edges_to_node(
             f"{_RECORDS}/{record_id}", CollectionNames.PERMISSION.value, transaction, raise_on_error=True,
-        )
+        ), transaction, timeout)
 
     # One transaction's statements can't run side by side.
     found = await gather_with_concurrency(1 if transaction else GRAPH_FANOUT_CONCURRENCY, *map(edges_of, record_ids))
@@ -110,31 +120,32 @@ async def _held_through_a_chat(
 
 async def _closed(
     graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: list[str], transaction: str | None,
+    timeout: float | None,
 ) -> ClosedChatFiles:
     from app.services.chat_attachments.uploads import (
         UPLOADER_USER_FIELD,
         recorded_uploader,
     )
 
-    owners = await _held_through_a_chat(graph, user_key, record_ids, transaction)
+    owners = await _held_through_a_chat(graph, user_key, record_ids, transaction, timeout)
     if not owners:
         return ClosedChatFiles(set(), set())
 
     people = {
         str(row["id"]): row["userId"]
         for row in await _by_id(
-            graph, _USERS, {user_key, *(key for key in owners.values() if key)}, "userId", transaction,
+            graph, _USERS, {user_key, *(key for key in owners.values() if key)}, "userId", transaction, timeout,
         )
         if row.get("userId")
     }
     made_in = {
         str(row["id"]): row["conversationId"]
-        for row in await _by_id(graph, CollectionNames.ARTIFACTS.value, owners, "conversationId", transaction)
+        for row in await _by_id(graph, CollectionNames.ARTIFACTS.value, owners, "conversationId", transaction, timeout)
         if row.get("conversationId")
     }
     owner_ids = {record_id: people[owner] for record_id, owner in owners.items() if owner in people}
     # Once a removed person's account is gone, only the record still says whose file it was.
-    for row in await _by_id(graph, _RECORDS, owners.keys() - owner_ids.keys(), UPLOADER_USER_FIELD, transaction):
+    for row in await _by_id(graph, _RECORDS, owners.keys() - owner_ids.keys(), UPLOADER_USER_FIELD, transaction, timeout):
         if uploader := recorded_uploader(row):
             owner_ids[str(row["id"])] = uploader
     files = [
@@ -147,21 +158,24 @@ async def _closed(
     ]
     if user_key not in people or not files:
         return ClosedChatFiles(set(owners), set())
-    teams = [str(row["teamId"]) for row in await graph.get_user_team_roles(user_key, org_id, transaction=transaction)]
-    readable, undecided = await _open_now(graph, org_id, people[user_key], teams, files)
+    roles = await _read(graph.get_user_team_roles(user_key, org_id, transaction=transaction), transaction, timeout)
+    teams = [str(row["teamId"]) for row in roles]
+    readable, undecided = await _open_now(graph, org_id, people[user_key], teams, files, timeout)
     return ClosedChatFiles(set(owners) - readable, undecided - readable)
 
 
 async def _open_now(
     graph: IGraphDBProvider, org_id: str, reader_id: str, teams: list[str], files: list[dict[str, str]],
+    timeout: float | None,
 ) -> tuple[set[str], set[str]]:
     """The files a chat opens to the reader now, and those Node could not decide."""
     from app.services.janitor.node_call import post_to_node
 
+    wait = _ASK_TIMEOUT_SECONDS if timeout is None else min(timeout, _ASK_TIMEOUT_SECONDS)
     readable: set[str] = set()
     undecided: set[str] = set()
     for start in range(0, len(files), _ASK_CHUNK):
-        async with asyncio.timeout(_ASK_TIMEOUT_SECONDS):
+        async with asyncio.timeout(wait):
             answer = await post_to_node(
                 graph.config_service, org_id, TokenScopes.CONVERSATION_FILE_READERS, READABLE_FILES_PATH,
                 {"readerId": reader_id, "teamIds": teams, "files": files[start : start + _ASK_CHUNK]},
@@ -173,12 +187,13 @@ async def _open_now(
 
 async def _by_id(
     graph: IGraphDBProvider, collection: str, ids: Collection[str], field: str, transaction: str | None,
+    timeout: float | None,
 ) -> list[dict[str, Any]]:
     if not ids:
         return []
-    rows = await graph.get_nodes_by_field_in(
+    rows = await _read(graph.get_nodes_by_field_in(
         collection, "id", sorted(ids), return_fields=["id", field], transaction=transaction, raise_on_error=True,
-    )
+    ), transaction, timeout)
     return [{**row, "id": row.get("id") or row.get("_key")} for row in rows]
 
 
