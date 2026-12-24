@@ -1112,10 +1112,11 @@ components:
           nullable: true
           description: |
             Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
-            account that is not removed, invited ones included; service accounts hold none. Once the count goes
-            above the seats, admins are warned for 14 days; after that new users are refused and the paid
-            features stop (people already here keep working) until the count is back within the license, which
-            clears `overSince`. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
+            account that is not removed, invited ones included; service accounts hold none. New users are refused
+            when no seat is free. The count can still be above the seats after a renewal with fewer of them or
+            another key: admins are then warned for 14 days, after which the paid features stop (people already
+            here keep working) until the count is back within the license, which clears `overSince`. Permission
+            sync goes on while the upgrade grace runs (`upgradeGrace`).
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
@@ -1123,9 +1124,9 @@ components:
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
-            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused and the paid features stop, 14 days after `overSince`.' }
-            daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
-            refusing: { type: boolean, description: New users are refused and the paid features are off now. }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When the paid features stop, 14 days after `overSince`; null when within.' }
+            daysLeft: { type: integer, nullable: true, description: 'Whole days left before the paid features stop, rounded up; 0 once they have, null when within.' }
+            refusing: { type: boolean, description: The paid features are off now. New users are refused whenever no seat is free. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -2790,6 +2791,12 @@ components:
         createdAt: { type: integer, description: Epoch milliseconds }
         updatedAt: { type: integer, description: Epoch milliseconds }
         reviewedAt: { type: integer, nullable: true, description: Epoch milliseconds }
+        targetChanged:
+          type: object
+          required: [currentMemoryId]
+          description: "Present on a correction that waits for review because the memory it corrects was replaced or deleted after it was proposed. Accepting it replaces the version named here. Absent from a server that predates it."
+          properties:
+            currentMemoryId: { type: string, nullable: true, description: "The version accepting it replaces, as last checked: the current one, or one waiting for review itself when none is accepted; null: the memory it corrected was deleted, so accepting it replaces nothing" }
     MemoryList:
       type: object
       required: [memories]
@@ -2821,6 +2828,7 @@ components:
       required: [decision]
       properties:
         decision: { type: string, enum: [accepted, rejected] }
+        expectedCurrentMemoryId: { type: string, nullable: true, minLength: 1, maxLength: 128, description: "Required to accept a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). Accepting with a missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown. A rejection does not depend on it." }
 
     EngineApprovalLevel:
       type: string
@@ -14274,6 +14282,12 @@ components:
               - $ref: '#/components/schemas/AppliedFilterNode'
               - $ref: '#/components/schemas/RedactedSource'
           description: Applied record filter nodes selected alone
+        narrowed:
+          type: boolean
+          description: |
+            Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
+            goes on with the project's own sources when `false`, and with the lists here, less the sources the question
+            named (`mentioned`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
         people:
           type: array
           maxItems: 5
@@ -18899,6 +18913,14 @@ components:
             connected app with a limit, only records inside it. Absent when there are none.
           items:
             $ref: '#/components/schemas/SemanticSearchLinkedRecord'
+        headerDetails:
+          type: array
+          description: |
+            On `records` entries only: what the record's own source metadata says of it, one fact per
+            line, as the assistant reads it in the record's header (for example its status or the
+            version number its source gives it). Read from this record alone. Absent when there is none.
+          items:
+            type: string
     SemanticSearchGraphRecord:
       type: object
       description: |
@@ -19026,6 +19048,12 @@ components:
           description: |
             Present (`true`) only when the search store answered from a partial search.
             The results are valid but may be incomplete.
+        storageIncomplete:
+          type: boolean
+          description: |
+            Present (`true`) only when storage could not read some of the matching documents, so
+            they are left out and `message` says the results are incomplete. With none left to show,
+            the search answers `503` (`storage_unavailable`) instead of an empty result.
         unindexedMatches:
           type: array
           description: |
@@ -34260,8 +34288,10 @@ paths:
       summary: Whether the vector database has the memory to keep search fast
       description: |
         Estimates the memory search needs to stay fast (quantized vectors, HNSW
-        graph, sparse index and payload indexes of every collection, plus about
-        2 GiB for Qdrant itself) and compares it with the memory Qdrant has.
+        graph, sparse index and payload indexes of every collection, with 20%
+        headroom, plus Qdrant's own memory: the resident memory it reports, or
+        about 2 GiB when that cannot be read) and compares it with the memory
+        Qdrant has.
         The memory figure is `QDRANT_MEMORY_LIMIT`, which compose and Helm set
         from the same value as Qdrant's container limit; without it, the host RAM
         Qdrant reports can only prove a shortfall. Advisory: it never changes a
@@ -34288,12 +34318,18 @@ paths:
                     enum:
                       - ok
                       - insufficient
+                      - layout_cold
                       - unknown
                       - unsupported
                     description: |
                       `insufficient` when the estimate exceeds the memory Qdrant has and
-                      the index is at least 1 GiB; `unknown` when the memory Qdrant has is
-                      not known well enough to say it is enough.
+                      the index is at least 1 GiB; `layout_cold` when it is not `insufficient`
+                      but part of what every search reads (a quantized copy or an HNSW graph)
+                      is held in Qdrant's cold memory tier, so searches read it from disk (a
+                      placement warning: below 1 GiB a shortfall is not reported, so it does
+                      not say the index fits);
+                      `unknown` when the memory Qdrant has is not known well enough to say
+                      it is enough.
                   neededBytes:
                     type: integer
                     format: int64
@@ -34310,12 +34346,16 @@ paths:
                   availableSource:
                     type: string
                     nullable: true
-                    description: '`configured` (QDRANT_MEMORY_LIMIT) or `host` (the RAM Qdrant reports)'
+                    description: '`configured` (QDRANT_MEMORY_LIMIT), `reported` (the container limit Qdrant 1.20+ reports) or `host` (the RAM an older Qdrant reports)'
                   points:
                     type: integer
                     format: int64
                   nodes:
                     type: integer
+                  coldHotPathBytes:
+                    type: integer
+                    format: int64
+                    description: Bytes of the quantized copies and HNSW graphs held in the cold tier (counted in `indexBytes`); 0 when none.
                   writeNeededBytes:
                     type: integer
                     format: int64
@@ -39532,8 +39572,8 @@ paths:
           description: |
             The account cannot sign in. Possible causes:
             - A disabled or service account
-            - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
-              more users than its license covers for 14 days (`Your organization's license has no free seats. Ask your
+            - A first sign-in that would create the account (single sign-on provisioning) when no license
+              seat is free (`Your organization's license has no free seats. Ask your
               administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
@@ -41550,8 +41590,7 @@ paths:
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
 
-            The installation has had more users than its license covers for 14 days, so new users are
-            refused until the count is back within it (`Your license covers N users. Remove users or add
+            No license seat is free, so new users are refused (`Your license covers N users. Remove users or add
             seats to invite more.`). Nothing is created.
 
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
@@ -42670,9 +42709,8 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
-        New and restored accounts each take a license seat. Once the installation has had more users
-        than its license covers for 14 days, they are refused, whole and in the order given, beyond
-        the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
+        New and restored accounts each take a license seat. Beyond the free seats they are refused,
+        in the order given, and listed in `refused` with the reason in `refusedReason`; re-invites still go
         out. If nothing else was done, the request is refused with `403` and that reason.
 
         Optional `groupIds` adds new/restored users to the specified groups via `$addToSet`.
@@ -46308,10 +46346,10 @@ paths:
                     nullable: true
                     description: |
                       Set when the key in force will stop allowing permission sync soon and no key takes over: from 14
-                      days before for a trial or development key, from 7 days before for any other key (a bought key is
+                      days before for a trial or development key, from 12 days before for any other key (a bought key is
                       renewed each period, so it is briefly 14 days from the stop after each renewal). Null during the
-                      upgrade grace, which has its own notice. Admins are also mailed 14 (trial and development keys
-                      only), 7, 3 and 1 days before.
+                      upgrade grace, which has its own notice. Admins are also mailed when it
+                      starts, and 7, 3 and 1 days before.
                     properties:
                       endsAt:
                         type: string
@@ -46806,6 +46844,12 @@ paths:
           $ref: '#/components/responses/LicenseUnauthorized'
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "`reasonCode` `already_licensed`: the key of a subscription is installed here and has not ended (this server's clock can be behind its start), or is in its grace and the subscription has not ended, so a late payment can still renew it. Change or settle that subscription instead. A key issued for an address, with no subscription, does not count."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: "`reasonCode` `disposable_email`: a throwaway address."
           content:
@@ -47036,7 +47080,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -100554,6 +100598,7 @@ paths:
               required: [content]
               properties:
                 content: { type: string, minLength: 1, maxLength: 500 }
+                expectedCurrentMemoryId: { type: string, nullable: true, minLength: 1, maxLength: 128, description: "Required on a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). A missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown." }
       responses:
         '200':
           description: The edited memory
@@ -100565,6 +100610,7 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for an OAuth-app token, or the token lacks user:write" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not the caller's, or not visible to the caller now" }
+        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_CHANGED`: a correction replaced it after it was read, or the request did not name the version a waiting correction's card shows (`expectedCurrentMemoryId`); reload" }
         '503': { description: Memory is not configured on this deployment }
     delete:
       tags: [Agent Harness Memory]
@@ -100589,8 +100635,8 @@ paths:
       operationId: reviewOwnMemory
       description: |
         `accepted` keeps the memory and lets later runs recall it; accepting one of unknown
-        provenance declassifies it (the caller vouches for it). `rejected` deletes it.
-        Refused for OAuth-app tokens.
+        provenance declassifies it (the caller vouches for it). `rejected` deletes it, only while it
+        is not accepted yet. Refused for OAuth-app tokens.
       security:
         - bearerAuth: []
         - oauth2: [user:write]
@@ -100614,7 +100660,7 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for an OAuth-app token, or the token lacks user:write" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
-        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile" }
+        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile. `HTTP_AGENT_HARNESS_MEMORY_CHANGED`: accepting a correction whose memory was replaced since the review card was shown, or without naming the version a waiting correction's card shows (`expectedCurrentMemoryId`); it waits, naming the version now current" }
         '503': { description: Memory is not configured on this deployment }
   /agent-harness/internal/runs/{runId}/memories/search:
     get:
@@ -100772,8 +100818,12 @@ paths:
         run's spec pins (`x.pipeshub.memory.recalled`) that are still accepted and still the
         run's actor's (or the run's agent's), in pin order, with their content and label. A
         memory deleted since admission is left out; a run in a shared conversation is never
-        served personal memory. `proposed` lists what the run's turn has proposed so far, from
-        any of its runs, which a later pass is shown as known (ADR-MEM-02).
+        served personal memory. Each memory's label is checked again for the run's person as they
+        are now, with a short-lived credential of theirs: a memory drawn from a source they can no
+        longer read is left out, and a person who cannot be acted as (deleted, disabled, org
+        inactive) is served none. Where this deployment cannot act as a run's person, only memories
+        drawn from no record are served. `proposed` lists what the run's turn has proposed so far,
+        from any of its runs, which a later pass is shown as known (ADR-MEM-02).
       security:
         - harnessAttemptToken: []
       parameters:
@@ -100815,6 +100865,7 @@ paths:
         '400': { description: Invalid request }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '404': { description: Run not found in the token tenant }
+        '503': { description: "The memories' sources cannot be checked for the run's person now, or the memory store is unavailable" }
     post:
       tags: [Agent Harness Internal]
       summary: Propose a memory from the run's model

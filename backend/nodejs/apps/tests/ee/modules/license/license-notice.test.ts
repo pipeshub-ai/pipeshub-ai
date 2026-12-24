@@ -447,19 +447,23 @@ describe('license notice: what every signed-in user may read', () => {
       });
     });
 
-    it('a bought key only from 7 days before: at each renewal it is briefly 14 days from the stop', async () => {
+    it('a bought key from two days after it ended: at each renewal it is briefly 14 days from the stop', async () => {
       const installId = '0b7d3c1e-5f2a-4c8b-9d6e-1a2b3c4d5e6f';
       store.data.set(INSTALL_ID_KEY, installId);
-      install({ type: 'pro', installId, startDate: at(-40), endDate: at(0) });
-      expect((await licenseNotice(store, ADMIN, NOW)).syncEnding).to.equal(
-        null,
-      );
-      install({ type: 'pro', installId, startDate: at(-40), endDate: at(-8) });
+      for (const endDate of [at(3), at(0), at(-1)]) {
+        install({ type: 'pro', installId, startDate: at(-40), endDate });
+        expect(
+          (await licenseNotice(store, ADMIN, NOW)).syncEnding,
+          endDate,
+        ).to.equal(null);
+      }
+      install({ type: 'pro', installId, startDate: at(-40), endDate: at(-2) });
       expect(
         (await licenseNotice(store, ADMIN, NOW)).syncEnding,
       ).to.deep.include({
-        endsAt: at(DEFAULT_GRACE_DAYS - 8),
+        endsAt: at(DEFAULT_GRACE_DAYS - 2),
         keyType: 'pro',
+        keyEnded: true,
       });
     });
 

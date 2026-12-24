@@ -6,7 +6,7 @@ import logging
 import random
 import re
 from collections import Counter, defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape as html_escape
@@ -38,6 +38,12 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.address_policy import public_only_for_scope
+from app.connectors.core.attributes.kit import (
+    AttributeKit,
+    NotAList,
+    NotObjects,
+    read_definitions,
+)
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -126,9 +132,8 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
     is_inconclusive_status,
 )
+from app.connectors.sources.atlassian.jira import custom_attributes as jira_attributes
 from app.connectors.sources.atlassian.jira.custom_attributes import (
-    catalog_definitions,
-    fetched_definitions,
     issue_attributes,
 )
 from app.connectors.sources.atlassian.jira.declaration import jira_declaration
@@ -205,8 +210,6 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission
-from app.modules.attributes.catalog_store import GenerationalCatalogStore
-from app.modules.attributes.coverage import CoverageStore
 from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
@@ -220,7 +223,6 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
 )
 from app.sources.external.jira.jira import JiraDataSource
-from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
@@ -712,6 +714,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Custom fields kept as record attributes this sync, by Jira field id (`_load_attribute_fields`), and
         # whether this sync read the site's field list at all.
         self._attribute_fields: dict[str, AttributeDefinition] = {}
+        # Every custom field registered this sync, including those past the fetched window (their coverage).
+        self._attribute_definitions: tuple[AttributeDefinition, ...] = ()
         self._attribute_fields_read = False
         # A chunk-1 claim write failed this sync: its keys are not indexed yet (``_record_attribute_coverage``).
         self._claims_unwritten = False
@@ -4668,44 +4672,43 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         a field in every issue of every page and nothing would keep it. A failure leaves the sync without
         attributes for this run, never failed."""
         self._attribute_fields = {}
+        self._attribute_definitions = ()
         self._attribute_fields_read = False
         try:
             response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
             if response.status != HttpStatusCode.OK.value:
                 self.logger.warning("Jira custom fields not read (HTTP %s): issues sync without attributes", response.status)
                 return
-            payload = response.json()
-            if not isinstance(payload, list):
-                # Read as no fields, this would delete every attribute the catalog holds for the connector.
+            try:
+                payload = read_definitions([response.json()])
+            except NotAList as e:
                 self.logger.warning("Jira custom fields not read (a %s, not a list): issues sync without attributes",
-                                    type(payload).__name__)
+                                    e.type_name)
                 return
-            malformed = sum(1 for field in payload if not isinstance(field, Mapping))
-            if malformed:
-                # Skipped one by one, they would drop from the catalog fields Jira still has.
+            except NotObjects as e:
                 self.logger.warning("Jira custom fields not read (%d of %d items are not objects): issues sync "
-                                    "without attributes", malformed, len(payload))
+                                    "without attributes", e.malformed, e.total)
                 return
             # The one field list read of the run also names the sprint and story point fields.
             self._note_work_field_ids(payload)
-            definitions, left_out = catalog_definitions(
-                payload, connector_id=self.connector_id,
-                connector_name=self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
-            )
-            await GenerationalCatalogStore(self.config_service).save_scope(
-                self.data_entities_processor.org_id, self.connector_id, definitions,
+            found = await self._attribute_kit().register(
+                self.config_service, self.data_entities_processor.org_id, payload,
+                max_definitions=jira_attributes.MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR,
+                max_fetched=jira_attributes.MAX_FETCHED_ATTRIBUTES,
             )
         except Exception as exc:
             self.logger.warning("Jira custom fields not registered (%s): issues sync without attributes", type(exc).__name__)
             return
+        definitions, left_out = found.definitions, found.left_out
         if left_out:
             self.logger.warning("Jira custom fields: %d registered, %d left out past the catalog's bound",
                                 len(definitions), left_out)
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             self.logger.debug("Jira custom fields: %d registered; values are not asked for yet", len(definitions))
             return
-        fetched = fetched_definitions(definitions)
-        self._attribute_fields = {d.field_id: d for d in fetched}
+        fetched = list(found.fetched.values())
+        self._attribute_fields = dict(found.fetched)
+        self._attribute_definitions = found.definitions
         self._attribute_fields_read = True
         self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
                          len(definitions), len(fetched))
@@ -4729,12 +4732,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         if not tickets:
             return
         reads = [ChunkRead(r.id, r.source_attributes, int(r.updated_at or r.source_updated_at or 0)) for r in tickets]
-        keys = [d.key for d in self._attribute_fields.values()]
-        try:
-            await self.data_entities_processor.data_store_provider.write_claim_chunk(self.connector_id, 1, keys, reads)
-        except Exception as e:
-            error_class.log_failure(self.logger, "jira.claims.chunk_failed", e, include_error_text=False,
-                                    connector_id=self.connector_id, chunk=1, records=len(reads))
+        written = await self._attribute_kit().write_first_chunk(
+            self.data_entities_processor.data_store_provider, self._attribute_fields.values(), reads, self.logger,
+        )
+        if not written:
             self._claims_unwritten = True
             for r in tickets:
                 self._settle_after_dependents.pop(r.external_record_id, None)
@@ -4742,22 +4743,25 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> None:
         """Chunk 1's keys are indexed once one sync read every project's issues in full with the values asked for and wrote
-        every one of their chunk-1 claims; until then they are building. A coverage write that fails is logged: the next sync writes it again."""
+        every one of their chunk-1 claims; until then they are building, as every key past chunk 1 is."""
         if not self._writes_claims():
             return
         project_ids = {str(group.external_group_id) for group, _ in projects}
         full = {str(p) for p in sync_stats.get("full_sync_project_ids") or ()}
         # A pass with issue build failures or a partial search returns normally, and a new project's still counts
         # as full: its project is incomplete, so its skipped issues' claims were never read.
-        done = {1} if (project_ids and project_ids <= full and not sync_stats.get("failed_project_keys")
-                       and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten) else set()
-        try:
-            await CoverageStore(self.config_service).record_pass(
-                self.data_entities_processor.org_id, self.connector_id, self._attribute_fields.values(), done,
-            )
-        except Exception as e:
-            error_class.log_failure(self.logger, "jira.claims.coverage_failed", e, include_error_text=False,
-                                    connector_id=self.connector_id)
+        complete = bool(project_ids and project_ids <= full and not sync_stats.get("failed_project_keys")
+                        and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten)
+        await self._attribute_kit().record_coverage(
+            self.config_service, self.data_entities_processor.org_id,
+            self._attribute_definitions, self._attribute_fields.values(), complete=complete, log=self.logger,
+        )
+
+    def _attribute_kit(self) -> AttributeKit:
+        return jira_attributes.attribute_kit_for(
+            self.connector_id,
+            self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
+        )
 
     def _issue_search_fields(self, project_id: str) -> list[str]:
         """The fields an issue search asks for: the fixed ones, the sprint and story point fields, the ones issue

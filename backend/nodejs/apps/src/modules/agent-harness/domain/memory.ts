@@ -26,6 +26,11 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
  */
 export const MEMORY_STATUSES = ['pending', 'proposed', 'accepted'] as const;
 export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+/** What a review still decides. */
+export const UNACCEPTED_STATUSES = [
+  'pending',
+  'proposed',
+] as const satisfies readonly MemoryStatus[];
 
 export type MemoryOrigin = 'model' | 'user';
 
@@ -104,9 +109,71 @@ export interface MemoryEntry {
    * recalled or listed as current.
    */
   supersededBy?: string | null;
+  /**
+   * Why a correction that would have been kept waits for review instead. `target_changed`: the memory it
+   * corrects was replaced or deleted meanwhile, so it replaces nothing until its owner decides.
+   */
+  settleReason?: MemorySettleReason | null;
+  /** With `target_changed`: the version current when it settled; null when the memory it corrected is gone. */
+  currentHead?: string | null;
   /** What the memory rests on; absent on memories stored before citations existed. */
   citations?: MemoryCitation[];
 }
+
+export type MemorySettleReason = 'target_changed';
+
+/** What `MemoryStore.update` requires of the stored memory; nothing is written otherwise. */
+export interface MemoryPrecondition {
+  status?: MemoryStatus;
+  /** Only while no accepted correction replaced it (`supersededBy` null). */
+  current?: true;
+  /**
+   * Its review state as read: null, not held; otherwise held (`target_changed`) naming this version, null for none.
+   * An edit checked against one card must not land once the memory is held again, accepted or names another version.
+   */
+  held?: { currentHead: string | null } | null;
+}
+
+/** What `MemoryStore.updateCorrection` requires of the correction: its status and, when given, its review state. */
+export type CorrectionPrecondition = Pick<MemoryPrecondition, 'held'> & {
+  status: MemoryStatus;
+};
+
+/** `updateCorrection`'s `expected` as one shape: a bare status is `{ status }`. */
+export const correctionPreconditionOf = (
+  expected: MemoryStatus | CorrectionPrecondition,
+): CorrectionPrecondition =>
+  typeof expected === 'string' ? { status: expected } : expected;
+
+/** The `held` precondition that `entry` meets now. */
+export const heldOf = (entry: MemoryEntry): MemoryPrecondition['held'] =>
+  entry.settleReason === 'target_changed'
+    ? { currentHead: entry.currentHead ?? null }
+    : null;
+
+/** Whether `entry` meets the `held` precondition: absent, any review state does. */
+export const meetsHeld = (
+  entry: MemoryEntry,
+  held: MemoryPrecondition['held'],
+): boolean => {
+  if (held === undefined) return true;
+  const now = heldOf(entry);
+  return now === null || held === null
+    ? now === held
+    : now?.currentHead === held.currentHead;
+};
+
+/** `MemoryStore.update`'s `expected` as one shape: a bare status is `{ status }`. */
+export const preconditionOf = (
+  expected: MemoryStatus | MemoryPrecondition | undefined,
+): MemoryPrecondition =>
+  typeof expected === 'string' ? { status: expected } : (expected ?? {});
+
+/** The fields a `MemoryStore` write sets: an undefined one is left as stored. */
+export const definedOf = <T extends object>(change: T): Partial<T> =>
+  Object.fromEntries(
+    Object.entries(change).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
 
 /** Whether `entry` is the current version of what it says: not replaced by an accepted correction. */
 export const isCurrent = (entry: MemoryEntry): boolean =>
@@ -401,6 +468,8 @@ export interface MemoryView {
   createdAt: number;
   updatedAt: number;
   reviewedAt: number | null;
+  /** Present when a correction waits because what it corrected changed; `currentMemoryId` null: deleted. */
+  targetChanged?: { currentMemoryId: string | null };
 }
 
 export const memoryView = (entry: MemoryEntry): MemoryView => ({
@@ -417,6 +486,9 @@ export const memoryView = (entry: MemoryEntry): MemoryView => ({
   createdAt: entry.createdAt,
   updatedAt: entry.updatedAt,
   reviewedAt: entry.reviewedAt,
+  ...(entry.settleReason === 'target_changed'
+    ? { targetChanged: { currentMemoryId: entry.currentHead ?? null } }
+    : {}),
 });
 
 /** A label accepted by a person for content whose provenance is unknown (REPORT 6.5.1: an approval declassifies). */

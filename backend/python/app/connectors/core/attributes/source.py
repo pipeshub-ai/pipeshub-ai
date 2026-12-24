@@ -1,0 +1,88 @@
+"""What a connector declares to have its source's own fields kept as record attributes.
+
+An adapter states facts about its source and nothing else: each field's immutable id, label, value kind and who the
+source shows it to, and how one source value is read. It never builds a key, picks an origin, a claim method or a
+visibility class, and never names a shared (``*/``) attribute: the kit (``kit.py``) derives all of those, so every
+adapter stores source-scoped keys only and fails closed the same way.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+
+from app.modules.attributes.definition import AttributeType, Cardinality
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    """One source field as the source describes it.
+
+    ``audiences`` names the classes of person the source shows the field to, in the source's own terms (a help desk's
+    agents and end users). None means the source does not say, which is read as hidden from everyone."""
+
+    field_id: str
+    label: str
+    type: AttributeType
+    audiences: frozenset[str] | None
+    cardinality: Cardinality = Cardinality.ONE
+    aliases: tuple[str, ...] = ()
+    #: (option id, label) pairs of an ENUM field, in the source's order.
+    enum_values: tuple[tuple[str, str], ...] = ()
+    #: The source decides per record who sees the value.
+    row_only: bool = False
+
+
+@dataclass(frozen=True)
+class ProposedMapping:
+    """A source field the adapter expects to map onto a shared name once the shared vocabulary is signed. Carried for
+    review only: nothing reads it to store, key or answer anything."""
+
+    field_id: str
+    shared_name: str
+    strength: str = "close"
+
+
+class Declaration(Protocol):
+    """The connector declaration a source publishes for its roles, links and normalised fields."""
+
+    version: int
+
+    def validate(self) -> str: ...
+
+
+class AttributeSource(ABC):
+    """The per-connector part of an adapter. Every method is pure: the values come from the payload the sync's list
+    call already returned, so reading them costs no request."""
+
+    #: Prefix of the adapter's lifecycle log events (``<log_name>.claims.chunk_failed``).
+    log_name: ClassVar[str]
+    #: Every class of person who can open a record of this source. A field is open to the record's readers only when
+    #: the source shows it to all of them.
+    record_audiences: ClassVar[frozenset[str]]
+    proposed_mappings: ClassVar[tuple[ProposedMapping, ...]] = ()
+
+    @abstractmethod
+    def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:
+        """The field one item of the source's definitions answer describes; None when it is not an attribute (long
+        text goes to text search, people to person roles, the source's own machinery nowhere)."""
+
+    @abstractmethod
+    def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
+        """One stored value from one source value (a list field's item, or the field's whole value)."""
+
+    def field_order(self, field_id: str) -> tuple[Any, ...]:
+        """A stable order of the source's fields, so a field added later never pushes out one already kept."""
+        return (field_id,)
+
+    def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Where a list-call item keeps its field values, by field id."""
+        return record
+
+    def declaration(self) -> Declaration | None:
+        """The source's connector declaration, when it publishes one."""
+        return None

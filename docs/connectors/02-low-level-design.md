@@ -204,6 +204,25 @@ A record names another by its web address or, for Jira, by a bare issue key. How
 - Schemes are partitioned, never ordered. A host-bound scheme (GitHub) must give a host test (`owns_host`) and is asked only about addresses on its own hosts, before the host-free schemes (Jira, Confluence), which read what no host-bound scheme reads. Registration refuses a host-bound scheme with no host test or with a sample on a host it does not own. Inside each group two schemes reading one address is a registration error: each scheme lists `samples`, and registration refuses a scheme that reads another's sample. A property test over generated addresses checks the same beyond the samples.
 - Shared link code (`record_links.py` and the processor's link methods) names no connector and no site; `test_link_neutrality_guard.py` enforces it.
 
+### A source's own fields: the attribute adapter kit
+
+Custom fields (a Jira custom field, a help desk's ticket fields) become record attributes through the kit in
+`app/connectors/core/attributes/`, never through code of the connector's own. Subclass `AttributeSource`
+(`source.py`) and give only facts about the source: `field_spec` maps one item of the source's definitions answer to a
+`FieldSpec` (immutable field id, label, value kind, cardinality, aliases, and `audiences`, the classes of person the
+source shows the field to; `None` when the source does not say), `plain_value` reads one value, `record_fields` says
+where a list-call item keeps its values, `field_order` is a stable order in which a new field sorts last, and
+`record_audiences` names every class of person who can open a record. `AttributeKit` (`kit.py`) does the rest:
+it keys each field `<connector id>/<field id>`, bounds the catalog with a count, takes the first values chunk from the
+list call already made, writes it as claims after the upsert, records coverage for every key, and decides visibility
+fail closed (`visibility.py`: open only when the source shows the field to every record audience). An adapter never
+writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to a shared name (`ProposedMapping`) is
+carried for review and read by nothing. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
+
+Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
+(complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
+source-scoped keys, inactive mappings, a valid declaration); a guard test fails for an adapter with no case.
+
 ## `DataSourceEntitiesProcessor`
 
 `connectors/core/base/data_processor/data_source_entities_processor.py`. The only way a connector writes to the graph. Write order matters: users and groups before the records that grant to them, parents before children where you can (the processor creates restricted placeholders for parents it has not seen, and fills them in later).
