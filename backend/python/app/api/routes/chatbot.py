@@ -156,7 +156,10 @@ from app.services.chat_attachments.uploads import (
     uploads_tracked,
     write_attachment_graph,
 )
-from app.services.featureflag.platform_settings import is_user_context_enabled
+from app.services.featureflag.platform_settings import (
+    PLATFORM_SETTINGS_KEY,
+    is_user_context_enabled,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_CHECK_READ_TIMEOUT_SECONDS,
     IGraphDBProvider,
@@ -173,6 +176,7 @@ from app.services.opik_traces import erase_conversation_traces, opik_trace_store
 from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
+from app.services.storage_documents import parse_upload_limit
 from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
@@ -193,7 +197,7 @@ from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported 
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
-from app.utils.error_class import log_failure, mark_error
+from app.utils.error_class import error_text, log_failure, mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
@@ -785,6 +789,13 @@ def _attachment_too_large(file_name: str, max_bytes: int) -> str:
     )
 
 
+def _attachment_over_upload_limit(file_name: str, limit_bytes: int) -> str:
+    return (
+        f"{file_name} is larger than the {limit_bytes / (1024 * 1024):.4g} MB upload limit. "
+        "Make it smaller or split it, then attach it again."
+    )
+
+
 def _attachment_extension(file_name: str, mime_type: str) -> str:
     suffix = Path(file_name).suffix.strip().lower()
     if suffix:
@@ -1144,6 +1155,7 @@ async def _upload_chat_attachments(
 
     now = get_epoch_timestamp_in_ms()
     tracked = await uploads_tracked(config_service)
+    upload_limit = parse_upload_limit(await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}))
     uploaded_refs: list[dict[str, Any]] = []
     record_docs: list[dict[str, Any]] = []
     file_docs: list[dict[str, Any]] = []
@@ -1200,6 +1212,8 @@ async def _upload_chat_attachments(
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
             if len(file_binary) > max_bytes:
                 raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
+            if len(file_binary) > upload_limit:
+                raise HTTPException(status_code=413, detail=_attachment_over_upload_limit(item.fileName, upload_limit))
             request_bytes += len(file_binary)
             if request_bytes > CHAT_ATTACHMENT_MAX_REQUEST_BYTES:
                 raise HTTPException(
@@ -1275,7 +1289,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "image_direct"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "image"))
             elif is_text:
                 try:
@@ -1283,7 +1297,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "text"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
@@ -1308,14 +1322,14 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except ParseError as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     if e.message == EXCEL_TOO_LARGE:
                         raise HTTPException(status_code=400, detail=EXCEL_TOO_LARGE) from e
                     raise HTTPException(
                         status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"),
                     ) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"))
             elif is_presentation:
                 try:
@@ -1335,7 +1349,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "csv_lightweight"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "csv"))
             else:
                 try:
@@ -1391,7 +1405,7 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "pdf"))
             record_doc["isVLMOcrProcessed"] = needs_ocr
             record_docs.append(record_doc)

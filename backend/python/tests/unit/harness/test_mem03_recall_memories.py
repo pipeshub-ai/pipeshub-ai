@@ -18,7 +18,7 @@ from harness_core.memories import (
     InMemoryMemorySource,
     RecallMemoriesTool,
 )
-from harness_core.memories.recall_tool import NOTHING_FOUND
+from harness_core.memories.recall_tool import CHECK_UNAVAILABLE_NOTE, NOTHING_FOUND
 from harness_core.memories.types import RecalledMemory
 from harness_core.provenance.rules import NO_CONTENT_RULE
 from harness_core.tools.registry import ToolRegistry
@@ -59,13 +59,19 @@ async def test_mem03_a_call_without_words_is_refused(query: object) -> None:
     assert not out.success and out.error_code == "invalid_call"
 
 
-async def test_mem03_memory_down_lets_the_run_carry_on() -> None:
+async def test_mem03_memory_down_is_incomplete_check_unavailable_never_nothing_found() -> None:
     source = InMemoryMemorySource(findable=[ROLE])
     source.down = True
     tool, labels = _tool(source)
     out = await tool.execute(query="CTO")
-    assert not out.success and "carry on" in (out.error or "")
+    assert out.success
+    assert out.data == {"outcome": "incomplete", "reasons": ["check_unavailable"], "items": [], "note": CHECK_UNAVAILABLE_NOTE}
+    assert out.data != NOTHING_FOUND
     assert labels == []
+    # Each answer is its own: a consumer that changes one cannot change the next.
+    out.data["reasons"].append("changed")
+    again = await tool.execute(query="CTO")
+    assert again.data["reasons"] == ["check_unavailable"]
 
 
 def test_mem03_offered_only_with_a_memory_pin_and_a_journal_that_records_labels() -> None:

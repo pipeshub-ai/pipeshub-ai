@@ -6,7 +6,8 @@ import { PgJob, PgJobQueue, PgJobWorker } from '../../../src/libs/services/pg-jo
 import { ensurePgRuntime } from '../../../src/libs/db/runtime-boot'
 import { configurePg } from '../../../src/libs/db'
 import type { Tx } from '../../../src/libs/db/uow'
-import { pgReconcilePending } from '../../../src/modules/crawling_manager/services/crawling_pg'
+import { pgPausedSchedules, pgReconcilePending } from '../../../src/modules/crawling_manager/services/crawling_pg'
+import type { PausedJobInfo } from '../../../src/modules/crawling_manager/services/paused_schedules'
 import sinon from 'sinon'
 import { ConnectorScheduleSweepService, SWEEP_QUEUE_NAME } from '../../../src/modules/crawling_manager/services/connector_schedule_sweep'
 import * as scheduledConnectorsClient from '../../../src/modules/crawling_manager/utils/scheduled_connectors_client'
@@ -379,6 +380,25 @@ type D = { n?: number; tag?: string }
     expect((await pgReconcilePending.list()).some((x) => x.connectorId === id)).to.equal(true)
     await pgReconcilePending.clear(id, (m?.at ?? 0) + 1)
     expect((await pgReconcilePending.list()).some((x) => x.connectorId === id)).to.equal(false)
+  })
+
+  it('keeps a paused schedule until it is resumed', async () => {
+    const id = `crawl-web-${randomBytes(3).toString('hex')}`
+    const info = {
+      connector: 'web',
+      connectorId: 'c1',
+      scheduleConfig: { scheduleType: 'daily', isEnabled: true, timezone: 'UTC', hour: 1, minute: 0 },
+      orgId: 'org1',
+      userId: 'u1',
+      options: {},
+      pausedAt: new Date('2026-01-02T03:04:05.000Z'),
+    } as unknown as PausedJobInfo
+    await pgPausedSchedules.set(id, info)
+    expect(await pgPausedSchedules.get(id)).to.deep.equal(info)
+    expect(new Map(await pgPausedSchedules.entries()).get(id)).to.deep.equal(info)
+    expect(await pgPausedSchedules.delete(id)).to.equal(true)
+    expect(await pgPausedSchedules.delete(id)).to.equal(false)
+    expect(await pgPausedSchedules.get(id)).to.equal(undefined)
   })
 
   it('wakes on NOTIFY, with no polling: a job added to an idle worker runs at once', async () => {

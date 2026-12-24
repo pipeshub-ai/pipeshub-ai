@@ -30,10 +30,12 @@ from app.agent_loop_lib.transport.prompt_cache import (
 )
 from app.agents.agent_loop.prompt_cache import cache_target, model_scope_salt
 from app.agents.agent_loop.prompt_cache.strategies import ANTHROPIC_PARAM
+from app.agents.agent_loop.spend_callbacks import spend_callbacks, with_spend_callbacks
 from app.ai_mode.cache_params import SaltSecretMissing, random_cache_scope_line
 from app.ai_mode.guard import ai_mode_async_client
 from app.ai_mode.local_wire import local_runtime_async_client
 from app.services.model_identity.transport.instrument import identity_async_http_client
+from app.utils.error_class import error_text
 from harness_core.security.derived_keys import SecretKeyRingError
 
 if TYPE_CHECKING:
@@ -47,19 +49,30 @@ def meters_spend_through_callbacks(llm: Any) -> bool:  # noqa: ANN401
     """Whether `llm` carries a callback that must see every call, such as one that
     records token usage (it sets `meters_model_spend`).
 
-    Callbacks fire only on LangChain calls; a direct SDK transport would skip them.
-    Such a model stays on LangChain whatever `PIPESHUB_AGENT_TRANSPORT` says.
+    Callbacks fire only on LangChain calls; the direct transport built for such a
+    model fires those callbacks itself (`spend_callbacks.py`).
     """
-    callbacks = getattr(llm, "callbacks", None)
-    handlers = getattr(callbacks, "handlers", callbacks) or []
-    try:
-        return any(getattr(handler, "meters_model_spend", False) is True for handler in handlers)
-    except TypeError:
-        return False
+    return bool(spend_callbacks(llm))
 
 
 def build_direct_transport(
-    llm: Any,
+    llm: Any,  # noqa: ANN401 - any LangChain model
+    model_name: str = "",
+    model_key: str | None = None,
+    *,
+    cache_settings: PromptCacheSettings | None = None,
+    cache_scope: CacheScope | None = None,
+) -> "LLMTransport | None":
+    """The direct transport for `llm` (`_sdk_transport`), firing the model's spend
+    callbacks around each call as a LangChain call would; None when there is no direct path."""
+    transport = _sdk_transport(
+        llm, model_name=model_name, model_key=model_key, cache_settings=cache_settings, cache_scope=cache_scope,
+    )
+    return None if transport is None else with_spend_callbacks(transport, llm)
+
+
+def _sdk_transport(
+    llm: Any,  # noqa: ANN401 - any LangChain model
     model_name: str = "",
     model_key: str | None = None,
     *,
@@ -155,7 +168,7 @@ def build_direct_transport(
         logger.warning(
             "build_direct_transport: no direct transport for %s (model=%s): %s; "
             "falling back to LangChain",
-            class_name, model_name or "?", exc,
+            class_name, model_name or "?", error_text(exc),
         )
         return None
 

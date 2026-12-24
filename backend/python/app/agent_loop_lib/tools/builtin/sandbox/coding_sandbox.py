@@ -15,6 +15,7 @@ from app.agent_loop_lib.sandbox.coding.base import (
     CodeRequest,
     CodeResult,
     CodingSandboxBackend,
+    CodingSandboxBusy,
     ErrorCategory,
 )
 from app.agent_loop_lib.sandbox.manager import (
@@ -43,6 +44,7 @@ from app.agent_loop_lib.tools.tags import (
     TAG_EFFECT_READ,
     TAG_SINK_NONE,
 )
+from app.utils.error_class import error_text
 from harness_core.tools.time_bound import DEFAULT_WALL_S
 
 if TYPE_CHECKING:
@@ -731,10 +733,10 @@ class CodingSandboxTool(Tool):
             )
             held.append(resolved_id)
         except UnknownSandboxError as e:
-            _logger.error("CodingSandboxTool.execute: unknown sandbox %s: %s", sandbox_id, e)
+            _logger.error("CodingSandboxTool.execute: unknown sandbox %s: %s", sandbox_id, error_text(e))
             return ToolOutput(success=False, error=unknown_sandbox_guidance(e))
         except SandboxLimitExceeded as e:
-            _logger.warning("CodingSandboxTool.execute: capacity denied: %s", e)
+            _logger.warning("CodingSandboxTool.execute: capacity denied: %s", error_text(e))
             return ToolOutput(success=False, error=sandbox_limit_guidance(e))
         except SandboxCallStopped:
             _log_run_finished(
@@ -788,8 +790,8 @@ class CodingSandboxTool(Tool):
         try:
             # Raced against Stop: covers the slot wait and the run itself.
             result = await self._manager.unless_stopped(_run, tool=self.name)
-        except SandboxLimitExceeded as e:
-            _logger.warning("CodingSandboxTool.execute: no free slot: %s", e)
+        except (SandboxLimitExceeded, CodingSandboxBusy) as e:
+            _logger.warning("CodingSandboxTool.execute: no free slot: %s", error_text(e))
             await _drop_unused_sandbox(self._manager, resolved_id, is_fresh_sandbox)
             return ToolOutput(success=False, error=sandbox_limit_guidance(e, reuse_helps=False))
         except SandboxCallStopped:
@@ -960,7 +962,7 @@ class InstallPackagesTool(Tool):
 
         try:
             result = await self._manager.unless_stopped(_install, tool=self.name)
-        except SandboxLimitExceeded as e:
+        except (SandboxLimitExceeded, CodingSandboxBusy) as e:
             await _drop_unused_sandbox(self._manager, resolved_id, is_fresh_sandbox)
             return ToolOutput(success=False, error=sandbox_limit_guidance(e, reuse_helps=False))
         except SandboxCallStopped:

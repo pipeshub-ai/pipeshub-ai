@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +30,10 @@ from app.modules.pipeline.parse_now import (
     max_per_call,
     parse_outcome,
 )
-from app.modules.transformers.blob_storage import BlobStorage
+from app.modules.transformers.blob_storage import (
+    BlobStorage,
+    StorageDocumentNotFoundError,
+)
 from app.services.featureflag.platform_settings import parse_now_wait_seconds
 from app.services.graph_db.common.record_visibility import (
     is_live_record,
@@ -48,7 +52,7 @@ from app.utils.chat_helpers import (
     live_record_ids,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.not_indexed import record_metadata_lines
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -132,7 +136,7 @@ async def _apply_live_ticket_context_metadata(
                 logger.warning(
                     "Could not fetch ticket graph doc for live context on %s: %s",
                     record_key,
-                    str(e),
+                    error_text(e),
                 )
 
     record_instance = create_record_instance_from_dict(record, graph_doc)
@@ -213,14 +217,14 @@ async def _enrich_sql_table_with_fk_relations(
             record_id, RecordRelations.FOREIGN_KEY.value
         ))
     except Exception as e:
-        logger.warning("Could not fetch child record IDs for %s: %s", record_id, str(e))
+        logger.warning("Could not fetch child record IDs for %s: %s", record_id, error_text(e))
 
     try:
         fk_parent_ids = list(await graph_provider.get_parent_record_ids_by_relation_type(
             record_id, RecordRelations.FOREIGN_KEY.value
         ))
     except Exception as e:
-        logger.warning("Could not fetch parent record IDs for %s: %s", record_id, str(e))
+        logger.warning("Could not fetch parent record IDs for %s: %s", record_id, error_text(e))
 
     # A related table's id is shown only to a user who may open it, and only while
     # it is live: the trash keeps a dropped table's node and FK edges until the
@@ -287,6 +291,12 @@ PUBLICATION_ANSWER_ONLY = PublicationAnswerOnly.reason_code
 # Being parsed for this read: it was not ready in time, or this call asked for
 # more records to be parsed than it may.
 PREPARING = "content_being_prepared"
+
+
+def storage_failed(result: dict[str, Any], record_id: str) -> bool:
+    """The store failed reading the record (the reader logged it where it failed): a route answers an error, never
+    "not found" (docs/logging.md, an outage is not an absence)."""
+    return (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR
 
 # Seconds between looks at a record being parsed: quick at first, then every 3.
 _POLL_STEPS = (1, 1, 2, 2)
@@ -637,10 +647,18 @@ class _RecordResolver:
         await self._ensure_frontend_url(blob_store)
         # May name a shared map entry in place: the limit is the same all turn.
         await attach_connector_instance_names(self._graph_provider, [graph_record], self._connection_sources)
-        await get_record(
-            vrid, self._map, blob_store, self._org_id, {vrid: graph_record},
-            self._graph_provider, self._frontend_url,
-        )
+        try:
+            await get_record(
+                vrid, self._map, blob_store, self._org_id, {vrid: graph_record},
+                self._graph_provider, self._frontend_url,
+            )
+        except StorageDocumentNotFoundError as exc:
+            # The store answered that the mapped document is gone (after the reader's own relookup): the record has
+            # no stored content, as when none is mapped. An answer, not an outage, so never a storage error.
+            log_failure(logger, "fetch_record.stored_document_missing", exc, level=logging.WARNING,
+                        error_class="not_found", include_error_text=False,
+                        record_id=graph_record.get("_key") or graph_record.get("id"))
+            return None
         record = self._map.get(vrid)
         if record:
             record["virtual_record_id"] = vrid

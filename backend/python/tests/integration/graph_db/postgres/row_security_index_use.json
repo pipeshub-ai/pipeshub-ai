@@ -1,0 +1,260 @@
+{
+ "conversation.attachment_carried": {
+  "conversation.chat_messages": 1
+ },
+ "conversation.attachment_carrier": {
+  "conversation.chat_messages": 1
+ },
+ "conversation.content_candidate_answers": {
+  "conversation.chat_messages": 1
+ },
+ "conversation.content_candidate_words": {
+  "conversation.chat_messages": 1
+ },
+ "conversation.mark_attachments_removed": {
+  "conversation.chat_messages": 1
+ },
+ "conversation.search_content": {
+  "conversation.chat_messages": 1
+ },
+ "graph.access_declared_groups": {
+  "graph.nodes": 1
+ },
+ "graph.access_targets_vrid": {
+  "graph.nodes": 1
+ },
+ "graph.accessible_app_sizes": {
+  "graph.nodes": 1
+ },
+ "graph.backfill_code_file_scope": {
+  "graph.nodes": 1
+ },
+ "graph.backfill_code_file_scope_page": {
+  "graph.nodes": 1
+ },
+ "graph.code_path_scope_pending": {
+  "graph.nodes": 1
+ },
+ "graph.connector_delete_batch_stage_states": {
+  "graph.nodes": 1
+ },
+ "graph.connector_delete_block_count": {
+  "graph.nodes": 1
+ },
+ "graph.connector_delete_late": {
+  "graph.nodes": 1
+ },
+ "graph.connector_delete_taxonomy": {
+  "graph.nodes": 1
+ },
+ "graph.connector_delete_type_count": {
+  "graph.nodes": 1
+ },
+ "graph.copy_named_entity_mentions_values": {
+  "graph.nodes": 1
+ },
+ "graph.directory_link_accounts": {
+  "graph.nodes": 1
+ },
+ "graph.find_named_entities": {
+  "graph.nodes": 1
+ },
+ "graph.find_organizations": {
+  "graph.nodes": 1
+ },
+ "graph.find_people_by_email": {
+  "graph.nodes": 1
+ },
+ "graph.find_slack_burst_record_by_ts": {
+  "graph.nodes": 1
+ },
+ "graph.find_users_by_email": {
+  "graph.nodes": 1
+ },
+ "graph.get_app_user_by_email": {
+  "graph.nodes": 1
+ },
+ "graph.get_descendant_virtual_record_ids": {
+  "graph.nodes": 1
+ },
+ "graph.get_edge_rollup_by_file_prefix": {
+  "graph.nodes": 1
+ },
+ "graph.get_entity_access_context_nested": {
+  "graph.nodes": 1
+ },
+ "graph.get_entity_access_context_seeds": {
+  "graph.nodes": 1
+ },
+ "graph.get_entity_candidate_records": {
+  "graph.nodes": 1
+ },
+ "graph.get_entity_candidate_records_person": {
+  "graph.nodes": 1
+ },
+ "graph.get_entity_candidate_records_person_any": {
+  "graph.nodes": 1
+ },
+ "graph.get_failed_records_by_org": {
+  "graph.nodes": 1
+ },
+ "graph.get_named_entities_for_record_values": {
+  "graph.nodes": 1
+ },
+ "graph.get_named_entity_date_spans": {
+  "graph.nodes": 1
+ },
+ "graph.get_named_entity_values_in_records": {
+  "graph.nodes": 1
+ },
+ "graph.get_person_by_source_key": {
+  "graph.nodes": 1
+ },
+ "graph.get_purgeable_trashed_records": {
+  "graph.nodes": 1
+ },
+ "graph.get_record_by_conversation_index": {
+  "graph.nodes": 1
+ },
+ "graph.get_record_by_external_id": {
+  "graph.nodes": 1
+ },
+ "graph.get_record_by_external_revision_id": {
+  "graph.nodes": 1
+ },
+ "graph.get_record_group_by_external_id": {
+  "graph.nodes": 1
+ },
+ "graph.get_record_group_virtual_record_ids": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_by_file_path": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_by_parent": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_by_parent_record": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_by_record_group": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_by_record_type": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_by_status": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_for_named_entities_values": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_owned_by": {
+  "graph.nodes": 1
+ },
+ "graph.get_slack_message_records_in_span": {
+  "graph.nodes": 1
+ },
+ "graph.get_stage_states_with_records": {
+  "graph.nodes": 1
+ },
+ "graph.get_uploaded_document_ids": {
+  "graph.nodes": 1
+ },
+ "graph.get_user_by_email": {
+  "graph.nodes": 1
+ },
+ "graph.get_user_by_user_id": {
+  "graph.nodes": 1
+ },
+ "graph.get_user_directory_groups": {
+  "graph.nodes": 1
+ },
+ "graph.get_user_granted_records": {
+  "graph.nodes": 1
+ },
+ "graph.get_user_groups": {
+  "graph.nodes": 1
+ },
+ "graph.get_users_by_emails": {
+  "graph.nodes": 1
+ },
+ "graph.get_waiting_record_page": {
+  "graph.nodes": 1
+ },
+ "graph.get_waiting_split_page": {
+  "graph.nodes": 2
+ },
+ "graph.has_records_indexed_since": {
+  "graph.nodes": 1
+ },
+ "graph.key_by_external_id": {
+  "graph.nodes": 1
+ },
+ "graph.list_unsupported_page": {
+  "graph.nodes": 1
+ },
+ "graph.mark_waiting_records": {
+  "graph.nodes": 1
+ },
+ "graph.page_records_for_vector_membership_backfill": {
+  "graph.nodes": 1
+ },
+ "graph.records_delete_survivors": {
+  "graph.nodes": 1
+ },
+ "graph.remove_grants_on_records_owned_by": {
+  "graph.nodes": 1
+ },
+ "graph.replace_named_entity_values_stale": {
+  "graph.nodes": 1
+ },
+ "graph.replace_named_entity_values_stale_vetted": {
+  "graph.nodes": 1
+ },
+ "graph.restore_records_release": {
+  "graph.nodes": 1
+ },
+ "graph.restore_records_taken": {
+  "graph.nodes": 1
+ },
+ "graph.sample_record_ids_in_group": {
+  "graph.nodes": 1
+ },
+ "graph.stage_state_org_for_virtual_record": {
+  "graph.nodes": 1
+ },
+ "graph.stage_states_followers_due": {
+  "graph.nodes": 1
+ },
+ "graph.upsert_person_source_find": {
+  "graph.nodes": 1
+ },
+ "graph.user_keys_by_user_ids": {
+  "graph.nodes": 1
+ },
+ "graph.users_by_email": {
+  "graph.nodes": 1
+ },
+ "graph.verified_email_login": {
+  "graph.nodes": 1
+ },
+ "graph.verified_email_peers": {
+  "graph.nodes": 1
+ },
+ "kg.listing_holds": {
+  "graph.nodes": 1
+ },
+ "kg.records_after_long": {
+  "graph.nodes": 1
+ },
+ "kg.stamp_app_page": {
+  "graph.nodes": 1
+ },
+ "kg.stamp_rgl": {
+  "graph.nodes": 1
+ },
+ "search.drop_records": {
+  "conversation.semantic_searches": 1
+ }
+}

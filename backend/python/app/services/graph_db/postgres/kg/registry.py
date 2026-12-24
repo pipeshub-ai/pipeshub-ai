@@ -57,6 +57,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "ensure_app_membership": (PROJECTED, ""),
     "ensure_nodes": (NO_PROJECTION, _CODE),
     "ensure_team_app_edge": (PROJECTED, ""),
+    "import_nodes": (PROJECTED, ""),
     "increment_node_field": (NO_PROJECTION, "the counter that serializes an app's structural writes (scopeProjectionGeneration): kg holds no field of it"),
     "remove_authenticated_as": (PROJECTED, ""),
     "remove_listed_authenticator_links": (PROJECTED, ""),
@@ -138,6 +139,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_create_entity_relations": (NO_PROJECTION, _NAMED),
     "delete_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_record_entity_relations": (NO_PROJECTION, _NAMED),
+    "replace_records_entity_relations": (NO_PROJECTION, _NAMED),
     "stamp_external_org_parents": (NO_PROJECTION, "parentOrgId of an external organization: kg holds that an organization exists, no field of its document"),
 }
 

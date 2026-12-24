@@ -162,7 +162,6 @@ def build_transport(
     )
     from app.agents.agent_loop.factory import (
         DIRECT_TRANSPORT,
-        _direct_skipped_for_metering,
         _transport_provider,
     )
     from app.agents.agent_loop.image_guard import with_image_cap
@@ -175,7 +174,7 @@ def build_transport(
     cache_settings = PromptCacheSettings.from_env()
     scope = CacheScope(cache_scope[0], cache_scope[1], principal_id=cache_principal)
     output_cap = max_turn_output_chars()
-    if _transport_provider() == DIRECT_TRANSPORT and not _direct_skipped_for_metering(llm):
+    if _transport_provider() == DIRECT_TRANSPORT:
         from app.agents.agent_loop.direct_transport import build_direct_transport
 
         direct = build_direct_transport(
