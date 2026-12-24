@@ -130,6 +130,23 @@ BACKOFF_BASE_S = 0.01
 JOBS_ROLE = "pipeshub_jobs"
 ABORT_TIMEOUT_S = 5.0
 
+# The deployment-profile epoch this process started at, pinned by the first database it opens: a database opened later, on any loop or
+# thread, writes at this epoch, so a process that started before a profile switch cannot write after it however late it opens a pool.
+_boot_epoch: list[int] = []        # empty until pinned; a list so that the pin needs no global statement
+_boot_epoch_lock = threading.Lock()
+
+
+def pin_profile_epoch(epoch: int) -> int:
+    """Pin ``epoch`` as this process's boot epoch and return it, or raise ``ProfileEpochMismatch`` when another one is pinned."""
+    with _boot_epoch_lock:
+        if not _boot_epoch:
+            _boot_epoch.append(epoch)
+        elif _boot_epoch[0] != epoch:
+            raise ProfileEpochMismatch(
+                f"the deployment profile moved from epoch {_boot_epoch[0]} to {epoch} after this process started: restart it"
+            )
+        return _boot_epoch[0]
+
 # One round trip. ``pre`` is read before the role switch; the LATERAL subquery is correlated so it runs after it.
 # A role other than 'none' here is a session-level SET ROLE left behind by an earlier client.
 # The statement is parsed as the LOGIN, which holds no privileges until the switch, so only write UoWs (which call the
@@ -598,9 +615,10 @@ class KernelDB:
                 row = await tx.fetchrow(sql, names)
                 self.capabilities = caps_mod.evaluate(row, table, strict=cfg.strict, want=cfg.want_extensions)
                 if cfg.fence:
-                    self.profile_epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
-                    if self.profile_epoch is None:
+                    epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
+                    if epoch is None:
                         raise DbConfigError("the deployment profile has no row")
+                    self.profile_epoch = pin_profile_epoch(epoch)
             logger.info("database ready service=%s %s epoch=%s", cfg.service, self.capabilities.summary(), self.profile_epoch)
         except BaseException:
             await self.close()

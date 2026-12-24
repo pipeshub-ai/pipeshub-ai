@@ -15,13 +15,13 @@ BEGIN
   IF p_kind NOT IN ('graph') THEN RAISE EXCEPTION 'switch_profile_store: p_kind is not one of the allowed values' USING ERRCODE = '22023'; END IF;
   IF p_backend IS NULL THEN RAISE EXCEPTION 'switch_profile_store: p_backend is required' USING ERRCODE = '22023'; END IF;
   IF p_backend NOT IN ('arangodb', 'neo4j', 'postgres') THEN RAISE EXCEPTION 'switch_profile_store: p_backend is not one of the allowed values' USING ERRCODE = '22023'; END IF;
+  IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch + 1 AND d.profile -> 'stores' ->> p_kind = p_backend) THEN
+    RETURN p_epoch + 1;
+  END IF;
   IF current_setting('lock_timeout') = '0' THEN
     RAISE EXCEPTION 'set lock_timeout before switching: every write unit is refused while the switch waits' USING ERRCODE = '22023';
   END IF;
   PERFORM pg_advisory_xact_lock(7341, 1);
-  IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch + 1 AND d.profile -> 'stores' ->> p_kind = p_backend) THEN
-    RETURN p_epoch + 1;
-  END IF;
   UPDATE platform.deployment_profile SET epoch = epoch + 1, profile = profile || jsonb_build_object('stores',
       CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
     WHERE epoch = p_epoch;

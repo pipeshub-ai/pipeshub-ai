@@ -1,5 +1,6 @@
 """The deployment profile's graph store against a migrated PostgreSQL: the operator declares it (no epoch change) and switches it
-with the epoch (platform_0026), the services read it, and a process configured for another store refuses to start.
+with the epoch (platform_0026), the services read it, a process configured for another store refuses to start, and a process
+started before a switch cannot open a database after it.
 
 Needs ``PG_RUNTIME_TEST_URL`` (a service login) and ``PG_TEST_MIGRATE_URL`` (the migrate login), as ``scripts/prepare_pg_test_db.sh``
 prints them. Each test puts the profile back as it found it.
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -21,7 +23,9 @@ from app.core.db import (
     KernelDB,
     ProfileEpochMismatch,
     PrologueFailed,
+    uow,
 )
+from app.core.db.shared import acquire_db, release_db
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.graph_db_provider_factory import (
     GraphDBProviderFactory,
@@ -67,6 +71,13 @@ async def started() -> AsyncIterator[Callable[[], Awaitable[KernelDB]]]:
         await db.close()
 
 
+@pytest.fixture
+def service_env(monkeypatch) -> None:
+    monkeypatch.setenv("PG_CORE_URL", URL)
+    monkeypatch.setenv("PG_POOLER", "none")
+    monkeypatch.setenv("PG_RUNTIME_SERVICE", SERVICE)
+
+
 async def epoch(con: asyncpg.Connection) -> int:
     return await con.fetchval("SELECT epoch FROM platform.deployment_profile")
 
@@ -108,7 +119,46 @@ async def test_a_write_unit_of_a_process_started_before_the_switch_is_refused_af
     assert await switch(owner, n) == n + 1
     with pytest.raises(ProfileEpochMismatch):
         await write(old)
+    uow._boot_epoch.clear()                                        # a restart: the process pins the epoch it starts at
     await write(await started())
+
+
+async def test_a_database_opened_after_the_switch_in_a_process_that_checked_before_it_is_refused(owner, started, service_env) -> None:
+    # check, then switch, then the process opens its database: it must not start at the new epoch
+    await owner.execute("UPDATE platform.deployment_profile SET profile = profile - 'stores'")
+    n = await epoch(owner)
+    await owner.fetchval("SELECT platform.declare_profile_store($1, 'graph', 'neo4j')", n)
+    await check_profile_graph_store("neo4j")
+    assert await switch(owner, n) == n + 1
+    with pytest.raises(ProfileEpochMismatch, match="restart it"):
+        await started()
+    with pytest.raises(ProfileEpochMismatch):
+        await check_profile_graph_store("postgres")
+
+
+async def test_a_database_another_loop_opens_after_the_switch_is_refused(owner) -> None:
+    # a worker thread's loop gets a database of its own (acquire_db is keyed per loop): it must not pin the new epoch
+    cfg = DbConfig(service=SERVICE, dsn=URL, pooler="none")
+    await acquire_db(cfg)
+    n = await epoch(owner)
+    assert await switch(owner, n) == n + 1
+    seen: list[BaseException] = []
+
+    def worker() -> None:
+        async def go() -> None:
+            try:
+                await acquire_db(cfg)
+            except ProfileEpochMismatch as e:
+                seen.append(e)
+            else:
+                await release_db(cfg)
+        asyncio.run(go())
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join()
+    await release_db(cfg)
+    assert len(seen) == 1
 
 
 async def test_the_switch_waits_for_a_write_unit_in_flight_and_new_ones_are_refused_meanwhile(owner, started) -> None:
@@ -169,6 +219,29 @@ async def test_declare_and_switch_compare_and_set_the_epoch_and_a_repeated_switc
     assert await owner.fetchval("SELECT profile -> 'stores' ->> 'graph' FROM platform.deployment_profile") == "postgres"
 
 
+async def test_declare_does_not_change_a_store_already_declared_only_a_switch_does(owner) -> None:
+    await owner.execute("UPDATE platform.deployment_profile SET profile = profile - 'stores'")
+    n = await epoch(owner)
+    assert await owner.fetchval("SELECT platform.declare_profile_store($1, 'graph', 'neo4j')", n) == n
+    assert await owner.fetchval("SELECT platform.declare_profile_store($1, 'graph', 'neo4j')", n) == n   # the same store again
+    with pytest.raises(asyncpg.ObjectNotInPrerequisiteStateError, match="another store is declared"):
+        await owner.fetchval("SELECT platform.declare_profile_store($1, 'graph', 'postgres')", n)
+    assert await owner.fetchval("SELECT profile -> 'stores' ->> 'graph' FROM platform.deployment_profile") == "neo4j"
+    assert await epoch(owner) == n
+
+
+async def test_a_repeated_switch_answers_without_waiting_for_the_barrier(owner) -> None:
+    n = await epoch(owner)
+    assert await switch(owner, n) == n + 1
+    holder = await asyncpg.connect(URL)
+    await holder.execute("BEGIN; SELECT pg_advisory_xact_lock_shared(7341, 1)")   # a write unit in flight
+    try:
+        assert await switch(owner, n, lock_timeout="300ms") == n + 1
+    finally:
+        await holder.execute("ROLLBACK")
+        await holder.close()
+
+
 async def test_declare_and_switch_keep_the_rest_of_the_profile(owner) -> None:
     await owner.execute("""UPDATE platform.deployment_profile SET profile = '{"managed": true, "stores": {"other": "x"}}'""")
     n = await epoch(owner)
@@ -203,13 +276,6 @@ async def test_the_services_read_the_store_through_the_function_and_cannot_chang
                 await svc.fetchval(f"SELECT platform.{fn}(1, 'graph', 'postgres')")
     finally:
         await svc.close()
-
-
-@pytest.fixture
-def service_env(monkeypatch) -> None:
-    monkeypatch.setenv("PG_CORE_URL", URL)
-    monkeypatch.setenv("PG_POOLER", "none")
-    monkeypatch.setenv("PG_RUNTIME_SERVICE", SERVICE)
 
 
 async def test_a_process_on_another_graph_store_than_the_profile_names_does_not_start(owner, service_env, monkeypatch) -> None:

@@ -36,7 +36,7 @@ from app.core.db import (
 )
 from app.core.db import capabilities as caps
 from app.core.db.pool import PooledConnection
-from app.core.db.uow import OrgLimits, Tx
+from app.core.db.uow import OrgLimits, Tx, pin_profile_epoch
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -1362,3 +1362,11 @@ def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypa
     monkeypatch.setenv("PG_CORE_URL", dsn)
     monkeypatch.setenv("PG_RESERVED_DATABASE", database)
     assert DbConfig.from_env("query").reserved_dsn == want
+
+
+def test_a_process_pins_the_profile_epoch_its_first_database_read_and_refuses_another() -> None:
+    """A database opened after a profile switch, on any loop or thread, must not write at the new epoch: the process restarts."""
+    assert pin_profile_epoch(7) == 7
+    assert pin_profile_epoch(7) == 7
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 7 to 8 after this process started: restart it"):
+        pin_profile_epoch(8)

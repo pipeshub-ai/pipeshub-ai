@@ -76,7 +76,8 @@ functions:
       args: [graph]
 
   # The operator (the migrate role) records which store of a kind holds the data, at the epoch it read, without moving the epoch: no
-  # running process is refused. The profile's other keys (managed) and the other kinds are kept.
+  # running process is refused. The profile's other keys (managed) and the other kinds are kept. A store already named is changed only by
+  # a switch: changed here, the processes on the old store and those starting on the new one would run at the same epoch.
   - name: platform.declare_profile_store
     class: jobs
     scope: global
@@ -91,8 +92,11 @@ functions:
     body: |
       UPDATE platform.deployment_profile SET profile = profile || jsonb_build_object('stores',
           CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
-        WHERE epoch = p_epoch;
+        WHERE epoch = p_epoch AND coalesce(profile -> 'stores' ->> p_kind, p_backend) = p_backend;
       IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch) THEN
+          RAISE EXCEPTION 'another store is declared: switch it' USING ERRCODE = '55000';
+        END IF;
         RAISE EXCEPTION 'the deployment profile epoch has moved' USING ERRCODE = '55000';
       END IF;
       RETURN p_epoch;
@@ -101,8 +105,10 @@ functions:
 
   # The operator moves a kind's store and the epoch together. Every Python write unit asserts the epoch it started with under the
   # barrier 7341 taken shared (kernel.assert_profile_epoch), so this waits for the units in flight, every new one is refused (25006)
-  # until it commits, and every unit of a process started before it fails afterwards (55000). The caller sets lock_timeout and
-  # retries: while this waits, every write unit is refused. A repeat after it committed answers the epoch it moved to.
+  # until it commits, and every unit of a process started before it fails afterwards (55000): a process pins the epoch it started at
+  # (app.core.db.uow.pin_profile_epoch), so every Python service is restarted after a switch. The caller sets lock_timeout and
+  # retries: while this waits, every write unit is refused. A repeat after it committed answers the epoch it moved to without taking
+  # the barrier: the epoch only moves forward, so epoch n+1 with the kind on p_backend is this switch, done.
   - name: platform.switch_profile_store
     class: jobs
     scope: global
@@ -115,13 +121,13 @@ functions:
     reads: [platform.deployment_profile]
     writes: [platform.deployment_profile]
     body: |
+      IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch + 1 AND d.profile -> 'stores' ->> p_kind = p_backend) THEN
+        RETURN p_epoch + 1;
+      END IF;
       IF current_setting('lock_timeout') = '0' THEN
         RAISE EXCEPTION 'set lock_timeout before switching: every write unit is refused while the switch waits' USING ERRCODE = '22023';
       END IF;
       PERFORM pg_advisory_xact_lock(7341, 1);
-      IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch + 1 AND d.profile -> 'stores' ->> p_kind = p_backend) THEN
-        RETURN p_epoch + 1;
-      END IF;
       UPDATE platform.deployment_profile SET epoch = epoch + 1, profile = profile || jsonb_build_object('stores',
           CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
         WHERE epoch = p_epoch;

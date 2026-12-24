@@ -17,8 +17,11 @@ BEGIN
   IF p_backend NOT IN ('arangodb', 'neo4j', 'postgres') THEN RAISE EXCEPTION 'declare_profile_store: p_backend is not one of the allowed values' USING ERRCODE = '22023'; END IF;
   UPDATE platform.deployment_profile SET profile = profile || jsonb_build_object('stores',
       CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
-    WHERE epoch = p_epoch;
+    WHERE epoch = p_epoch AND coalesce(profile -> 'stores' ->> p_kind, p_backend) = p_backend;
   IF NOT FOUND THEN
+    IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch) THEN
+      RAISE EXCEPTION 'another store is declared: switch it' USING ERRCODE = '55000';
+    END IF;
     RAISE EXCEPTION 'the deployment profile epoch has moved' USING ERRCODE = '55000';
   END IF;
   RETURN p_epoch;
