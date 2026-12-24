@@ -1612,6 +1612,10 @@ KV_MATRIX = [
     ("connectors", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, True), ("query", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False),
     *[(r, "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False) for r in ("indexing", "kv")],
     ("connectors", "/services/attributeCatalogx", True, False),
+    # agents' tool confirmations (platform_0028): written by query and connectors; indexing and kv neither read nor write
+    *[(r, "/services/agent-tool-confirmations/o1/agent-1", True, True) for r in ("connectors", "query")],
+    *[(r, "/services/agent-tool-confirmations/o1/agent-1", False, False) for r in ("indexing", "kv")],
+    ("connectors", "/services/agent-tool-confirmationsx", True, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
