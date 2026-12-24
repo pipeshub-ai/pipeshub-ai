@@ -145,6 +145,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
+from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
     ConnectorErrorCodes,
@@ -2988,6 +2989,10 @@ async def get_record_by_id(
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
         if x_record_content_open == "1":
             await _refuse_connector_state_for_open(graph_provider, doc)
+        if doc:
+            # Admitted (a grant or a publication) and inside the connection's limit: a record opened while its version time is
+            # still owed is read first by its connector's next run.
+            await note_version_time_demand([doc])
         if not has_access:
             return _published_record_details(record_id, doc)
         await hide_record_parents_outside_connection(
