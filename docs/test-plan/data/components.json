@@ -2044,6 +2044,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-holders.ts",
         "backend/python/tests/unit/harness_core/memories/**",
         "backend/python/tests/unit/harness/test_memories.py",
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
