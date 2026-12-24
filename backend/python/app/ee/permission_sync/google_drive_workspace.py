@@ -29,6 +29,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
 )
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.common.impersonation import (
     MAX_IMPERSONATION_CANDIDATES,
 )
@@ -37,7 +38,6 @@ from app.connectors.sources.google.drive.team.drive_access import (
     item_inherits_parent,
 )
 from app.connectors.sources.google.drive.utils import drive_full_sync_reconciler
-from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     drive_error_reasons,
     is_permission_denied_403,
@@ -402,7 +402,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         )
                     # Otherwise nothing was learned: the stored answer stands and is asked again next run.
                     if result is not None:
-                        self.logger.info(
+                        self.logger.debug(
                             f"A share with {domain} {'does not reach' if result is False else 'reaches'} the people of "
                             f"{other}{'' if result is False or covered else '; asked again next run, of other people'}"
                         )
@@ -519,7 +519,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     raise
                 answer = False
             if await self._owner_view(owner_source, file_id) != before:
-                self.logger.info(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
+                self.logger.debug(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
                 return None, email
         except Exception as e:
             self.logger.warning(f"Could not check how far a share with {domain} reaches with file {file_id}: {error_text(e)}")
@@ -573,7 +573,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     if not page_token:
                         break
 
-                    self.logger.info(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
+                    self.logger.debug(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
 
                 except Exception as e:
                     self.logger.error(f"Error fetching groups page: {error_text(e)}", exc_info=True)
@@ -610,7 +610,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             if state != "gone":
                 kept.append(group)
                 continue
-            self.logger.info(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
+            self.logger.debug(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
         # A kept group was not rewritten this run, so the full sync's unlink would otherwise drop its members.
         self.data_entities_processor.note_kept_user_groups(self.connector_id, kept)
@@ -660,7 +660,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             self._sync_ledger.note_incomplete()
             self.logger.error(f"Could not write the members of group {group_id}: {error_text(e)}", exc_info=True)
             return False
-        self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
+        self.logger.debug(f"A group is missing from the listing; wrote its {len(app_users)} current members")
         return True
 
     async def _process_group(self, group: dict) -> None:
@@ -803,7 +803,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
                 exists = await self._shared_drive_exists(drive_id) if group is not None else False
                 if exists is False:
-                    self.logger.info(f"Shared drive {drive_id} is gone or not this Workspace's; folder {folder_id} is dropped")
+                    self.logger.debug(f"Shared drive {drive_id} is gone or not this Workspace's; folder {folder_id} is dropped")
                     continue
                 if exists is None:  # unknown this run: kept, and its members are not read
                     if state.get("stripped"):  # grants to give back are waiting on it
@@ -978,7 +978,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 return None
         # A suspended owner keeps no grant: their access was taken off when they were suspended.
         proven = [
-            Permission(email=o["emailAddress"], type=PermissionType.OWNER, entity_type=EntityType.USER)
+            # The owner as the metadata names it (``owners[].permissionId``): an earlier account of a re-used address
+            # then fails closed instead of taking the current holder's id.
+            Permission(email=o["emailAddress"], external_id=o.get("permissionId") or None, type=PermissionType.OWNER,
+                       entity_type=EntityType.USER)
             for o in metadata.get("owners") or []
             if o.get("emailAddress") and not self._is_inactive_email(o["emailAddress"])
         ]
@@ -993,7 +996,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             readers.add(user_email.lower())
         owners = {(p.email or "").lower() for p in proven}
         proven += [
-            Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER)
+            Permission(email=email, external_id=self._listed_id(email), type=PermissionType.READ, entity_type=EntityType.USER)
             for email in sorted(readers - owners)
         ]
         self.logger.warning(
@@ -1293,7 +1296,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 continue
             try:
                 if not await self._user_can_open(record, by_email[email], sources, trashed_opens=True):
-                    self.logger.info(f"Removing a grant on {record.record_name}: its holder can no longer open it")
+                    self.logger.debug(f"Removing a grant on {record.record_name}: its holder can no longer open it")
                     await self.data_entities_processor.delete_permission_from_record(
                         record_id=record.id, user_email=holder.email, connector_id=record.connector_id
                     )
@@ -1345,7 +1348,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 asked += secrets.SystemRandom().sample(pool, min(max(AUDIENCE_PROBES - len(asked) + (only is not None), 0), len(pool)))
             found = [await answer(e) for e in asked]
             if any(answers[e] is False for e in asked if e in own):
-                self.logger.info(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
+                self.logger.debug(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
                 try:
                     await self.data_entities_processor.delete_group_permission_from_record(
                         record.id, group_id, record.connector_id
@@ -1573,7 +1576,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 elif not is_fallback_permissions:
                     # Nobody can read it: only the reader's own access is known.
                     restrict = (await self._restriction_filter(item_drive_id, is_drive=False))[0]
-                    own = [Permission(email=user_email, type=PermissionType.READ, entity_type=EntityType.USER)]
+                    own = [Permission(email=user_email, external_id=self._listed_id(user_email), type=PermissionType.READ,
+                                      entity_type=EntityType.USER)]
                     new_permissions = await restrict(own) if user_email else []
                     is_fallback_permissions, individually_shared_emails = True, []
                 if managed is None and read_as["inherits_from_drive"] and user_email and (

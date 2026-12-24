@@ -88,7 +88,7 @@ from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from datetime import datetime
 
     from app.config.configuration_service import ConfigurationService
@@ -394,16 +394,18 @@ class PgVectorService(IVectorDBService):
             return True
         return identity is not None and identity == current_identity
 
-    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+    async def org_holds_points(self, except_collection: str | Sequence[str] | None = None) -> bool:
         db, catalog = self._assert_connected()
         org = require_org(ambient_org())
-        skipped = await catalog.collection(except_collection) if except_collection else None
-        skip_id = skipped.collection_id if skipped else 0      # collection ids start at 1
+        names = [except_collection] if isinstance(except_collection, str) else list(except_collection or ())
+        skipped = [await catalog.collection(name) for name in names]
+        skip_ids = [c.collection_id for c in skipped if c] or [0]      # collection ids start at 1
 
         async def read(tx: Tx) -> bool:
             return await tx.fetchval(
-                "/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1 AND collection_id <> $2)",
-                org, skip_id,
+                "/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1 "
+                "AND collection_id <> ALL($2::smallint[]))",
+                org, skip_ids,
             )
 
         with org_scope(org):
