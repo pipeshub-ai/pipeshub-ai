@@ -963,7 +963,8 @@ async def admitted_rows(tx: Tx, org: str, ids: list[str]) -> list[dict[str, Any]
 
 async def shape(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str],
                 read: Mapping[Node, list[str]] | None = None) -> list[dict[str, Any]]:
-    """The rows of the admitted targets. ``read``: the record groups of targets whose statement read them already."""
+    """The rows of the admitted targets. ``read``: the record groups of targets whose statement read them already. ``chatFile`` is false here: only a record outside every App can be a
+    chat's file, and ``_finish`` marks those."""
     out = []
     groups: dict[tuple[str, str], list[str]] = {k: list(g) for k, g in (read or {}).items()}
     admitted = [(c, i) for c, i, d, a in targets if i in ok and (c, i) not in groups]
@@ -974,5 +975,5 @@ async def shape(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], 
     for c, i, d, _a in targets:
         if i in ok:
             out.append({"id": i, "vrid": d.get("virtualRecordId"), "connectorId": d.get("connectorId"), "indexingStatus": d.get("indexingStatus"),
-                        "hasIndexedCopy": bool(d.get("hasIndexedCopy")), "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(d.get("isPlaceholder")), "groupIds": groups.get((c, i), [])})
+                        "hasIndexedCopy": bool(d.get("hasIndexedCopy")), "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(d.get("isPlaceholder")), "groupIds": groups.get((c, i), []), "chatFile": False})
     return out
