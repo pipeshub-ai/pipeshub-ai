@@ -789,10 +789,10 @@ class DropboxIndividualConnector(BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -800,10 +800,10 @@ class DropboxIndividualConnector(BaseConnector):
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 
@@ -1115,10 +1115,10 @@ class DropboxIndividualConnector(BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Dropbox Individual records")
+            self.logger.debug(f"Starting reindex for {len(records)} Dropbox Individual records")
 
             # Ensure Dropbox client is initialized
             if not self.data_source:
@@ -1159,12 +1159,12 @@ class DropboxIndividualConnector(BaseConnector):
                     if not done:
                         self.logger.warning(f"Paths below {new_path} could not all be rewritten; a full sync "
                                             "writes them again")
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non-updated records")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during Dropbox Individual reindex: {type(e).__name__}", e)
@@ -1204,7 +1204,7 @@ class DropboxIndividualConnector(BaseConnector):
 
             # Check if deleted
             if isinstance(entry, DeletedMetadata):
-                self.logger.info(f"Record {record.id} has been deleted at source")
+                self.logger.debug(f"Record {record.id} has been deleted at source")
                 return None
 
             # Unchanged content and place: only a re-index is wanted.
@@ -1224,7 +1224,7 @@ class DropboxIndividualConnector(BaseConnector):
             if not record_update or record_update.is_deleted:
                 return None
 
-            self.logger.info(f"Record {external_id} has changed at source. Updating.")
+            self.logger.debug(f"Record {external_id} has changed at source. Updating.")
             record_update.record.id = record.id
             return (record_update.record, record_update.new_permissions or [])
 

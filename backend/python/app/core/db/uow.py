@@ -40,7 +40,7 @@ import asyncpg
 from app import edition, platform_events
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
-from app.core.db import catalog
+from app.core.db import catalog, login_check
 from app.core.db.config import TIMEOUT_CLASSES, DbConfig
 from app.core.db.errors import (
     CachedPlanInvalidated,
@@ -606,6 +606,7 @@ class KernelDB:
         self._ending: set[asyncio.Task[None]] = set()  # reads whose COMMIT no caller waits for (the loop keeps tasks only weakly)
         self._side_pools: dict[asyncio.AbstractEventLoop, dict[bool, asyncio.Future[asyncpg.Pool]]] = {}
         self.capabilities: caps_mod.Capabilities | None = None
+        self.login: login_check.LoginCheck | None = None
         self.profile_epoch: int | None = None
         # set by app.services.graph_db.postgres.kg.flush.install: asked before a statement that writes the graph, and awaited before COMMIT of every write unit
         self.graph_write_hook: Callable[[Tx, str], None] | None = None
@@ -625,6 +626,16 @@ class KernelDB:
                 self._jobs_pool = await create_pool(cfg.jobs_dsn, max_size=cfg.jobs_pool_max, statement_cache_size=cfg.statement_cache_size,
                                                     application_name=name + "/jobs", idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
             table = caps_mod.load_table()
+            # on the login's own session, before any role switch: under the service role pg_stat_ssl hides this session's row
+            async with self._pool.acquire() as con:
+                self.login = await login_check.run(con)
+            login_check.refuse(self.login, "main", cfg.service)
+            if self._jobs_pool is not None:  # its own login: an administrator DSN is most likely pasted here
+                async with self._jobs_pool.acquire() as con:
+                    login_check.refuse(await login_check.run(con), "jobs", cfg.service)
+            if cfg.reserved_dsn:  # the main login on another database name, whose catalog (row security owners, definers) may differ
+                async with self._reserved_pool.acquire() as con:
+                    login_check.refuse(await login_check.run(con), "reserved", cfg.service)
             async with self._open(self._pool, role=cfg.role, org_id="", request_id="boot", klass=cfg.timeout_class, write=False) as tx:
                 sql, names = caps_mod.probe_sql(table)
                 row = await tx.fetchrow(sql, names)
@@ -634,7 +645,8 @@ class KernelDB:
                     if epoch is None:
                         raise DbConfigError("the deployment profile has no row")
                     self.profile_epoch = pin_profile_epoch(await database_key(tx), epoch)
-            logger.info("database ready service=%s %s epoch=%s", cfg.service, self.capabilities.summary(), self.profile_epoch)
+            logger.info("database ready service=%s %s %s epoch=%s", cfg.service, self.capabilities.summary(), self.login.summary(),
+                        self.profile_epoch)
         except BaseException:
             await self.close()
             raise
