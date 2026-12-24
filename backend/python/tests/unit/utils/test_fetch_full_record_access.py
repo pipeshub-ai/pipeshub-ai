@@ -7,6 +7,7 @@ revocation. These cases put entries in the map directly, as any of those writers
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,6 +23,7 @@ from app.utils.fetch_full_record import (
     _fetch_multiple_records_impl,
 )
 from harness_core.knowledge.publications import ReadGrant
+from tests.support.log_capture import failure_line
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -279,3 +281,51 @@ async def test_pf4_a_service_account_agent_opens_it_only_within_its_creators_acc
     graph.revoke()
     result = await _fetch_by_id(graph, publications, user=CREATOR, caller=CALLER)
     assert result["unavailable_reasons"] == {"r1": UNAVAILABLE}
+
+
+async def _fetch_with_stored_read(graph: FakeGraph, records: dict[str, Any], error: Exception) -> dict[str, Any]:
+    """Every content read of the stored document fails with ``error``, past the reader's own relookup."""
+
+    async def failing_read(*_: object, **__: object) -> None:
+        raise error
+
+    with patch("app.utils.fetch_full_record.get_record", failing_read), \
+            patch("app.utils.fetch_full_record.attach_connector_instance_names", AsyncMock()), \
+            patch("app.utils.fetch_full_record._RecordResolver._ensure_blob_store", AsyncMock()), \
+            patch("app.utils.fetch_full_record._RecordResolver._ensure_frontend_url", AsyncMock()):
+        return await _fetch(graph, records)
+
+
+_INDEXED = {"_key": "r1", "virtualRecordId": "v1", "indexingStatus": "COMPLETED", "orgId": ORG}
+
+
+@pytest.mark.parametrize("where", ["by_id", "map_entry"])
+async def test_a_stored_document_the_store_says_is_gone_is_not_available_not_a_storage_error(
+    where: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A 404 from the store is an answer (the mapped document no longer exists), not an outage: the record has no
+    stored content, as when no document is mapped. It is logged once, as a warning, without the error's text."""
+    from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
+
+    graph = FakeGraph(access={(READER, "r1")}, documents={"r1": dict(_INDEXED)})
+    records = {} if where == "by_id" else {"v1": {**_INDEXED, "id": "r1"}}
+    with caplog.at_level(logging.WARNING, logger="app.utils.fetch_full_record"):
+        result = await _fetch_with_stored_read(graph, records, StorageDocumentNotFoundError("doc-secret-path gone"))
+    assert result["unavailable_reasons"] == {"r1": UNAVAILABLE}
+    fields = failure_line(caplog.records, "fetch_record.stored_document_missing", "not_found", logging.WARNING,
+                          "doc-secret-path")
+    assert fields.get("record_id") == "r1"
+
+
+@pytest.mark.parametrize("error", ["storage_down", "relookup_failed"])
+@pytest.mark.parametrize("where", ["by_id", "map_entry"])
+async def test_any_other_stored_read_failure_is_still_a_storage_error(where: str, error: str) -> None:
+    # relookup_failed: the store answered 404 and the reader could not re-read the mapping to see whether the
+    # document was replaced, so whether the record has content is unknown.
+    from app.modules.transformers.blob_storage import StorageLookupUnavailableError
+
+    graph = FakeGraph(access={(READER, "r1")}, documents={"r1": dict(_INDEXED)})
+    records = {} if where == "by_id" else {"v1": {**_INDEXED, "id": "r1"}}
+    exc = ConnectionError("storage down") if error == "storage_down" else StorageLookupUnavailableError("mapping not re-read")
+    result = await _fetch_with_stored_read(graph, records, exc)
+    assert result["unavailable_reasons"] == {"r1": STORAGE_ERROR}
