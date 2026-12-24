@@ -13,7 +13,7 @@ import pytest
 from db.lib import partitions, placement
 
 from .conftest import run_migrate
-from .test_integration import connect
+from .test_integration import _pgbouncer, connect
 
 ORG = "a" * 24
 OTHER = "b" * 24      # used only to show that a write for another org is refused
@@ -314,6 +314,33 @@ def test_every_role_that_writes_the_graph_can_log_and_no_service_writes_a_leaf(r
     hits = [str(p) for p in BACKEND.rglob("*") if p.suffix in (".py", ".sql", ".ts") and "node_modules" not in p.parts
             and p.is_file() and pattern.search(p.read_text(encoding="utf-8", errors="replace"))]
     assert hits == []
+
+
+def test_writes_through_a_transaction_pooler_are_logged_and_held(rdb, tmp_path):
+    """The services reach PostgreSQL through a transaction pooler with the kernel's reset query: the gate and the log read only their own
+    transaction, so two clients that share one server connection are each logged under their own transaction, and both are held."""
+    cluster, name = rdb
+    start_logging(cluster, name)
+
+    def unit(c, stmt, args):
+        with c.transaction():
+            c.execute("SET LOCAL ROLE pipeshub_connectors")
+            c.execute("SELECT set_config('app.org_id', %s, true)", (ORG,))
+            c.execute(stmt, args)
+            return c.execute("SELECT pg_current_xact_id()::text::bigint").fetchone()[0]
+    with _pgbouncer(cluster, name, tmp_path, ["postgres"], pool_size=1) as port:
+        pooled = dict(host="127.0.0.1", port=port, user="postgres", dbname=name, autocommit=True, prepare_threshold=None)
+        with psycopg.connect(**pooled) as a, psycopg.connect(**pooled) as b:
+            ta = unit(a, NODE, (ORG, "r1"))
+            tb = unit(b, EDGE, (ORG, "u1", "r1"))
+            with connect(cluster, name, "pipeshub_migrate") as m:
+                move(m, "held")
+            for c, stmt, args in ((a, NODE, (ORG, "r2")), (b, EDGE, (ORG, "u2", "r1"))):
+                with pytest.raises(psycopg.errors.ReadOnlySqlTransaction, match=HELD):
+                    unit(c, stmt, args)
+    assert logged(cluster, name) == {(ORG, "N", "records", "r1", 1), (ORG, "P", "permission", ("users", "u1", "records", "r1"), 1)}
+    with connect(cluster, name) as c:
+        assert sorted(t for (t,) in c.execute("SELECT txid FROM migration.graph_rollback_log")) == sorted([ta, tb])
 
 
 def test_the_module_downgrades_to_its_first_revision_and_upgrades_again(db):
