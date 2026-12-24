@@ -319,6 +319,16 @@ describe("the harness's checks of a person's own answers", () => {
         expect((await check())?.withheld?.key).to.not.equal(checked?.withheld?.key)
       })
 
+      for (const [what, given] of [['its list names that source', FROM_1], ['it has no list', undefined]] as const)
+        it(`a copy where a source is closed: the next answer goes too when ${what}`, async () => {
+          readable = ['rec-2']
+          rows = copy()
+          Object.assign(rows[3] as Row, { sourcesGiven: given })
+          const checked = await check()
+          expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal(['budget?', '', 'which room?', ''])
+          expect(checked?.given.recordIds).to.deep.equal([])
+        })
+
       it("the sender's repeat of it goes with it", async () => {
         readable = ['rec-2']
         rows = [

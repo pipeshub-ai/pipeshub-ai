@@ -3445,9 +3445,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const rows = (await repo.listMessages(session._id, { orgId: org, withLabels: true })).map(({ dto }) => dto);
           return (await sourcesGivenBy(viewerOf(user, org), rows, rows, { ownerId: user })).readCut !== true;
         };
-        expect(await next({ ...none, callsCounted: true })).to.equal(true);
-        expect(await next(none), 'its calls were not counted').to.equal(false);
-        expect(await next({ ...none, callsCounted: true, complete: false }), 'not all it read is named').to.equal(false);
+        // The check may ask the store for the lists apart from the rows.
+        setConversationRepository(repo);
+        try {
+          expect(await next({ ...none, callsCounted: true })).to.equal(true);
+          expect(await next(none), 'its calls were not counted').to.equal(false);
+          expect(await next({ ...none, callsCounted: true, complete: false }), 'not all it read is named').to.equal(false);
+        } finally {
+          setConversationRepository();
+        }
       });
 
       it('a fork of a redacted citation copies it redacted', async () => {

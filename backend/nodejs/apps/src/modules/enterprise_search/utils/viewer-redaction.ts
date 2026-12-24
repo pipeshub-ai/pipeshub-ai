@@ -909,6 +909,15 @@ const filterLists = (f: object | undefined): Array<[string, RefEntry[]]> =>
       ? [[k, (f as Record<string, RefEntry[]>)[k]] as [string, RefEntry[]]]
       : [],
   );
+const idsPicked = (filters: unknown): string[] =>
+  filterLists(filters as object | undefined).flatMap(([, list]) =>
+    list.flatMap(refIds),
+  );
+/** What a row's filters name that its asker did not (`namedByAsker`): an agent's or a project's own knowledge. */
+export const picksNotNamed = (row: { appliedFilters?: unknown }): string[] => {
+  const named = new Set(idsPicked(namedByAsker(row.appliedFilters)));
+  return idsPicked(row.appliedFilters).filter((id) => !named.has(id));
+};
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
 
@@ -3332,7 +3341,7 @@ const namesPlace = (e: RefEntry | null): boolean =>
   (e?.recordId ?? (e && refMeta(e)) ?? '') !== '' || (e?.webUrl ?? '') !== '';
 
 /** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
-const readsAsAgent = (m: ViewerMessage): boolean =>
+export const readsAsAgent = (m: ViewerMessage): boolean =>
   readAsAgentBy(m, new Set()) !== undefined;
 
 /**

@@ -80,6 +80,8 @@ import {
   viewerOf,
   type Readable,
   type ViewerMessage,
+  picksNotNamed,
+  readsAsAgent,
 } from '../../../utils/viewer-redaction';
 import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
@@ -6806,6 +6808,7 @@ export async function readerView<M extends object>(
             appConfig,
             sessionId: idOf(session?._id),
             timeoutMs: opts.timeoutMs,
+            ...chat,
           })
         : Promise.resolve(undefined),
     ]);
@@ -6822,6 +6825,8 @@ export async function readerView<M extends object>(
       agentThread: session?.agentRoomId != null,
       now,
       checkFailed: checkFailedIn(known),
+      known,
+      ...chat,
     });
     for (const [id, verdict] of beforeJoin) verdicts.set(id, verdict);
     // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
@@ -7140,6 +7145,54 @@ interface HiddenEarlier {
   bySource: boolean;
 }
 
+/** A message that holds words no later answer's list names the source of: it quotes an answer, or answers a card. */
+const quotesAnswer = (message: ReaderRow): boolean =>
+  answersACard(message) ||
+  (message.replyTo ?? null) !== null ||
+  (typeof message.content === 'string' &&
+    message.content.startsWith(QUOTE_HEADER));
+
+/** An answer whose run took in such a message: its row keeps what was added while it was written as parts of itself. */
+const tookInQuote = (row: ReaderRow): boolean =>
+  Array.isArray(row.parts) &&
+  row.parts.some(
+    (part) =>
+      isPlain(part) &&
+      part.type === 'user_input' &&
+      quotesAnswer({ ...part, messageType: 'user_query' }),
+  );
+
+/**
+ * Tells of each row of a chat, in order, whether its turn searched a source of the agent's (or the project's) own that
+ * the reader can't open: what its run was given there, no later answer's list names (`sourcesGivenBy`). In any other
+ * chat the lists name every pick.
+ */
+const closedOwnPicks = (
+  known: Readable,
+  agentChat: boolean,
+): ((row: ReaderRow) => boolean) => {
+  let questions: ReaderRow[] = [];
+  return (row) => {
+    if (startsTurn(row as ViewerMessage)) questions = [];
+    if (row.messageType === 'user_query') questions.push(row);
+    if (!isLabelledType(row)) return false;
+    if (!agentChat && !readsAsAgent(row as ViewerMessage)) return false;
+    // The question of an answer that opens a page may not be among the rows.
+    if (questions.length === 0) return true;
+    return [row, ...questions].some((asked) =>
+      picksNotNamed(asked as ViewerMessage).some((id) => !known.ids.has(id)),
+    );
+  };
+};
+
+/** An answer the reader is not shown, and why. */
+interface HiddenAnswer {
+  verdict: 'hidden' | 'unchecked';
+  reason: string;
+  /** Its turn searched a source no later list names (`closedOwnPicks`). */
+  ownPicks: boolean;
+}
+
 /**
  * Whether `row`, from the first hidden answer on, holds something no later answer's list can speak for: an answer
  * hidden for anything but a source, or one that does not say what it was given; a question that quotes an answer, or
@@ -7147,19 +7200,16 @@ interface HiddenEarlier {
  */
 const leavesUnlisted = (
   row: ReaderRow,
-  hidden: { verdict: Verdict; reason: string } | undefined,
+  hidden: HiddenAnswer | undefined,
 ): boolean => {
-  if (row.messageType === 'user_query')
-    return (
-      answersACard(row) ||
-      (row.replyTo ?? null) !== null ||
-      (typeof row.content === 'string' && row.content.startsWith(QUOTE_HEADER))
-    );
+  if (row.messageType === 'user_query') return quotesAnswer(row);
   if (!isLabelledType(row)) return false;
   return (
     !listsAllGiven((row as { sourcesGiven?: unknown }).sourcesGiven) ||
+    tookInQuote(row) ||
     (hidden !== undefined &&
       (hidden.verdict === 'unchecked' ||
+        hidden.ownPicks ||
         hidden.reason === 'unnamed' ||
         agentUsersOnlyOf(row).length > 0))
   );
@@ -7169,7 +7219,7 @@ const leavesUnlisted = (
 const hiddenUpTo = (
   before: HiddenEarlier | undefined,
   row: ReaderRow,
-  hidden: { verdict: 'hidden' | 'unchecked'; reason: string } | undefined,
+  hidden: HiddenAnswer | undefined,
 ): HiddenEarlier | undefined => {
   if (before === undefined && hidden === undefined) return undefined;
   return {
@@ -7202,6 +7252,7 @@ async function hiddenBefore(
     appConfig: AppConfig | undefined;
     sessionId: string | undefined;
     timeoutMs: number | undefined;
+    agentChat: boolean;
   },
 ): Promise<HiddenEarlier | undefined> {
   const unknown: HiddenEarlier = { verdict: 'unchecked', bySource: false };
@@ -7277,9 +7328,11 @@ async function hiddenBefore(
   }
   const failed = checkFailedIn(ctx.known);
   let out = cut ? unknown : undefined;
+  const ownPicksOf = closedOwnPicks(ctx.known, ctx.agentChat);
   viewed.forEach((view, i) => {
     const row = judged[i];
     if (!row) return;
+    const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
       out = hiddenUpTo(out, row, undefined);
       return;
@@ -7297,6 +7350,7 @@ async function hiddenBefore(
       hidden && {
         verdict: hidden,
         reason: isUnnamed ? 'unnamed' : reasonOfView(view as Plain),
+        ownPicks,
       },
     );
   });
@@ -7326,14 +7380,19 @@ function withoutLabels<M extends object>(
     now: number;
     /** The access check gave no answer in this read: what it left unknown says to try again. */
     checkFailed: boolean;
+    known: Readable;
+    /** The chat is an agent's or a project's. */
+    agentChat: boolean;
   },
 ): M[] {
   let before = ctx.before;
+  const ownPicksOf = closedOwnPicks(ctx.known, ctx.agentChat);
   // A token limited to some sources also closes an answer that names none, which no later list tells of.
   const isLimited = knowledgeLimitOf(viewer.userId) !== undefined;
   return shown.map((view, i) => {
     const row = rows[i];
     if (!row) return view;
+    const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
       before = hiddenUpTo(before, row, undefined);
       return view;
@@ -7364,6 +7423,7 @@ function withoutLabels<M extends object>(
         !(
           before?.bySource === true &&
           !isLimited &&
+          !tookInQuote(row) &&
           listsAllGiven(row.sourcesGiven)
         )
       ) {
@@ -7387,7 +7447,11 @@ function withoutLabels<M extends object>(
     if (another && row.messageType === 'error' && !ctx.agentThread)
       out = failedRowFor(row) as M;
     // An answer hidden from the reader, whoever asked it, went to every later run as history.
-    before = hiddenUpTo(before, row, hidden && { verdict: hidden, reason });
+    before = hiddenUpTo(
+      before,
+      row,
+      hidden && { verdict: hidden, reason, ownPicks },
+    );
     return out;
   });
 }

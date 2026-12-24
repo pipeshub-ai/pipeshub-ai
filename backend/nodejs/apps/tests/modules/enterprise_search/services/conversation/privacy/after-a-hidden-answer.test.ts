@@ -12,6 +12,7 @@ import {
   resetVisibility,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker';
+import { senderHistoryCheck } from '../../../../../../src/modules/enterprise_search/utils/own-answers';
 import { sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../../../controller/chat-test-harness';
@@ -90,11 +91,12 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
     let owner: string;
     /** Set for a chat its reader reads through a project, with no share of their own. */
     let project: Fields | undefined;
+    let agent: Fields;
     const read = async (userId: string, page: Row[] = rows): Promise<Fields[]> =>
       (
         await readerView(
           viewerOf(userId, ORG) as never,
-          { _id: CHAT, orgId: ORG, userId: owner, sharedWith: [DANA, CAROL].map((id) => ({ userId: id })), ...project } as never,
+          { _id: CHAT, orgId: ORG, userId: owner, sharedWith: [DANA, CAROL].map((id) => ({ userId: id })), ...project, ...agent } as never,
           structuredClone(page),
           { ownerId: owner },
         )
@@ -117,6 +119,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       rows = [];
       owner = DANA;
       project = undefined;
+      agent = {};
       deleted = [];
       silent = [];
       opens = { [DANA]: [OPEN, CLOSED], [CAROL]: [OPEN] };
@@ -144,7 +147,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       });
       setConversationRepository({
         findHarnessSession: async () => ({
-          session: { userId: owner, initiator: owner, isShared: true, sharedWith: [{ userId: CAROL }], ...project },
+          session: { userId: owner, initiator: owner, isShared: true, sharedWith: [{ userId: CAROL }], ...project, ...agent },
           sessionType: 'chat',
           nextSeq: 99,
         }),
@@ -196,6 +199,24 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         project = { projectId: 'cccccccccccccccccccccccc', projectVisibility: 'project', sharedWith: [], isShared: false };
         expect(await answers(CAROL)).to.deep.equal(['no_access', 'open', 'open', 'open']);
         expect(await last()).to.equal('open');
+      });
+
+      it('after a collection its question picked was deleted: a new question, one that picks another, and the next', async () => {
+        const pick = (id: string): Fields => ({ appliedFilters: { kb: [{ id, name: id, mentioned: false }] } });
+        opens = { [DANA]: [OPEN, CLOSED, 'kb-x', 'kb-y'], [CAROL]: [OPEN, 'kb-y'] };
+        ask(pick('kb-x'));
+        say([CLOSED], list());
+        deleted = ['kb-x', CLOSED];
+        for (const [from, over] of [[[], {}], [[OPEN], pick('kb-y')], [[], {}]] as Array<[string[], Fields]>) {
+          ask(over);
+          say(from, list());
+          expect(await last()).to.equal('open');
+        }
+        expect(await answers(CAROL)).to.deep.equal(['no_access', 'open', 'open', 'open']);
+        // Still picked, it closes what is asked with it.
+        ask(pick('kb-x'));
+        say([], list());
+        expect(await last()).to.equal('no_access');
       });
 
       it('and follows the reader: closed with a file it was given, open again with it', async () => {
@@ -354,6 +375,62 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           expect(await last(), 'a turn later').to.equal('no_access');
         });
 
+      for (const [what, content] of [
+        ['quotes the closed answer', 'Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French'],
+        ['answers a question card', 'User selections:\nWhich one?: the closed words'],
+      ])
+        it(`one that took in a message which ${what}, and the next ones`, async () => {
+          closedTurn();
+          ask();
+          say([], list(), { parts: [{ type: 'user_input', content, messageSeq: 3 }] });
+          expect(await last(), 'itself').to.equal('no_access');
+          ask();
+          say([OPEN], list());
+          expect(await last(), 'the next one').to.equal('no_access');
+          ask();
+          say([], list());
+          expect(await last(), 'with that message on an earlier page').to.equal('no_access');
+        });
+
+      describe("one after an answer whose turn searched an agent's own source", () => {
+        const picked = (id: string, mentioned?: boolean): Fields => ({
+          appliedFilters: { kb: [{ id, name: id, ...(mentioned !== undefined && { mentioned }) }] },
+        });
+        const turns = async (filters: Fields): Promise<string[]> => {
+          rows = [];
+          ask(filters);
+          say([OPEN], list());
+          ask();
+          say([], list(OPEN));
+          await last();
+          return answers(CAROL);
+        };
+
+        it("the reader can't open: no list names it", async () => {
+          agent = { agentKey: 'agent-1' };
+          expect(await turns(picked('kb-gone'))).to.deep.equal(['no_access', 'no_access']);
+          deleted = ['kb-gone'];
+          expect(await turns(picked('kb-gone')), 'deleted').to.deep.equal(['no_access', 'no_access']);
+          expect(await turns(picked('kb-gone', true)), 'named with @, so listed where it was given').to.deep.equal(['no_access', 'open']);
+        });
+
+        it('in a project as well', async () => {
+          project = { projectId: 'cccccccccccccccccccccccc', projectVisibility: 'project' };
+          expect(await turns(picked('kb-gone'))).to.deep.equal(['no_access', 'no_access']);
+        });
+
+        it('and opens where the reader can open that source', async () => {
+          agent = { agentKey: 'agent-1' };
+          opens[CAROL] = [OPEN, 'kb-open'];
+          rows = [];
+          ask(picked('kb-open'));
+          say([CLOSED], list());
+          ask();
+          say([], list());
+          expect(await last()).to.equal('open');
+        });
+      });
+
       it('any, for a token limited to some sources', async () => {
         // An answer that names no source is closed to such a token, and no later list tells of it.
         ask();
@@ -367,6 +444,42 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           return answers(CAROL);
         });
         expect(limited).to.deep.equal(['no_access', 'no_access']);
+      });
+    });
+
+    describe("in a chat two people write in, the co-writer's answer that used nothing", () => {
+      const byCarol = { senderId: CAROL, requestedBy: CAROL };
+      /** Carol's question and its answer, with the list worked out as her run is admitted; as the chat's owner reads it. */
+      const carolAsks = async (): Promise<string> => {
+        const history = await senderHistoryCheck(() => appConfig)({ orgId: ORG, actorId: CAROL, sessionId: CHAT });
+        ask(byCarol);
+        say([], history?.given, byCarol);
+        return (await answers(DANA)).at(-1) ?? 'none';
+      };
+
+      it("is shown to the chat's owner, also after an answer the owner was given without a file they lost", async () => {
+        closedTurn();
+        expect(await carolAsks()).to.equal('open');
+        opens[DANA] = [OPEN];
+        ask();
+        say([], list());
+        expect(await carolAsks()).to.equal('open');
+        expect(await carolAsks()).to.equal('open');
+      });
+
+      it('is hidden after one of their own that cannot say what it used, and while its own list is missing', async () => {
+        ask(byCarol);
+        say([], list(), { ...byCarol, parts: [step('mcp_tracker__list')], sourcesRead: list() });
+        expect(await carolAsks()).to.equal('sources_not_known');
+        expect(await carolAsks()).to.equal('sources_not_known');
+
+        rows = [];
+        closedTurn();
+        opens[DANA] = [OPEN];
+        await carolAsks();
+        rows.at(-1)!.sourcesGiven = undefined;
+        rows.at(-1)!.sourcesRead = undefined;
+        expect((await answers(DANA)).at(-1)).to.not.equal('open');
       });
     });
 
