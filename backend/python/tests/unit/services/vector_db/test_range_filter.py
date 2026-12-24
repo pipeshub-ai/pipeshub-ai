@@ -56,9 +56,15 @@ def test_redis_reads_it_as_a_numeric_range_with_an_exclusive_end() -> None:
 
 def test_pgvector_reads_it_as_bound_ends_on_the_said_at_column() -> None:
     compiled = compile_filter(FilterExpression(must=[FieldCondition(key=SAID, gte=10, lt=20)]), first_param=3)
-    assert compiled.where == "(p.said_at >= $3::bigint AND p.said_at < $4::bigint)"
-    assert compiled.params == [10, 20] and not compiled.needs_text  # a column of the point row: no payload read
-    assert compile_filter(FilterExpression(must=[FieldCondition(key=SAID, lt=20)]), first_param=1).where == "(p.said_at < $1::bigint)"
+    held = "CASE WHEN jsonb_typeof(px.payload #> $5::text[]) = 'number' THEN (px.payload #>> $5::text[])::numeric END"
+    assert compiled.where == (
+        "((p.said_at >= $3::bigint AND p.said_at < $4::bigint) OR (p.said_at IS NULL AND EXISTS (SELECT 1 FROM retrieval.point_text px "
+        f"WHERE px.org_id = $1 AND px.point_sk = p.point_sk AND {held} >= $3::bigint AND {held} < $4::bigint)))"
+    )
+    assert compiled.params == [10, 20, ["metadata", "saidAt"]]
+    assert not compiled.needs_text  # the payload is probed by primary key, for rows whose column is NULL only
+    one_end = compile_filter(FilterExpression(must=[FieldCondition(key=SAID, lt=20)]), first_param=3)
+    assert one_end.where.startswith("((p.said_at < $3::bigint) OR (p.said_at IS NULL AND ") and one_end.params == [20, ["metadata", "saidAt"]]
 
 
 def test_pgvector_refuses_a_range_on_a_key_without_a_column_or_outside_must() -> None:

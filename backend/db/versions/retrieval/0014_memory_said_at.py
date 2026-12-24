@@ -12,9 +12,10 @@ older_code_compatible = ("adds a nullable column and a partial index on it; olde
 
 # nullable, no default: db.migrate adds it before the upgrade's transaction, so that the index below is built online too
 ONLINE_COLUMNS = [{"table": "retrieval.points", "name": "said_at", "type": "bigint"}]
-# One partition's points by when they were said: a memory search's time filter, and a scroll of a period.
+# One partition's points by when they were said: a memory search's time filter, and a scroll of a period. Rows without the value are in it
+# too: a search finds a partition's rows written before the column (or by an older build) by "said_at IS NULL", then reads their payload.
 ONLINE_INDEXES = [{"table": "retrieval.points", "name": "points_memory_said_at", "cols": "org_id, collection_id, partition_key, said_at",
-                   "where": "said_at IS NOT NULL"}]
+                   "where": "partition_key IS NOT NULL"}]
 
 
 def upgrade():

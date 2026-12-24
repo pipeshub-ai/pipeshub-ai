@@ -31,6 +31,11 @@ class PartialResult(RuntimeError):
     that acts on "every point of these records" must treat it as a failure: the missing points would keep whatever they carry."""
 
 
+class FilterFieldNotReady(Exception):
+    """The store cannot answer by one of the filter's fields yet: its index does not hold the field, or is still filling it from the
+    points it already had. Refused rather than answered from the points reached so far. A caller may ask again without that field."""
+
+
 class UnsupportedStorageLayout(NonRetryableError, ValueError):
     """A ``CollectionConfig`` asks for a quantization, encoding or memory tier this store (or this server version) cannot build.
     Raised at collection creation instead of building a different layout than the operator chose."""

@@ -176,8 +176,8 @@ class PgVectorService(IVectorDBService):
         self._bq: dict[tuple[str, int], bool] = {}        # (org, space): does bit HNSW + rerank pass its recall check? Absent: not checked yet
         self._bq_at: dict[tuple[str, int], float] = {}    # when this process last read (or started reading) the stored verdict
         # (org, space): until when (monotonic) this process does not claim a check, because it could not write the claim or the verdict,
-        # and the verdict it found but could not store (None: the stored one serves)
-        self._held: dict[tuple[str, int], tuple[float, float | None]] = {}
+        # the verdict it found but could not store (None: the stored one serves), and when that check began
+        self._held: dict[tuple[str, int], tuple[float, float | None, datetime | None]] = {}
         self._verdict_gen: dict[tuple[str, int], int] = {}   # bumped by validate_space: a verdict read begun before it is dropped
         self._checks: set[asyncio.Task] = set()
         self._own_placement = False                        # connect() made the policy (it holds this connection's database), so disconnect() drops it
@@ -752,9 +752,11 @@ class PgVectorService(IVectorDBService):
                 stored = await validate.load(self._db, t, q.org, space_id)
                 if self._verdict_gen.get(key, 0) != gen:
                     return                                                 # a check on demand set a newer verdict meanwhile
-                until, own = self._held.get(key, (float("-inf"), None))    # after the read: another check may have held one meanwhile
+                until, own, own_at = self._held.get(key, (float("-inf"), None, None))   # after the read: another check may have held one
                 held = time.monotonic() < until
-                recall = own if held and own is not None else stored.recall
+                # a verdict stored by a check that began after this process's own is newer: it serves, and the hold only keeps off claims
+                newer = stored.checked_at is not None and (own_at is None or stored.checked_at > own_at)
+                recall = own if held and own is not None and not newer else stored.recall
                 if recall is not None:
                     self._bq[key] = recall >= t.validate_floor
                 else:
@@ -783,7 +785,7 @@ class PgVectorService(IVectorDBService):
                     if not await validate.save(self._db, q.org, space_id, mean, samples, started_at=started):
                         return                                             # a check that began later stored its verdict: the next read applies it
                 except (DbError, asyncpg.PostgresError) as e:
-                    self._apply_if_current(key, gen, mean, refused=e)
+                    self._apply_if_current(key, gen, mean, refused=e, began=started)
                 else:
                     self._apply_if_current(key, gen, mean)
                 if mean < t.validate_floor:
@@ -792,21 +794,22 @@ class PgVectorService(IVectorDBService):
         except Exception:
             logger.exception("bit-quantisation check failed; the stored verdict, or the vector index, keeps serving this space")
 
-    def _apply_if_current(self, key: tuple[str, int], gen: int, recall: float | None, *, refused: BaseException | None = None) -> None:
+    def _apply_if_current(self, key: tuple[str, int], gen: int, recall: float | None, *, refused: BaseException | None = None,
+                          began: datetime | None = None) -> None:
         """Apply what a check found after an await (its claim, its save) unless a check on demand set a newer verdict meanwhile.
-        ``recall``: the verdict found (None: none); ``refused``: the write that failed, so this process holds ``recall``."""
+        ``recall``: the verdict found (None: none); ``refused``: the write that failed, so this process holds ``recall``; ``began``: its claim's time."""
         if self._verdict_gen.get(key, 0) != gen:
             return
         if refused is not None:
-            self._hold(key, recall, refused)
+            self._hold(key, recall, refused, began)
         if recall is not None:
             self._bq[key] = recall >= self._cfg.search.validate_floor
 
-    def _hold(self, key: tuple[str, int], recall: float | None, error: BaseException) -> None:
-        """This process could not write the check's claim or verdict: it keeps ``recall`` (None: the stored verdict) and claims no
-        check for ``check_backoff_s``, instead of scanning again at every verdict read."""
+    def _hold(self, key: tuple[str, int], recall: float | None, error: BaseException, began: datetime | None = None) -> None:
+        """This process could not write the check's claim or verdict: it keeps ``recall`` (None: the stored verdict) until a check that
+        began after ``began`` stores one, and claims no check for ``check_backoff_s``, instead of scanning again at every verdict read."""
         backoff = self._cfg.search.check_backoff_s
-        self._held[key] = (time.monotonic() + backoff, recall)
+        self._held[key] = (time.monotonic() + backoff, recall, began)
         if log_once("pgvector.space_check.unrecorded", backoff):
             logger.warning("pgvector: this process cannot record the quantisation check (%s); it runs no check for %.0f s and %s serves",
                            type(error).__name__, backoff, "its own verdict" if recall is not None else "the stored verdict")
@@ -817,7 +820,8 @@ class PgVectorService(IVectorDBService):
 
     async def validate_space(self, collection_name: str, org_id: str) -> float | None:
         """Runs the quantisation check for the org's active space now (None: no points), stores the verdict and applies it: below
-        the floor the space is served by the bounded path, above it by the index."""
+        the floor the space is served by the bounded path, above it by the index. Returns the verdict applied: the stored one when a
+        check that began later stored its verdict first."""
         db, catalog = self._assert_connected()
         coll = await catalog.require_collection(collection_name)
         t = self._cfg.search
@@ -828,10 +832,12 @@ class PgVectorService(IVectorDBService):
             samples = validate.samples_for(t, max(await self._count_points(org, coll.collection_id, space.space_id), 1))
             mean = await validate.bit_recall(db, t, org, coll.collection_id, space.space_id, space.dim, space.metric, samples=samples)
             if mean is not None:
-                await validate.save(db, org, space.space_id, mean, samples)
+                if not await validate.save(db, org, space.space_id, mean, samples):
+                    mean = (await validate.load(db, t, org, space.space_id)).recall   # a check that began later stored its verdict: it serves
                 key = (org, space.space_id)
                 self._verdict_gen[key] = self._verdict_gen.get(key, 0) + 1
-                self._bq[key] = mean >= t.validate_floor
+                if mean is not None:
+                    self._bq[key] = mean >= t.validate_floor
                 self._held.pop(key, None)                                  # a verdict this process held must not replace the stored one
         return mean
 

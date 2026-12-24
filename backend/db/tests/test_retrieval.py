@@ -9,7 +9,7 @@ from psycopg import errors as pg
 from db import vetted_harness
 from db.lib import fold
 
-from .conftest import run_migrate, start_migrate
+from .conftest import MIGRATE_TIMEOUT_S, run_migrate, start_migrate
 from .rls_fixture import ORG_A, ORG_B, uow
 
 BIGGER = ("points", "point_text", "point_groups", "group_members", "point_tombstones", "postings", "lexical_df_delta")
@@ -914,7 +914,7 @@ def test_the_upgrade_to_the_term_bounds_takes_its_locks_in_the_order_a_running_f
                 else:
                     raise AssertionError("the upgrade never waited for the fold")
             fold_tx.execute("DELETE FROM retrieval.lexical_term_delta WHERE org_id = %s", (ORG_A,))   # then FOLD_TERMS: no deadlock
-        out, _ = proc.communicate(timeout=120)
+        out, _ = proc.communicate(timeout=MIGRATE_TIMEOUT_S)
         assert proc.returncode == 0, out
     finally:
         if proc is not None and proc.poll() is None:      # a failure anywhere above: the upgrade never outlives the test
@@ -1198,7 +1198,7 @@ def test_downgrading_the_said_time_column_drops_it_and_its_index_and_an_upgrade_
             return (a.execute("SELECT count(*) FROM pg_attribute WHERE attrelid = 'retrieval.points'::regclass AND attname = 'said_at' "
                               "AND NOT attisdropped").fetchone()[0],
                     a.execute("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'retrieval'::regnamespace "
-                              "AND c.relname LIKE 'points%%' AND i.indisvalid AND pg_get_indexdef(i.indexrelid) LIKE '%%said_at IS NOT NULL%%'").fetchone()[0],
+                              "AND c.relname LIKE 'points%%' AND i.indisvalid AND pg_get_indexdef(i.indexrelid) LIKE '%%partition_key, said_at)%%'").fetchone()[0],
                     a.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0])
 
     with_index = state()

@@ -1,4 +1,4 @@
-"""CIT-2: conversation_0021 (citation verifications) and harness_0017 (memory's reverse index of cited records) go down
+"""conversation_0021 (citation verifications) and harness_0017 (memory's reverse index of cited records) go down
 and up again cleanly, a rerun at head is a no-op, and the reverse index is dropped with its memory."""
 from .conftest import run_migrate
 from .test_integration import BUILT_HEADS, MIGRATE, connect, epochs
