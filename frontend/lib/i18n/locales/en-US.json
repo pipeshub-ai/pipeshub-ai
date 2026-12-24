@@ -9715,6 +9715,9 @@
     "editedByYou": "Edited by you",
     "unknownOrigin": "This came from content of unknown origin. Only you can see it, and it is not used until you accept it.",
     "followedOutsideContent": "This was suggested after the assistant read content from outside your organization, such as a web page or an outside email. Check that it is something you want before you accept it.",
+    "targetChanged": "The memory this corrects was changed after it was suggested. Accepting it replaces the current version.",
+    "targetChangedTo": "The memory this corrects was changed after it was suggested. Accepting it replaces the current version: “{{content}}”.",
+    "targetDeleted": "The memory this corrects was deleted after it was suggested. Accepting it keeps it as a new memory.",
     "status": {
       "pending": "Not reviewed yet",
       "proposed": "Waiting for review",
@@ -9751,7 +9754,8 @@
       "notReviewable": "This memory was already reviewed.",
       "policyInvalid": "Check the memory settings.",
       "replaceUnknown": "That memory can't be replaced here.",
-      "forgetNotApproved": "This memory wasn't forgotten: your approval of that request couldn't be confirmed. You can delete it here."
+      "forgetNotApproved": "This memory wasn't forgotten: your approval of that request couldn't be confirmed. You can delete it here.",
+      "changed": "This memory changed meanwhile. Reload to see its current version."
     },
     "notSaving": "The agent is not saving new memories while durable agent chat is switched off. You can still review, edit and delete what is stored here."
   },

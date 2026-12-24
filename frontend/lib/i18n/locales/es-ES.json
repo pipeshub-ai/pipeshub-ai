@@ -9759,6 +9759,9 @@
     "editedByYou": "Editado por ti",
     "unknownOrigin": "Esto proviene de contenido de origen desconocido. Solo tú puedes verlo y no se usa hasta que lo aceptes.",
     "followedOutsideContent": "Esto se sugirió después de que el asistente leyera contenido de fuera de tu organización, como una página web o un correo externo. Comprueba que es algo que quieres antes de aceptarlo.",
+    "targetChanged": "El recuerdo que esto corrige cambió después de sugerirse. Si lo aceptas, sustituirá a la versión actual.",
+    "targetChangedTo": "El recuerdo que esto corrige cambió después de sugerirse. Si lo aceptas, sustituirá a la versión actual: «{{content}}».",
+    "targetDeleted": "El recuerdo que esto corrige se eliminó después de sugerirse. Si lo aceptas, se guardará como un recuerdo nuevo.",
     "status": {
       "pending": "Sin revisar",
       "proposed": "Pendiente de revisión",
@@ -9795,7 +9798,8 @@
       "notReviewable": "Este recuerdo ya se revisó.",
       "policyInvalid": "Revisa los ajustes de memoria.",
       "replaceUnknown": "Ese recuerdo no se puede sustituir aquí.",
-      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí."
+      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí.",
+      "changed": "Este recuerdo ha cambiado mientras tanto. Vuelve a cargar para ver su versión actual."
     },
     "notSaving": "El agente no guarda recuerdos nuevos mientras el chat de agente persistente está desactivado. Aún puedes revisar, editar y eliminar lo guardado aquí."
   },

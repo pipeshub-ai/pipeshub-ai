@@ -9825,6 +9825,9 @@
     "editedByYou": "Modificata da te",
     "unknownOrigin": "Proviene da contenuti di origine sconosciuta. Solo tu puoi vederla e non viene usata finché non la accetti.",
     "followedOutsideContent": "È stata suggerita dopo che l'assistente ha letto contenuti esterni alla tua organizzazione, come una pagina web o un'email esterna. Verifica che sia qualcosa che vuoi prima di accettarla.",
+    "targetChanged": "Il ricordo che questo corregge è stato modificato dopo il suggerimento. Se lo accetti, sostituirà la versione attuale.",
+    "targetChangedTo": "Il ricordo che questo corregge è stato modificato dopo il suggerimento. Se lo accetti, sostituirà la versione attuale: «{{content}}».",
+    "targetDeleted": "Il ricordo che questo corregge è stato eliminato dopo il suggerimento. Se lo accetti, verrà salvato come nuovo ricordo.",
     "status": {
       "pending": "Non ancora revisionata",
       "proposed": "In attesa di revisione",
@@ -9861,7 +9864,8 @@
       "notReviewable": "Questa memoria è già stata revisionata.",
       "policyInvalid": "Controlla le impostazioni della memoria.",
       "replaceUnknown": "Quella memoria non può essere sostituita qui.",
-      "forgetNotApproved": "Questa memoria non è stata dimenticata: non è stato possibile confermare la tua approvazione della richiesta. Puoi eliminarla qui."
+      "forgetNotApproved": "Questa memoria non è stata dimenticata: non è stato possibile confermare la tua approvazione della richiesta. Puoi eliminarla qui.",
+      "changed": "Questo ricordo è cambiato nel frattempo. Ricarica per vedere la versione attuale."
     },
     "notSaving": "L'agente non salva nuove memorie mentre la chat con agenti durevoli è disattivata. Puoi comunque rivedere, modificare ed eliminare ciò che è salvato qui."
   },
