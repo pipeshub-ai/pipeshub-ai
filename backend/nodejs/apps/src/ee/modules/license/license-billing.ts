@@ -25,11 +25,16 @@ import {
   installId,
   LICENSE_FILES_KEY,
   licenseNow,
-  licenseStatus,
   setInstallId,
   type LicenseStore,
 } from './license.service';
-import { INSTALL_ID, webOrigin, type SignedLicense } from './license.types';
+import { windowStatus } from './license-state';
+import {
+  INSTALL_ID,
+  webOrigin,
+  type SignedLicense,
+  type VerifiedLicense,
+} from './license.types';
 
 /**
  * The billing service's API: registration, emailed codes, checkouts and the
@@ -526,13 +531,15 @@ export async function startCheckout(
     }),
     body,
   );
-  const held = await subscriptionKey(store, now);
-  const at = await licenseNow(store, now);
-  const { status } = await licenseStatus(store, now);
-  if (
+  // The bought key's own window: a key issued for an address can run beside it and says nothing about the subscription.
+  const held = await subscriptionLicense(store, now);
+  const window =
     held &&
-    (Date.parse(held.license.endDate) > at.getTime() ||
-      (status === 'grace' && !(await subscriptionEnded(store, now))))
+    windowStatus(held.endDate, held.graceEndsAt, await licenseNow(store, now));
+  if (
+    window !== null &&
+    window !== 'expired' &&
+    (window !== 'grace' || !(await subscriptionEnded(store, now)))
   )
     throw new ConflictError(
       'This installation already has a subscription. Change or settle it on the License page instead.',
@@ -660,17 +667,24 @@ const bearerOf = (file: SignedLicense): string =>
  * of the billing service's `pro` keys installed here, ended ones included,
  * since a lapsed install still reads its status and opens the portal with one.
  */
-export async function subscriptionKey(
+async function subscriptionLicense(
   store: LicenseStore,
-  clock: Date = new Date(),
-): Promise<SignedLicense | null> {
+  clock: Date,
+): Promise<VerifiedLicense | null> {
   const purchased = (await installedLicenses(store, clock)).filter(
     (license) =>
       license.payload.type === 'pro' && license.payload.installId !== undefined,
   );
   purchased.sort((a, b) => b.issuedAt.getTime() - a.issuedAt.getTime());
-  return purchased[0]?.file ?? null;
+  return purchased[0] ?? null;
 }
+
+/** `subscriptionLicense`, as its key file. */
+export const subscriptionKey = async (
+  store: LicenseStore,
+  clock: Date = new Date(),
+): Promise<SignedLicense | null> =>
+  (await subscriptionLicense(store, clock))?.file ?? null;
 
 const subscriptionAnswer = z.object({
   status: z.string().max(64),

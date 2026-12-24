@@ -354,36 +354,11 @@ export async function seatsInForce(
   return evaluate(valid, now).effective?.payload.seats ?? null;
 }
 
-/** What SEAT_LIMIT_KEY holds: a warning in progress, or one the install came back within its seats from. */
-export interface SeatWarning {
-  /** When the install first went over. */
-  overSince: Date;
-  /** When it came back within; null while over. */
-  withinSince: Date | null;
-  /** The seats it went over; null on a record from before they were stored. */
-  seats: number | null;
-}
-
-/** The stored warning, or null with none. */
-export function storedSeatWarning(stored: unknown): SeatWarning | null {
-  const record = stored as Partial<Record<keyof SeatWarning, unknown>> | null;
-  const date = (value: unknown): Date | null => {
-    const at = typeof value === 'string' ? new Date(value) : null;
-    return at && !Number.isNaN(at.getTime()) ? at : null;
-  };
-  const overSince = date(record?.overSince);
-  if (!overSince) return null;
-  return {
-    overSince,
-    withinSince: date(record?.withinSince),
-    seats: typeof record?.seats === 'number' ? record.seats : null,
-  };
-}
-
 /** When the install went over its seats, as stored; null when within. */
 export function storedOverSince(stored: unknown): Date | null {
-  const warning = storedSeatWarning(stored);
-  return warning?.withinSince === null ? warning.overSince : null;
+  const value = (stored as { overSince?: unknown } | null)?.overSince;
+  const at = typeof value === 'string' ? new Date(value) : null;
+  return at && !Number.isNaN(at.getTime()) ? at : null;
 }
 
 /** When the paid features of `license` stop because the install is over its seats, or null while it is within them. */

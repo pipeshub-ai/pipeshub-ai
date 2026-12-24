@@ -7166,7 +7166,7 @@
         "seatsGoDown": "The number of users goes down to {{seats}} on {{date}}. Until then you keep the seats you paid for.",
         "seatsHint": "More users: the difference for the rest of the period is charged now. Fewer users: starts at the next renewal, with no credit.",
         "seatsHintCancelled": "This subscription ends on {{date}}, so there is no renewal for a lower number to start at. More users: the difference for the rest of the period is charged now.",
-        "seatsRenewalShort": "{{used}} people hold a seat now, but only {{seats}} are covered from {{date}}. Remove users or choose a higher number before then. Otherwise, 14 days later, no new users can be added and paid features stop.",
+        "seatsRenewalShort": "{{used}} people hold a seat now, but only {{seats}} are covered from {{date}}. Remove users or choose a higher number before then. Otherwise no new users can be added, and paid features stop 14 days later.",
         "seatsTooMany": "For more than {{max}} users, email {{email}}.",
         "manageSubscription": "Manage subscription",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
@@ -11856,7 +11856,8 @@
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
-    "seatsOver": "Your install has {{used}} users, counting invited and deactivated ones; your license covers {{seats}}. From {{date}}, no new users can be added and paid features stop.",
+    "seatsFull": "All {{seats}} seats on your license are in use, counting invited and deactivated users. To add anyone else, add seats or remove users.",
+    "seatsOver": "Your install has {{used}} users, counting invited and deactivated ones; your license covers {{seats}}. No new users can be added, and paid features stop on {{date}}.",
     "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or install a key with more users.",
     "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."

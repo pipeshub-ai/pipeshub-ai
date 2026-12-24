@@ -734,7 +734,8 @@ describe('licence: trial, development key, purchase and renewal through the bill
         issuedAt: day(-31),
         endDate: day(-1),
       });
-      await installed(ended);
+      // One running for an address, beside it, changes nothing: the late payment can still come.
+      await installed(ended, signed({ installId: undefined, url: ADDRESS }));
       const read = subscriptionAnswer(ended);
       for (const status of ['active', 'past_due']) {
         replies['GET /v1/subscription'] = {

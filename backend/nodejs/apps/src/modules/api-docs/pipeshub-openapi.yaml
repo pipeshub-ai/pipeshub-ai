@@ -1112,11 +1112,11 @@ components:
           nullable: true
           description: |
             Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
-            account that is not removed, invited ones included; service accounts hold none. Once the count goes
-            above the seats, admins are warned for 14 days; after that new users are refused and the paid
-            features stop (people already here keep working) until the count is back within the license, which
-            clears `overSince`. Going over again within 14 days of coming back continues the same warning, unless
-            the license's seats changed. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
+            account that is not removed, invited ones included; service accounts hold none. New users are refused
+            when no seat is free. The count can still be above the seats after a renewal with fewer of them or
+            another key: admins are then warned for 14 days, after which the paid features stop (people already
+            here keep working) until the count is back within the license, which clears `overSince`. Permission
+            sync goes on while the upgrade grace runs (`upgradeGrace`).
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
@@ -1124,9 +1124,9 @@ components:
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
-            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused and the paid features stop, 14 days after `overSince`.' }
-            daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, and also while within when a recent warning is used up (then only free seats can be filled). Otherwise null when within.' }
-            refusing: { type: boolean, description: New users are refused and the paid features are off now. }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When the paid features stop, 14 days after `overSince`; null when within.' }
+            daysLeft: { type: integer, nullable: true, description: 'Whole days left before the paid features stop, rounded up; 0 once they have, null when within.' }
+            refusing: { type: boolean, description: The paid features are off now. New users are refused whenever no seat is free. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -39384,8 +39384,8 @@ paths:
           description: |
             The account cannot sign in. Possible causes:
             - A disabled or service account
-            - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
-              more users than its license covers for 14 days (`Your organization's license has no free seats. Ask your
+            - A first sign-in that would create the account (single sign-on provisioning) when no license
+              seat is free (`Your organization's license has no free seats. Ask your
               administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
@@ -41396,8 +41396,7 @@ paths:
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
 
-            The installation has had more users than its license covers for 14 days, so new users are
-            refused until the count is back within it (`Your license covers N users. Remove users or add
+            No license seat is free, so new users are refused (`Your license covers N users. Remove users or add
             seats to invite more.`). Nothing is created.
 
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
@@ -42516,9 +42515,8 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
-        New and restored accounts each take a license seat. Once the installation has had more users
-        than its license covers for 14 days, they are refused, whole and in the order given, beyond
-        the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
+        New and restored accounts each take a license seat. Beyond the free seats they are refused,
+        in the order given, and listed in `refused` with the reason in `refusedReason`; re-invites still go
         out. If nothing else was done, the request is refused with `403` and that reason.
 
         Optional `groupIds` adds new/restored users to the specified groups via `$addToSet`.

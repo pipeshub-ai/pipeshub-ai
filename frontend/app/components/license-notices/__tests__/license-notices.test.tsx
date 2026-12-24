@@ -233,18 +233,18 @@ describe('LicenseBanners', () => {
       refusing,
     });
 
-    it('during the warning: an admin gets the count, the seats and the last day new users can be added', () => {
+    it('during the warning: an admin gets the count, the seats and the day the paid features stop', () => {
       as('admin');
       const until = inDays(9);
       served.notice = notice({ seatLimit: seats(false, until) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        `Your install has 12 users, counting invited and deactivated ones; your license covers 10. From ${shortDate(until)}, no new users can be added and paid features stop.`,
+        `Your install has 12 users, counting invited and deactivated ones; your license covers 10. No new users can be added, and paid features stop on ${shortDate(until)}.`,
       );
       expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
     });
 
-    it('once refused: an admin is told new users cannot be added', () => {
+    it('once the paid features stopped: an admin is told so', () => {
       as('admin');
       served.notice = notice({ seatLimit: seats(true) });
       const { container } = show(<LicenseBanners />);
@@ -263,9 +263,25 @@ describe('LicenseBanners', () => {
 
     it('within the seats: nothing', () => {
       as('admin');
-      served.notice = notice({ seatLimit: { seats: 10, used: 10, over: 0, refuseFrom: null, refusing: false } });
+      served.notice = notice({ seatLimit: { seats: 10, used: 9, over: 0, refuseFrom: null, refusing: false } });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toBe('');
+    });
+
+    it('all seats in use: an admin is told before anyone is refused; dismissed, it is back when the seats change', () => {
+      as('admin');
+      const full = (seats: number) =>
+        notice({ seatLimit: { seats, used: seats, over: 0, refuseFrom: null, refusing: false } });
+      served.notice = full(10);
+      const { container } = show(<LicenseBanners />);
+      expect(container.textContent).toContain('All 10 seats on your license are in use');
+      fireEvent.click(screen.getByLabelText('Dismiss'));
+      expect(container.textContent).toBe('');
+      cleanup();
+      expect(show(<LicenseBanners />).container.textContent).toBe('');
+      cleanup();
+      served.notice = full(12);
+      expect(show(<LicenseBanners />).container.textContent).toContain('All 12 seats');
     });
   });
 });
