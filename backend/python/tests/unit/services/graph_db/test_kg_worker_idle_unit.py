@@ -24,12 +24,18 @@ from app.services.graph_db.postgres.kg.worker import RECHECK_S, KgWorker
 from tests.support.loop_clock import virtual_loop_time
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 ORG = "o"
 
 
 class _NoUow:
+    """The phases are faked; the one unit the worker runs itself is its probe notification, which ``deliver`` hands to the listeners (or not: a deaf one)."""
+
+    def __init__(self) -> None:
+        self.deliver: Callable[[], None] | None = None
+        self.probes = 0
+
     def uow(self) -> object:
         class Unit:
             async def __aenter__(self) -> object:
@@ -38,6 +44,17 @@ class _NoUow:
             async def __aexit__(self, *_a: object) -> None:
                 return None
         return Unit()
+
+    async def run(self, go: Callable[[object], Awaitable[None]], **_k: object) -> None:
+        class Tx:
+            notified = False
+
+            async def execute(self, *_a: object) -> None:
+                return None
+        await go(Tx())
+        self.probes += 1
+        if self.deliver is not None:
+            asyncio.get_running_loop().call_soon(self.deliver)
 
 
 class _Listener:
@@ -86,7 +103,9 @@ class Rig:
         async def orgs() -> list[str]:
             self.org_lists += 1
             return [ORG]
-        self.worker = KgWorker(_NoUow(), orgs, dsn="postgresql://listen", poll_s=5.0)  # type: ignore[arg-type]
+        self.db = _NoUow()
+        self.db.deliver = lambda: self.listeners[0].on_notify(self.worker.id)
+        self.worker = KgWorker(self.db, orgs, dsn="postgresql://listen", poll_s=5.0)  # type: ignore[arg-type]
         self.t0 = loop.time()
 
     def since_start(self, name: str) -> list[float]:
@@ -105,9 +124,34 @@ async def test_an_idle_worker_with_its_listeners_up_looks_about_once_a_minute(ri
     rig.worker.start()
     await asyncio.sleep(60)
     assert rig.worker.passes <= 2, rig.worker.passes                     # was one pass every poll (5 s) plus the recheck: about 11
-    assert rig.org_lists <= 8, rig.org_lists                             # was about 58: every pass of the four loops listed the orgs
+    assert rig.org_lists <= 10, rig.org_lists                            # was about 58: every pass of the four loops listed the orgs (the probe names one org)
     for name in ("depth", "bootstrap", "verify"):
         assert len(rig.calls[name]) <= 2, (name, rig.since_start(name))
+
+
+async def test_a_listener_that_is_up_but_delivers_nothing_is_not_trusted_and_the_poll_is_kept(rig: Rig) -> None:
+    rig.db.deliver = None                                                # a LISTEN through a transaction pooler: up, and deaf
+    rig.worker.start()
+    await asyncio.sleep(60)
+    assert rig.db.probes == 1                                            # asked once, not at every pass
+    assert rig.worker.passes >= 10, rig.worker.passes
+    for name in ("depth", "bootstrap", "verify"):
+        assert len(rig.calls[name]) >= 10, (name, rig.since_start(name))
+    rig.listeners[0].on_notify("")                                       # a writer's notification arrives after all: the listeners deliver
+    await asyncio.sleep(RECHECK_S)
+    resting = rig.worker.passes
+    await asyncio.sleep(30)
+    assert rig.worker.passes == resting
+
+
+async def test_a_listener_that_connects_again_proves_it_delivers_again(rig: Rig) -> None:
+    rig.worker.start()
+    await asyncio.sleep(10)
+    assert rig.db.probes == 1
+    rig.db.deliver = None
+    rig.listeners[0].on_reconnect()                                      # a new connection, which may not deliver
+    await asyncio.sleep(30)
+    assert rig.db.probes == 2 and rig.worker.passes >= 6                 # asked again, and polled while nothing came back
 
 
 async def test_with_a_listener_down_the_worker_keeps_its_poll(rig: Rig) -> None:
@@ -156,7 +200,7 @@ async def test_a_sweep_left_after_a_purge_runs_again_within_the_recheck(rig: Rig
     await asyncio.sleep(2 * RECHECK_S + 0.01)
     assert rig.worker.passes >= 2
     gone._fast.clear()
-    await asyncio.sleep(RECHECK_S)
+    await asyncio.sleep(rig.worker._poll + 2 * RECHECK_S)               # the one poll before the probe came back and the listeners were trusted
     resting = rig.worker.passes
     await asyncio.sleep(30)
     assert rig.worker.passes == resting

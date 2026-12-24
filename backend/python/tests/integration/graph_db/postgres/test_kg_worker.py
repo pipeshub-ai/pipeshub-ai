@@ -46,7 +46,7 @@ async def test_a_notification_wakes_the_worker_long_before_its_poll(pg_db) -> No
 
     async def orgs() -> list[str]:
         return [org]
-    worker = KgWorker(pg_db, orgs, dsn=os.environ["PG_CORE_URL"], poll_s=3600)          # only a notification can wake it in time
+    worker = KgWorker(pg_db, orgs, dsn=_listen_dsn(), poll_s=3600)                      # only a notification can wake it in time
     worker.start()
     try:
         assert await until(lambda: worker.passes >= 1, 20)                               # the worker looked once and sleeps
@@ -196,6 +196,25 @@ async def test_a_dropped_listener_takes_the_worker_back_to_its_poll_until_it_lis
         assert await until(lambda: worker._idle_s(worker._poll) == worker._poll, 10), "with its listener down the worker did not keep its poll"
         assert await until(lambda: worker.passes > passes, 5), "the lost connection did not end the long wait"
         assert await until(lambda: _listening(worker) and worker._idle_s(worker._poll) == SAFETY_S, 20)
+        await _projects_a_write(p, org)
+    finally:
+        await worker.stop()
+
+
+async def test_a_listener_that_answers_but_hears_nothing_is_not_trusted_and_the_worker_polls(pg_db) -> None:
+    """A LISTEN that succeeds and answers its pings yet hears no notification (behind a transaction pooler; here, on another database of the server,
+    where this database's notifications never go): the worker's probe never comes back, so it keeps its poll and a write is still projected in time."""
+    from urllib.parse import urlsplit, urlunsplit
+    p, org = prov(pg_db), new_org()
+
+    async def orgs() -> list[str]:
+        return [org]
+    deaf = urlunsplit(urlsplit(_listen_dsn())._replace(path="/postgres"))
+    worker = KgWorker(pg_db, orgs, dsn=deaf, poll_s=0.2)
+    worker.start()
+    try:
+        assert await until(lambda: _listening(worker) and worker.passes >= 3, 20), "the worker rested past its poll on a listener that hears nothing"
+        assert worker._idle_s(worker._poll) == worker._poll, "a listener that hears nothing was trusted for the long rest"
         await _projects_a_write(p, org)
     finally:
         await worker.stop()
