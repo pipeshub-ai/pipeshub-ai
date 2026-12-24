@@ -92,7 +92,6 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { allReplies } from '../../utils/earlier-replies';
 import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, citedEarlierReplies, earlierReplies, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
@@ -888,6 +887,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   // While the next answer streams, the streamed citations are that answer's: the row's own are the saved ones.
   const earlierMaps = isStreaming ? citationMaps : effectiveCitationMaps;
   const earlierCited = useMemo(() => citedEarlierReplies(earlier, earlierMaps), [earlier, earlierMaps]);
+  const earlierAnswers = useMemo(() => [...earlierCited.values()], [earlierCited]);
   // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
   const isJob = useIsJobPart();
   const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
@@ -1779,7 +1779,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingActions={leadingActions}
       room={ext.roomToolbar}
       content={speakContent}
-      copyContent={speakContent === visibleAnswer ? allReplies(effectiveParts, visibleAnswer) : speakContent}
+      earlierAnswers={speakContent === visibleAnswer ? earlierAnswers : undefined}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
       modelInfo={sentRunLine(question) === null ? modelInfo : undefined}

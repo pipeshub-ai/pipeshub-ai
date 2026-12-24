@@ -58,15 +58,6 @@ export const finishedReplies = <P extends TranscriptPart>(
   return found;
 };
 
-/** A finished reply, or a message added after it, as a copy of the answer keeps it. */
-export interface EarlierPart {
-  type: 'text' | 'user_input';
-  content: string;
-  messageSeq?: number;
-  /** `user_input`: who added the message, when the copy's owner did not. */
-  askedBy?: string;
-}
-
 /** The parts after the last message the run took: where its last reply is. */
 export const afterLastInput = <P extends TranscriptPart>(
   parts: ReadonlyArray<P | null>,

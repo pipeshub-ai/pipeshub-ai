@@ -7,7 +7,6 @@
  * could already read. Pure, with opaque ids.
  */
 import { createHash } from 'node:crypto';
-import type { EarlierPart } from '../../enterprise_search/utils/finished-replies';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
@@ -53,6 +52,15 @@ export interface ForkedMessageFields {
   sourcesRead?: unknown;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
+}
+
+/** A finished reply, or a message added after it, as a copy of the answer keeps it. */
+export interface EarlierPart {
+  type: 'text' | 'user_input';
+  content: string;
+  messageSeq?: number;
+  /** `user_input`: who added the message, when the copy's owner did not. */
+  askedBy?: string;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */

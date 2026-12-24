@@ -164,14 +164,14 @@ describe('buildConversationMarkdown', () => {
       parts: [
         { type: 'text', content: 'Let me search.' },
         { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' },
-        { type: 'text', content: 'The story [2].' },
+        { type: 'text', content: 'The story [2](/record/rec-2/preview#blockIndex=4), and a site [3](https://a.example/page).' },
         { type: 'user_input', content: 'Now say quince', messageSeq: 1 },
         { type: 'text', content: 'quince', isFinal: true },
       ],
       citations: [citation(2, 'Tales.pdf')],
     });
     expect(markdownOf([question('q1', 'A story'), twice])).toBe(
-      '# Quarterly revenue\n\n## You\n\nA story\n\n## Assistant\n\nThe story [2].\n\nquince\n\n**Sources**\n\n- [2] Tales.pdf\n',
+      '# Quarterly revenue\n\n## You\n\nA story\n\n## Assistant\n\nThe story [2], and a site [3].\n\nquince\n\n**Sources**\n\n- [2] Tales.pdf\n- [3] [a.example](https://a.example/page)\n',
     );
   });
 

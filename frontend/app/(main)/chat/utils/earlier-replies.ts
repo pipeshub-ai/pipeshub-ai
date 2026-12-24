@@ -1,4 +1,7 @@
 import type { MessagePart } from '../types';
+import type { CitationMaps } from '../components/message-area/response-tabs/citations/types';
+import { buildCitationMapsFromStreaming } from '../components/message-area/response-tabs/citations/utils';
+import { citedAnswer, type CitedAnswer } from './cited-answer';
 import { stripAnswerMarkers } from './parse-download-markers';
 
 /** Parts that paint no row among the steps: the answer shows them above its steps. */
@@ -35,8 +38,33 @@ export function earlierReplyText(part: MessagePart): string {
   return stripAnswerMarkers(part.content ?? '').replace(CONFIDENCE_TRAILER_RE, '');
 }
 
-/** Everything the run answered, in order, `last` at the end, as a copy or an export takes it: no message added between. */
-export function allReplies(parts: MessagePart[] | undefined, last: string): string {
-  const earlier = earlierReplies(parts ?? []).filter((part) => part.type === 'text').map((part) => earlierReplyText(part).trim());
-  return [...earlier, last].filter((text) => text.trim() !== '').join('\n\n');
+/**
+ * The answers among `earlierReplies`, by their place in it, with the chips the last answer gets. A saved answer's
+ * numbers are the message's (`maps`); a live one brings the sources it was numbered with, as each answer of a run is
+ * numbered on its own while it streams. A page two answers link without a stored citation is one source.
+ */
+export function citedEarlierReplies(replies: MessagePart[], maps: CitationMaps): Map<number, CitedAnswer> {
+  const cited = new Map<number, CitedAnswer>();
+  let shared = maps;
+  replies.forEach((part, index) => {
+    if (part.type !== 'text') return;
+    const own = part.citations ? buildCitationMapsFromStreaming(part.citations) : null;
+    const reply = citedAnswer(earlierReplyText(part), own ?? shared);
+    if (!own) shared = reply.citationMaps;
+    cited.set(index, reply);
+  });
+  return cited;
+}
+
+/**
+ * Everything a saved run answered, in order, `last` at the end, with no message added between: as an export takes it.
+ * `last` is given as the server stored it, its citations numbered; the earlier ones are read as the chat shows them.
+ * The maps hold the sources of all of them.
+ */
+export function allReplies(parts: MessagePart[] | undefined, last: string, maps: CitationMaps): CitedAnswer {
+  const earlier = [...citedEarlierReplies(earlierReplies(parts ?? []), maps).values()];
+  return {
+    text: [...earlier.map((reply) => reply.text.trim()), last].filter((text) => text.trim() !== '').join('\n\n'),
+    citationMaps: earlier.at(-1)?.citationMaps ?? maps,
+  };
 }

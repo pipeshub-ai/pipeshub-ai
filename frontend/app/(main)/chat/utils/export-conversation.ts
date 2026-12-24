@@ -2,7 +2,8 @@ import type { ThreadMessageLike } from '@assistant-ui/react';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { ChatApi } from '../api';
 import { getThreadMessagePlainText, loadHistoricalMessages, prependOlderRows } from '../runtime';
-import type { CitationMaps } from '../components/message-area/response-tabs/citations';
+import { emptyCitationMaps, type CitationMaps } from '../components/message-area/response-tabs/citations';
+import type { CitedAnswer } from './cited-answer';
 import type { ConversationMessage, MessagePart } from '../types';
 import { allReplies } from './earlier-replies';
 import { stripAnswerMarkers } from './parse-download-markers';
@@ -45,10 +46,12 @@ export async function fetchAllConversationRows(
 }
 
 /** What the chat shows for an answer: every reply its run gave, without the markers that become download cards. */
-function answerText(message: ThreadMessageLike): string {
+function answerOf(message: ThreadMessageLike): CitedAnswer {
   const last = stripAnswerMarkers(getThreadMessagePlainText(message)).trim();
   const parts = message.metadata?.custom?.persistedParts as MessagePart[] | undefined;
-  return chatExtension.answer.toPlainText(allReplies(parts, last));
+  const maps = message.metadata?.custom?.citationMaps as CitationMaps | undefined;
+  const all = allReplies(parts, last, maps ?? emptyCitationMaps());
+  return { ...all, text: chatExtension.answer.toPlainText(all.text) };
 }
 
 function escapeLinkText(text: string): string {
@@ -68,8 +71,7 @@ function safeLinkTarget(url: string | undefined): string | null {
   }
 }
 
-function sourceLines(text: string, maps: CitationMaps | undefined): string[] {
-  if (!maps) return [];
+function sourceLines(text: string, maps: CitationMaps): string[] {
   const cited = new Set<number>();
   // `items[1]` in code is an index, not a source: the chat only turns `[N]` outside code into a badge.
   const prose = text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g, '');
@@ -100,10 +102,9 @@ export function buildConversationMarkdown(
       const author = chatExtension.answer.questionAuthorName((message.metadata?.custom ?? {}) as RowCustom);
       if (text) blocks.push(`## ${author ?? labels.you}\n\n${text}`);
     } else if (message.role === 'assistant') {
-      const text = answerText(message);
+      const { text, citationMaps } = answerOf(message);
       if (!text) continue;
-      const maps = message.metadata?.custom?.citationMaps as CitationMaps | undefined;
-      const sources = sourceLines(text, maps);
+      const sources = sourceLines(text, citationMaps);
       const block = [`## ${labels.assistant}`, text];
       // A cut-off answer is exported with its notice, never as if it were complete.
       const failure = message.metadata?.custom?.streamError as { code?: string } | undefined;

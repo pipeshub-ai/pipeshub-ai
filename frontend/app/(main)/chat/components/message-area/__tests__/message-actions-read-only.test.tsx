@@ -40,12 +40,13 @@ vi.mock('../../../store', () => {
 });
 
 import { MessageActions } from '../message-actions';
+import { buildCitationMapsFromStreaming } from '../response-tabs/citations/utils';
 import { toast } from '@/lib/store/toast-store';
 
-const renderActions = () =>
+const renderActions = (props: Partial<React.ComponentProps<typeof MessageActions>> = {}) =>
   render(
     <Theme>
-      <MessageActions content="The roadmap has 3 themes." messageId="msg-2" isLastMessage />
+      <MessageActions content="The roadmap has 3 themes." messageId="msg-2" isLastMessage {...props} />
     </Theme>,
   );
 
@@ -133,6 +134,30 @@ describe('message actions copy answer', () => {
     await copyAsText();
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('chat.copyFailed'));
     expect(screen.queryByText('chat.copiedAsText')).toBeNull();
+  });
+
+  it('takes every reply of the answer in order, each with its own sources', async () => {
+    const maps = (url: string, name: string) =>
+      buildCitationMapsFromStreaming([
+        { content: 'c', chunkIndex: 1, citationType: 'web|url', metadata: { recordId: url, recordName: name, webUrl: url } } as never,
+      ]);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    renderActions({
+      content: 'Later [1].',
+      citationMaps: maps('https://b.example/late', 'Late'),
+      earlierAnswers: [{ text: 'First [1].', citationMaps: maps('https://a.example/early', 'Early') }],
+    });
+    const copy = async (item: string) => {
+      fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+      fireEvent.click(await screen.findByText(item));
+    };
+    await copy('chat.onlyTextWithoutCitations');
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('First.\n\nLater.'));
+    await copy('chat.markdownWithCitations');
+    await waitFor(() =>
+      expect(writeText).toHaveBeenLastCalledWith('First [Early](https://a.example/early).\n\nLater [Late](https://b.example/late).'),
+    );
   });
 
   it('confirms a copy that worked, with no error', async () => {

@@ -15863,7 +15863,7 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent, notice]
+          enum: [text, reasoning, tool_call, sub_agent, user_input, notice]
         content:
           type: string
         code:
@@ -15935,13 +15935,27 @@ components:
             `text` part followed by a `user_input` part the run took
             (`consumed` is not `false`), with nothing between them but
             `reasoning`, `plan`, `notice` or `context_compacted` parts, can
-            be its answer to the message before; a failed or stopped run marks it `keptAnswer`. Every
+            be its answer to the message before. A failed or stopped run marks such an answer `keptAnswer`,
+            except where the run still ended with an answer that has the citations (see `keptAnswer`). Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
         keptAnswer:
           type: boolean
           description: |
             On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
+            Absent when a stopped run was still finished with an answer, or a failed one has citations: those citations
+            cover the earlier answers too, and only their place tells them apart (see `isFinal`).
+        messageSeq:
+          type: integer
+          description: "On a `user_input` part: the message's number in its run."
+        consumed:
+          type: boolean
+          description: "On a `user_input` part: `false` when the run ended before it took the message."
+        attachments:
+          type: array
+          description: "On a `user_input` part: the files the message named, those the reader can open."
+          items:
+            $ref: '#/components/schemas/ChatAttachmentRef'
         askedByOther:
           type: boolean
           description: |
