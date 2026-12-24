@@ -9,7 +9,9 @@ describe('docstore-migrate: the words of a held cut-over', () => {
   it('only an exact `flip <run job> <generation>` is a flip', () => {
     expect(readWord('flip 12 3')).to.deep.equal({ kind: 'flip', runJob: '12', gen: '3' })
     expect(readWord('flip 12 3\r')).to.deep.equal({ kind: 'flip', runJob: '12', gen: '3' })
-    for (const line of ['flip 12', 'flip 12 3 4', ' flip 12 3', 'flip 12 3 ', 'FLIP 12 3', 'flip 0 3', 'flip 12 03', 'flip -1 3', 'flip 12 x', 'flip  12 3', 'flip 12345678901234567890 1', '', 'go'])
+    // surrounding blanks are trimmed for a flip as for an abort
+    for (const line of [' flip 12 3', 'flip 12 3 ', '\tflip 12 3\r']) expect(readWord(line), JSON.stringify(line)).to.deep.equal({ kind: 'flip', runJob: '12', gen: '3' })
+    for (const line of ['flip 12', 'flip 12 3 4', 'FLIP 12 3', 'flip 0 3', 'flip 12 03', 'flip -1 3', 'flip 12 x', 'flip  12 3', 'flip 12345678901234567890 1', '', 'go'])
       expect(readWord(line), JSON.stringify(line)).to.deep.include({ kind: 'abort', resumable: false })
     expect(readWord('abort')).to.deep.equal({ kind: 'abort', why: 'the caller asked to abort', resumable: false })
   })
@@ -50,6 +52,36 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     const w = waitForWord(cut, 5000)
     cut.end('flip 4 2')
     expect(await w).to.deep.include({ kind: 'abort', resumable: true, why: 'the input ended while the cut was held' })
+  })
+
+  it('a line longer than 4 KiB is a protocol error, with or without its newline: the input is not read past it', async () => {
+    for (const tail of ['', '\n']) {
+      const big = new PassThrough()
+      const w = waitForWord(big, 5000)
+      big.write('x'.repeat(4097) + tail)
+      expect(await w, `tail ${JSON.stringify(tail)}`).to.deep.include({ kind: 'abort', resumable: false, badInput: true, why: 'the caller sent a line longer than 4096 characters' })
+    }
+    const fits = new PassThrough()
+    const w = waitForWord(fits, 5000)
+    fits.write(' '.repeat(4000) + 'flip 4 2\n')
+    expect(await w, 'a long line within the cap is read').to.deep.equal({ kind: 'flip', runJob: '4', gen: '2' })
+  })
+
+  it('the third signal calls the trap\'s escape once; the first two only trip the stop', () => {
+    const stop = new Stop()
+    let forced = 0
+    const off = trapSignals(stop, () => void (forced += 1))
+    try {
+      process.emit('SIGTERM', 'SIGTERM')
+      process.emit('SIGINT', 'SIGINT')
+      expect(forced).to.equal(0)
+      process.emit('SIGTERM', 'SIGTERM')
+      process.emit('SIGTERM', 'SIGTERM')
+      expect(forced).to.equal(1)
+      expect(stop.word).to.include({ why: 'the cut was held and got SIGTERM' })
+    } finally {
+      off()
+    }
   })
 
   it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => {

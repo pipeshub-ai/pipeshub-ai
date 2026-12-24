@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
-import { FLAGS, HELP, UsageError, VALUE_FLAGS, checkFlags, numFlag, parse, runCli, strFlag } from '../../../src/scripts/docstore-migrate/cli'
+import { FLAGS, HELP, UsageError, VALUE_FLAGS, checkFlags, cutoverExit, numFlag, parse, runCli, strFlag } from '../../../src/scripts/docstore-migrate/cli'
+import type { CutoverReport } from '../../../src/scripts/docstore-migrate/online'
 import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping'
 import { Logger } from '../../../src/libs/services/logger.service'
 
@@ -147,6 +148,14 @@ describe('flags the command line does not have, and words that do not go togethe
     expect(() => ok('cutover', '--hold-before-flip')).to.throw(UsageError, '--hold-before-flip and --run-job go together')
     expect(() => ok('cutover', '--run-job', '7')).to.throw(UsageError, '--hold-before-flip and --run-job go together')
     ok('cutover', '--hold-before-flip', '--run-job', '7', '--max-freeze', '60')
+  })
+
+  it('a cut-over exits 0 flipped, 75 to start again, 2 for a protocol error on its input, 1 otherwise', () => {
+    const r = (x: Partial<CutoverReport>): CutoverReport => ({ ok: false, stage: 'hold', message: '', steps: [], ...x })
+    expect(cutoverExit(r({ ok: true }))).to.equal(0)
+    expect(cutoverExit(r({ aborted: true, resumable: true }))).to.equal(75)
+    expect(cutoverExit(r({ aborted: true, badInput: true }))).to.equal(2)
+    expect(cutoverExit(r({ aborted: true }))).to.equal(1)
   })
 
   it('--help as the first word is help', async () => {

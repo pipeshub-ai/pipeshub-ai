@@ -743,30 +743,52 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           expect((await storeEpoch()).backend).to.equal('mongo');
         });
 
-        it('SIGTERM after the flip committed is not an abort: the cut finishes and exits 0', async () => {
+        it('a third SIGTERM before the flip gives MongoDB back at once and exits 75, without waiting for the step', async () => {
+          const id = await ready();
+          const c = held(id, ['--fail-at', 'pause-before-flip']);
+          await c.held();
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          await new Promise((r) => setTimeout(r, 1000));
+          for (let i = 0; i < 3; i++) {
+            c.child.kill('SIGTERM');
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out, 'forced out before the step ended: no report').to.equal(null);
+          expect(r.err).to.contain('"event":"forced"');
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('SIGTERM after the flip committed is not an abort, three times either: the cut finishes and exits 0', async () => {
           const id = await ready();
           const c = held(id, ['--fail-at', 'pause-after-flip']);
           await c.held();
           c.child.stdin!.write(`flip ${id} 2\n`);
           await c.until(async () => (await storeEpoch()).backend === 'postgres', 'the flip');
-          c.child.kill('SIGTERM');
+          // three of them: once the flip has begun even the escape is ignored
+          for (let i = 0; i < 3; i++) {
+            c.child.kill('SIGTERM');
+            await new Promise((r) => setTimeout(r, 100));
+          }
           const r = await c.ended;
           expect(r.code, r.err.slice(-800)).to.equal(0);
           expect(r.out).to.include({ ok: true, stage: 'done' });
           expect(await fence()).to.equal('retired');
         });
 
-        it('unfreeze needs no PostgreSQL when no PostgreSQL address is set', async () => {
+        it('unfreeze without PG_MIGRATE_URL refuses (exit 2): it cannot tell whether a cut is held, and MongoDB stays frozen', async () => {
           await mongo.client.db(DB).collection<any>('docstore_fence').updateOne({ _id: 'fence' }, { $set: { mode: 'readonly', epoch: 1, at: new Date() } }, { upsert: true });
           const u = await run(['unfreeze'], { PG_MIGRATE_URL: '', PG_IMPORT_URL: '', PG_NODE_URL: '' });
-          expect(u.code).to.equal(0);
-          expect(u.out).to.include({ ok: true, changed: true, fence: 'active' });
+          expect(u.code).to.equal(2);
+          expect(await fence()).to.equal('readonly');
         });
 
         it('the hold refuses a pooled connection: through a transaction pooler the session lock would mean nothing', async () => {
           const pooled = stack.cluster.url('migrate_cli', 'pipeshub_migrate', stack.bouncer.port);
           const e = await run(['unfreeze'], { PG_MIGRATE_URL: pooled }).then(() => null, (x: unknown) => x);
-          expect(String(e)).to.match(/PG_MIGRATE_URL must be a direct address to PostgreSQL, not a transaction pooler/);
+          expect(String(e)).to.match(/PG_MIGRATE_URL must be a direct address to PostgreSQL, not through any connection pooler or proxy/);
         });
       });
 
