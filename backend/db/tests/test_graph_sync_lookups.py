@@ -54,6 +54,10 @@ def test_the_reads_answer_the_bound_org_only_and_refuse_out_of_bounds_arguments(
         assert c.execute("SELECT count(*) FROM graph.records_by_md5('m', 10)").fetchone()[0] == 0      # no org: no rows
 
 
+# What graph_0044 adds, which the downgrade below passes on its way.
+SIGNATURES_0044 = ("graph.records_by_external_ids(text,text[])", "graph.records_page_by_group(text,text,integer)")
+
+
 def test_a_development_downgrade_takes_the_functions_and_indexes_away_and_an_upgrade_brings_them_back(db):
     cluster, name = db
     url = cluster.url(name, "pipeshub_migrate")
@@ -63,7 +67,9 @@ def test_a_development_downgrade_takes_the_functions_and_indexes_away_and_an_upg
     with connect(cluster, name) as c:
         for sig in SIGNATURES:
             assert not c.execute("SELECT to_regprocedure(%s) IS NOT NULL", (sig,)).fetchone()[0]
-        for ix in INDEXES:
+        for sig in SIGNATURES_0044:
+            assert not c.execute("SELECT to_regprocedure(%s) IS NOT NULL", (sig,)).fetchone()[0]
+        for ix in (*INDEXES, "graph.nodes_record_group_page"):
             assert c.execute("SELECT to_regclass(%s) IS NULL", (ix,)).fetchone()[0]
     assert run_migrate(url).returncode == 0
     with connect(cluster, name) as c:

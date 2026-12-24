@@ -95,6 +95,7 @@
   },
   "chatStream": {
     "thinkingFallback": "思考中…",
+    "takingLonger": "所需時間比平時長。你可以繼續等待，也可以停止。",
     "refiningResponse": "正在潤飾回應…",
     "reconnecting": "正在重新連線…",
     "durableStreamLost": "連線已中斷，但回答仍在產生中。請重新整理頁面查看。",
@@ -1374,6 +1375,8 @@
     },
     "loadFailedTitle": "無法載入此聊天",
     "loadFailedDescription": "請檢查網路連線後再試一次。",
+    "loadRefusedTitle": "此聊天無法使用",
+    "loadRefusedDescription": "它可能已被刪除，或者你沒有存取權限。",
     "toasts": {
       "stopStreamTitle": "正在停止…",
       "stopStreamDescription": "回應即將停止，已產生的部分內容將被保留。",
