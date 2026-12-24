@@ -114,6 +114,10 @@ destroy_with_stubs() { # node groups the stubbed cluster reports
     find_hosted_zone() { return 1; }
     # shellcheck disable=SC2034,SC2329 # read and called by the sourced destroy
     check_destroy_key() { KEY_STATUS=""; }
+    # shellcheck disable=SC2329 # called by the sourced destroy
+    pin_cluster() { :; }
+    # shellcheck disable=SC2329 # called by the sourced destroy
+    drop_private_kubeconfig() { :; }
     # shellcheck disable=SC2034
     SECRET_NAME=pipeshub-ai-secrets
     aws() {

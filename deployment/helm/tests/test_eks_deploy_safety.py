@@ -70,6 +70,20 @@ with open(os.environ["STUB_LOG"], "a") as handle:
     handle.write(json.dumps([tool] + args) + "\n")
 
 
+def note_unpinned():
+    # A kubeconfig that only deploy.sh writes holds the word the update-kubeconfig stub puts there. Any other one is
+    # the caller's, whose current context another session can switch at any moment.
+    if args[:1] in (["version"], ["repo"], ["show"], ["dependency"], ["config"]):
+        return
+    path = os.environ.get("KUBECONFIG", "")
+    if os.path.isfile(path):
+        with open(path) as handle:
+            if handle.read() == "private":
+                return
+    with open(os.environ["STUB_LOG"] + ".unpinned", "a") as handle:
+        handle.write(" ".join([tool] + args[:3]) + "\n")
+
+
 def aws():
     service, op = args[0], args[1] if len(args) > 1 else ""
     query = opt("--query")
@@ -185,6 +199,8 @@ def aws():
             finish("a-1")
         finish()
     if service == "acm":
+        # Someone else changes the bucket while the deploy is between its plan and its S3 step.
+        state["buckets"].update(state.pop("buckets_later", {}))
         finish("ISSUED")
     if service == "elbv2":
         finish("ZALB")
@@ -201,6 +217,7 @@ def aws():
 
 def kubectl():
     global args
+    note_unpinned()
     if args[:1] == ["--context"]:
         args = args[2:]
     if args[:2] == ["config", "current-context"]:
@@ -266,6 +283,7 @@ def kubectl():
 
 
 def helm():
+    note_unpinned()
     if args[0] == "version":
         finish("v4.3.2")
     if args[0] == "list":
@@ -392,6 +410,10 @@ class EksCase(unittest.TestCase):
     def installed(self, key):
         self.state["release"] = True
         self.state["k8s"] = {"secret-key": key}
+
+    def unpinned_calls(self):
+        log = Path(str(self.log_file) + ".unpinned")
+        return log.read_text().splitlines() if log.exists() else []
 
     def upgraded(self):
         return any(c[:2] == ["helm", "upgrade"] for c in self.calls)
@@ -550,6 +572,8 @@ class DnsDestroy(EksCase):
         self.destroy()
         self.assertEqual(self.state["records"], [alias(OTHER)])
         self.assertIn("kept DNS record", self.output)
+        for part in (OTHER, "describe-load-balancers", "Route 53 console", "zone Z1", "delete"):
+            self.assertIn(part, self.output)
 
     def test_lists_what_goes_and_what_stays_before_asking(self):
         self.installed(KEY_A)
@@ -688,13 +712,14 @@ class OwnClusterDestroy(EksCase):
         listing = next(c for c in self.calls if c[:2] == ["helm", "list"])
         self.assertEqual(listing[listing.index("--max") + 1], "0")
 
-    def test_a_rotation_in_progress_is_pointed_out(self):
-        self.installed(KEY_A)
-        self.state["k8s"] = None
+    def test_the_next_key_of_a_rotation_stops_it(self):
+        # After a switch that was undone, values written under the next key can be read with nothing else.
+        self.state["release"] = True
         self.state["k8s_more"] = [{"ns": "pipeshub", "name": "pipeshub-ai-secrets", "key": KEY_A, "rotating": "next"}]
         self.state["secrets"][SAVED] = KEY_A
-        self.assert_ok(self.destroy())
+        self.assert_stopped(self.destroy())
         self.assertIn("secret-key-next", self.output)
+        self.assert_ok(self.destroy("--discard-unsaved-key"))
 
     def test_flag_overrides_and_the_listing_does_not_claim_a_saved_key(self):
         self.installed(KEY_B)
@@ -937,6 +962,29 @@ class PrintedRepairCommands(EksCase):
         self.assertEqual(self.state["secrets"][SAVED], KEY_B, self.output)
 
 
+class PinnedCluster(EksCase):
+    """Once the key is checked, nothing may follow the caller's current context to another cluster."""
+
+    def test_install_and_the_steps_after_it_use_the_checked_cluster(self):
+        self.state["records"] = [alias(ALB)]
+        self.installed(KEY_A)
+        self.assert_ok(self.deploy())
+        self.assertTrue(any(c[:2] == ["kubectl", "exec"] for c in self.calls))
+        self.assertEqual(self.unpinned_calls(), [])
+        self.assertTrue(self.state["user_context_changed"], "the user's kubectl still ends up on this cluster")
+
+    def test_new_install_uses_one_cluster_throughout(self):
+        self.assert_ok(self.deploy())
+        self.assertEqual(self.unpinned_calls(), [])
+
+    def test_destroy_uses_the_checked_cluster(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        self.assert_ok(self.deploy("--destroy"))
+        self.assertTrue(any(c[:2] == ["helm", "uninstall"] for c in self.calls))
+        self.assertEqual(self.unpinned_calls(), [])
+
+
 class Bucket(EksCase):
     def test_new_bucket_is_created_and_configured(self):
         self.assert_ok(self.deploy("--bucket", "team-files"))
@@ -948,6 +996,35 @@ class Bucket(EksCase):
         self.assert_ok(self.deploy())
         self.assertEqual(len(self.state["bucket_writes"]), 3)
         self.assertNotIn("StringLike", self.state["policies"]["PipesHub-pipeshub-S3"])
+
+    def test_an_existing_bucket_with_the_default_name_is_yours_when_you_pass_it(self):
+        self.state["buckets"][DEFAULT_BUCKET] = {"sse": "AES256"}
+        self.assert_ok(self.deploy("--bucket", DEFAULT_BUCKET))
+        self.assertEqual(self.state["bucket_writes"], [])
+        self.assertIn("--configure-bucket", self.output)
+
+    def test_the_bucket_this_install_created_stays_its_own_when_passed_again(self):
+        self.assert_ok(self.deploy())
+        self.state["buckets"][DEFAULT_BUCKET] = {}
+        self.state["bucket_writes"] = []
+        self.assert_ok(self.deploy("--bucket", DEFAULT_BUCKET))
+        self.assertEqual(len(self.state["bucket_writes"]), 3)
+        self.assertNotIn("StringLike", self.state["policies"]["PipesHub-pipeshub-S3"])
+
+    def test_flag_keeps_what_the_owner_set_after_the_plan(self):
+        self.state["buckets"]["team-files"] = {"sse": "AES256"}
+        self.state["buckets_later"] = {"team-files": {"sse": "aws:kms"}}
+        self.assert_ok(self.deploy("--bucket", "team-files", "--configure-bucket"))
+        self.assertEqual(self.state["bucket_writes"], ["put-public-access-block", "put-bucket-versioning"])
+
+    def test_flag_stops_on_a_change_that_was_not_in_the_plan(self):
+        self.state["buckets"]["team-files"] = {"public": True, "sse": "aws:kms"}
+        self.state["buckets_later"] = {"team-files": {"public": True, "sse": "AES256"}}
+        result = self.deploy("--bucket", "team-files", "--configure-bucket")
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertIn("changed since the plan", self.output)
+        self.assertEqual(self.state["bucket_writes"], [])
+        self.assertFalse(self.upgraded())
 
     def test_existing_bucket_is_not_changed(self):
         self.state["buckets"]["team-files"] = {"sse": "AES256"}

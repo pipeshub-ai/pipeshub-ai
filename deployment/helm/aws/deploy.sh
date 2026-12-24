@@ -661,6 +661,9 @@ trap drop_private_kubeconfig EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# The rest of the run stays on this cluster, whatever the user's current context becomes meanwhile.
+pin_cluster() { use_private_kubeconfig; }
+
 read_live_key() { # LIVE_KEY stays empty when the cluster has no Secret
   local found
   LIVE_KEY=""
@@ -734,12 +737,13 @@ stop_if_upgrade_would_delete_secret() {
 # when the cluster has no Secret.
 KEY_REUSE_AGREED=false
 check_secret_key() {
-  local id="${CLUSTER}/secret-key" err cluster_up=false
+  local id="${CLUSTER}/secret-key" err cluster_up=false pinned=false
+  [[ -z "$PRIVATE_KUBECONFIG_DIR" ]] || pinned=true
   unset PIPESHUB_SECRET_KEY # only the reuse below may hand install.sh a key
   read_saved_key || die "$SAVED_ERROR"
   if cluster_exists; then
     cluster_up=true
-    use_private_kubeconfig
+    $pinned || use_private_kubeconfig
     read_live_key
   fi
   if [[ -n "$LIVE_KEY" ]]; then
@@ -756,7 +760,7 @@ check_secret_key() {
   elif $cluster_up && [[ "$err" != *"release: not found"* ]]; then
     die "cannot tell whether release ${RELEASE} exists: ${err}"
   fi
-  drop_private_kubeconfig
+  $pinned || drop_private_kubeconfig
   if [[ -n "$LIVE_KEY" ]]; then
     :
   elif [[ -n "$SAVED_KEY" ]]; then
@@ -821,16 +825,14 @@ check_destroy_key() {
       || die "cannot read Secret ${ns}/${name}. ${NOTHING_DELETED}"
     held="${held} ${ns}/"
     all="${all:+${all}, }${ns}/${name}"
-    [[ "$rotating" != next ]] \
-      || note "WARNING Secret ${ns}/${name} is in a key rotation: secret-key-next is not saved"
     # A keep annotation changes nothing here: helm uninstall reads the policy from the stored manifest, not from the
     # live Secret.
     if $EXISTING_CLUSTER && [[ "$owner" != "$RELEASE" ]]; then
       [[ -n "$SAVED_KEY" && "$key" == "$SAVED_KEY" ]] || kept_unsaved="${ns}/${name}"
       continue
     fi
-    [[ "$rotating" != previous ]] \
-      || die "Secret ${ns}/${name} holds secret-key-previous, which is not saved and may still be needed to read some values. Finish the rotation first. ${NOTHING_DELETED}"
+    [[ "$rotating" == - ]] \
+      || die "Secret ${ns}/${name} is in a key rotation: it holds secret-key-${rotating}, which is not saved and may be needed to read some values. Finish the rotation first, or save that key by hand and add --discard-unsaved-key. ${NOTHING_DELETED}"
     ! $EXISTING_CLUSTER || UNINSTALL_DELETES="${UNINSTALL_DELETES:+${UNINSTALL_DELETES}, }${ns}/${name}"
     $saved_ok || die "${SAVED_ERROR}. Secret ${ns}/${name} would be deleted. ${NOTHING_DELETED}"
     [[ -n "$first" ]] || first="$key"
@@ -949,15 +951,20 @@ ingress_hostname() {
 }
 
 # --- the S3 bucket ------------------------------------------------------------
-# create: absent. ours: this install's default name. brought: an existing --bucket,
-# which is read and, without --configure-bucket, never written.
+# create: absent. ours: the default name, unless an existing bucket was passed with --bucket and this install has no
+# record of creating it. brought: any other existing bucket, which is read and, without --configure-bucket, never
+# written.
 BUCKET_STATE=""
 BUCKET_CHANGES=()
 
 classify_bucket() {
   local err
   if err="$(trap - ERR; aws s3api head-bucket --bucket "$BUCKET" 2>&1 >/dev/null)"; then
-    if [[ "$BUCKET" == "$(default_bucket_name)" ]]; then BUCKET_STATE=ours; else BUCKET_STATE=brought; fi
+    BUCKET_STATE=brought
+    if [[ "$BUCKET" == "$(default_bucket_name)" ]] \
+      && { ! $BUCKET_GIVEN || grep -qxF "$BUCKET" "${STATE_DIR}/created-bucket" 2>/dev/null; }; then
+      BUCKET_STATE=ours
+    fi
   elif [[ "$err" == *"(404)"* ]]; then
     BUCKET_STATE=create
   else
@@ -1090,6 +1097,7 @@ destroy() {
 
   if cluster_exists; then
     aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" >/dev/null
+    pin_cluster
     if ! $EXISTING_CLUSTER; then
       local groups
       groups=" $(aws eks list-nodegroups --cluster-name "$CLUSTER" --query nodegroups --output text | tr '\t' ' ') "
@@ -1120,6 +1128,7 @@ destroy() {
   elif cluster_exists; then
     kubectl delete pvc -n "$NAMESPACE" --all --wait=false >/dev/null 2>&1 || true
 
+    drop_private_kubeconfig # so that eksctl removes the cluster from the user's own kubeconfig
     step "Delete cluster ${CLUSTER} (about 15 minutes)"
     if [[ -f "$CLUSTER_CONFIG" ]]; then
       eksctl delete cluster -f "$CLUSTER_CONFIG" --disable-nodegroup-eviction --wait
@@ -1140,7 +1149,10 @@ destroy() {
         step "Delete DNS record ${DOMAIN}"
         route53_upsert "$HOSTED_ZONE_ID" "{\"Changes\":[{\"Action\":\"DELETE\",\"ResourceRecordSet\":${record}}]}" ;;
       foreign)
-        note "kept DNS record ${DOMAIN} ($(dns_record_target)): it does not point at this install's load balancer. Remove it yourself if it is no longer needed" ;;
+        note "kept DNS record ${DOMAIN} ($(dns_record_target)): it does not point at this install's load balancer, or this machine has no record that it did."
+        note "  It is left over if that is a load balancer which no longer exists. To check, in the account and region it was in:"
+        note "    aws elbv2 describe-load-balancers --region ${REGION} --query 'LoadBalancers[].DNSName' --output text"
+        note "  Then delete it in the Route 53 console: zone ${HOSTED_ZONE_ID}, record ${DOMAIN}." ;;
     esac
   elif [[ -n "$DOMAIN" ]]; then
     note "no Route 53 zone found for ${DOMAIN}; remove its DNS record at your DNS provider"
@@ -1171,7 +1183,8 @@ if [[ "$ACTION" == destroy ]]; then
 fi
 
 FRONTEND_PUBLIC_URL="https://${DOMAIN}"
-[[ -n "$BUCKET" ]] || BUCKET="$(default_bucket_name)"
+BUCKET_GIVEN=true
+[[ -n "$BUCKET" ]] || BUCKET_GIVEN=false BUCKET="$(default_bucket_name)"
 [[ -n "$HOSTED_ZONE_ID" ]] || HOSTED_ZONE_ID="$(find_hosted_zone "$DOMAIN" || true)"
 
 step "Plan"
@@ -1223,6 +1236,7 @@ if $EXISTING_CLUSTER; then
   step "Existing cluster ${CLUSTER}"
   cluster_exists || die "cluster ${CLUSTER} not found in ${REGION}. Check --cluster and --region"
   aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" >/dev/null
+  pin_cluster
   # Without the agent, the S3 association below never reaches the pods.
   agent_status="$(aws eks describe-addon --cluster-name "$CLUSTER" --addon-name eks-pod-identity-agent \
     --query addon.status --output text 2>/dev/null || true)"
@@ -1288,6 +1302,7 @@ else
     note "this takes 20 to 30 minutes"
     eksctl create cluster -f "$CLUSTER_CONFIG"
   fi
+  pin_cluster
   kubectl get nodes -L pipeshub/role --no-headers | awk '{print "    " $1 "  " $2 "  " $NF}'
 
   step "Storage class gp3"
@@ -1380,6 +1395,7 @@ if [[ "$BUCKET_STATE" == create ]]; then
   else
     aws s3api create-bucket --bucket "$BUCKET" --create-bucket-configuration LocationConstraint="$REGION" >/dev/null
   fi
+  echo "$BUCKET" >>"${STATE_DIR}/created-bucket"
   note "bucket created"
 else
   note "bucket exists"
@@ -1389,6 +1405,13 @@ if [[ "$BUCKET_STATE" == brought ]]; then
   # Without an S3 Bucket Key the encryption context is the object, not the bucket.
   KMS_CONDITION="\"StringEquals\": {\"kms:ViaService\": \"s3.${REGION}.amazonaws.com\"}, \"StringLike\": {\"kms:EncryptionContext:aws:s3:arn\": [\"arn:aws:s3:::${BUCKET}\", \"arn:aws:s3:::${BUCKET}/*\"]}"
   if $CONFIGURE_BUCKET; then
+    # The plan read these settings before the confirmation, and a cluster build may have followed it.
+    APPROVED=" ${BUCKET_CHANGES[*]-} "
+    read_brought_bucket
+    for change in ${BUCKET_CHANGES[@]+"${BUCKET_CHANGES[@]}"}; do
+      [[ "$APPROVED" == *" ${change} "* ]] \
+        || die "s3://${BUCKET} changed since the plan, which did not list this: $(describe_bucket_change "$change"). Its settings were not changed. Re-run to see what would change now"
+    done
     for change in ${BUCKET_CHANGES[@]+"${BUCKET_CHANGES[@]}"}; do
       apply_bucket_setting "$change"
       note "$(describe_bucket_change "$change"): done"
