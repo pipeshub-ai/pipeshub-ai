@@ -19026,6 +19026,12 @@ components:
           description: |
             Present (`true`) only when the search store answered from a partial search.
             The results are valid but may be incomplete.
+        storageIncomplete:
+          type: boolean
+          description: |
+            Present (`true`) only when storage could not read some of the matching documents, so
+            they are left out and `message` says the results are incomplete. With none left to show,
+            the search answers `503` (`storage_unavailable`) instead of an empty result.
         unindexedMatches:
           type: array
           description: |
