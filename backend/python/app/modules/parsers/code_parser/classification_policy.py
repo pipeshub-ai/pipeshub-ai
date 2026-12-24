@@ -22,7 +22,9 @@ __all__ = ["code_classification_skip_reason"]
 # Fewer named definitions than this and the file is a script, a config module
 # or a re-export barrel.
 _MIN_DEFINITIONS = 2
-_SKIPPED_ROLES = frozenset({FileRole.TEST, FileRole.MIGRATION, FileRole.TYPE_DEFINITION, FileRole.GENERATED})
+# GENERATED is not here: a file indexed symbols-only says so (`generated`); one that reaches this by a generated-looking path
+# is one the repository un-marked (`-linguist-generated`) or Local Repository admits as source, and is classified as source.
+_SKIPPED_ROLES = frozenset({FileRole.TEST, FileRole.MIGRATION, FileRole.TYPE_DEFINITION})
 
 
 def code_classification_skip_reason(file_path: str | None,

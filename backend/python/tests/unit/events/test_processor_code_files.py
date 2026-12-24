@@ -109,7 +109,8 @@ class Harness:
              patch.object(processor_module, "DoclingProcessor"):
             self.processor = Processor(
                 logger=self.logger,
-                config_service=MagicMock(),
+                # A saved config with no filters: "Index Generated Code" off (the indexer reads the switch first).
+                config_service=MagicMock(get_config=AsyncMock(return_value={})),
                 indexing_pipeline=self.pipeline,
                 graph_provider=self.graph,
                 parsers=parsers,

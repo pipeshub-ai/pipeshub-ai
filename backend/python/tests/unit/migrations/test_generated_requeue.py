@@ -106,3 +106,19 @@ async def test_an_unsent_event_writes_no_flag_and_the_outbox_resends_it() -> Non
 async def test_a_new_rules_version_runs_the_pass_again() -> None:
     graph, config = _graph(), _config(True, flag=f"{BUILTIN_RULES_VERSION - 1}:g1")
     assert (await _run(graph, config)).ids() == ["a"]
+
+
+async def test_a_filter_save_after_the_pass_runs_it_again() -> None:
+    """F7: on, off, on inside one look: a header file refused while off comes back, since the app's filters were saved after
+    the pass. Without such a save the flag stops a second pass (above)."""
+    app = dict(GITHUB)
+    graph = _Graph([app], [_code("a", "wire_gen.go")])
+    config = _config(True)
+    await _run(graph, config)
+    ran_at = config.values[f"{FLAG_PREFIX}c-gh"]["timestamp"]
+    graph.records["a"].indexing_status = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value  # refused while the switch was off
+    graph.records["a"].reason = GENERATED_FILE_SKIPPED
+    assert (await _run(graph, config)).ids() == []
+    app["indexingFiltersChangedAt"] = ran_at + 1
+    assert (await _run(graph, config)).ids() == ["a"]
+    assert (await _run(graph, config)).ids() == []  # the new flag is later than the save

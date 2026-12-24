@@ -202,6 +202,8 @@ class LinguistRead(NamedTuple):
 
     state: Literal["absent", "rules", "failed"]
     rules: LinguistExclusions = LinguistExclusions()
+    # The root's rules with the nested `.gitattributes` after them; None when there are none (the API path reads the root only).
+    nested: LinguistExclusions | None = None
 
 
 PENDING_STATUSES: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS", "PAUSED"})
@@ -267,6 +269,8 @@ class ReposSync:
         self._sizes: dict[int, tuple[float, int | None]] = {}
         # Per project, loaded at the start of each run.
         self._policy = _BUILT_IN_POLICY
+        # Switch off: the policy with the nested rules, which only holds back new code records (OQ-12 interim (b)).
+        self._new_only: PathPolicy | None = None
         # Projects whose last complete walk was under other built-in rules (``walkedRules``): their next checkpoint write,
         # which follows a complete walk, stamps the current key.
         self._rules_stale: set[int] = set()
@@ -432,6 +436,7 @@ class ReposSync:
         # An unreadable Exclude entry stops the project before anything is read, not just before anything is written.
         generated_ok = generated_files_enabled(c.indexing_filters)
         self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters), generated_ok=generated_ok)
+        self._new_only = None
         for pattern, why in self._policy.legacy_patterns:
             self.logger.warning(
                 "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
@@ -583,12 +588,17 @@ class ReposSync:
                 await self.git.listed_ok(project_id)
         else:
             linguist_read = await self._load_linguist_exclusions(project_id, current_sha)
+        nested = getattr(linguist_read, "nested", None)
         self._policy = PathPolicy(
-            linguist=getattr(linguist_read, "rules", None) or LinguistExclusions(),
+            linguist=(nested if generated_ok and nested is not None else getattr(linguist_read, "rules", None)) or LinguistExclusions(),
             exclude_globs=code_exclude_globs(c.sync_filters),
             include_specs=include,
             generated_ok=generated_ok,
         )
+        # OQ-12 interim (b), pending the user: switch off, nested rules never remove a record; they only hold back new ones.
+        self._new_only = PathPolicy(
+            linguist=nested, exclude_globs=self._policy.exclude_globs, include_specs=include,
+        ) if nested is not None and not generated_ok else None
         # An unknown read (a mock, or a failure) never lets a folder go: only a known answer judges them.
         rules_known = getattr(linguist_read, "state", "failed") != "failed"
         self._rules_known = rules_known
@@ -830,7 +840,7 @@ class ReposSync:
         rules, complete = with_nested(root, files)
         if not complete or not _complete:
             self.logger.warning("Project %s: nested .gitattributes beyond the first ones that fit the cap are not read", project_path)
-        return LinguistRead("rules", rules)
+        return LinguistRead("rules", root, rules if any(files.values()) else None)
 
     async def _gitlab_folder_listing(self, project_path: str, ref: str, parent: str, recursive: bool = False) -> list[GlEntry] | None:  # noqa: FBT001, FBT002
         """GitLab's own listing of one folder: how it spells the names under it (``recursive``: everything below it, each entry's ``name`` its
@@ -3451,6 +3461,20 @@ class ReposSync:
     # Indexing flag
     # ------------------------------------------------------------------
 
+    async def _without_new_nested_only(self, records: list[RecordUpdate]) -> list[RecordUpdate]:
+        """Drop the code files only a nested `.gitattributes` refuses (switch off, OQ-12 interim (b)) that have no record yet: a
+        stored one is kept and updated, as before nested rules were read. A failed lookup raises (the batch is not written)."""
+        if self._new_only is None:
+            return records
+        held = {
+            ru.record.external_record_id for ru in records
+            if isinstance(ru.record, CodeFileRecord) and ru.record.file_path and not self._new_only.keeps_file(ru.record.file_path)
+        }
+        if not held:
+            return records
+        stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
+        return [ru for ru in records if ru.record.external_record_id not in held or ru.record.external_record_id in stored]
+
     def _code_files_indexing_enabled(self) -> bool:
         return code_indexing_flags(self.c.indexing_filters)[0]
 
@@ -3471,9 +3495,9 @@ class ReposSync:
         """
         if not records:
             return True
-        batch_sent = [(ru.record, ru.new_permissions) for ru in records]
         try:
-            await self.c.data_entities_processor.on_new_records(batch_sent)
+            records = await self._without_new_nested_only(records)
+            await self.c.data_entities_processor.on_new_records([(ru.record, ru.new_permissions) for ru in records])
         except Exception as e:
             log_skipped_part(self.logger, e, "Error persisting repo records: %s", e)
             return False

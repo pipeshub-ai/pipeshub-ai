@@ -19,7 +19,7 @@ from app.models.blocks import Block, BlocksContainer
 from app.modules.parsers.code_parser.classification_policy import (
     code_classification_skip_reason,
 )
-from app.modules.parsers.code_parser.routing import CodeFileRoute
+from app.modules.parsers.code_parser.routing import CodeFileRoute, SkipCause
 from app.modules.pipeline.first_use import unclassified
 from app.modules.transformers.document_extraction import (
     find_code_summary_block,
@@ -45,7 +45,7 @@ def _graph(role: str | None = "source") -> AsyncMock:
     return graph
 
 
-def _config(on: bool | None) -> AsyncMock:  # noqa: FBT001
+def _config(on: bool | None) -> AsyncMock:
     config = AsyncMock()
     if on is None:
         config.get_config = AsyncMock(side_effect=RuntimeError("store down"))
@@ -94,11 +94,63 @@ async def test_with_the_switch_off_a_header_file_is_skipped_as_on_main() -> None
     assert plan.route is CodeFileRoute.SKIP
 
 
-async def test_hand_written_source_reads_the_role_and_never_the_switch() -> None:
-    config = _config(True)
-    plan = await _plan(_graph("source"), config, "src/app.py", b"def f():\n    return 1\n")
+async def test_with_the_switch_off_the_role_is_never_read() -> None:
+    """F6: the switch is read first (cached), and off a code file costs no codeFiles read."""
+    graph = _graph("generated")
+    plan = await _plan(graph, _config(False), "src/app.py", b"def f():\n    return 1\n")
     assert plan.route is CodeFileRoute.CODE and not plan.symbols_only
-    config.get_config.assert_not_awaited()
+    graph.get_document.assert_not_awaited()
+
+
+async def test_with_the_switch_on_hand_written_source_reads_the_role_and_stays_full_source() -> None:
+    graph = _graph("source")
+    plan = await _plan(graph, _config(True), "src/app.py", b"def f():\n    return 1\n")
+    assert plan.route is CodeFileRoute.CODE and not plan.symbols_only
+    graph.get_document.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path, body", [
+    ("generated/openapi.json", b'{"a": 1}\n'),
+    ("generated/README.md", b"# API\n\nsome text\n"),
+    ("generated/data.yaml", b"a: 1\n"),
+    ("generated/rows.csv", b"a,b\n1,2\n"),
+])
+async def test_a_generated_data_or_text_file_is_skipped_as_generated_never_embedded(path: str, body: bytes) -> None:
+    """F1 (reviewer probe): a file with no grammar has no symbols to keep; it is never planned for embedding."""
+    plan = await _plan(_graph("generated"), _config(True), path, body)
+    assert plan.route is CodeFileRoute.SKIP and plan.skip_cause is SkipCause.GENERATED, plan
+
+
+async def test_the_lines_route_refuses_a_generated_data_file_before_the_dedup() -> None:
+    """F1: the lines route (``repository_skip``) asks the code planner about the role, so no twin's copy is taken either."""
+    from app.events.events import EventProcessor
+
+    async def plan_code(content: bytes):  # noqa: ANN202
+        return await _plan(_graph("generated"), _config(True), "generated/openapi.json", content)
+
+    skip = await EventProcessor._generated_role_skip(plan_code, b'{"a": 1}\n')
+    assert skip is not None and skip.skip_cause is SkipCause.GENERATED
+    assert await EventProcessor._generated_role_skip(None, b'{"a": 1}\n') is None
+
+    async def source_plan(content: bytes):  # noqa: ANN202
+        return await _plan(_graph("source"), _config(True), "api/openapi.json", content)
+
+    assert await EventProcessor._generated_role_skip(source_plan, b'{"a": 1}\n') is None
+
+
+async def test_the_pre_dedup_judgement_of_a_lines_route_file_asks_the_role() -> None:
+    """F1 through ``_judge_before_dedup``: a generated JSON read as lines is refused before the same-bytes skip and the dedup."""
+    from app.config.file_types import Route
+    from app.events.events import EventProcessor
+
+    async def plan_code(planned: bytes):  # noqa: ANN202
+        return await _plan(_graph("generated"), _config(True), "generated/openapi.json", planned)
+
+    judged = await EventProcessor._judge_before_dedup(
+        Connectors.GITHUB.value, Route.CODE, "openapi.json", "json", "json", {"filePath": "generated/openapi.json"},
+        b'{"a": 1}\n', RecordTypes.CODE_FILE.value, plan_code=plan_code,
+    )
+    assert judged.skip is not None and judged.skip[0].skip_cause is SkipCause.GENERATED
 
 
 async def test_a_connector_without_the_switch_reads_nothing() -> None:
@@ -215,7 +267,14 @@ def test_a_stored_symbols_only_file_is_never_classified_on_a_stage_only_reindex(
     # A header-detected file keeps its source path: only the mark tells the classify stage.
     assert code_classification_skip_reason("cmd/wire_gen.go", container, generated=True) == "generated file"
     assert code_classification_skip_reason("cmd/wire_gen.go", container) is None
-    assert code_classification_skip_reason("api/user_pb2.py", container) == "generated file"  # a path-generated one by its role
+
+
+
+def test_a_file_the_repo_un_marks_is_classified_as_source() -> None:
+    """F4: `-linguist-generated` keeps ``api/user.pb.go`` full source, LLM classification included (as on main)."""
+    container = _summary_container()
+    assert code_classification_skip_reason("api/user.pb.go", container) is None
+    assert code_classification_skip_reason("generated/x.ts", container) is None
 
 
 def test_a_symbols_only_record_is_not_classified_on_first_use() -> None:
@@ -317,3 +376,84 @@ async def test_the_service_route_projects_and_stores_but_never_embeds_or_classif
     assert ctx.settings.get(SYMBOLS_ONLY) is True
     reconcile.assert_not_awaited()
     ep.stage_ingress.on_indexed.assert_not_awaited()
+
+
+async def test_the_in_process_route_stores_the_summary_marked_generated() -> None:
+    """Kills N23: the stored summary block says ``generated``, which the classify stage reads on a stage-only reindex."""
+    harness, _pipeline = _harness_on()
+    container = _summary_container()
+    harness.code.parse_to_blocks_off_loop = AsyncMock(return_value=container)
+    await harness.run("user_pb2.py", PROTOC)
+    assert find_code_summary_block(container.blocks).data["generated"] is True
+
+
+@pytest.mark.parametrize("service", ["false", "true"])
+async def test_a_symbols_only_file_with_a_finished_twin_of_the_same_bytes_is_indexed_itself(
+    monkeypatch: pytest.MonkeyPatch, service: str,
+) -> None:
+    """Kills N13: a generated file never follows a twin (the twin's vectors would become its own): no dedup is asked."""
+    from app.events import processor as proc_mod
+    from app.modules.pipeline import parser_identity as pi
+    from tests.unit.events.test_code_route_refusal_before_dedup import (
+        GEN,
+        _record_skips,
+        _wire_readers,
+        _wire_twin,
+    )
+    from tests.unit.events.test_repository_source_text_identity import (
+        _event,
+        _repo_world,
+    )
+
+    pi.end_run_identity()
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    monkeypatch.setenv("USE_PARSING_SERVICE", service)
+    monkeypatch.setattr(proc_mod, "generated_code_on", AsyncMock(return_value=True))
+    world = _repo_world("GITHUB", "CODE_FILE", mime="text/plain", ext="py", name="a.py")
+    world.state.update({"contentRev": "older", "secretsRedacted": 0, "indexingStatus": "NOT_STARTED"})
+    attached = _wire_twin(world, "GITHUB", "CODE_FILE", "b.py", GEN)
+    dedup = AsyncMock(wraps=world.ep._check_duplicate_by_md5)
+    world.ep._check_duplicate_by_md5 = dedup
+    reached: list[str] = []
+    _wire_readers(world, reached)
+    _record_skips(world, reached)
+    await world.run(_event(world, "GITHUB", mime="text/plain", ext="py", name="a.py", buffer=GEN, event_type="newRecord",
+                           filePath="api/a.py"))
+    assert not attached
+    dedup.assert_not_awaited()
+    assert reached and "skip" not in reached, reached
+
+
+async def test_the_lines_route_itself_skips_a_generated_data_file_the_pre_dedup_did_not_judge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1 on the lines route: a file the pre-dedup judgement left unjudged (a spooled one) is still skipped as generated."""
+    from app.events import processor as proc_mod
+    from app.events.events import EventProcessor, PreDedupJudgement
+    from app.modules.pipeline import parser_identity as pi
+    from tests.unit.events.test_code_route_refusal_before_dedup import _record_skips
+    from tests.unit.events.test_repository_source_text_identity import (
+        _event,
+        _repo_world,
+    )
+
+    pi.end_run_identity()
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    monkeypatch.delenv("USE_PARSING_SERVICE", raising=False)
+    monkeypatch.setattr(proc_mod, "generated_code_on", AsyncMock(return_value=True))
+    monkeypatch.setattr(EventProcessor, "_judge_before_dedup", AsyncMock(return_value=PreDedupJudgement()))
+    world = _repo_world("GITHUB", "CODE_FILE", name="openapi.json")
+    world.state.update({"contentRev": "older", "indexingStatus": "NOT_STARTED"})
+    world.ep._redact_code_secrets = AsyncMock(side_effect=lambda _d, _n, c, **_k: c)
+    real = world.graph.get_document.side_effect
+
+    async def get(key: str, collection: str, **kw: object):  # noqa: ANN202
+        return {"fileRole": "generated"} if collection == "codeFiles" else await real(key, collection, **kw)
+
+    world.graph.get_document = AsyncMock(side_effect=get)
+    reached: list[str] = []
+    _record_skips(world, reached)
+    await world.run(_event(world, "GITHUB", name="openapi.json", buffer=b'{"a": 1}\n', event_type="newRecord",
+                           filePath="generated/openapi.json"))
+    assert reached == ["skip"]
+    world.processor.process_plain_text_document.assert_not_called()

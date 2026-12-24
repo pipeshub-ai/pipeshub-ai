@@ -99,7 +99,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 
 ## 10. Filters
 
-- [ ] Every declared filter works: sync filters at fetch time, indexing filters mark records `AUTO_INDEX_OFF`.
+- [ ] Every declared filter works: sync filters at fetch time, indexing filters mark records `AUTO_INDEX_OFF` (except a code connector's "Index Generated Code", which decides whether generated files get a record at all: see the toggle item below).
 - [ ] Narrowing a sync filter makes out-of-scope records disappear after the full sync it triggers (saving changed sync filters queues one; its cleanup unlinks what it did not write); widening adds the new ones. If the connector deletes out-of-scope records itself, it uses the `folder_scope` helpers, or `folder_id_scope` for a folder-ID filter.
 - [ ] A folder-ID filter (`FolderIdScoped`) under In locates the chosen folders each run (`FolderIdScope.locate`). A moved record out of scope, and a moved folder kept only because it holds a chosen folder, goes to `remove_records_found_outside` after the moves in scope are written, and the change cursor moves on only once that removal is complete.
 - [ ] Toggling an indexing filter does not re-index unchanged records. Exception: a code connector's "Index Generated Code" changes which records exist (off: generated files get none, as before it existed), so a toggle re-walks the repositories and the files stored as generated-skipped are re-queued once (`migrations/file_type_requeue/generated.py`).

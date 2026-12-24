@@ -31,6 +31,7 @@ from app.modules.parsers.code_parser.path_match import (
     tokens_select,
     tokens_viable,
 )
+from app.modules.parsers.code_parser.routing import has_grammar
 
 if TYPE_CHECKING:
     import re
@@ -85,10 +86,13 @@ class PathPolicy:
             return False
         if self.linguist.forces_in(path):
             return True
-        return (
+        if not (
             should_index_code_file(path, name, generated_ok=self.generated_ok)[0]
             and not self.linguist.excludes(path, generated_ok=self.generated_ok)
-        )
+        ):
+            return False
+        # A generated file is kept only for its symbols: one with no grammar (JSON, YAML, Markdown) gets no record, as before.
+        return not self.generated_ok or self.role(path, name) is not FileRole.GENERATED or has_grammar(path)
 
     def keeps_folder(self, path: str) -> bool:
         if self._excluded(path, is_dir=True) or not self.folder_may_hold_included(path):

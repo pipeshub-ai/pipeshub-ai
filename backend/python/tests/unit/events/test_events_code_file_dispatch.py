@@ -386,6 +386,7 @@ async def test_a_repository_config_file_is_scanned_before_the_lines_route_indexe
         ep, parsing_client = _service_processor(processor)
         _as_code_file(ep, mime_type)
         ep.graph_provider.get_document.return_value["connectorName"] = "GITLAB"
+        ep.config_service = MagicMock(get_config=AsyncMock(return_value={}))  # "Index Generated Code" off: no filters saved
         await _drain(ep, _repository_event(name, mime_type, _LEAKY_COMPOSE))
 
     text = seen["text"].decode() if isinstance(seen["text"], (bytes, bytearray)) else str(seen["text"])

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import RecordTypes
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.code_indexing_flags import (
     GENERATED_SWITCH_CONNECTORS,
     generated_code_on,
@@ -106,7 +107,10 @@ async def run_generated_requeue(
             continue
         key = _rules_key(on)
         stored = flag.get("rules") if isinstance(flag, dict) else None
-        if on and stored != key:
+        # A filter save after the pass (an on-off-on toggle inside one look) runs it again: files refused while off are back.
+        ran_at = flag.get("timestamp") if isinstance(flag, dict) else None
+        saved_after = ran_at is not None and (app.get(ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT) or 0) > ran_at
+        if on and (stored != key or saved_after):
             due.append((app, key))
         elif not on and stored not in (None, key):
             # Off now: a later "on" must run the pass again.

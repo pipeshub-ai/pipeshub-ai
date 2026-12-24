@@ -215,6 +215,8 @@ _EXCLUDE_MEANING_KEY = "exclude_meaning"
 _BUILTIN_RULES_KEY = "builtin_rules"
 # Sync point of the nested `.gitattributes` the last listing or difference saw: ``{"files": JSON {path: {"sha", "text"}}}``.
 _LINGUIST_POINT = "code-linguist"
+# Runs in a row a nested `.gitattributes` may fail to read before the repository syncs without its new rules (as past the cap).
+_NESTED_READ_TRIES = 3
 
 
 def _nested_files(point: dict[str, Any] | None) -> dict[str, dict[str, str | None]]:
@@ -275,6 +277,8 @@ class ReposSync:
         # False when this run's listing found nested `.gitattributes` it judged the tree without (a streamed listing): the
         # rules stamp is then not written, so the next run walks again with them.
         self._rules_settled = True
+        # Switch off: the policy with the nested rules, which only holds back new records (``_apply_nested``); None when on.
+        self._new_only: PathPolicy | None = None
 
     # ------------------------------------------------------------------
     # 1. Entry point: dispatch + checkpoints
@@ -479,6 +483,7 @@ class ReposSync:
 
         self._linguist_complete = True
         self._rules_settled = True
+        self._new_only = None
         self._root_linguist = await self._load_linguist_exclusions(repo, current_sha)
         self._policy = PathPolicy(
             linguist=self._root_linguist,
@@ -658,17 +663,26 @@ class ReposSync:
             return ""
 
     def _apply_nested(self, repo: GhObject) -> None:
-        """Put this run's nested `.gitattributes` into the policy, after the root's (a deeper file wins)."""
+        """Put this run's nested `.gitattributes` into the policy, after the root's (a deeper file wins).
+
+        OQ-12 interim (b), pending the user: with "Index Generated Code" off the policy stays the root's, so nested rules never
+        remove a record; they only hold back a record not yet stored (``_new_only``, applied in ``_process_records``)."""
         rules, complete = with_nested(self._root_linguist, {p: f.get("text") or "" for p, f in self._nested.items()})
         if not complete:
             self.logger.warning("%s: nested .gitattributes beyond the first ones that fit the cap are not read", repo.full_name)
-        self._policy = dataclasses.replace(self._policy, linguist=rules)
+        nested = dataclasses.replace(self._policy, linguist=rules)
+        if self._policy.generated_ok:
+            self._policy = nested
+        else:
+            self._new_only = nested if self._nested else None
 
     async def _refresh_nested(self, repo: GhObject, ref: str, seen: dict[str, str | None], *, removed: set[str] = frozenset(),
                               whole: bool) -> bool:
-        """Bring the nested `.gitattributes` up to ``ref``: ``seen`` maps paths (any, filtered here) to blob shas (None: not known).
-        ``whole``: ``seen`` is the whole tree, so files not in it are gone. A file whose sha is unchanged is not read again. A read
-        that fails returns False (the rules are unknown: nothing is judged on them). The set is saved, and the policy updated."""
+        """Bring the nested `.gitattributes` up to ``ref``: ``seen`` maps paths (any, filtered here) to blob shas (None: not known,
+        so read). ``whole``: ``seen`` is the whole tree, so files not in it are gone. A file whose sha is unchanged is not read again.
+        A read that fails returns False (the rules are unknown: nothing is judged on them) until it has failed ``_NESTED_READ_TRIES``
+        runs in a row; then the file is judged on what is stored for it (nothing, if never read) until its sha changes, as a
+        file past the cap is. The set is saved, and the policy updated."""
         wanted, complete = nested_gitattributes_paths(seen)
         if whole and not complete:
             self.logger.warning("%s: nested .gitattributes beyond the first %s are not read", repo.full_name, len(wanted))
@@ -678,34 +692,47 @@ class ReposSync:
         for path in wanted:
             sha = seen.get(path)
             stored = self._nested.get(path)
-            if stored is not None and (sha is None or stored.get("sha") == sha):
+            if stored is not None and sha is not None and stored.get("sha") == sha:
                 files[path] = stored
                 continue
             text = await self._read_gitattributes(repo, path, ref)
             if text is None:
-                return False
+                failures = int((stored or {}).get("failures") or 0) + 1
+                kept = (stored or {}).get("text") or ""
+                if failures < _NESTED_READ_TRIES:
+                    # Counted, so a file that never reads stops holding the repository back; the stored rules stay meanwhile.
+                    await self._save_nested(repo, {**self._nested, path: {"sha": None, "text": kept, "failures": failures}})
+                    return False
+                self.logger.warning("%s: %s could not be read %s times; judged without its new rules until it changes",
+                                    repo.full_name, path, failures)
+                files[path] = {"sha": sha, "text": kept, "failures": failures}
+                continue
             files[path] = {"sha": sha, "text": text}
         if not files and not self._nested:
             return True  # none before, none now: the policy is the run's as it stands
-        if files != self._nested:
-            self._nested = files
-            try:
-                await self.c.record_sync_point.update_sync_point(
-                    self._sync_point_key(repo.id, _LINGUIST_POINT), {"files": json.dumps(files, sort_keys=True)},
-                )
-            except Exception:
-                self.logger.warning("Could not save the nested .gitattributes of %s", repo.full_name, exc_info=True)
-                return False
+        if files != self._nested and not await self._save_nested(repo, files):
+            return False
         self._apply_nested(repo)
+        return True
+
+    async def _save_nested(self, repo: GhObject, files: dict[str, dict[str, Any]]) -> bool:
+        self._nested = files
+        try:
+            await self.c.record_sync_point.update_sync_point(
+                self._sync_point_key(repo.id, _LINGUIST_POINT), {"files": json.dumps(files, sort_keys=True)},
+            )
+        except Exception:
+            self.logger.warning("Could not save the nested .gitattributes of %s", repo.full_name, exc_info=True)
+            return False
         return True
 
     async def _learn_nested(self, repo: GhObject, ref: str, seen: dict[str, str | None]) -> None:
         """After a streamed listing (judged on the stored nested rules): save what it found. A changed set is not settled, so the
         next run walks again with it."""
         before = {p: f.get("sha") for p, f in self._nested.items()}
-        policy = self._policy  # this run goes on judging as its listing did
+        policy, new_only = self._policy, self._new_only  # this run goes on judging as its listing did
         refreshed = await self._refresh_nested(repo, ref, seen, whole=True)
-        self._policy = policy
+        self._policy, self._new_only = policy, new_only
         if not refreshed:
             self._rules_settled = False
             return
@@ -1223,7 +1250,7 @@ class ReposSync:
         changed.update((new, sha or None) for _old, new, sha in renames)
         removed = set(deletes) | {old for old, _new, _sha in renames}
         if any(p.endswith("/.gitattributes") for p in [*changed, *removed]) and not await self._refresh_nested(
-            repo, to_sha, {p: None for p in changed}, removed=removed, whole=False,  # changed: read again whatever the stored sha
+            repo, to_sha, changed, removed=removed, whole=False,  # the compare's blob shas: a changed one is read again
         ):
             self.logger.warning("A nested .gitattributes of %s could not be read; the changes are applied next run", repo.full_name)
             return False
@@ -1619,11 +1646,26 @@ class ReposSync:
         if not records:
             return True
         try:
+            records = await self._without_new_nested_only(records)
             await self.c.data_entities_processor.on_new_records([(r, []) for r in records])
             return True
         except Exception as e:
             log_skipped_part(self.logger, e, "Error persisting GitHub code repo records: %s", e)
             return False
+
+    async def _without_new_nested_only(self, records: list[Record]) -> list[Record]:
+        """Drop the code files only a nested `.gitattributes` refuses (switch off, OQ-12 interim (b)) that have no record yet: a
+        stored one is kept and updated, as before nested rules were read. A failed lookup raises (the batch is not written)."""
+        if self._new_only is None:
+            return records
+        held = {
+            r.external_record_id for r in records
+            if isinstance(r, CodeFileRecord) and r.file_path and not self._new_only.keeps_file(r.file_path)
+        }
+        if not held:
+            return records
+        stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
+        return [r for r in records if r.external_record_id not in held or r.external_record_id in stored]
 
     def _code_files_indexing_enabled(self) -> bool:
         return code_indexing_flags(self.c.indexing_filters)[0]

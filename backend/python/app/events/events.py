@@ -144,6 +144,7 @@ from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
     CodeFilePlan,
     CodeFileRoute,
+    SkipCause,
     has_grammar,
     plan_code_file,
     plan_reads_as_lines,
@@ -813,7 +814,7 @@ class EventProcessor:
         judgement = PreDedupJudgement(raw=raw, redacted=redacted, result=result) if scans_for_secrets else PreDedupJudgement()
         file_path = event_data.get("filePath")
         if cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, redacted, record_type):
-            skip = repository_skip(record_name, file_path, redacted)
+            skip = repository_skip(record_name, file_path, redacted) or await cls._generated_role_skip(plan_code, redacted)
             size = len(redacted)
         elif code_planned:
             planned = redacted
@@ -832,6 +833,17 @@ class EventProcessor:
             skip, size = None, 0
         judgement.skip = None if skip is None else (skip, size)
         return judgement
+
+    @staticmethod
+    async def _generated_role_skip(
+        plan_code: Callable[[bytes], Awaitable[CodeFilePlan]] | None, content: bytes,
+    ) -> CodeFilePlan | None:
+        """The code planner's "skipped as generated" for a file read as lines: a data or text file the connector gave the
+        generated role, with "Index Generated Code" on, has no symbols to keep and is never embedded (``plan_repository_code``)."""
+        if plan_code is None:
+            return None
+        plan = await plan_code(content)
+        return plan if plan.skip_cause is SkipCause.GENERATED else None
 
     @staticmethod
     def _repository_code_file_as_lines(
@@ -4149,7 +4161,8 @@ class EventProcessor:
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
-                if (skip := repository_skip(record_name, event_data.get("filePath"), lines_bytes)) is not None:
+                if (skip := repository_skip(record_name, event_data.get("filePath"), lines_bytes)
+                        or await self._generated_role_skip(plan_code, lines_bytes)) is not None:
                     async for event in self.processor._skip_code_file(
                         record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
                         org_id=org_id, virtual_record_id=virtual_record_id,

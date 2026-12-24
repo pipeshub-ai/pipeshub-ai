@@ -252,10 +252,12 @@ async def plan_repository_code(
 ) -> CodeFilePlan:
     """The one plan of a file on the code path, whoever sent the event (a sync, a reindex, the requeue, a twin follow-up).
 
-    ``plan_code_file`` as is, except for a code file of a connector with "Index Generated Code": a file its generator marked,
-    or one the connector gave the generated role (by path or ``linguist-generated``), is planned symbols-only when the switch is
-    on. The role (``codeFiles.fileRole``) and the switch are read only for such a candidate, and a read that fails raises: read
-    as "off" or "no role", a generated file would be embedded and classified, or a kept one skipped."""
+    ``plan_code_file`` as is, except for a code file of a connector with "Index Generated Code" on: a file its generator marked,
+    or one the connector gave the generated role (by path or ``linguist-generated``), is planned symbols-only when it has a
+    grammar and skipped as generated when it has none (a data or text file: no record before the switch existed, never embedded).
+    The switch is read first (cached): off, the plan is ``plan_code_file``'s and the role is never read. The role
+    (``codeFiles.fileRole``) is read only with the switch on, and a read that fails raises: read as "off" or "no role", a
+    generated file would be embedded and classified, or a kept one skipped."""
     connector = connector_name or record_doc.get("connectorName")
     repository_file = is_judged_by_name({"recordType": record_doc.get("recordType"), "connectorName": connector})
     record_name, file_path = labels_that_type(connector, record_name, file_path)
@@ -264,18 +266,17 @@ async def plan_repository_code(
     )
     if not repository_file or connector not in GENERATED_SWITCH_CONNECTORS:
         return plan
-    generated_role = False
-    if plan.route is CodeFileRoute.CODE:
+    if plan.route is CodeFileRoute.SKIP and not plan.generated_candidate:
+        return plan  # refused for another reason: the switch never changes those
+    if not await generated_code_on(config_service, connector, record_doc.get("connectorId")):
+        return plan
+    if plan.route is not CodeFileRoute.SKIP:
         code_file = await graph_provider.get_document(record_id, CollectionNames.CODE_FILES.value, raise_on_error=True)
-        generated_role = (code_file or {}).get("fileRole") == FileRole.GENERATED.value
-        if not generated_role:
+        if (code_file or {}).get("fileRole") != FileRole.GENERATED.value:
             return plan
-    elif not plan.generated_candidate:
-        return plan  # refused for another reason, or read as data or text: the switch never changes those
-    on = await generated_code_on(config_service, connector, record_doc.get("connectorId"))
     return plan_code_file(
         record_name, file_path, extension, content, repository_file=True, repository_connector=repository_connector,
-        generated_ok=on, generated_role=generated_role,
+        generated_ok=True, generated_role=plan.route is not CodeFileRoute.SKIP,
     )
 
 class Processor:

@@ -90,13 +90,14 @@ async def test_the_nested_rules_of_the_listing_are_merged_after_the_root() -> No
     })
     read = await sync._gitattributes_from_git(session, "ns/project")
     assert read.state == "rules"
-    assert read.rules.generated("lib/x.ts") and read.rules.unset_generated("web/x.ts")
+    assert read.nested.generated("lib/x.ts") and read.nested.unset_generated("web/x.ts")
+    assert read.rules.generated("web/x.ts")  # the root's alone: what a connector with the switch off judges by (OQ-12 (b))
 
 
 async def test_nested_rules_alone_are_rules() -> None:
     sync, session = _session({"proto/.gitattributes": b"*.pb.go linguist-generated\n"})
     read = await sync._gitattributes_from_git(session, "ns/project")
-    assert read.state == "rules" and read.rules.generated("proto/x/user.pb.go")
+    assert read.state == "rules" and read.nested.generated("proto/x/user.pb.go") and not read.rules.generated("proto/x/user.pb.go")
 
 
 async def test_past_the_cap_the_rules_are_still_known() -> None:
@@ -129,3 +130,23 @@ async def test_a_generated_file_under_tests_follows_the_test_switch(tests_on: bo
     [update] = sync._process_records.call_args.args[0]
     assert update.record.file_role == "generated"
     assert (update.record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value) is off
+
+
+# --- OQ-12 interim (b): with the switch off nested rules only hold back new records ---------------------------------------
+
+async def test_with_the_switch_off_a_nested_mark_holds_back_only_code_files_not_yet_stored() -> None:
+    from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions
+
+    c, sync = _sync(None)
+    sync._policy = PathPolicy()  # the root's rules: what a walk keeps, so nothing under a nested mark is pruned
+    sync._new_only = PathPolicy(linguist=parse_linguist_exclusions("ext/** linguist-vendored\n"))
+    captured = sync._process_records
+    sync._process_records = AsyncMock()
+    await sync.build_code_file_records([_blob("ext/old.go"), _blob("ext/new.go"), _blob("src/a.go")], _PROJECT_ID, "ns/project")
+    updates = sync._process_records.call_args.args[0]
+    by_path = {u.record.file_path: u.record.external_record_id for u in updates}
+    c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={by_path["ext/old.go"]: MagicMock()})
+    sync._process_records = captured
+    assert await sync._process_records(updates)
+    [batch] = c.data_entities_processor.on_new_records.call_args.args
+    assert {r.file_path for r, _ in batch} == {"ext/old.go", "src/a.go"}

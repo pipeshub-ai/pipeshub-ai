@@ -96,9 +96,9 @@ def _text(text: str) -> MagicMock:
     return ok_response(SimpleNamespace(content=base64.b64encode(text.encode()).decode()))
 
 
-def _walk(nested: dict[str, MagicMock], files: list[str]) -> tuple[MagicMock, ReposSync]:
+def _walk(nested: dict[str, MagicMock], files: list[str], *, generated: bool = True) -> tuple[MagicMock, ReposSync]:
     c = make_mock_connector()
-    c.indexing_filters = _filters(generated=True)
+    c.indexing_filters = _filters(generated=generated)
     tree = make_git_tree([*(make_tree_element(p, sha=f"s-{p}") for p in [*nested, *files])])
 
     async def ds_call(fn: object, *args: object) -> MagicMock:
@@ -108,7 +108,7 @@ def _walk(nested: dict[str, MagicMock], files: list[str]) -> tuple[MagicMock, Re
 
     c.runtime.ds_call = AsyncMock(side_effect=ds_call)
     sync = ReposSync(c)
-    sync._policy = PathPolicy(generated_ok=True)
+    sync._policy = PathPolicy(generated_ok=generated)
     sync._prune_deleted_paths = AsyncMock(return_value=True)
     return c, sync
 
@@ -168,3 +168,150 @@ async def test_a_generated_file_under_tests_follows_the_test_switch() -> None:
     assert off.file_role == "generated" and off.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
     on = _record("tests/fixtures/generated/x_pb2.py", tests_on=True)
     assert on.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+
+
+# --- F1: a generated file with no grammar gets no record, whatever the switch ------------------------------------------------
+
+async def test_a_generated_data_or_text_file_is_not_kept_with_the_switch_on() -> None:
+    on = PathPolicy(generated_ok=True)
+    assert not on.keeps_file("generated/openapi.json") and not on.keeps_file("generated/README.md")
+    assert on.keeps_file("generated/client.go")
+    marked = PathPolicy(linguist=parse_linguist_exclusions("docs/** linguist-generated\n"), generated_ok=True)
+    assert not marked.keeps_file("docs/api.md") and marked.keeps_file("docs/api.ts")
+    assert PathPolicy(generated_ok=True).keeps_file("api/openapi.json")  # not generated: as before
+
+
+async def test_a_walk_with_the_switch_on_writes_no_record_for_generated_data_files() -> None:
+    c, sync = _walk({"web/.gitattributes": _text("*.md linguist-generated\n")},
+                    ["web/a.md", "generated/openapi.json", "generated/client.go", "web/app.ts"])
+    assert await sync._full_sync(make_repo(repo_id=1), "head")
+    assert set(_persisted(c)) - {"web/.gitattributes"} == {"generated/client.go", "web/app.ts"}, set(_persisted(c))
+
+
+# --- F2: an edited nested .gitattributes is read again (N21) ------------------------------------------------------------------
+
+async def test_incremental_refresh_rereads_a_modified_nested_gitattributes() -> None:
+    """Reviewer probe: a path with no known sha is read, never kept as stored."""
+    c = make_mock_connector()
+    c.runtime.ds_call = AsyncMock(return_value=_text("*.ts linguist-generated\n"))
+    sync = ReposSync(c)
+    sync._root_linguist = parse_linguist_exclusions("")
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._nested = {"web/.gitattributes": {"sha": "old", "text": ""}}
+    assert await sync._refresh_nested(make_repo(repo_id=1), "to", {"web/.gitattributes": None}, whole=False)
+    assert sync._nested["web/.gitattributes"]["text"] == "*.ts linguist-generated\n"
+    assert sync._policy.linguist.generated("web/a.ts")
+
+
+async def test_an_incremental_sync_that_edits_a_nested_file_judges_the_delta_with_its_new_text() -> None:
+    c = make_mock_connector()
+    c.indexing_filters = _filters(generated=True)
+    c.runtime.ds_call = AsyncMock(return_value=_text("*.ts linguist-generated\n"))
+    sync = ReposSync(c)
+    sync._root_linguist = parse_linguist_exclusions("")
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._nested = {"web/.gitattributes": {"sha": "old", "text": ""}}
+    sync.git.delta = AsyncMock(return_value=({}, {}, {"web/.gitattributes": "new", "web/a.ts": "s2"}))
+    seen: list[bool] = []
+
+    def judge(deletes, adds, modifies, renames):  # noqa: ANN202
+        seen.append(sync._policy.linguist.generated("web/a.ts"))
+        return {}, {}, {}, []
+
+    sync._drop_excluded_changes = judge
+    await sync._incremental_sync(make_repo(repo_id=1), "from", "to")
+    assert seen == [True]
+    assert sync._nested["web/.gitattributes"] == {"sha": "new", "text": "*.ts linguist-generated\n"}
+
+
+async def test_a_git_walk_reads_a_nested_file_whose_blob_changed_and_only_that_one() -> None:
+    c = make_mock_connector()
+    c.runtime.ds_call = AsyncMock(return_value=_text("*.ts linguist-generated\n"))
+    sync = ReposSync(c)
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._nested = {"web/.gitattributes": {"sha": "old", "text": ""}, "lib/.gitattributes": {"sha": "same", "text": "x -text\n"}}
+    await sync._learn_nested(make_repo(repo_id=1), "head", {"web/.gitattributes": "new", "lib/.gitattributes": "same"})
+    assert c.runtime.ds_call.await_count == 1
+    assert sync._nested["web/.gitattributes"] == {"sha": "new", "text": "*.ts linguist-generated\n"}
+    assert not sync._rules_settled  # learned after a streamed listing: the next run walks with it
+
+
+def test_the_git_listing_records_each_nested_gitattributes_blob_sha_even_when_the_policy_drops_it() -> None:
+    from app.connectors.sources.github_teams.git_source import (
+        ListingCounts,
+        index_listing,
+    )
+    from harness_core.repos import git_cli
+
+    index, counts = MagicMock(), ListingCounts()
+    entries = [git_cli.TreeEntry(b"100644", b"blob", b"a" * 40, b"web/.gitattributes"),
+               git_cli.TreeEntry(b"100644", b"blob", b"b" * 40, b"web/app.ts")]
+    list(index_listing(iter(entries), index, lambda p: not p.endswith(b".gitattributes"), counts))
+    assert counts.nested_gitattributes == {"web/.gitattributes": "a" * 40}
+
+
+# --- F8: a nested file that never reads stops holding the repository back ------------------------------------------------
+
+async def test_a_nested_file_that_fails_every_read_is_judged_without_its_rules_after_three_runs() -> None:
+    c = make_mock_connector()
+    c.runtime.ds_call = AsyncMock(return_value=failed_response(error="boom secret-ish", status_code=500))
+    sync = ReposSync(c)
+    sync._policy = PathPolicy(generated_ok=True)
+    repo = make_repo(repo_id=1)
+    results = [await sync._refresh_nested(repo, "head", {"web/.gitattributes": "s1"}, whole=True) for _ in range(3)]
+    assert results == [False, False, True]
+    assert sync._nested["web/.gitattributes"]["failures"] == 3
+    assert any("could not be read" in str(call.args[0]) and 3 in call.args for call in sync.logger.warning.call_args_list)
+    # Settled on that sha: the next run does not read it again until it changes.
+    assert await sync._refresh_nested(repo, "head", {"web/.gitattributes": "s1"}, whole=True)
+    assert c.runtime.ds_call.await_count == 3
+
+
+# --- F3 / OQ-12 interim (b): with the switch off nested rules never remove a record -------------------------------------------
+
+def _rec(sync: ReposSync, path: str):  # noqa: ANN202
+    return sync._build_code_file_record(make_repo(repo_id=1), path, "sha", True, True)
+
+
+async def test_with_the_switch_off_nested_rules_hold_back_only_records_not_yet_stored() -> None:
+    """The parity list of what nested rules do with the switch off: a file they mark vendored or generated keeps its stored
+    record (kept by the walk, so never pruned, and updated), and a new one under the mark gets none."""
+    c = make_mock_connector()
+    c.indexing_filters = _filters(generated=False)
+    sync = ReposSync(c)
+    sync._policy = PathPolicy()
+    sync._nested = {"ext/.gitattributes": {"sha": "s", "text": "* linguist-vendored\n"},
+                    "proto/.gitattributes": {"sha": "t", "text": "*.go linguist-generated\n"}}
+    sync._apply_nested(make_repo(repo_id=1))
+    for path in ("ext/old.go", "ext/new.go", "proto/old.go", "proto/new.go"):
+        assert sync._keeps_file(path)  # never removed by a walk's prune or an incremental exclusion
+    stored = {_rec(sync, "ext/old.go").external_record_id, _rec(sync, "proto/old.go").external_record_id}
+    c.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: MagicMock() if ext in stored else None)
+    batch = [_rec(sync, p) for p in ("ext/old.go", "ext/new.go", "proto/old.go", "proto/new.go", "src/app.go")]
+    assert await sync._process_records(batch)
+    assert set(_persisted(c)) == {"ext/old.go", "proto/old.go", "src/app.go"}
+
+
+async def test_with_the_switch_on_a_nested_generated_file_is_kept_as_generated() -> None:
+    c = make_mock_connector()
+    c.indexing_filters = _filters(generated=True)
+    sync = ReposSync(c)
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._nested = {"proto/.gitattributes": {"sha": "t", "text": "*.go linguist-generated\n"}}
+    sync._apply_nested(make_repo(repo_id=1))
+    assert sync._new_only is None and sync._keeps_file("proto/user.go")
+    assert _rec(sync, "proto/user.go").file_role == "generated"  # indexed symbols-only, not deleted
+    assert await sync._process_records([_rec(sync, "proto/user.go")])
+    assert "proto/user.go" in _persisted(c)
+    c.data_entities_processor.get_records_by_external_ids.assert_not_awaited()
+
+
+async def test_a_failed_lookup_writes_nothing_of_the_batch() -> None:
+    c = make_mock_connector()
+    sync = ReposSync(c)
+    sync._policy = PathPolicy()
+    sync._nested = {"ext/.gitattributes": {"sha": "s", "text": "* linguist-vendored\n"}}
+    sync._apply_nested(make_repo(repo_id=1))
+    c.data_entities_processor.get_records_by_external_ids = AsyncMock(side_effect=RuntimeError("graph down"))
+    assert not await sync._process_records([_rec(sync, "ext/a.go")])
+    c.data_entities_processor.on_new_records.assert_not_awaited()
