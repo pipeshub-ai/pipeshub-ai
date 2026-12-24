@@ -3276,16 +3276,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const w = await setup();
           await repo.transferOwners(w.org, [w.chat._id], w.bob, w.ann);
           const before = (await w.read())[0]!;
+          const partAuthor = (row: object) => (row as { metadata?: { partAuthorId?: string } }).metadata?.partAuthorId;
+          expect(partAuthor(before)).to.equal(w.bob);
           await repo.updateUserQueryContent(w.question._id, w.org, w.chat._id, 'osprey question', { attachments: [{ recordId: 'ann-1', recordName: 'a.pdf' }], putBy: w.ann }, undefined, { userId: w.ann });
           expect((await w.read())[0]!.appliedFilters ?? null).to.equal(null);
           expect(await repo.whoPutQuestionFiles(w.org, w.chat._id, w.question._id)).to.deep.equal([{ recordId: 'ann-1', userId: w.ann }]);
           await repo.updateUserQueryContent(w.question._id, w.org, w.chat._id, before.content, { attachments: [file], putBy: [{ recordId: 'bob-1', userId: w.bob }] }, undefined, {
-            userId: w.bob, appliedFilters: before.appliedFilters, referenceData: before.referenceData,
+            userId: w.bob, appliedFilters: before.appliedFilters, referenceData: before.referenceData, partAuthorId: partAuthor(before),
           });
           const after = (await w.read())[0]!;
           expect(after).to.include({ content: 'heron question', authorUserId: w.bob });
           expect(after.appliedFilters).to.deep.equal(before.appliedFilters);
           expect(after.referenceData).to.deep.equal(before.referenceData);
+          expect(partAuthor(after)).to.equal(w.bob);
           expect(await w.finds(w.ann, 'heron')).to.deep.equal([]);
           expect(await w.holds(w.bob, 'bob-1')).to.equal(true);
         });
@@ -3407,6 +3410,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.findById(chat._id))!.conversationErrors!.map((e) => e.message)).to.deep.equal(['anns reason']);
         await repo.transferOwners(org, [chat._id], ann, bob);
         expect(JSON.stringify(await detail())).to.not.include('anns reason');
+        const again = await detail();
+        expect([again.conversationErrors ?? [], again.failReason], 'nor their own older one as if it were the last').to.deep.equal([[], undefined]);
       });
     });
 

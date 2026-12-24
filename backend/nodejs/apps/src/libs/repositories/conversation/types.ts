@@ -563,6 +563,8 @@ export interface QuestionWriter {
   userId: string;
   appliedFilters?: NewMessage['appliedFilters'];
   referenceData?: NewMessage['referenceData'];
+  /** Who first said a copied question, kept for the memory parts registry: put back with it, gone with new words. */
+  partAuthorId?: string;
 }
 
 export interface CitationDto {

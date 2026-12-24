@@ -560,6 +560,9 @@ export async function rewriteQuestion(
       authorUserId: writer?.userId,
       referenceData: writer?.referenceData ?? [],
       ...(writer?.appliedFilters && { appliedFilters: writer.appliedFilters }),
+      ...(writer?.partAuthorId && {
+        [`metadata.${PART_AUTHOR_FIELD}`]: writer.partAuthorId,
+      }),
     }),
   };
   const removed = becomes && {
@@ -567,7 +570,7 @@ export async function rewriteQuestion(
       senderId: 1,
       requestedBy: 1,
       // Who said the words it had, kept for the memory parts registry: these are the writer's.
-      [`metadata.${PART_AUTHOR_FIELD}`]: 1,
+      ...(!writer?.partAuthorId && { [`metadata.${PART_AUTHOR_FIELD}`]: 1 }),
       ...(!writer?.appliedFilters && { appliedFilters: 1 }),
     },
   };

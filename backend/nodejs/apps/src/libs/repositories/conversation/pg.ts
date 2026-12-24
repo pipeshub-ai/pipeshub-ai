@@ -1228,15 +1228,19 @@ export class PgConversationRepository
       );
       const row = rows[0];
       if (!row) return null;
-      const d = sessionDto(row, k.orgId, LEAN_SHAPE);
+      // Only the newest stored failure, whose run `failReason` is from: cut before the read leaves out another person's.
+      const newest = {
+        ...row,
+        conversation_errors: row.conversation_errors?.slice(-1),
+      };
+      const d = sessionDto(newest, k.orgId, LEAN_SHAPE);
       const out: Record<string, unknown> = { rev: row.rev };
       for (const f of DETAIL_FIELDS) {
         const v = (d as unknown as Record<string, unknown>)[f];
         if (v !== undefined) out[f] = v;
       }
-      // Only the newest saved failure: whose run `failReason` is from.
       if (d.conversationErrors?.length)
-        out.conversationErrors = d.conversationErrors.slice(-1);
+        out.conversationErrors = d.conversationErrors;
       if (row.failed_run_by !== null) out.failedRunBy = row.failed_run_by;
       return keepEarlierOwners(d, out) as unknown as SessionDetailDto;
     });
@@ -3411,7 +3415,8 @@ export class PgConversationRepository
             requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
             sender_id = CASE WHEN $9::text IS NULL THEN m.sender_id END,
             applied_filters = CASE WHEN $9::text IS NULL THEN m.applied_filters ELSE $10::jsonb END,
-            metadata = CASE WHEN $9::text IS NULL THEN m.metadata ELSE m.metadata - $12::text END,
+            metadata = CASE WHEN $9::text IS NULL THEN m.metadata WHEN $13::text IS NULL THEN m.metadata - $12::text
+              ELSE COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($12::text, $13::text) END,
             reference_data = CASE WHEN $9::text IS NULL THEN m.reference_data ELSE $11::jsonb END
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query'
             AND @{LIVE} RETURNING @{M}, m.content_rev AS content_rev_after`),
@@ -3440,6 +3445,7 @@ export class PgConversationRepository
           asks?.appliedFilters ? JSON.stringify(asks.appliedFilters) : null,
           asks ? JSON.stringify(asks.referenceData) : null,
           PART_AUTHOR_FIELD,
+          (asks && writer?.partAuthorId) ?? null,
         ],
       );
       if (!rows[0]) return null;

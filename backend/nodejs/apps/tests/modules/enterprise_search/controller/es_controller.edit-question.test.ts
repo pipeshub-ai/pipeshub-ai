@@ -63,6 +63,8 @@ function editFlow(options: {
   unansweredQuestion?: string
   /** The card's answers sent a second time, after the reply to the first send. */
   answersSentTwice?: boolean | string
+  /** Who first said the question, on a copied one. */
+  partAuthor?: string
   /** Whose the chat was until it was handed to the one who asks now. */
   handedOverFrom?: string
 }): Flow {
@@ -101,7 +103,7 @@ function editFlow(options: {
       }
       const turn = options.turn ?? 'plain'
       if (turn !== 'card-without-question') {
-        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [], filesPutBy: options.storedPutBy } as never)
+        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [], filesPutBy: options.storedPutBy, ...(options.partAuthor && { metadata: { partAuthorId: options.partAuthor } }) } as never)
       }
       if (turn !== 'plain') {
         // The card sits on the reply itself, or in a `tool_call` row of its own.
@@ -1096,11 +1098,13 @@ describe('es_controller editing the last question', () => {
 
       it('puts a question back as its writer\'s when the new answer cannot be saved', async () => {
         sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
-        const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB })
+        const CARL = 'ca71ca71ca71ca71ca71ca71'
+        const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB, partAuthor: CARL })
         run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
         await end(run)
 
         expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
+        expect(JSON.stringify(run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.metadata)).to.include(CARL)
       })
     })
 

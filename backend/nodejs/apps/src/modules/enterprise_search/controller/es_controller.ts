@@ -3375,6 +3375,7 @@ async function regenerateAnswersInternal(
         String(userId),
       appliedFilters: row.appliedFilters,
       referenceData: row.referenceData,
+      partAuthorId: row.metadata?.partAuthorId,
     });
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
