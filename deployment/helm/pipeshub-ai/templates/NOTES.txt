@@ -5,6 +5,50 @@ Your release is named {{ .Release.Name }}.
 To learn more about the release, try:
 
   $ helm get all {{ .Release.Name }}
+{{- if include "pipeshub-ai.createSecrets" . }}
+
+KEEP THE ENCRYPTION KEY. Secret {{ include "pipeshub-ai.fullname" . }}-secrets holds secretKey, which encrypts the stored
+credentials; without it they cannot be read. Back it up outside the cluster:
+
+  kubectl get secret {{ include "pipeshub-ai.fullname" . }}-secrets --namespace {{ .Release.Namespace }} -o yaml
+{{- end }}
+
+{{- if and .Values.secretManagement.allowSeparateStoreSecrets (not (include "pipeshub-ai.createSecrets" .)) }}
+
+secretManagement.allowSeparateStoreSecrets=true: where the chart could not read the Secrets, it did not check that the
+bundled MongoDB and Redis get the passwords the app reads.
+{{- end }}
+
+`helm uninstall` keeps:
+{{- if include "pipeshub-ai.createSecrets" . }}
+  - Secret {{ include "pipeshub-ai.fullname" . }}-secrets (secretKey and the store passwords)
+{{- else }}
+  - the Secrets you created
+{{- end }}
+{{- if .Values.persistence.enabled }}
+  - PersistentVolumeClaim {{ include "pipeshub-ai.fullname" . }} (uploaded files)
+{{- end }}
+{{- if and .Values.arango.enabled .Values.arango.persistence.enabled }}
+  - PersistentVolumeClaim {{ include "pipeshub-ai.fullname" . }}-arango (graph data)
+{{- end }}
+{{- if and .Values.etcd.enabled .Values.etcd.persistence.enabled }}
+  - PersistentVolumeClaim {{ include "pipeshub-ai.fullname" . }}-etcd (stored configuration)
+{{- end }}
+  - the PersistentVolumeClaims of the StatefulSets (the data stores)
+It deletes the rest of the release: the workloads, Services, Ingress, and the other Secrets it created (the stores' own,
+such as the MongoDB keyfile or replica set key, Kafka login and etcd certificates)
+{{- if .Values.secretManagement.externalSecrets.enabled }}, and the Secret External Secrets
+created from your store{{ end }}.
+{{- if and .Values.mongodb.enabled (eq .Values.mongodb.architecture "standalone") (not .Values.mongodb.useStatefulSet) (ne (.Values.mongodb.persistence.resourcePolicy | default "") "keep") }}
+It also DELETES the standalone MongoDB's volume. Keep it with --set mongodb.persistence.resourcePolicy=keep.
+{{- end }}
+Installing again under the same release name and namespace adopts what was kept. To discard the data, delete it yourself.
+{{- $movingTag := .Values.image.tag | default "" | toString }}
+{{- if and (has $movingTag (list "latest" "latest-slim" "slim")) (not .Values.image.digest) }}
+
+WARNING: image.tag={{ $movingTag }} moves. A restarted or added pod can pull another release than the one running, and
+a rollback cannot return to it. Set image.tag to a release (for example {{ .Chart.AppVersion }}-slim) or pin image.digest.
+{{- end }}
 
 {{- if .Values.allowRename }}
 

@@ -44,6 +44,8 @@ hardened: false
 
 # Global configuration
 global:
+  # Pull secrets for every pod, the bundled MongoDB and Redis included: names, or {name: ...}.
+  imagePullSecrets: []
   # A mirror for every image the chart renders (app, broker, stores, sandbox,
   # dind, docker proxy) and the bundled Bitnami charts. The path is kept
   # ({mirror}/coreos/etcd for quay.io/coreos/etcd); a reference that names its
@@ -84,6 +86,7 @@ secretManagement:
       dockerProxyToken: ""  # SEC-A-04: the app's credential at the docker-proxy sidecar (config.sandboxMode=docker)
       mongodbUsername: ""
       mongodbPassword: ""
+      mongodbReplicaSetKey: ""  # Only with mongodb.auth.existingSecret set to this secret and a replica set
       redisPassword: ""
       neo4jPassword: ""
       arangoPassword: ""
@@ -91,6 +94,11 @@ secretManagement:
     # More keys for the same secret, by name: { <secret key>: <remote path> }.
     # Empty paths are skipped. Pair with extraSecretData.
     extraRemoteRefs: {}
+
+  # The bundled MongoDB and Redis must get the passwords the app reads, so by default both read the same Secret.
+  # true accepts a separate existingSecret for a store when the chart can read neither Secret (helm template, Argo
+  # CD): that the two passwords are equal is then yours to check.
+  allowSeparateStoreSecrets: false
 
   # Existing Kubernetes secret references
   # Use this if you pre-create secrets manually or via another tool
@@ -117,13 +125,17 @@ image:
   digest: ""
   # What the app image can run: the image's `ai.pipeshub.capabilities` label
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
-  # The default is this chart's own image. Set "none" for an image older than the
-  # label: the chart then renders what the upstream chart did for it (SECRET_KEY as
-  # a variable, docker code execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route)
-  # is not in the default: the liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the
-  # app's /api/v1/health/ready route): the readiness probe stays on /api/v1/health until you add it.
-  capabilities: "sandbox-broker,secret-key-file,agent-harness"
+  # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file when the image tag names a release after 1.3
+  # (releases up to 1.3, moving tags such as `slim` and `latest`, custom tags and a digest alone get SECRET_KEY as a
+  # variable, which every image reads). For any other image, list its label here; "none" for one older than the
+  # label: the chart then renders what the upstream chart did for it (SECRET_KEY as a variable, docker code
+  # execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route) is not in "auto": the
+  # liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the app's /api/v1/health/ready
+  # route): the readiness probe stays on /api/v1/health until you add it.
+  capabilities: "auto"
 
+# More pull secrets for the pods this chart templates; the bundled Bitnami MongoDB and Redis read only
+# global.imagePullSecrets.
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
@@ -1104,11 +1116,12 @@ sandbox:
 # to render without it, and the services refuse a placeholder, a key shorter than 32 characters or one that is not
 # random (SEC-D-05). Keep it stable: data encrypted under it cannot be read under another.
 # Example: --set secretKey="$(openssl rand -base64 32)"
+# Empty on an upgrade or a reinstall keeps the key the release's Secret holds; `helm uninstall` leaves that Secret.
 secretKey: "" # Fill
 # R38IDENT-FU-8 (ADR-KEY-02 D8): the app reads secretKey from a file in a Secret volume (SECRET_KEY_FILE), not from an
 # environment variable, so it does not show in the pod spec's environment or the process environment. The key and the
-# Secret are the same either way; false goes back to the variable. An image without secret-key-file in
-# image.capabilities gets the variable whatever this says.
+# Secret are the same either way; false goes back to the variable. An image that cannot read the file (see
+# image.capabilities) gets the variable whatever this says.
 secretKeyAsFile: true
 # With config.sandboxMode=broker (ADR-KEY-02, SEC-D-03): the sandbox broker's own key. The broker pod sits beside a
 # privileged Docker daemon, so it never holds secretKey; the app seals what it needs under this key instead. Empty, the
@@ -1157,6 +1170,9 @@ mongodb:
       digest: "sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71"
       pullPolicy: IfNotPresent
     cacheSizeGB: 1
+    # A Secret of yours holding the replica set keyfile under `keyfile`. Empty: the chart generates one, which
+    # `helm template` and GitOps tools render anew each time.
+    existingKeyfileSecret: ""
     # mongod keeps the open-file limit it is started with and asks for 64000;
     # the container raises its soft limit to this, within the node's hard limit.
     openFiles: 64000
@@ -1205,14 +1221,25 @@ mongodb:
         - ALL
   auth:
     enabled: true
+    # With existingSecrets or externalSecrets, set this to the app's secret name so MongoDB and the app use one
+    # password (README, "The bundled MongoDB and Redis").
+    existingSecret: ""
+    # Application users the Bitnami subchart creates (usernames, passwords and databases, one entry each). None by
+    # default: the app logs in as rootUser.
+    usernames: []
+    passwords: []
     rootUser: "root"  # MongoDB root username for application
     # rootPassword: ""  # Set via --set mongodb.auth.rootPassword=<password> or use external secret
     # password: ""  # Set via --set mongodb.auth.password=<password> or use external secret
     # database: pipeshub
   persistence:
     enabled: true
+    # "keep" leaves the standalone server's volume behind at `helm uninstall` (a replica set's volumes stay anyway).
+    resourcePolicy: ""
     storageClass: "" # Fill
     size: 8Gi
+  # Standalone only: run it as a StatefulSet, whose volume `helm uninstall` leaves, instead of a Deployment.
+  useStatefulSet: false
   arbiter:
     enabled: true  # Provides the quorum vote without storing a full data copy
   podSecurityContext:
@@ -1308,6 +1335,9 @@ redis:
     quorum: 2
   auth:
     enabled: true
+    # As mongodb.auth.existingSecret.
+    existingSecret: ""
+    existingSecretPasswordKey: ""
     # password: ""  # Set via --set redis.auth.password=<password> or use external secret
   persistence:
     enabled: true
@@ -1404,6 +1434,14 @@ etcd:
     tag: v3.5.17
     digest: "sha256:a055da833a7c013b836ed0822e8ec1f99b059658be255ad8d0fcd31b635ae3d6"
     pullPolicy: IfNotPresent
+  # Your own TLS Secrets (tls.crt, tls.key, ca.crt; one CA), all three or none. Empty: the chart generates them,
+  # which `helm template` and GitOps tools render anew each time. The server certificate needs the names
+  # <release fullname>-etcd and localhost, and the address 127.0.0.1.
+  tls:
+    existingSecrets:
+      server: ""
+      app: ""
+      sandboxBroker: ""
   persistence:
     enabled: true
     accessModes:

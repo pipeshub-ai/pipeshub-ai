@@ -56,11 +56,40 @@ Usage: include "pipeshub-ai.etcdTls.state" . | fromYaml
 {{- include "pipeshub-ai.etcdTls.decide" (dict "kept" $kept "expected" 3 "now" (now | unixEpoch)) }}
 {{- end }}
 
+{{- /*
+"true" when etcd.tls.existingSecrets names your own Secrets: the chart then generates no certificate, so the render is
+the same every time. All three or none, and none of them a Secret the chart writes (the upgrade would delete it).
+*/ -}}
+{{- define "pipeshub-ai.etcdTls.supplied" -}}
+{{- $given := ((.Values.etcd.tls | default dict).existingSecrets) | default dict -}}
+{{- $set := compact (list $given.server $given.app $given.sandboxBroker) -}}
+{{- if $set -}}
+{{- if ne (len $set) 3 -}}
+{{- fail "etcd.tls.existingSecrets needs all of server, app and sandboxBroker (one CA signs all three), or none" -}}
+{{- end -}}
+{{- $fullname := include "pipeshub-ai.fullname" . -}}
+{{- range $own := list "etcd-server-tls" "etcd-client-pipeshub-ai" "etcd-client-sandbox-broker" -}}
+{{- if has (printf "%s-%s" $fullname $own) $set -}}
+{{- fail (printf "etcd.tls.existingSecrets names %s-%s, a Secret this chart writes, which the upgrade would delete. Copy it to a Secret with another name." $fullname $own) -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
 {{- define "pipeshub-ai.etcdTls.names" -}}
+{{- if include "pipeshub-ai.etcdTls.supplied" . -}}
+{{- with .Values.etcd.tls.existingSecrets -}}
+server: {{ .server }}
+pipeshub-ai: {{ .app }}
+sandbox-broker: {{ .sandboxBroker }}
+{{- end -}}
+{{- else -}}
 {{- $fullname := include "pipeshub-ai.fullname" . -}}
 server: {{ printf "%s-etcd-server-tls" $fullname }}
 pipeshub-ai: {{ printf "%s-etcd-client-pipeshub-ai" $fullname }}
 sandbox-broker: {{ printf "%s-etcd-client-sandbox-broker" $fullname }}
+{{- end -}}
 {{- end }}
 
 {{- /*
@@ -68,7 +97,7 @@ A pod annotation that changes exactly when the set is reissued, so the pods that
 restart onto the new set together. Usage: include "pipeshub-ai.etcdTls.podAnnotation" .
 */ -}}
 {{- define "pipeshub-ai.etcdTls.podAnnotation" -}}
-{{- if .Values.etcd.enabled -}}
+{{- if and .Values.etcd.enabled (not (include "pipeshub-ai.etcdTls.supplied" .)) -}}
 pipeshub.ai/etcd-tls-not-after: {{ (include "pipeshub-ai.etcdTls.state" . | fromYaml).notAfter | quote }}
 {{- end -}}
 {{- end }}

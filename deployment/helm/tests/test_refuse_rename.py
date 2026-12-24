@@ -78,7 +78,7 @@ class RenameDecision(unittest.TestCase):
         found = [{"name": "old-app", "role": "app"}, {"name": "old-app-qdrant", "role": "qdrant"}]
         out = self.render(found)
         self.assertNotEqual(out.returncode, 0)
-        for text in ('"old-app"', f'"{FULLNAME}"', "allowRename=true", "fullnameOverride"):
+        for text in ('"old-app"', f'"{FULLNAME}"', "allowRename=true", "fullnameOverride", "secretKey"):
             self.assertIn(text, out.stderr)
 
     def test_rr_1_one_renamed_store_alone_fails(self) -> None:

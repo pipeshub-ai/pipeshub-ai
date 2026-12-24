@@ -65,9 +65,8 @@ spec:
       # RuntimeClass rather than on the node (see sandbox.runtimeClassName).
       runtimeClassName: {{ . | quote }}
       {{- end }}
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
+      {{- with include "pipeshub-ai.imagePullSecrets" . }}
+      {{- . | nindent 6 }}
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}

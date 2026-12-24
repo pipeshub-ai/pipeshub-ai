@@ -152,6 +152,23 @@ agentHarness.engineImageRegistry, else global.imageRegistry.
 {{- end }}
 
 {{/*
+The pull secrets of every pod the chart templates itself: global.imagePullSecrets (which the bundled Bitnami charts
+read too) and imagePullSecrets, each a name or {name: ...}. Empty when there are none.
+*/}}
+{{- define "pipeshub-ai.imagePullSecrets" -}}
+{{- $names := list -}}
+{{- range concat (.Values.global.imagePullSecrets | default list) (.Values.imagePullSecrets | default list) -}}
+{{- if kindIs "map" . -}}{{- $names = append $names .name -}}{{- else -}}{{- $names = append $names . -}}{{- end -}}
+{{- end -}}
+{{- with uniq $names -}}
+imagePullSecrets:
+{{- range . }}
+  - name: {{ . | quote }}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Service account name helper
 */}}
 {{- define "pipeshub-ai.serviceAccountName" -}}
@@ -257,7 +274,7 @@ Get the name of the secret containing MongoDB credentials
 {{- if .Values.secretManagement.existingSecrets.enabled }}
 {{- .Values.secretManagement.existingSecrets.mongodbSecretName | default (include "pipeshub-ai.secretName" .) }}
 {{- else }}
-{{- printf "%s-secrets" (include "pipeshub-ai.fullname" .) }}
+{{- include "pipeshub-ai.secretName" . }}
 {{- end }}
 {{- end }}
 
@@ -268,7 +285,7 @@ Get the name of the secret containing Redis credentials
 {{- if .Values.secretManagement.existingSecrets.enabled }}
 {{- .Values.secretManagement.existingSecrets.redisSecretName | default (include "pipeshub-ai.secretName" .) }}
 {{- else }}
-{{- printf "%s-secrets" (include "pipeshub-ai.fullname" .) }}
+{{- include "pipeshub-ai.secretName" . }}
 {{- end }}
 {{- end }}
 
@@ -279,7 +296,7 @@ Get the name of the secret containing Neo4j credentials
 {{- if .Values.secretManagement.existingSecrets.enabled }}
 {{- .Values.secretManagement.existingSecrets.neo4jSecretName | default (include "pipeshub-ai.secretName" .) }}
 {{- else }}
-{{- printf "%s-secrets" (include "pipeshub-ai.fullname" .) }}
+{{- include "pipeshub-ai.secretName" . }}
 {{- end }}
 {{- end }}
 
@@ -290,7 +307,7 @@ Get the name of the secret containing ArangoDB credentials
 {{- if .Values.secretManagement.existingSecrets.enabled }}
 {{- .Values.secretManagement.existingSecrets.arangoSecretName | default (include "pipeshub-ai.secretName" .) }}
 {{- else }}
-{{- printf "%s-secrets" (include "pipeshub-ai.fullname" .) }}
+{{- include "pipeshub-ai.secretName" . }}
 {{- end }}
 {{- end }}
 
@@ -301,9 +318,223 @@ Get the name of the secret containing Qdrant credentials
 {{- if .Values.secretManagement.existingSecrets.enabled }}
 {{- .Values.secretManagement.existingSecrets.qdrantSecretName | default (include "pipeshub-ai.secretName" .) }}
 {{- else }}
-{{- printf "%s-secrets" (include "pipeshub-ai.fullname" .) }}
+{{- include "pipeshub-ai.secretName" . }}
 {{- end }}
 {{- end }}
+
+{{/*
+A Secret in the release's namespace as JSON, "{}" when there is none (always under `helm template`).
+Usage: include "pipeshub-ai.live.secret" (dict "root" . "name" "x") | fromJson
+*/}}
+{{- define "pipeshub-ai.live.secret" -}}
+{{- lookup "v1" "Secret" .root.Release.Namespace .name | toJson -}}
+{{- end -}}
+
+{{/* One key of a live Secret, still base64; "" when the Secret or the key is not there. */}}
+{{- define "pipeshub-ai.liveValue" -}}
+{{- $secret := include "pipeshub-ai.live.secret" . | fromJson -}}
+{{- index ($secret.data | default dict) .key | default "" -}}
+{{- end -}}
+
+{{/*
+The SECRET_KEY of a release whose Secret the chart writes: secretKey, else the one its Secret already holds (kept
+by an upgrade, and by `helm uninstall` for the next install).
+*/}}
+{{- define "pipeshub-ai.secretKey" -}}
+{{- if .Values.secretKey -}}
+{{- /* A number in a values file prints as 1.234567e+06, which would be another key. */ -}}
+{{- /* typeIs, not kindIs: Helm 3.18.0 reads numbers in the chart's values.yaml as json.Number, a string kind. */ -}}
+{{- if not (typeIs "string" .Values.secretKey) -}}
+{{- fail "secretKey must be a string: put it in quotes in the values file, or pass it with --set-string" -}}
+{{- end -}}
+{{- .Values.secretKey -}}
+{{- else -}}
+{{- include "pipeshub-ai.liveValue" (dict "root" . "name" (printf "%s-secrets" (include "pipeshub-ai.fullname" .)) "key" "secret-key") | b64dec -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses to overwrite what the release's Secret holds with a value that loses data. A different secretKey is refused on
+an install (which finds the Secret an uninstalled release kept) and on an upgrade, unless secretKeyPrevious or
+secretKeyNext names the held key: that is a rotation. The passwords the data volumes were written with are checked on
+an install only; on a running release they may be changed on purpose. Nothing is checked without a cluster to read.
+*/}}
+{{- define "pipeshub-ai.validateKeptSecret" -}}
+{{- $name := printf "%s-secrets" (include "pipeshub-ai.fullname" .) -}}
+{{- $kept := include "pipeshub-ai.liveValue" (dict "root" . "name" $name "key" "secret-key") -}}
+{{- $given := get (.Values.extraSecretData | default dict) "secret-key" | default .Values.secretKey -}}
+{{- if and $given $kept (ne ($given | toString | b64enc) $kept) -}}
+{{- if not (or (eq (.Values.secretKeyPrevious | toString | b64enc) $kept) (eq (.Values.secretKeyNext | toString | b64enc) $kept)) -}}
+{{- fail (printf "Secret %s holds a different secret-key, and replacing it would make the stored credentials unreadable. Leave secretKey empty to keep it, or rotate with secretKeyPrevious (docs/secret-key-rotation.md). Only if the data is to be discarded: delete that Secret and the release's PersistentVolumeClaims." $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Release.IsInstall -}}
+{{- $given := dict "mongodb-password" (ternary .Values.mongodb.auth.rootPassword "" (.Values.mongodb.auth.enabled | default false)) "neo4j-password" (ternary .Values.neo4j.auth.password "" (.Values.neo4j.enabled | default false)) "arango-password" (ternary .Values.arango.auth.rootPassword "" (.Values.arango.enabled | default false)) -}}
+{{- range $key, $value := $given -}}
+{{- $held := include "pipeshub-ai.liveValue" (dict "root" $ "name" $name "key" $key) -}}
+{{- if and $value $held (ne ($value | toString | b64enc) $held) -}}
+{{- fail (printf "Secret %s from an earlier install of this release holds a different %s, which its data volume was written with. Pass the earlier value. Only if the data is to be discarded: delete that Secret and the release's PersistentVolumeClaims." $name $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The key the app reads the bundled MongoDB's password from. When the subchart reads the app's own Secret
+(mongodb.auth.existingSecret), both read the root password's key. With mongodb.auth.usernames the app may log in as
+one of those users, so its own key stays.
+*/}}
+{{- define "pipeshub-ai.mongodbPasswordKey" -}}
+{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.mongodb.enabled (not .Values.mongodb.auth.usernames) (eq (.Values.mongodb.auth.existingSecret | default "") (include "pipeshub-ai.mongodbSecretName" .)) -}}
+mongodb-root-password
+{{- else -}}
+mongodb-password
+{{- end -}}
+{{- end -}}
+
+{{/* The key of the Redis password in the app's Secret: the one the bundled Redis reads, when it reads that Secret. */}}
+{{- define "pipeshub-ai.redisPasswordKey" -}}
+{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.redis.enabled (eq (.Values.redis.auth.existingSecret | default "") (include "pipeshub-ai.redisSecretName" .)) -}}
+{{- .Values.redis.auth.existingSecretPasswordKey | default "redis-password" -}}
+{{- else -}}
+redis-password
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses an upgrade that would delete a Secret still in use: the chart's own app Secret once existingSecrets or
+externalSecrets replaces it, and the bundled MongoDB's or Redis's once its existingSecret is set and names that
+Secret. Helm spares an object whose live copy is annotated helm.sh/resource-policy=keep. Only a render that reads the
+cluster can check: `helm template` and Argo CD see no live Secret.
+*/}}
+{{- define "pipeshub-ai.validateDroppedSecrets" -}}
+{{- if .Release.IsUpgrade -}}
+{{- $root := . -}}
+{{- if not (include "pipeshub-ai.createSecrets" .) -}}
+{{- include "pipeshub-ai.refuseDroppedSecret" (dict "root" . "name" (printf "%s-secrets" (include "pipeshub-ai.fullname" .))) -}}
+{{- end -}}
+{{- $used := list .Values.mongodb.auth.existingSecret .Values.redis.auth.existingSecret -}}
+{{- if not (include "pipeshub-ai.createSecrets" .) -}}
+{{- $used = concat $used (list (include "pipeshub-ai.mongodbSecretName" .) (include "pipeshub-ai.redisSecretName" .)) -}}
+{{- end -}}
+{{- if not .Values.secretManagement.externalSecrets.enabled -}}
+{{- $mounted := list (include "pipeshub-ai.secretName" .) (include "pipeshub-ai.neo4jSecretName" .) (include "pipeshub-ai.arangoSecretName" .) (include "pipeshub-ai.qdrantSecretName" .) -}}
+{{- range $name := concat $mounted $used | compact | uniq -}}
+{{- include "pipeshub-ai.refuseOwnedSecret" (dict "root" $root "name" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- range $store := list "mongodb" "redis" -}}
+{{- $values := index $root.Values $store -}}
+{{- $name := printf "%s-%s" $root.Release.Name $store -}}
+{{- if and $values.enabled $values.auth.existingSecret (has $name $used) -}}
+{{- include "pipeshub-ai.refuseDroppedSecret" (dict "root" $root "name" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* A live ExternalSecret as JSON, "{}" when there is none. Usage: (dict "root" . "apiVersion" "x" "name" "y") */}}
+{{- define "pipeshub-ai.live.externalSecret" -}}
+{{- lookup .apiVersion "ExternalSecret" .root.Release.Namespace .name | toJson -}}
+{{- end -}}
+
+{{/*
+Fails when the live Secret belongs to this release's ExternalSecret and the render no longer has it: Kubernetes
+deletes an owned Secret with its owner. An ExternalSecret of yours, or one annotated to be kept, stays.
+Usage: include "pipeshub-ai.refuseOwnedSecret" (dict "root" . "name" "x")
+*/}}
+{{- define "pipeshub-ai.refuseOwnedSecret" -}}
+{{- $root := .root -}}
+{{- $name := .name -}}
+{{- $chartOwn := printf "%s-externalsecret" (include "pipeshub-ai.fullname" $root) -}}
+{{- $metadata := (include "pipeshub-ai.live.secret" . | fromJson).metadata | default dict -}}
+{{- range $owner := $metadata.ownerReferences | default list -}}
+{{- if and (eq $owner.kind "ExternalSecret") (eq $owner.name $chartOwn) -}}
+{{- $liveOwner := include "pipeshub-ai.live.externalSecret" (dict "root" $root "apiVersion" $owner.apiVersion "name" $owner.name) | fromJson -}}
+{{- $annotations := ($liveOwner.metadata | default dict).annotations | default dict -}}
+{{- if and (eq (index $annotations "meta.helm.sh/release-name" | default "") $root.Release.Name) (eq (index $annotations "meta.helm.sh/release-namespace" | default "") $root.Release.Namespace) (ne (index $annotations "helm.sh/resource-policy" | default "") "keep") -}}
+{{- fail (printf "Secret %s belongs to ExternalSecret %s, which this upgrade removes, so Kubernetes would delete the Secret. Save a copy of the Secret first: (umask 077; kubectl get secret %s --namespace %s -o yaml > %s-backup.yaml). Then release it, and upgrade again: kubectl delete externalsecret %s --namespace %s --cascade=orphan. Without --cascade=orphan that command deletes the Secret." $name $owner.name $name $root.Release.Namespace $name $owner.name $root.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Fails when this release's Helm wrote the live Secret and would delete it. External Secrets copies the release's
+annotations onto the Secrets it writes, so a Secret with an owner or with its marks is not one of Helm's.
+Usage: include "pipeshub-ai.refuseDroppedSecret" (dict "root" . "name" "x")
+*/}}
+{{- define "pipeshub-ai.refuseDroppedSecret" -}}
+{{- $metadata := (include "pipeshub-ai.live.secret" . | fromJson).metadata | default dict -}}
+{{- $annotations := $metadata.annotations | default dict -}}
+{{- $external := $metadata.ownerReferences -}}
+{{- range $key, $_ := merge (dict) $annotations ($metadata.labels | default dict) -}}
+{{- if hasPrefix "reconcile.external-secrets.io/" $key -}}{{- $external = true -}}{{- end -}}
+{{- end -}}
+{{- $ours := and (eq (index $annotations "meta.helm.sh/release-name" | default "") .root.Release.Name) (eq (index $annotations "meta.helm.sh/release-namespace" | default "") .root.Release.Namespace) -}}
+{{- if and $ours (not $external) (ne (index $annotations "helm.sh/resource-policy" | default "") "keep") -}}
+{{- fail (printf "This upgrade stops writing Secret %s, so Helm would delete it. Keep it first, then upgrade again: kubectl annotate secret %s --namespace %s helm.sh/resource-policy=keep" .name .name .root.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+With existingSecrets or externalSecrets the app's passwords come from your Secret, and the bundled Bitnami MongoDB
+and Redis generate their own unless told otherwise. Passes when both read the same Secret and key, when the
+password is given to the subchart and no live Secret contradicts it, or when the live Secrets hold the same value.
+*/}}
+{{- define "pipeshub-ai.validateBundledStoreSecrets" -}}
+{{- if not (include "pipeshub-ai.createSecrets" .) -}}
+{{- if and .Values.mongodb.enabled .Values.mongodb.auth.enabled -}}
+{{- $app := include "pipeshub-ai.mongodbSecretName" . -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" (include "pipeshub-ai.mongodbPasswordKey" .) "existingSecret" .Values.mongodb.auth.existingSecret "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "usernames" .Values.mongodb.auth.usernames "userPasswords" .Values.mongodb.auth.passwords "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
+{{- end -}}
+{{- if and .Values.redis.enabled .Values.redis.auth.enabled -}}
+{{- $app := include "pipeshub-ai.redisSecretName" . -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "Redis" "appSecret" $app "appKey" (include "pipeshub-ai.redisPasswordKey" .) "existingSecret" .Values.redis.auth.existingSecret "storeKey" (.Values.redis.auth.existingSecretPasswordKey | default "redis-password") "password" .Values.redis.auth.password "ownSecret" (printf "%s-redis" .Release.Name) "fix" (printf "Set redis.auth.existingSecret=%s, so Redis reads redis-password from the Secret the app reads. On an existing release put the running password from Secret %s-redis in it first, or restart the app and Redis together" $app .Release.Name)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.checkStorePassword" -}}
+{{- $same := and (eq (.existingSecret | default "") .appSecret) (or (eq .store "MongoDB") (eq .appKey .storeKey)) -}}
+{{- if not $same -}}
+{{- $appValue := include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" .appKey) -}}
+{{- $storeValue := "" -}}
+{{- if .existingSecret -}}
+{{- $storeValue = include "pipeshub-ai.liveValue" (dict "root" .root "name" .existingSecret "key" .storeKey) -}}
+{{- else if .password -}}
+{{- $storeValue = .password | toString | b64enc -}}
+{{- else -}}
+{{- $storeValue = include "pipeshub-ai.liveValue" (dict "root" .root "name" .ownSecret "key" .storeKey) -}}
+{{- end -}}
+{{- $given := and (not .existingSecret) .password -}}
+{{- $agree := and $appValue (eq $appValue $storeValue) -}}
+{{- /* With mongodb.auth.usernames the app may log in as one of those users: their passwords count too. */ -}}
+{{- if .usernames -}}
+{{- if .password -}}{{- $given = not .existingSecret -}}{{- end -}}
+{{- $users := list -}}
+{{- if and .userPasswords (not .existingSecret) -}}
+{{- $users = .userPasswords -}}
+{{- $given = true -}}
+{{- else -}}
+{{- $held := include "pipeshub-ai.liveValue" (dict "root" .root "name" (.existingSecret | default .ownSecret) "key" "mongodb-passwords") -}}
+{{- if $held -}}{{- $users = splitList "," ($held | b64dec) -}}{{- end -}}
+{{- end -}}
+{{- range $users -}}
+{{- if and $appValue (eq ($appValue | b64dec) (. | toString)) -}}{{- $agree = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The override covers only a Secret you name for the store, and only when neither value can be read. */ -}}
+{{- $trusted := and .root.Values.secretManagement.allowSeparateStoreSecrets .existingSecret (not $appValue) (not $storeValue) -}}
+{{- if not (or $agree (and $given (not $appValue)) $trusted) -}}
+{{- $override := "" -}}
+{{- if and .existingSecret (not $appValue) (not $storeValue) -}}
+{{- $override = " If the two Secrets already hold the same password and this render cannot read them (helm template, Argo CD), set secretManagement.allowSeparateStoreSecrets=true" -}}
+{{- end -}}
+{{- fail (printf "The app reads the %s password from Secret %s, and the bundled %s would not use it. %s.%s" .store .appSecret .store .fix $override) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 Qdrant API key for the chart-created Secret: qdrant.apiKey, else the key this
@@ -329,7 +560,7 @@ Keyed with secretKey (required whenever the chart creates the Secret) so
 anyone who can read pod specs cannot brute-force a weak key offline.
 */}}
 {{- define "pipeshub-ai.qdrantApiKeyChecksum" -}}
-{{- printf "%s:%s" (required "secretKey is required" .Values.secretKey | toString) (include "pipeshub-ai.qdrantApiKey" .) | sha256sum | trunc 16 -}}
+{{- printf "%s:%s" (required "secretKey is required" (include "pipeshub-ai.secretKey" .)) (include "pipeshub-ai.qdrantApiKey" .) | sha256sum | trunc 16 -}}
 {{- end -}}
 
 {{/*
@@ -339,10 +570,12 @@ This helper is called during template rendering to fail fast with clear error me
 {{- define "pipeshub-ai.validateRequiredSecrets" -}}
 {{- if not .Values.secretManagement.externalSecrets.enabled }}
   {{- if not .Values.secretManagement.existingSecrets.enabled }}
-    {{- if not .Values.secretKey }}
+    {{- if not (include "pipeshub-ai.secretKey" .) }}
       {{- fail "secretKey is required when not using external secrets or existing secrets. Generate with: openssl rand -hex 32" }}
     {{- end }}
     
+    {{- include "pipeshub-ai.validateKeptSecret" . }}
+
     {{- /* Validate MongoDB credentials */ -}}
     {{- if and .Values.mongodb.auth.enabled (not .Values.mongodb.auth.rootPassword) }}
       {{- fail "mongodb.auth.rootPassword is required when MongoDB auth is enabled. Set via --set mongodb.auth.rootPassword=<password>" }}
@@ -393,6 +626,9 @@ This helper is called during template rendering to fail fast with clear error me
     {{- fail "secretManagement.existingSecrets.appSecretName is required when existingSecrets is enabled" }}
   {{- end }}
 {{- end }}
+
+{{- include "pipeshub-ai.validateDroppedSecrets" . }}
+{{- include "pipeshub-ai.validateBundledStoreSecrets" . }}
 
 {{- /* Validate persistence vs replica count
        The main app Deployment shares ONE PVC across all pods. With a ReadWriteOnce
@@ -1088,7 +1324,7 @@ The volume and mount behind etcdEnv. Call the volume with (dict "root" . "client
 {{- if .root.Values.etcd.enabled }}
 - name: etcd-tls
   secret:
-    secretName: {{ include "pipeshub-ai.fullname" .root }}-etcd-client-{{ .client }}
+    secretName: {{ index (include "pipeshub-ai.etcdTls.names" .root | fromYaml) .client }}
     defaultMode: 0440
 {{- end }}
 {{- end -}}
@@ -1266,7 +1502,7 @@ component derives its own Redis ACL login from its key.
   valueFrom:
     secretKeyRef:
       name: {{ include "pipeshub-ai.redisSecretName" $root }}
-      key: redis-password
+      key: {{ include "pipeshub-ai.redisPasswordKey" $root }}
 - name: REDIS_URL
   value: "{{ get $redis "scheme" }}://:$(REDIS_PASSWORD)@{{ get $redis "target" }}"
 {{- else }}
@@ -1727,8 +1963,32 @@ Whether the app image can run a capability (its `ai.pipeshub.capabilities` label
 Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 */}}
 {{- define "pipeshub-ai.imageCan" -}}
-{{- $caps := splitList "," (.root.Values.image.capabilities | default "" | toString | replace " " "" | lower) -}}
+{{- $listed := .root.Values.image.capabilities | default "" | toString | replace " " "" | lower -}}
+{{- if not (typeIs "string" (.root.Values.image.capabilities | default "")) -}}
+{{- fail "image.capabilities must be a comma-separated string, for example auto,live-probes" -}}
+{{- end -}}
+{{- $caps := splitList "," $listed -}}
+{{- if has "auto" $caps -}}
+{{- $caps = concat $caps (list "sandbox-broker" "agent-harness") -}}
+{{- if include "pipeshub-ai.tagReadsKeyFile" .root -}}{{- $caps = append $caps "secret-key-file" -}}{{- end -}}
+{{- end -}}
 {{- if has .cap $caps }}true{{ end -}}
+{{- end -}}
+
+{{/*
+"true" when the image tag names a release that reads SECRET_KEY_FILE, which releases up to 1.3 do not. A moving or
+custom tag, or a digest alone, says nothing, and the variable is read by every image.
+*/}}
+{{- define "pipeshub-ai.tagReadsKeyFile" -}}
+{{- $digestOnly := and .Values.image.digest (not .Values.image.tag) -}}
+{{- $version := .Values.image.tag | default .Chart.AppVersion | toString | trimSuffix "-slim" | trimPrefix "v" -}}
+{{- /* A semantic version with a one-digit major: a date (2024.10.15, 24.12.1) is not a release. */ -}}
+{{- $number := "(0|[1-9][0-9]{0,8})" -}}
+{{- $part := "(0|[1-9][0-9]{0,8}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)" -}}
+{{- $release := printf "^(0|[1-9])\\.%s\\.%s(-%s(\\.%s)*)?$" $number $number $part $part -}}
+{{- if and (not $digestOnly) (regexMatch $release $version) -}}
+{{- if semverCompare ">=1.4.0-0" $version }}true{{ end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -2930,7 +3190,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               valueFrom:
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.mongodbSecretName" . }}
-                  key: mongodb-password
+                  key: {{ include "pipeshub-ai.mongodbPasswordKey" . }}
             {{- if include "pipeshub-ai.mongodbBuiltinTls" . }}
             {{- $mongoRsParam = printf "%s&tls=true&tlsCAFile=%s" $mongoRsParam (include "pipeshub-ai.storeTlsCaPath" .) }}
             {{- end }}

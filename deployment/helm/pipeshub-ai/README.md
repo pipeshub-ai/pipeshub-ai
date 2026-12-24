@@ -114,6 +114,7 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --namespace pipeshub --create-namespace \
   -f ./deployment/helm/pipeshub-ai/values-cloud.yaml \
   --set hardened=true \
+  --set config.sandboxMode=off \
   --set global.storageClass=<block-class> \
   --set persistence.storageClass=<rwx-class> \
   --set ingress.className=<alb|gce|nginx> \
@@ -131,6 +132,9 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set "mongodb.auth.passwords[0]=..." \
   --set "mongodb.auth.databases[0]=pipeshub"
 ```
+
+`config.sandboxMode=off` turns code execution off. To turn it on, replace that flag with one of the choices in
+[Coding sandbox](#coding-sandbox); without one of them the chart refuses to install with `hardened=true`.
 
 The ingress template defaults `serviceName` to the chart's rendered Service
 name and `port` to `3001`, so you do not need to override either unless you
@@ -430,7 +434,7 @@ openssl rand -hex 32
 On a later `helm upgrade` against the cluster you may leave `qdrant.apiKey`
 unset: the chart reuses the key already in `<release fullname>-secrets`
 (or `pipeshub-ai-secrets` for the release name used above). `helm template`,
-`--dry-run=client`, Argo CD and Flux cannot read the cluster, so they need the
+`--dry-run=client` and Argo CD cannot read the cluster, so they need the
 key in values every time.
 
 ### Upgrading a release that still uses `api_key`
@@ -734,6 +738,9 @@ memory report and the layout autotuner (`docs/deployment/vector-storage-autotune
 
 ## Secret Management Modes
 
+The examples below show the secret flags only: add them to your install command from step 2a or 2b, in place of the
+passwords it passes.
+
 - `inline` (default): chart creates Kubernetes Secret from values
 - `existingSecrets`: reference pre-created Kubernetes Secret names
 - `externalSecrets`: use External Secrets Operator to create target secret
@@ -742,21 +749,28 @@ memory report and the layout autotuner (`docs/deployment/vector-storage-autotune
 
 ```bash
 helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
+  ... \
   --set secretManagement.existingSecrets.enabled=true \
   --set secretManagement.existingSecrets.appSecretName="pipeshub-secrets" \
   --set secretManagement.existingSecrets.mongodbSecretName="pipeshub-secrets" \
   --set secretManagement.existingSecrets.redisSecretName="pipeshub-secrets" \
   --set secretManagement.existingSecrets.neo4jSecretName="pipeshub-secrets" \
-  --set secretManagement.existingSecrets.qdrantSecretName="pipeshub-secrets"
+  --set secretManagement.existingSecrets.qdrantSecretName="pipeshub-secrets" \
+  --set mongodb.auth.existingSecret="pipeshub-secrets" \
+  --set redis.auth.existingSecret="pipeshub-secrets"
 ```
 
 The Secret must hold a random `qdrant-api-key` (for example
 `openssl rand -hex 32`). The chart does not check its value.
 
+With the bundled MongoDB and Redis (the default, `local` and `cloud` presets), add the flags in
+[The bundled MongoDB and Redis](#the-bundled-mongodb-and-redis); the render refuses without them.
+
 ### External Secrets Example
 
 ```bash
 helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
+  ... \
   --set secretManagement.externalSecrets.enabled=true \
   --set secretManagement.externalSecrets.secretStoreRef.name="cluster-secrets" \
   --set secretManagement.externalSecrets.remoteRefs.secretKey="pipeshub/secret-key" \
@@ -764,8 +778,115 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set secretManagement.externalSecrets.remoteRefs.mongodbPassword="pipeshub/mongodb/password" \
   --set secretManagement.externalSecrets.remoteRefs.redisPassword="pipeshub/redis/password" \
   --set secretManagement.externalSecrets.remoteRefs.neo4jPassword="pipeshub/neo4j/password" \
-  --set secretManagement.externalSecrets.remoteRefs.qdrantApiKey="pipeshub/qdrant/api-key"
+  --set secretManagement.externalSecrets.remoteRefs.qdrantApiKey="pipeshub/qdrant/api-key" \
+  --set secretManagement.externalSecrets.remoteRefs.mongodbReplicaSetKey="pipeshub/mongodb/replica-set-key" \
+  --set mongodb.auth.existingSecret="pipeshub-ai-secrets" \
+  --set redis.auth.existingSecret="pipeshub-ai-secrets"
 ```
+
+The last three lines are for the bundled MongoDB and Redis; `pipeshub-ai-secrets` is the Secret the operator creates
+for this release name (`externalSecrets.targetSecretName` when you set it).
+
+### The bundled MongoDB and Redis
+
+The Bitnami subcharts generate their own passwords unless told which Secret to read, so with `existingSecrets` or
+`externalSecrets` the render fails until they match the app:
+
+- `mongodb.auth.existingSecret=<the app's MongoDB Secret>`. It needs `mongodb-username` (`mongodb.auth.rootUser`,
+  `root`), `mongodb-password`, `mongodb-root-password` with the same value, and for a replica set
+  `mongodb-replica-set-key`. With `externalSecrets` the chart maps the root password from `remoteRefs.mongodbPassword`
+  and the key from `remoteRefs.mongodbReplicaSetKey`.
+  Leave `mongodb.auth.usernames` unset; with it the Secret also needs `mongodb-passwords`.
+- `redis.auth.existingSecret=<the app's Redis Secret>` (key `redis-password`, or `redis.auth.existingSecretPasswordKey`).
+
+Passing the same password as `mongodb.auth.rootPassword` / `redis.auth.password` is also accepted. **On a release that
+already runs**, the upgrade deletes the subchart's own Secret (`<release>-mongodb`, `<release>-redis`): copy
+`mongodb-replica-set-key` and the passwords into yours first. A replica set whose members hold different keys cannot
+keep a primary.
+
+A store may read a Secret of its own, as long as it holds the same password. The chart compares the two on the cluster;
+under `helm template` or Argo CD it cannot, and refuses unless `secretManagement.allowSeparateStoreSecrets=true`.
+
+### Switching a running release to your own Secrets
+
+An upgrade that stops writing a Secret deletes it. When that Secret is the chart's `<release fullname>-secrets`, or a
+bundled store's Secret that you name in `existingSecret`, the upgrade is refused until the live Secret is marked to be
+kept. The error prints the command:
+
+```bash
+kubectl annotate secret <name> --namespace <namespace> helm.sh/resource-policy=keep
+```
+
+`helm template` and Argo CD cannot see the live Secret, so there the chart checks nothing: run the command yourself, and
+stop the tool pruning the Secret (Argo CD: annotate it `argocd.argoproj.io/sync-options: Prune=false`), before the
+change. The check does not compare your Secret with the running one: give it the same `secretKey`, store passwords and
+`mongodb-replica-set-key` first.
+
+Leaving `externalSecrets` is different: the Secret belongs to the ExternalSecret, and Kubernetes deletes it with it. If
+the release still uses that Secret (the same name under `existingSecrets`, or back to inline values), the upgrade is
+refused until you release it. Save a copy of the Secret first; the file holds your keys, so keep it private. Do not leave
+out `--cascade=orphan`: without it the second command deletes the Secret.
+
+```bash
+(umask 077; kubectl get secret <name> --namespace <namespace> -o yaml > <name>-backup.yaml)
+kubectl delete externalsecret <release fullname>-externalsecret --namespace <namespace> --cascade=orphan
+```
+
+Argo CD does not stop this change, and would delete the Secret when it prunes the ExternalSecret. Pause automatic sync,
+run the two commands, and only then sync the change.
+
+When you go back to inline values, pass the `secretKey` the app runs now. Left empty, the chart takes whatever its
+`<release fullname>-secrets` holds, which after `existingSecrets` can be an older key.
+
+## Uninstall and reinstall
+
+`helm uninstall` leaves the Secret the chart wrote (`<release fullname>-secrets`, which holds `secretKey`), the app's
+file volume and, when used, the ArangoDB and etcd volumes (`helm.sh/resource-policy: keep`). The StatefulSet volumes of
+the other stores stay too, as Kubernetes keeps them. Installing again under the same release name and namespace adopts
+them: leave `secretKey` empty to reuse the kept key, and pass the same store passwords. An install that passes a
+different MongoDB, Neo4j or ArangoDB password than the kept Secret holds is refused. A different `secretKey` is refused
+on an install and on an upgrade, unless `secretKeyPrevious` or `secretKeyNext` names the held key (a rotation). So the
+commands above, which generate `secretKey`, are for the first install: leave that flag out when you run them again.
+
+`helm uninstall` deletes the rest of the release: the workloads, Services, Ingress and the other Secrets it created
+(the MongoDB keyfile or replica set key, Kafka login, etcd certificates, the Secret External Secrets created from your store). The
+Secrets you created stay. A standalone Bitnami MongoDB (`mongodb.architecture=standalone`) keeps its volume only with
+`mongodb.persistence.resourcePolicy=keep`. The install notes list what this release keeps.
+
+The changed-key check reads the live Secret. It does not run under `helm template` or Argo CD, where a different
+`secretKey` is applied without a word, and it does not cover a move to `existingSecrets` or `externalSecrets`: put the
+same key in your Secret. Images up to 1.3 do not read `SECRET_KEY_PREVIOUS`, so rotate those only with the offline
+rewrite in [the rotation guide](../../../docs/secret-key-rotation.md).
+
+`helm rollback` runs none of these checks. It applies the old manifest: rolled back past a key rotation it writes the old
+key, and rolled back to a chart without the `keep` annotation it removes it, so a later `helm uninstall` deletes the key
+Secret. Back up the Secret before you roll back.
+
+To remove everything, delete the Secret and the PersistentVolumeClaims yourself. This destroys the data.
+
+## GitOps (Argo CD, Flux, `helm template`)
+
+`helm template` and Argo CD render without reading the cluster, so anything the chart would generate is new on every sync.
+Supply all of them; two renders are then identical. None of the checks against the running release happens there: **a
+changed `secretKey` is applied without a word, and the stored credentials can no longer be read** (see
+[Uninstall and reinstall](#uninstall-and-reinstall)).
+
+A Flux `HelmRelease` installs and upgrades through Helm itself, so the chart can read the cluster there. Supplying the
+values is still the way to have Git describe the release.
+
+| Value | When |
+| --- | --- |
+| `secretKey`, `qdrant.apiKey`, the store passwords | always (or `existingSecrets` / `externalSecrets`) |
+| `mongodb.auth.replicaSetKey` (`openssl rand -hex 32`), or `mongodb.auth.existingSecret` | bundled MongoDB replica set |
+| `mongodb.builtin.existingKeyfileSecret`: a Secret with `keyfile` (`openssl rand -base64 756`) | `mongodb.builtin.enabled` (the `eks` preset) |
+| `dockerProxyToken`, `dockerProxyBrokerToken` (`openssl rand -hex 32`) | `sandboxMode` `docker` or `broker` |
+| `sandboxBrokerComponentKey` (`openssl rand -base64 32`) | `sandboxMode=broker` |
+| `kafka.auth.password` | `messageBroker.type=kafka` |
+| `etcd.tls.existingSecrets.{server,app,sandboxBroker}` | `etcd.enabled` |
+
+On a release that Helm installed, copy the values it runs from its Secrets before you hand it to a GitOps tool:
+`secretKey` above all, then the store passwords, the keyfile and the replica set key. `existingKeyfileSecret` and `etcd.tls.existingSecrets` must name Secrets other
+than the chart's own.
 
 ## Coding sandbox
 
@@ -1204,9 +1325,10 @@ SMOKE_VARIANT=arangodb-redis bash deployment/helm/tests/kind_smoke.sh
 
 ## Production Checklist
 
-- Set all passwords, `secretKey` and `qdrant.apiKey` securely. The app reads `secretKey` from a file in a Secret
-  volume (`secretKeyAsFile: true`, the default; ADR-KEY-02 D8), so it is not in the pod's environment
-- Running an app image other than this chart's own: set `image.capabilities` to its `ai.pipeshub.capabilities` label
+- Set all passwords, `secretKey` and `qdrant.apiKey` securely. Where the image can, the app reads `secretKey` from a
+  file in a Secret volume (`secretKeyAsFile: true`, the default; ADR-KEY-02 D8), so it is not in the pod's environment.
+  Releases up to 1.3, and images the chart cannot tell apart (a moving or custom tag), get the `SECRET_KEY` variable
+- Running an app image the chart's `auto` does not describe: set `image.capabilities` to its `ai.pipeshub.capabilities` label
   (`docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}'`), or `none` for an
   image older than the label. The chart then renders only what that image runs: without `secret-key-file` the key is
   an environment variable, without `sandbox-broker` code runs on `docker` (and `config.sandboxMode=broker` is
