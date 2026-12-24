@@ -403,12 +403,58 @@ describe("the harness's checks of a person's own answers", () => {
         expect(await given({})).to.deep.equal(NONE)
       })
 
+      it('one searched that the question does not show counts, in a new chat and in the next turn', async () => {
+        const hidden = { appliedFilters: { kb: [] }, ...picks }
+        readable = ['kb-2']
+        rows = []
+        expect(await given({ sessionId: undefined, picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
+        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        expect(await given({ picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
+      })
+
+      it('so does a record named beside the filters', async () => {
+        readable = []
+        rows = []
+        const named = { appliedFilters: { kb: [] }, filters: {}, recordIds: ['rec-9'] }
+        expect(await given({ sessionId: undefined, picks: named })).to.deep.equal({ ...NONE, unopened: ['rec-9'] })
+      })
+
+      it("an agent's own source its question shows as not named by its asker does not count", async () => {
+        readable = []
+        rows = []
+        const node = { id: 'folder-1', name: 'Plans', nodeType: 'folder', mentioned: false }
+        const own = { appliedFilters: { kb: [], recordGroups: [node] }, filters: { kb: [], recordGroups: ['folder-1'] } }
+        expect(await given({ sessionId: undefined, agentKey: 'agent-1', picks: own })).to.deep.equal(NONE)
+      })
+
       it('a regenerate goes by what its stored question picked', async () => {
         const appliedFilters = { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb' }] }
         rows = [ask(1, 'budget?', { appliedFilters }), answer(2, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: { ...NONE, unopened: ['kb-1'] } })]
         expect((await given({ leaving: rows[1]!._id }))?.unopened).to.deep.equal(['kb-1'])
         readable = ['kb-1']
         expect(await given({ leaving: rows[1]!._id })).to.not.have.property('unopened')
+      })
+
+      it('a regenerate goes by the sources it is sent with too', async () => {
+        const appliedFilters = { kb: [{ id: 'kb-2', name: 'Plans', nodeType: 'kb' }] }
+        rows = [ask(1, 'budget?', { appliedFilters }), answer(2, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        readable = ['kb-2']
+        expect((await given({ leaving: rows[1]!._id, picks }))?.unopened).to.deep.equal(['kb-1'])
+        readable = ['kb-1', 'kb-2']
+        expect((await given({ leaving: rows[1]!._id, picks }))?.picked).to.deep.equal(['kb-1'])
+      })
+
+      it('so does one in a chat whose earlier answer they lost', async () => {
+        readable = ['kb-1', 'kb-2']
+        rows = [
+          ask(1, 'budget?'),
+          answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+          ask(3, 'and the plans?'),
+          answer(4, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: NONE }),
+        ]
+        const checked = await check({ leaving: rows[3]!._id, picks })
+        expect(checked?.withheld).to.not.equal(undefined)
+        expect(checked?.given.picked).to.deep.equal(['kb-1', 'kb-2'])
       })
 
       it('a check that cannot answer says nothing of them, so they count', async () => {

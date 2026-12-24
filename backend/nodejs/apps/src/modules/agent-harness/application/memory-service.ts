@@ -320,10 +320,13 @@ export class MemoryService {
     subject: RecallSubject,
     policy: MemoryPolicy,
   ): Promise<MemoryEntry[]> {
+    // Replaced memories and other conversations' ones are never served, so they never use up the limit.
     const own = await this.store.list(orgId, {
       ownerId: subject.actorId,
       scopes: OWN_SCOPES,
       statuses: ['accepted'],
+      current: true,
+      sessionOf: subject.sessionId,
       limit: MAX_MEMORY_LIST,
     });
     const agent =
@@ -332,6 +335,7 @@ export class MemoryService {
             agentKey: subject.agentKey,
             scopes: AGENT_SCOPES,
             statuses: ['accepted'],
+            current: true,
             limit: MAX_MEMORY_LIST,
           })
         : [];
@@ -1210,6 +1214,7 @@ export class MemoryService {
       ownerId: viewer.userId,
       scopes: OWN_SCOPES,
       ...(statuses !== undefined ? { statuses } : {}),
+      current: true,
       limit: MAX_MEMORY_LIST,
     });
     const visible = await this.visibleOwn(viewer, entries);

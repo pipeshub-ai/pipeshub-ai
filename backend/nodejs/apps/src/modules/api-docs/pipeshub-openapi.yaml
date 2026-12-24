@@ -1082,7 +1082,7 @@ components:
         permissionSync:
           type: object
           nullable: true
-          description: What the connectors are told. Null while no license has ever started here, which they read as allowed.
+          description: What the connectors are told. Null only until the first license check, moments after the first start.
           additionalProperties: false
           required: [allowed, until, status]
           properties:
@@ -1101,7 +1101,7 @@ components:
         upgradeGrace:
           type: object
           nullable: true
-          description: Set once license enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          description: Null until the first license check. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
           additionalProperties: false
           required: [endsAt, affected]
           properties:
@@ -1113,8 +1113,9 @@ components:
           description: |
             Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
-            above the seats, admins are warned for 14 days; after that new users are refused (those already here
-            keep working) until the count is back within the license, which clears `overSince`.
+            above the seats, admins are warned for 14 days; after that new users are refused and the paid
+            features stop (people already here keep working) until the count is back within the license, which
+            clears `overSince`. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
@@ -1122,9 +1123,9 @@ components:
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
-            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused, 14 days after `overSince`.' }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused and the paid features stop, 14 days after `overSince`.' }
             daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
-            refusing: { type: boolean, description: New users are refused now. }
+            refusing: { type: boolean, description: New users are refused and the paid features are off now. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -10869,6 +10870,14 @@ components:
         check it by, unless the limit covers the record's whole app.
         `fileRecord.path` is `null` unless the limit covers the whole app or
         collection; `webUrl` is kept.
+
+        For a file made in a chat (`recordType` `ARTIFACT`) of which the
+        caller may open only an older version, `record` describes the newest
+        version they may open: `version`, `sizeInBytes`, `mimeType`,
+        `updatedAtTimestamp` and `sourceLastModifiedTimestamp` are that
+        version's (`sizeInBytes` and `mimeType` are `null` when not known),
+        and fields that describe a later version's content or processing are
+        absent.
       required:
         - record
         - knowledgeBase
@@ -46076,7 +46085,7 @@ paths:
                   status:
                     $ref: '#/components/schemas/LicenseStatus'
         '400':
-          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS or WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one)."
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS, WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one) or CLOCK_AHEAD (the key has not ended by the server clock, but the last license check ran at a later time, when the clock was probably wrong)."
           content:
             application/json:
               schema:
@@ -60273,9 +60282,14 @@ paths:
         one that cannot be shown to be the caller's upload. A file uploaded
         but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
-        chat. If deleting a file fails, the request fails and the chat
-        stays, so it can be sent again; a sweeper also deletes the chat after
-        `expiresAt`, and tries again while a file fails.
+        chat. The request asks for an answer still being written to stop and
+        waits a few seconds for it to end; if it does not, the chat is
+        deleted all the same. It stops the answer to the last question, not
+        an answer being regenerated: cancel that run before this request.
+        If deleting a file fails, the
+        request fails and the chat stays, so it can be sent again; a sweeper
+        also deletes the chat after `expiresAt`, and tries again while a file
+        fails.
       operationId: purgeTemporaryConversation
       x-pipeshub-sdk: true
       security:

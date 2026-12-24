@@ -292,73 +292,176 @@ class _Clock:
         return self.now
 
 
-def test_a_save_stalled_past_the_publish_deadline_starts_over_rather_than_publish_a_collected_generation() -> None:
+class _Shared(InMemoryConfigService):
+    """A second process's view of ``config``'s store. ``pause`` runs once, right before this view's first pointer swap
+    or first delete: the moment a collect has picked what it deletes."""
+
+    def __init__(self, config: InMemoryConfigService, pause: Any = None) -> None:  # noqa: ANN401
+        super().__init__()
+        self.values = config.values
+        self.pause = pause
+
+    async def _maybe_pause(self) -> None:
+        pause, self.pause = self.pause, None
+        if pause is not None:
+            await pause()
+
+    async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        await self._maybe_pause()
+        return await super().compare_and_set_config(key, expected, new)
+
+    async def delete_config(self, key: str) -> bool:
+        await self._maybe_pause()
+        return await super().delete_config(key)
+
+
+class _HeldSwap(_Config):
+    """Holds the next swap that publishes a generation until ``release`` is set; ``held`` is set once it waits and
+    ``swapped`` once that swap has been tried."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold = False
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+        self.swapped = asyncio.Event()
+
+    async def compare_and_set_config(self, key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
+        if self.hold and expected is not None and value.get("gen") != expected.get("gen"):
+            self.hold = False
+            self.held.set()
+            await self.release.wait()
+            swapped = await super().compare_and_set_config(key, expected, value)
+            self.swapped.set()
+            return swapped
+        return await super().compare_and_set_config(key, expected, value)
+
+
+def _gens(config: InMemoryConfigService) -> set[str]:
+    return {k.split("/g/", 1)[1].split("/", 1)[0] for k in config.values if f"{V2_ROOT}/org/j-1/g/" in k}
+
+
+async def _stalled_save_and_collect(config: _HeldSwap, save_clock: _Clock, collect_clock: _Clock,
+                                    pause: Any = None) -> tuple[str, int]:  # noqa: ANN401
+    """A save that holds its new generation at the swap, while a collect runs on its own clock; returns the generation
+    the save was holding and what the collect deleted."""
+    store = GenerationalCatalogStore(config, clock=save_clock, write_v1=False)  # type: ignore[arg-type]
+    before = _gens(config)
+    config.hold = True
+    saving = asyncio.create_task(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
+    await config.held.wait()
+    (held_gen,) = _gens(config) - before
+    collector = GenerationalCatalogStore(_Shared(config, pause), clock=collect_clock, write_v1=False)  # type: ignore[arg-type]
+    deleted = await collector.collect("org", "j-1")
+    config.release.set()
+    await saving
+    return held_gen, deleted
+
+
+def test_a_save_that_swaps_while_collect_is_paused_after_picking_makes_collect_delete_nothing() -> None:
     from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
 
-    config, clock = _DiesAfterSwap(), _Clock()
-    store = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
-    asyncio.run(store.save_scope("org", "j-1", [_d("x")]))
+    config, clock = _HeldSwap(), _Clock()
+    asyncio.run(GenerationalCatalogStore(config, clock=clock, write_v1=False).save_scope("org", "j-1", [_d("x")]))  # type: ignore[arg-type]
 
-    async def stall_while_another_process_collects() -> None:
-        clock.now += CATALOG_GC_GRACE_S + 1
-        await GenerationalCatalogStore(config, clock=clock, write_v1=False).collect("org", "j-1")  # type: ignore[arg-type]
+    ahead = _Clock()
+    ahead.now = clock.now + CATALOG_GC_GRACE_S + 1
 
-    config.on_page_write = stall_while_another_process_collects
-    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
-    assert {d.key for d in asyncio.run(store.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
+    async def let_the_save_publish() -> None:
+        config.release.set()
+        await config.swapped.wait()
 
+    async def run() -> tuple[str, int]:
+        return await _stalled_save_and_collect(config, clock, ahead, let_the_save_publish)
 
-def test_a_swap_that_outlasts_the_grace_puts_back_the_pages_collect_deleted_under_it() -> None:
-    from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
-
-    class _SlowSwap(_DiesAfterSwap):
-        before_swap: Any = None
-
-        async def compare_and_set_config(self, key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
-            if self.before_swap is not None and expected is not None and value.get("gen") != expected.get("gen"):
-                hook, self.before_swap = self.before_swap, None
-                await hook()
-            return await super().compare_and_set_config(key, expected, value)
-
-    config, clock = _SlowSwap(), _Clock()
-    store = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
-    asyncio.run(store.save_scope("org", "j-1", [_d("x")]))
-
-    async def stall_in_the_swap_while_another_process_collects() -> None:
-        clock.now += CATALOG_GC_GRACE_S + 1
-        assert await GenerationalCatalogStore(config, clock=clock, write_v1=False).collect("org", "j-1") > 0  # type: ignore[arg-type]
-
-    config.before_swap = stall_in_the_swap_while_another_process_collects
-    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
-    fresh = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
+    held_gen, deleted = asyncio.run(run())
+    assert deleted == 0
+    assert config.values[f"{V2_ROOT}/org/j-1/pointer"]["gen"] == held_gen
+    fresh = GenerationalCatalogStore(config, write_v1=False)  # type: ignore[arg-type]
     assert {d.key for d in asyncio.run(fresh.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
 
 
-def test_collect_spares_a_generation_a_stalled_save_published_after_collect_read_the_pointer() -> None:
+def test_collect_fences_first_so_a_stalled_save_starts_over_and_the_scope_loads() -> None:
+    from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
+
+    config, clock = _HeldSwap(), _Clock()
+    asyncio.run(GenerationalCatalogStore(config, clock=clock, write_v1=False).save_scope("org", "j-1", [_d("x")]))  # type: ignore[arg-type]
+
+    async def run() -> tuple[str, int]:
+        clock_later = _Clock()
+        clock_later.now = clock.now + CATALOG_GC_GRACE_S + 1
+
+        async def stall() -> None:
+            clock.now = clock_later.now
+
+        return await _stalled_save_and_collect(config, clock, clock_later, stall)
+
+    held_gen, deleted = asyncio.run(run())
+    assert deleted > 0
+    pointer = config.values[f"{V2_ROOT}/org/j-1/pointer"]
+    assert pointer["gen"] != held_gen and pointer["fence"] == 1
+    fresh = GenerationalCatalogStore(config, write_v1=False)  # type: ignore[arg-type]
+    assert {d.key for d in asyncio.run(fresh.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
+
+
+def test_a_collector_whose_clock_is_an_hour_ahead_of_a_save_in_flight_leaves_the_scope_readable() -> None:
+    from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
+
+    config, clock = _HeldSwap(), _Clock()
+    asyncio.run(GenerationalCatalogStore(config, clock=clock, write_v1=False).save_scope("org", "j-1", [_d("x")]))  # type: ignore[arg-type]
+    ahead = _Clock()
+    ahead.now = clock.now + CATALOG_GC_GRACE_S + 1
+    asyncio.run(_stalled_save_and_collect(config, clock, ahead))
+    fresh = GenerationalCatalogStore(config, write_v1=False)  # type: ignore[arg-type]
+    assert {d.key for d in asyncio.run(fresh.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
+
+
+def test_the_fence_survives_a_save_and_a_closing_mark() -> None:
+    config = _DiesAfterSwap()
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
+    pointer_key = f"{V2_ROOT}/org/j-1/pointer"
+    config.values[pointer_key] = {**config.values[pointer_key], "fence": 7}
+    seen: list[dict[str, Any]] = []
+
+    async def look() -> None:
+        seen.append(dict(config.values[pointer_key]))
+
+    config.on_page_write = look
+    asyncio.run(store.save_scope("org", "j-1", [_d("x", row_only=True), _d("y")]))
+    assert seen and seen[0]["closing"] == ["j-1/x"] and seen[0]["fence"] == 7
+    assert config.values[pointer_key]["fence"] == 7 and "closing" not in config.values[pointer_key]
+
+
+def test_collect_deletes_nothing_when_the_scope_has_no_pointer() -> None:
     from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
 
     config, clock = _Config(), _Clock()
+    page = f"{V2_ROOT}/org/j-1/g/{int(clock.now * 1000) - (CATALOG_GC_GRACE_S + 1) * 1000:013d}-deadbeef/00000"
+    config.values[page] = [{"key": "j-1/x"}]
+    assert asyncio.run(GenerationalCatalogStore(config, clock=clock, write_v1=False).collect("org", "j-1")) == 0  # type: ignore[arg-type]
+    assert page in config.values
+
+
+def test_collect_with_nothing_to_delete_leaves_the_pointer_unchanged() -> None:
+    config, clock = _Config(), _Clock()
     store = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
     asyncio.run(store.save_scope("org", "j-1", [_d("x")]))
+    pointer = dict(config.values[f"{V2_ROOT}/org/j-1/pointer"])
+    assert asyncio.run(store.collect("org", "j-1")) == 0
+    assert config.values[f"{V2_ROOT}/org/j-1/pointer"] == pointer
+
+
+def test_a_pointer_with_a_malformed_fence_is_unreadable() -> None:
+    from app.modules.attributes.catalog_store import CatalogUnreadable
+
+    config = _Config()
+    store = GenerationalCatalogStore(config, write_v1=False)  # type: ignore[arg-type]
+    asyncio.run(store.save_scope("org", "j-1", [_d("x")]))
     pointer_key = f"{V2_ROOT}/org/j-1/pointer"
-    stale_pointer = dict(config.values[pointer_key])
-    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
-    published = config.values[pointer_key]
-    clock.now += 3 * CATALOG_GC_GRACE_S
-    reads = {"n": 0}
-    real_get = config.get_config
-
-    async def first_pointer_read_is_stale(key: str, *a: Any, **kw: Any) -> Any:  # noqa: ANN401
-        if key == pointer_key and reads["n"] == 0:
-            reads["n"] += 1
-            return {**stale_pointer, "retired": []}
-        return await real_get(key, *a, **kw)
-
-    config.get_config = first_pointer_read_is_stale  # type: ignore[method-assign]
-    asyncio.run(store.collect("org", "j-1"))
-    config.get_config = real_get  # type: ignore[method-assign]
-    assert config.values[pointer_key] == published
-    assert {d.key for d in asyncio.run(store.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
+    config.values[pointer_key] = {**config.values[pointer_key], "fence": "1"}
+    with pytest.raises(CatalogUnreadable):
+        asyncio.run(GenerationalCatalogStore(config, write_v1=False).load_scope("org", "j-1"))  # type: ignore[arg-type]
 
 
 # ---- the pointer stays bounded whatever the key count and churn ------------------------------------------------

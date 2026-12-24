@@ -238,11 +238,18 @@ type CheckedHistory = Pick<
 const picksOf = ({
   appliedFilters,
   filters,
+  recordIds,
 }: SubmitDurableRun['input']): SenderHistoryQuery['picks'] =>
-  Object.values(appliedFilters ?? filters).some(
-    (list) => Array.isArray(list) && list.length > 0,
+  [appliedFilters, filters, { recordIds }].some((scope) =>
+    Object.values(scope ?? {}).some(
+      (list) => Array.isArray(list) && list.length > 0,
+    ),
   )
-    ? { ...(appliedFilters !== undefined && { appliedFilters }), filters }
+    ? {
+        ...(appliedFilters !== undefined && { appliedFilters }),
+        filters,
+        ...(recordIds.length > 0 && { recordIds }),
+      }
     : undefined;
 
 /**
