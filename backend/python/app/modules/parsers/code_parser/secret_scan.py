@@ -20,14 +20,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__all__ = ["RedactionResult", "redact_secrets", "redact_secrets_bytes"]
+__all__ = ["MAX_SCAN_BYTES", "RedactionResult", "redact_secrets", "redact_secrets_bytes"]
 
-# Longer than any code file the parser accepts; past this, skip rather than scan.
-MAX_SCAN_BYTES = 8 * 1024 * 1024
+# Above the largest file a pushed repository sends (a 10 MB request); a caller must not index a larger file unscanned.
+MAX_SCAN_BYTES = 16 * 1024 * 1024
 
 
 class _KeyBlock:
-    """A BEGIN line, anything, and the next END line, found in linear time."""
+    """A BEGIN line, anything, and the next END line, found in linear time. ``repl`` gets the block's text."""
 
     _BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
     _END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
@@ -38,7 +38,7 @@ class _KeyBlock:
             end = self._END.search(text, begin.end())
             if not end:
                 break  # no later BEGIN can have one either
-            out += [text[at:begin.start()], repl(None)]
+            out += [text[at:begin.start()], repl(text[begin.start():end.end()])]
             at = end.end()
         return "".join(out) + text[at:]
 
@@ -189,9 +189,11 @@ def redact_secrets(text: str) -> RedactionResult:
     for kind, rule in _TOKEN_RULES:
         if not any(hint in text for hint in _TOKEN_HINTS[kind]):
             continue
-        def sub(_m: re.Match[str], kind: str = kind) -> str:
+        def sub(_m: object, kind: str = kind) -> str:
             kinds.append(kind)
-            return f"«REDACTED:{kind}»"
+            # A removed key block (handed in as its text) keeps its line breaks, so the lines after it keep their
+            # numbers; every other rule matches within one line.
+            return f"«REDACTED:{kind}»" + ("\n" * _m.count("\n") if isinstance(_m, str) else "")
         text = rule.sub(sub, text)
 
     def url_sub(m: re.Match[str]) -> str:

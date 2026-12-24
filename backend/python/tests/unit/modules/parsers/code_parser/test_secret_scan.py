@@ -232,3 +232,19 @@ def test_the_secret_name_shortcut_never_hides_a_match(text: str) -> None:
 
     if _SECRET_NAME.search(text):
         assert _may_name_a_secret(text)
+
+
+def test_a_removed_key_block_keeps_the_lines_after_it_where_they_were() -> None:
+    """Line numbers and line links below a key block still point at the right lines of the real file."""
+    text = "first = 1\n" + _PEM + "\nlast = 2\n"
+    lines = redact_secrets(text).text.splitlines()
+    assert len(lines) == len(text.splitlines())
+    assert lines[1] == "«REDACTED:private-key»" and lines[2:4] == ["", ""] and lines[4] == "last = 2"
+
+
+def test_the_largest_file_a_pushed_repository_takes_is_still_scanned() -> None:
+    from app.connectors.sources.local_repo import store
+
+    limit = store.MAX_BODY_BYTES - store.ENVELOPE_BYTES
+    body = b"API_TOKEN=Zx81kq0LmP4vT7rW2yN6\n" + b"a" * (limit - 64) + b"\n"
+    assert redact_secrets_bytes(body)[1].count == 1

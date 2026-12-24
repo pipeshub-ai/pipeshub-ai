@@ -635,7 +635,8 @@ async def _user_can_read(
     """Gate every result on the caller's access to the owning record.
 
     A denial is reported by the caller as an empty result rather than an error:
-    telling an agent that a record it cannot read exists is itself a leak.
+    telling an agent that a record it cannot read exists is itself a leak. A check
+    the graph could not answer raises, for the caller to log and answer "try again".
 
     ``_RecordResolver.resolve`` (app/utils/fetch_full_record.py) runs the same
     check, but as a method over that resolver's held state, fused with the
@@ -645,13 +646,9 @@ async def _user_can_read(
         return False
     if not user_id:
         return False
-    try:
-        access = await graph_provider.check_record_access_with_details(
-            user_id=user_id, org_id=org_id, record_id=record_id
-        )
-    except Exception as exc:
-        log_failure(logger, "code_graph.access_check.failed", exc, record_id=record_id, include_error_text=False)
-        return False
+    access = await graph_provider.check_record_access_with_details(
+        user_id=user_id, org_id=org_id, record_id=record_id
+    )
     if access:
         # A result row is shown only after this check admits its record.
         note_shown(records=[record_id])
@@ -892,15 +889,12 @@ async def path_for_record(
     A knowledge search hands back a ``Record ID`` and a basename; every tool
     here addresses files by repo-relative path. Resolving here means the id is
     swapped for a path before any lookup, so connector scoping and the ACL
-    check run on the path exactly as they do for a caller who typed one.
+    check run on the path exactly as they do for a caller who typed one. A failed
+    lookup raises, for the caller to log and answer "try again".
     """
-    try:
-        file_info = await graph_provider.get_file_paths_for_records(
-            org_id=org_id, record_ids=[record_id]
-        )
-    except Exception as exc:
-        log_failure(logger, "code_graph.path_lookup.failed", exc, record_id=record_id, include_error_text=False)
-        return None
+    file_info = await graph_provider.get_file_paths_for_records(
+        org_id=org_id, record_ids=[record_id]
+    )
     info = (file_info or {}).get(record_id)
     return info.file_path if info else None
 

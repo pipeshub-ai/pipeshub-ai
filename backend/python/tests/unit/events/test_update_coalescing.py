@@ -353,6 +353,9 @@ def test_the_same_bytes_rule_is_a_pure_function_of_the_record_and_the_event() ->
     assert not decide(event_type=EventTypes.REINDEX_RECORD.value)
     assert not decide(data={"forceReindex": True})
     assert not decide(rec={**record, "contentRev": "x"})
+    # A record that must be scanned for secrets is skipped only once a scan of it is recorded.
+    assert not decide(scans_for_secrets=True)
+    assert decide(scans_for_secrets=True, rec={**record, "secretsRedacted": 0})
 
 
 @pytest.mark.asyncio

@@ -543,6 +543,17 @@ async def test_a_failing_tool_is_a_503_that_names_nothing(monkeypatch) -> None:
     assert res.json() == {"error": "graph unavailable"}
 
 
+async def test_a_record_check_the_graph_could_not_answer_is_a_503_to_retry(blobs) -> None:
+    class PathsDown(Repos):
+        async def get_file_paths_for_records(self, *a, **k) -> dict:
+            raise ConnectionError("graph down")
+
+    res = _client(PathsDown()).post("/api/v1/code-graph/read", json={"repo": "acme/shop", "record_id": "rec-shop"})
+    assert res.status_code == 503, res.text
+    assert res.headers["Retry-After"] == "5"
+    assert res.json() == {"error": "The record could not be checked right now; try again."}
+
+
 async def test_a_missing_repo_name_says_how_to_find_one(blobs) -> None:
     res = _client(Repos()).post("/api/v1/code-graph/read", json={"file_path": MAIN})
     assert res.status_code == 404
