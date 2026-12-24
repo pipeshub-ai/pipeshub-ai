@@ -918,7 +918,7 @@ async def test_a_record_moved_to_another_connector_before_the_write_is_left_to_t
     graph.add_record("r1", "conn-off")
     read = graph.get_nodes_by_field_in
 
-    async def read_then_move(collection, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+    async def read_then_move(collection: str, *args: Any, **kwargs: Any) -> list[dict]:  # noqa: ANN401
         docs = await read(collection, *args, **kwargs)
         if collection == "records":
             docs = [dict(d) for d in docs]      # the batch's snapshot
