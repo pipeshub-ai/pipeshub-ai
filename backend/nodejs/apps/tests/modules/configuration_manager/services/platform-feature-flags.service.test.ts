@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import * as cmConfig from '../../../../src/modules/configuration_manager/config/config'
 import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import { FixedClock } from '../../../../src/libs/types/clock'
 import { PlatformFeatureFlags } from '../../../../src/modules/configuration_manager/services/platform-feature-flags.service'
 import { FAIL_FAST_CACHE_TIMEOUT_MS } from '../../../../src/libs/services/cache/fail-fast-cache'
@@ -73,6 +74,22 @@ describe('PlatformFeatureFlags', () => {
     expect(await settlesAt(FAIL_FAST_CACHE_TIMEOUT_MS, () => flags.isEnabled(FLAG_KEYS.stored))).to.equal(true)
     expect(await flags.isEnabled(FLAG_KEYS.stored)).to.equal(true)
     expect(kvGet.callCount, 'not read again within the TTL').to.equal(2)
+  })
+
+  it('says in the warning whether a last good value existed', async () => {
+    const warn = sinon.stub(Logger.prototype, 'warn')
+    const readFailures = () =>
+      warn.args.filter(([message]) => message === 'Platform settings read failed; serving last good value')
+    kvGet.rejects(new Error('kv down'))
+    await flags.isEnabled(FLAG_KEYS.stored)
+    expect(readFailures().map(([, meta]) => meta.has_last_good)).to.deep.equal([false])
+
+    kvGet.resolves(store({ [FLAG_KEYS.stored]: true }))
+    await flags.isEnabled(FLAG_KEYS.stored)
+    clock.advance(10_000)
+    kvGet.rejects(new Error('kv down'))
+    await flags.isEnabled(FLAG_KEYS.stored)
+    expect(readFailures().map(([, meta]) => meta.has_last_good)).to.deep.equal([false, true])
   })
 
   it('answers the safe value, not the release default, when the settings cannot be read', async () => {
