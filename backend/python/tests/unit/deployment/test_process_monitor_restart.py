@@ -37,6 +37,12 @@ def _definitions() -> str:
     return "\n".join(parts)
 
 
+# gone <pid>: true once the process has exited and been reaped. A SIGKILLed process is not gone the instant kill returns.
+GONE = """
+gone() { local i; for i in $(seq 40); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.05; done; return 1; }
+"""
+
+
 def _bash(script: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
     """Run *script* under errexit in its own session; kill the session afterwards so no stand-in outlives the test.
 
@@ -144,13 +150,13 @@ done
 
 
 def test_a_process_a_failed_restart_left_running_is_stopped_before_the_next_try() -> None:
-    script = _definitions() + """
+    script = _definitions() + GONE + """
 DRAIN_WAIT_S=1
 start_h() { echo "ATTEMPT h $SECONDS"; bash -c 'trap "" TERM; exec sleep 600' & H_PID=$!; return 1; }
 H_PID=""
 SECONDS=0
 keep_running "Hung service" H_PID start_h
-if kill -0 "$H_PID" 2>/dev/null; then echo "STILL RUNNING"; else echo "STOPPED"; fi
+if gone "$H_PID"; then echo "STOPPED"; else echo "STILL RUNNING"; fi
 """
     out = _bash(script)
     assert out.returncode == 0, out.stdout
@@ -160,7 +166,7 @@ if kill -0 "$H_PID" 2>/dev/null; then echo "STILL RUNNING"; else echo "STOPPED";
 
 def test_children_a_stopped_service_leaves_behind_are_stopped_too(tmp_path: Path) -> None:
     child_pid = tmp_path / "child.pid"
-    script = _definitions() + f"""
+    script = _definitions() + GONE + f"""
 DRAIN_WAIT_S=1
 start_h() {{
     echo "ATTEMPT h $SECONDS"
@@ -173,15 +179,31 @@ H_PID=""
 SECONDS=0
 keep_running "Server" H_PID start_h
 child=$(cat {child_pid})
-if kill -0 "$child" 2>/dev/null; then echo "CHILD RUNNING"; else echo "CHILD STOPPED"; fi
+if gone "$child"; then echo "CHILD STOPPED"; else echo "CHILD RUNNING"; fi
 """
     out = _bash(script)
     assert out.returncode == 0, out.stdout
     assert "CHILD STOPPED" in out.stdout
 
 
+def test_a_recorded_pid_that_now_belongs_to_another_process_is_not_killed() -> None:
+    # The tree is read before the SIGTERM; by the SIGKILL a PID in it may have been reused. Its start time then differs
+    # from the recorded one, simulated here by a process_tree that records a start time the process does not have.
+    script = _definitions() + GONE + """
+DRAIN_WAIT_S=1
+bash -c 'trap "" TERM; exec sleep 600' & other=$!
+sleep 0.2
+process_tree() { echo "$1 0 1"; }
+stop_child "$other"
+if gone "$other"; then echo "KILLED"; else echo "LEFT RUNNING"; fi
+"""
+    out = _bash(script)
+    assert out.returncode == 0, out.stdout
+    assert "LEFT RUNNING" in out.stdout
+
+
 def test_a_process_that_honours_sigterm_is_stopped_with_it() -> None:
-    script = _definitions() + """
+    script = _definitions() + GONE + """
 DRAIN_WAIT_S=30
 start_h() {
     echo "ATTEMPT h $SECONDS"
@@ -192,7 +214,7 @@ start_h() {
 H_PID=""
 SECONDS=0
 keep_running "Slow service" H_PID start_h
-if kill -0 "$H_PID" 2>/dev/null; then echo "STILL RUNNING"; else echo "STOPPED"; fi
+if gone "$H_PID"; then echo "STOPPED"; else echo "STILL RUNNING"; fi
 """
     out = _bash(script)
     assert out.returncode == 0, out.stdout
