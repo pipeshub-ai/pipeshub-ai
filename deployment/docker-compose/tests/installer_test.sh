@@ -1190,7 +1190,7 @@ STUB
   docker() {
     case "$*" in
       *"config --services"*) [[ "$listed" == fail ]] && return 1; printf '%s\n' $listed ;;
-      "ps -a "*) local svc="${*##*compose.service=}"; echo "id-${svc%% *} $made_by" ;;
+      "ps -a "*) local svc="$*"; svc="${svc##*compose.service=}"; echo "id-${svc%% *} $made_by" ;;
       "rm -f"*) echo "$*" >>"$log" ;;
     esac
   }
