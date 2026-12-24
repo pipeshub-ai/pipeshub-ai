@@ -78,7 +78,7 @@ import { chatExtension } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
-import { resendScope } from './utils/restore-applied-filters';
+import { resendApplied, resendScope } from './utils/restore-applied-filters';
 import { getCurrentUserId } from './utils/current-user-id';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
@@ -430,7 +430,7 @@ export function buildStreamChatRequestForSlot(
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
   const appliedFilters: AppliedFilters | undefined =
-    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
+    resent ? resendApplied(resent) : placeApplied ? { ...placeApplied, ...composerApplied } : undefined;
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })

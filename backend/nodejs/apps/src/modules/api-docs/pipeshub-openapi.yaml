@@ -19026,6 +19026,12 @@ components:
           description: |
             Present (`true`) only when the search store answered from a partial search.
             The results are valid but may be incomplete.
+        storageIncomplete:
+          type: boolean
+          description: |
+            Present (`true`) only when storage could not read some of the matching documents, so
+            they are left out and `message` says the results are incomplete. With none left to show,
+            the search answers `503` (`storage_unavailable`) instead of an empty result.
         unindexedMatches:
           type: array
           description: |
@@ -62150,9 +62156,10 @@ paths:
         '422':
           description: |
             None of the sources the question was asked with is open to the caller
-            (`HTTP_UNPROCESSABLE_ENTITY`). A regenerate searches what the stored question
-            was asked with, never more. On a stream that has begun, an error frame with the
-            same text.
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -68526,9 +68533,10 @@ paths:
         '422':
           description: |
             None of the sources the question was asked with is open to the caller
-            (`HTTP_UNPROCESSABLE_ENTITY`). A regenerate searches what the stored question
-            was asked with, never more. On a stream that has begun, an error frame with the
-            same text.
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:

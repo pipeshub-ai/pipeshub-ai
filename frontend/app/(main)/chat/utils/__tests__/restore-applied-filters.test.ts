@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
+import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, resendApplied, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const node = (id: string, name: string, nodeType: string, connector: string) => ({ id, name, nodeType, connector });
@@ -221,6 +221,8 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
     const closed = { redacted: true, name: 'Restricted source' } as unknown as AppliedFilterNode;
     const applied: AppliedFilters = { apps: [closed, node('jira-1', 'Jira', 'app', 'Jira')], kb: [closed] };
     expect(resendScope(applied, false)).toEqual({ apps: ['jira-1'], kb: [] });
+    expect(resendApplied({ ...applied, people: [] })).toEqual({ apps: [applied.apps![1]], kb: [], people: [] });
+    expect(resendApplied({ kb: [] } as unknown as AppliedFilters), 'a list left out stays left out').toEqual({ kb: [] });
   });
 
   it("inherits a left-out list with the nodes its limited sources are searched as, and only those of that kind", () => {

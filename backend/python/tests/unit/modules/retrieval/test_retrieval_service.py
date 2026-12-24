@@ -2367,6 +2367,7 @@ class TestSearchWithFilters:
         assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         assert result["message"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE, "never 'Relevant records retrieved' when some could not be read"
         assert result["searchDegraded"] is True
+        assert result["storageIncomplete"] is True
         assert [r["_key"] for r in result["records"]] == ["rec2"], "a left-out record is not listed"
         lines = [r for r in caplog.records if r.getMessage() == "search.record_storage_unavailable"]
         assert [r.levelno for r in lines] == [logging.ERROR]
@@ -2403,6 +2404,7 @@ class TestSearchWithFilters:
         assert "Relevant records retrieved" not in result["message"]
         assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         assert result["searchDegraded"] is True
+        assert result["storageIncomplete"] is True, "merges read storage loss from this flag, never from the wording"
 
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,

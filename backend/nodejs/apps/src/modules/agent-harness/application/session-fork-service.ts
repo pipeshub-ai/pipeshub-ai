@@ -238,11 +238,12 @@ export class SessionForkService<Tx> {
       )),
     ]);
     const refs = dedupe([...refsOf(own), ...refsOf(passed)]);
-    // A chat that was somebody else's first: its workspace holds that person's files.
-    const files =
-      source.takenOver === true
-        ? 0
-        : await this.forkWorkspace(request, role, forkSessionId);
+    const files = await this.forkWorkspace(
+      request,
+      role,
+      forkSessionId,
+      source.takenOver === true,
+    );
 
     let citations = 0;
     let citationsHidden = 0;
@@ -415,11 +416,15 @@ export class SessionForkService<Tx> {
     return copies;
   }
 
-  /** The owner's files under the fork's key; nobody else sees the source workspace (U3, v1). */
+  /**
+   * The owner's files under the fork's key; nobody else sees the source workspace (U3, v1). A chat that was somebody
+   * else's first (`takenOver`): the session's workspace holds that person's files, the owner's are in their own.
+   */
   private async forkWorkspace(
     request: ForkRequest,
     role: SessionRole,
     forkSessionId: string,
+    takenOver: boolean,
   ): Promise<number> {
     if (role !== 'owner') return 0;
     const workspaces = this.options.workspaces;
@@ -437,6 +442,7 @@ export class SessionForkService<Tx> {
           fromSessionId: request.sessionId,
           toSessionId: forkSessionId,
           actorId: request.actorId,
+          ...(takenOver && { own: request.actorId }),
         },
         () =>
           workspaces.objects.between(
