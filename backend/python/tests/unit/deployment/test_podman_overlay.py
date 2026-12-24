@@ -217,8 +217,8 @@ def _check_env_is_private_and_kept(guide: str, overlay: str, tmp: Path) -> None:
 
 def _check_guide_commands_use_the_overlay(guide: str, overlay: str, tmp: Path) -> None:
     """Every Compose command in the guide, run with the files it names, gets the Podman settings."""
-    commands = re.findall(r"^docker compose (.*) (?:up|config)\b", guide, re.M)
-    assert commands
+    commands = re.findall(r"^[ \w=$(]*\bdocker compose (.*?) (?:up|config)\b", guide, re.M)
+    assert len(commands) == 3
     for command in commands:
         names = re.findall(r"-f (\S+)", command)
         assert names[:2] == [BASE.name, OVERLAY.name], command
@@ -233,7 +233,23 @@ def _check_repository_mounts_are_labelled(guide: str, overlay: str, tmp: Path) -
     assert not [p for p in _unlabelled(services) if not any(p == d or p.startswith(d + "/") for d in by_hand)]
 
 
-CHECKS = (_check_env_is_private_and_kept, _check_guide_commands_use_the_overlay, _check_repository_mounts_are_labelled)
+def _check_the_start_is_gated(guide: str, overlay: str, tmp: Path) -> None:
+    """The guide's start block, with a stub docker: it starts only when the sandbox is off and Compose could say so."""
+    (block,) = [b for b in re.findall(r"^```bash\n(.*?)^```$", guide, re.M | re.S) if "config --services" in b]
+    stub = tmp / "docker"
+    stub.write_text('#!/bin/sh\ncase "$*" in *config*) printf "%b" "$SERVICES"; exit "$CODE" ;; *" up "*) echo up >>"$LOG" ;; esac\n')
+    stub.chmod(0o755)
+    cases = (("pipeshub-ai\\nneo4j\\n", "0", True), ("pipeshub-ai\\nsandbox-image\\n", "0", False),
+             ("docker-socket-proxy\\n", "0", False), ("", "1", False))
+    for services, code, starts in cases:
+        log = tmp / "log"
+        log.unlink(missing_ok=True)
+        env = {"PATH": f"{tmp}:/usr/bin:/bin", "SERVICES": services, "CODE": code, "LOG": str(log)}
+        subprocess.run(["bash", "-c", block], env=env, capture_output=True, timeout=60)
+        assert log.exists() is starts, (services, code)
+
+
+CHECKS = (_check_the_start_is_gated, _check_env_is_private_and_kept, _check_guide_commands_use_the_overlay, _check_repository_mounts_are_labelled)
 
 
 @pytest.mark.parametrize("check", CHECKS, ids=lambda c: c.__name__)
@@ -249,6 +265,8 @@ def test_the_guide_and_overlay_hold(check: Callable[[str, str, Path], None], tmp
         pytest.param("\nchmod 600 .env", "\n", _check_env_is_private_and_kept, id="old env file stays readable"),
         pytest.param("-f docker-compose.podman.yml -p pipeshub-ai up", "-p pipeshub-ai up",
                      _check_guide_commands_use_the_overlay, id="up without the overlay"),
+        pytest.param("  else\n    docker compose", "  fi\n  if true; then\n    docker compose", _check_the_start_is_gated,
+                     id="starts with the sandbox on"),
         pytest.param(":ro,z", ":ro", _check_repository_mounts_are_labelled, id="no SELinux relabel"),
     ],
 )

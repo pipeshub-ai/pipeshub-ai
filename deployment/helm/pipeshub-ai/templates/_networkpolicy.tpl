@@ -94,8 +94,13 @@ that had no dnsPorts) means 53.
 {{- $ports := .Values.networkPolicy.dnsPorts }}
 {{- if kindIs "invalid" $ports }}{{- $ports = list 53 }}{{- end }}
 {{- if not (kindIs "slice" $ports) }}{{- $ports = list $ports }}{{- end }}
+{{- $all := list }}
 {{- $valid := list }}
 {{- range $ports }}
+{{- /* Helm 3.18.0 reads a number in a values file as a json.Number, whose kind is string. */}}
+{{- if typeIs "json.Number" . }}{{- $all = append $all (float64 (toString .)) }}{{- else }}{{- $all = append $all . }}{{- end }}
+{{- end }}
+{{- range $all }}
 {{- if and (or (kindIs "int" .) (kindIs "int64" .) (kindIs "float64" .)) (eq (float64 .) (float64 (int .))) (ge (int .) 1) (le (int .) 65535) }}
 {{- $valid = append $valid (int .) }}
 {{- end }}

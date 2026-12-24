@@ -48,6 +48,7 @@ image:
 securityContext:
   readOnlyRootFilesystem: false
 ingress:
+  enabled: false   # stays off until step 4 is done
   hosts:
     - host: pipeshub.example.com
       paths:
@@ -70,8 +71,7 @@ changes: then set its tag and delete `capabilities` and `securityContext`.
 ```bash
 helm dependency build ./deployment/helm/pipeshub-ai
 helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n pipeshub --create-namespace \
-  -f ./deployment/helm/pipeshub-ai/values-k3s.yaml -f pipeshub-k3s.yaml -f pipeshub-secrets.yaml \
-  --set ingress.enabled=false
+  -f ./deployment/helm/pipeshub-ai/values-k3s.yaml -f pipeshub-k3s.yaml -f pipeshub-secrets.yaml
 ```
 
 **4. Create the admin account** through a port-forward: open `http://localhost:3001` and sign up.
@@ -89,7 +89,8 @@ kubectl port-forward -n pipeshub svc/pipeshub-ai 3001:3001
 kubectl create secret tls pipeshub-tls -n pipeshub --cert=fullchain.pem --key=privkey.pem
 ```
 
-**6. Publish it:** run the command of step 3 again without `--set ingress.enabled=false`. Upgrades use that same command.
+**6. Publish it:** in your settings file change `enabled: false` to `enabled: true` under `ingress`, then run the command of
+step 3 again. Upgrades use that same command.
 Then check the certificate; this must succeed without `-k`:
 
 ```bash

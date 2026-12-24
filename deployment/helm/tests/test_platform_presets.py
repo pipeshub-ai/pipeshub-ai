@@ -36,7 +36,7 @@ from test_node_logging import CHART
 from test_operator_settings import BASE
 from test_restricted_profile import RWX, pods, render
 
-HOST = ["--set", "ingress.hosts[0].host=p.example.com", "--set", "ingress.hosts[0].paths[0].path=/",
+HOST = ["--set", "ingress.enabled=true", "--set", "ingress.hosts[0].host=p.example.com", "--set", "ingress.hosts[0].paths[0].path=/",
         "--set", "ingress.hosts[0].paths[0].pathType=Prefix"]
 OPENSHIFT = ["-f", str(CHART / "values-openshift.yaml"), *RWX, *HOST]
 K3S = ["-f", str(CHART / "values-k3s.yaml"), *HOST]
@@ -49,6 +49,8 @@ STORES = {
 VOLUME_TYPES = {"configMap", "csi", "downwardAPI", "emptyDir", "ephemeral", "persistentVolumeClaim", "projected", "secret"}
 APP = "ci-pipeshub-ai"
 GUIDES = CHART.parents[2] / "docs" / "deployment"
+# What the guides tell the reader to change once the administrator account exists.
+PRIVATE, PUBLIC = "ingress:\n  enabled: false", "ingress:\n  enabled: true"
 
 
 def scc_violations(spec: dict[str, Any]) -> list[str]:
@@ -138,6 +140,33 @@ class K3sPreset(unittest.TestCase):
         self.assertEqual(env(docs)["SANDBOX_MODE"] or "", "")
 
 
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class PresetDefaults(unittest.TestCase):
+    def test_plt6_a_preset_alone_has_no_public_address(self) -> None:
+        # Hosts are set and nothing turns the ingress on: the first visitor would become the administrator.
+        for name, args in (("openshift", OPENSHIFT), ("k3s", K3S)):
+            with self.subTest(preset=name):
+                private = [a for i, a in enumerate(args)
+                           if a != "ingress.enabled=true" and args[i + 1:i + 2] != ["ingress.enabled=true"]]
+                docs = render(*private)
+                self.assertEqual([d for d in docs if d["kind"] == "Ingress"], [])
+                self.assertFalse(env(docs).get("TRUST_PROXY"))
+
+    def test_plt1_dns_ports_from_a_values_file(self) -> None:
+        # From a file, not --set: only there does Helm 3.18.0 give the chart a json.Number.
+        for given, ports in (("53", {53}), ("[53, 5353]", {53, 5353}), ("[53.5]", None), ('["53"]', None), ("[0]", None)):
+            with self.subTest(dnsPorts=given), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp, "values.yaml")
+                path.write_text(f"networkPolicy: {{dnsPorts: {given}}}\n")
+                if ports is None:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        render(*K3S, "-f", str(path))
+                    continue
+                rendered = {p["port"] for d in policies(render(*K3S, "-f", str(path)))
+                            for rule in d["spec"].get("egress") or [] for p in rule.get("ports") or [] if p["protocol"] == "UDP"}
+                self.assertEqual(rendered, ports)
+
+
 def guide_blocks(guide: str) -> list[str]:
     return re.findall(r"^```yaml\n(.*?)^```$", (GUIDES / guide).read_text(), re.M | re.S)
 
@@ -148,7 +177,7 @@ def render_guide(preset: str, *blocks: str) -> list[dict[str, Any]]:
         for i, block in enumerate(blocks):
             path = f"{tmp}/{i}.yaml"
             with open(path, "w") as f:
-                f.write(block.replace("<rwx-class>", "rwx"))
+                f.write(block.replace("<rwx-class>", "rwx").replace(PRIVATE, PUBLIC))
             args += ["-f", path]
         return render(*args)
 
@@ -191,7 +220,7 @@ def bash_blocks(text: str) -> list[str]:
 
 
 def check_first_install_is_private(guide: str, preset: str) -> None:
-    """The guide's own install command renders no Ingress; run again without the flag, as it says, it renders one."""
+    """The guide's own command and settings render no Ingress; with the one change it asks for, they render one."""
     (block,) = [b for b in bash_blocks(guide) if "helm upgrade --install" in b]
     command = block[block.index("helm upgrade --install"):].replace("\\\n", " ").strip()
     words = shlex.split(command)
@@ -207,9 +236,9 @@ def check_first_install_is_private(guide: str, preset: str) -> None:
                 value = str(CHART / Path(value).name) if value.startswith("./deployment") else str(settings)
             args += [flag, value]
         assert not [d for d in render(*args) if d["kind"] == "Ingress"], "the first install is public"
-        public = [a for i, a in enumerate(args)
-                  if a != "ingress.enabled=false" and args[i + 1:i + 2] != ["ingress.enabled=false"]]
-        assert len([d for d in render(*public) if d["kind"] == "Ingress"]) == 1
+        assert settings.read_text().count(PRIVATE) == 1, "nothing to change when publishing"
+        settings.write_text(settings.read_text().replace(PRIVATE, PUBLIC))
+        assert len([d for d in render(*args) if d["kind"] == "Ingress"]) == 1
 
 
 def check_secrets_are_created_once(guide: str, preset: str) -> None:
@@ -241,9 +270,9 @@ def check_openshift_platform_settings(guide: str, preset: str) -> None:
 
 # (the break, the file it is made in, the text removed, its replacement, the check that must notice)
 BREAKS = (
-    ("openshift: public first install", "openshift.md", "secrets.yaml \\\n  --set ingress.enabled=false", "secrets.yaml",
+    ("openshift: public first install", "openshift.md", "enabled: false   # stays", "enabled: true   # stays",
      check_first_install_is_private),
-    ("k3s: public first install", "k3s.md", "secrets.yaml \\\n  --set ingress.enabled=false", "secrets.yaml",
+    ("k3s: public first install", "k3s.md", "enabled: false   # stays", "enabled: true   # stays",
      check_first_install_is_private),
     ("openshift: rerun overwrites secretKey", "openshift.md", "set -C\n", "", check_secrets_are_created_once),
     ("k3s: rerun overwrites secretKey", "k3s.md", "set -C\n", "", check_secrets_are_created_once),

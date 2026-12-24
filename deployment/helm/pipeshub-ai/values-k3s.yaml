@@ -92,7 +92,9 @@ networkPolicy:
           app.kubernetes.io/name: traefik
 
 ingress:
-  enabled: true
+  # Off, so that a first install has no public address: the first person who signs up becomes the administrator.
+  # Turn it on in your own settings file once your account exists.
+  enabled: false
   className: traefik
   annotations:
     # HTTPS only: without the first, Traefik also answers on port 80 and people would sign in over plain HTTP. The

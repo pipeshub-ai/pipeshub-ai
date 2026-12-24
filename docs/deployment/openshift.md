@@ -65,6 +65,7 @@ persistence:
   accessModes:
     - ReadWriteMany
 ingress:
+  enabled: false   # stays off until step 4 is done
   hosts:
     - host: pipeshub.apps.example.com
       paths:
@@ -84,8 +85,7 @@ changes: then set its tag and delete `capabilities` and `securityContext`.
 ```bash
 helm dependency build ./deployment/helm/pipeshub-ai
 helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n pipeshub --create-namespace \
-  -f ./deployment/helm/pipeshub-ai/values-openshift.yaml -f pipeshub-openshift.yaml -f pipeshub-secrets.yaml \
-  --set ingress.enabled=false
+  -f ./deployment/helm/pipeshub-ai/values-openshift.yaml -f pipeshub-openshift.yaml -f pipeshub-secrets.yaml
 ```
 
 **4. Create the admin account** through a port-forward: open `http://localhost:3001` and sign up.
@@ -97,7 +97,8 @@ and they are lost when the app pod is replaced. The setup page of 1.3.0 offers o
 kubectl port-forward -n pipeshub svc/pipeshub-ai 3001:3001
 ```
 
-**5. Publish it:** run the command of step 3 again without `--set ingress.enabled=false`. Upgrades use that same command.
+**5. Publish it:** in your settings file change `enabled: false` to `enabled: true` under `ingress`, then run the command of
+step 3 again. Upgrades use that same command.
 
 Without a ReadWriteMany class, run one app pod: set `replicaCount: 1` and `ReadWriteOnce` in the settings file.
 

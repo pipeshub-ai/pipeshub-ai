@@ -71,7 +71,9 @@ networkPolicy:
 # OpenShift turns this Ingress into a Route. Set ingress.hosts, config.frontendPublicUrl
 # and config.allowedOrigins.
 ingress:
-  enabled: true
+  # Off, so that a first install has no public address: the first person who signs up becomes the administrator.
+  # Turn it on in your own settings file once your account exists.
+  enabled: false
   className: openshift-default
   annotations:
     route.openshift.io/termination: edge

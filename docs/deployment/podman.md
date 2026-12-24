@@ -23,15 +23,22 @@ s/^SANDBOX_MODE=.*/SANDBOX_MODE=/' .env
 mkdir -p updates/inbox updates/outbox
 ```
 
-Now edit `.env`: set `SECRET_KEY` and every password before the first start, and keep a copy of `SECRET_KEY` somewhere
-safe. Stored credentials cannot be read without it. If you brought `.env` from another host, set
-`APP_BIND_ADDRESS=127.0.0.1` as well: Podman does not share Docker's volumes, so this is a new install with no
-administrator yet. Then start PipesHub:
+Now edit `.env`:
+
+- Set `SECRET_KEY` and every password before the first start, and keep a copy of `SECRET_KEY` somewhere safe. Stored
+  credentials cannot be read without it.
+- For the first start, set `APP_BIND_ADDRESS=127.0.0.1`, also if this `.env` already ran PipesHub on Docker. Podman does
+  not share Docker's volumes, so this is a new install with no administrator yet.
+
+Then start PipesHub. The first line stops you if the sandbox is still on:
 
 ```bash
-# Prints nothing when the sandbox is off:
-docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai config --services | grep -E 'sandbox|socket-proxy|egress-proxy'
-docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai up -d
+services=$(docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai config --services) &&
+  if grep -E 'sandbox|socket-proxy|egress-proxy' <<<"$services"; then
+    echo "Not started: remove the sandbox profiles from COMPOSE_PROFILES in .env" >&2
+  else
+    docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai up -d
+  fi
 ```
 
 ## With other Compose files
@@ -58,7 +65,8 @@ exist; leave it out of the command if you do not run the local model server.
 
 ## Logs
 
-With the default `k8s-file` driver each container's log is capped at `LOG_MAX_SIZE` (20 MB). Podman, up to at least
+With the default `k8s-file` driver the logs of the app and the sandbox services are capped at `LOG_MAX_SIZE` (20 MB).
+The databases and other services use Podman's own default, set with `log_size_max` in `containers.conf`. Podman, up to at least
 6.2, ignores `LOG_MAX_FILE`, and [conmon](https://github.com/containers/conmon) older than 2.2 empties the file when it
 reaches the cap, so no older lines are kept. Set `LOG_DRIVER=journald` to keep history under the journal's retention.
 
