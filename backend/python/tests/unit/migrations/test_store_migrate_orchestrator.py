@@ -283,6 +283,56 @@ async def test_a_thaw_that_keeps_failing_after_a_failed_freeze_blocks_and_is_rep
     assert r.verbs()[before:before + 2] == ["graph.thaw", "docs.freeze"]
 
 
+async def test_a_thaw_that_fails_each_time_its_leader_dies_in_the_retry_wait_still_blocks_at_its_tries() -> None:
+    async def dies(_s: float) -> None:
+        raise Crash()
+    r = Rig()
+    r.w.fault("graph", "freeze", RuntimeError("capture would not freeze"))
+    r.w.fault("graph", "thaw", *[RuntimeError("the source will not take writes")] * 10)
+    out, run = None, r.run
+    for _ in range(MAX_TRIES + 2):
+        try:
+            out = await r.orch(run, sleep=dies).drive(**ALL)
+            break
+        except Crash:
+            assert r.store.rows[-1]["tries"].get("thaw", 0) == r.verbs("graph").count("thaw")   # saved before the wait
+            run = r.resumed()
+    assert out is Outcome.NEEDS_OPERATOR and r.verbs("graph").count("thaw") == MAX_TRIES and "docs.freeze" not in r.verbs()[1:]
+    assert r.verbs().count("docs.freeze") == 1
+
+
+@pytest.mark.parametrize("failing", ["drain", "freeze"])
+async def test_a_step_that_failed_its_last_try_blocks_after_an_undo_a_new_leader_finished(failing) -> None:
+    """The third failure's undo (the thaw) is cut short by the leader's death: the next leader finishes the undo, then blocks,
+    and never runs the step a fourth time."""
+    r = Rig()
+    r.w.fault("graph", failing, *[RuntimeError("no")] * 10)
+    stage = "docs" if failing == "drain" else "graph"           # the thaw that dies: the thawing step's first, or the listed graph's
+    r.w.fault(stage, "thaw", lambda: None, lambda: None, Crash())
+    with pytest.raises(Crash):
+        await r.orch().drive(**ALL)
+    r.w.docs["hold"] = False
+    assert await r.orch(r.resumed()).drive(**ALL) is Outcome.NEEDS_OPERATOR
+    p = r.row()
+    assert r.verbs("graph").count(failing) == MAX_TRIES and p.blocked_at is (S.THAWING if failing == "drain" else S.VERIFIED_PRE)
+    assert (r.w.docs["fence"], r.w.docs["hold"]) == ("active", False) and r.verbs()[-1] == "graph.thaw"
+    assert "block_after" not in r.store.rows[-1]
+
+
+async def test_a_run_stopped_as_it_resumes_into_a_freeze_its_leader_died_in_thaws_first() -> None:
+    r = Rig()
+    r.w.after[("graph", "freeze")] = [Crash()]
+    with pytest.raises(Crash):
+        await r.orch().drive(**ALL)
+    r.w.docs.update(fence="active", hold=False)                # the dead leader's cut-over unfroze the document store
+    o = r.orch(r.resumed())
+    o.stop()
+    before = len(r.w.calls)
+    assert await o.drive(**ALL) is Outcome.STOPPED
+    assert r.verbs()[before:] == ["docs.thaw", "graph.thaw"] and "to_thaw" not in r.store.rows[-1]
+    assert r.row().state is S.VERIFIED_PRE
+
+
 @pytest.mark.parametrize("crash", ["in_the_re_fence", "before_it_was_entered"])
 @pytest.mark.parametrize("failed", ["switch", "re_verify"])
 async def test_a_re_fence_after_the_docs_flip_is_replayed_on_resume_before_the_switch(failed, crash) -> None:
@@ -518,6 +568,7 @@ def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> No
     {"state": "fenced", "window_until": "soon"},
     {"state": "verified_pre", "to_thaw": "graph"},
     {"state": "verified_pre", "to_thaw": [1]},
+    {"state": "fenced", "block_after": True},
     {"state": "fenced", "docs_flipped": True,                         # blocking is saved at once, never entered as a step
      "entering": {"state": "needs_operator", "docs_flipped": True, "graph_switched": False}},
     {"state": "following", "entering": {"state": "drained", "docs_flipped": False, "graph_switched": False}},  # not a step from it

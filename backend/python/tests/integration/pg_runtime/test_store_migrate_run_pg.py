@@ -288,6 +288,31 @@ async def test_a_leader_that_closes_its_store_stops_its_watchdog_without_a_new_s
     assert (await stores().attach("install")).gen == 2      # the lock went with the closed session
 
 
+async def test_close_behind_a_save_stuck_on_a_row_lock_ends_the_session_and_lets_the_run_go(stores, url, monkeypatch) -> None:
+    from app.migrations.store_migrate import run as run_mod
+
+    monkeypatch.setattr(run_mod, "CLOSE_WAIT_S", 0.3, raising=False)
+    a = stores()
+    run = await a.attach("install", start=START)
+    pid = a.backend_pid
+    blocker = await asyncpg.connect(asyncpg_url(url))
+    try:
+        tx = blocker.transaction()
+        await tx.start()
+        await blocker.execute("SELECT 1 FROM platform.jobs WHERE id = $1 FOR UPDATE", run.job)
+        saving = asyncio.create_task(a.save(run))
+        await asyncio.sleep(0.3)
+        assert not saving.done()                           # the save waits on the row lock
+        await asyncio.wait_for(a.close(), 3)
+        with pytest.raises(LeadershipLost):
+            await asyncio.wait_for(saving, 3)
+        await tx.rollback()
+    finally:
+        await blocker.close()
+    assert not await _alive(url, pid, wait=5)              # its statement ended, and the session with it
+    assert (await stores().attach("install")).gen == 2
+
+
 async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, url) -> None:
     """Inputs to the document store's hold: it checks the run's generation with the row locked, in the flip's own transaction."""
     a = stores()

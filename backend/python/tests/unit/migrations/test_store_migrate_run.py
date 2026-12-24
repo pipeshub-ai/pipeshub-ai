@@ -151,6 +151,73 @@ async def test_close_during_the_watchdogs_connect_drops_that_connection_and_lose
     assert lost == [] and store._con is None and all(c.terminated or c.closed for c in connected)
 
 
+async def test_close_during_attach_leaves_the_store_free_to_attach_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.migrations.store_migrate import run as run_mod
+
+    reading, go = asyncio.Event(), asyncio.Event()
+
+    class _Attaching(_Leader):
+        async def fetchval(self, sql: str, *args: object) -> object:
+            return 11 if "job_start" in sql else await super().fetchval(sql)
+
+        async def fetchrow(self, sql: str, *args: object) -> object:
+            if "store_migrate.running" in sql:
+                reading.set()
+                await go.wait()
+                return None
+            return {"ok": True}
+
+    con = _Attaching()
+
+    async def connect(_url: str) -> _Leader:
+        return con
+
+    monkeypatch.setattr(run_mod.asyncpg, "connect", connect)
+    store = JobsRunStore("postgresql://db/db")
+    attaching = asyncio.create_task(store.attach("install", start={"mode": "online", "state": "planned"}))
+    await asyncio.wait_for(reading.wait(), 3)
+    closing = asyncio.create_task(store.close())
+    await asyncio.sleep(0.01)
+    go.set()
+    await asyncio.wait_for(asyncio.gather(attaching, closing), 3)
+    assert store._leads is False and store._con is None and con.closed
+
+
+async def test_close_behind_a_statement_that_never_returns_ends_the_session_anyway(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.migrations.store_migrate import run as run_mod
+
+    monkeypatch.setattr(run_mod, "CLOSE_WAIT_S", 0.1, raising=False)
+    store = JobsRunStore("postgresql://db/db")
+    store._con = con = _Leader()
+    await store._io.acquire()                         # a save whose statement never returns
+    try:
+        await asyncio.wait_for(store.close(), timeout=3)
+    finally:
+        store._io.release()
+    assert con.terminated and store._con is None and store._leads is False
+
+
+async def test_a_cancelled_close_still_ends_the_session() -> None:
+    import asyncio
+
+    store = JobsRunStore("postgresql://db/db")
+    store._con = con = _Leader()
+    await store._io.acquire()
+    try:
+        closing = asyncio.create_task(store.close())
+        await asyncio.sleep(0.02)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+    finally:
+        store._io.release()
+    assert con.terminated and store._con is None
+
+
 def test_the_fail_stop_exits_even_when_stderr_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.migrations.store_migrate import run as run_mod
 
