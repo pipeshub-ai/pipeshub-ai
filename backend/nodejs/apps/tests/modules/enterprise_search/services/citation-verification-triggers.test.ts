@@ -512,6 +512,56 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       });
       await never.startWithRetry(); // ends once stopped
     });
+
+    it('a stop ends a start-retry wait at once, not when the wait would have run out', async () => {
+      sinon.stub(Logger.prototype, 'warn');
+      // The real timing: the first wait after a failed start is a second.
+      const subscriber = new RecordIndexedSubscriber(() => { throw new Error('broker away'); });
+      let ended = false;
+      const loop = subscriber.startWithRetry().then(() => { ended = true; });
+      await new Promise((resolve) => setImmediate(resolve));
+      await subscriber.stop();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(ended, 'the retry loop outlived its stop').to.equal(true);
+      await loop;
+    });
+
+    it('a start that a stop overtakes disconnects its consumer instead of keeping it', async () => {
+      let connected = false;
+      let release: () => void = () => undefined;
+      const disconnect = sinon.stub().callsFake(async () => { connected = false; });
+      const consumer = {
+        connect: () => new Promise<void>((resolve) => { release = () => { connected = true; resolve(); }; }),
+        subscribe: async () => undefined,
+        consume: async () => undefined,
+        isConnected: () => connected,
+        disconnect,
+      };
+      const subscriber = new RecordIndexedSubscriber(() => consumer as never, timing());
+      const loop = subscriber.startWithRetry();
+      await subscriber.stop();
+      release();
+      await loop;
+      expect(disconnect.calledOnce, 'the consumer a stop overtook is disconnected').to.equal(true);
+      expect(connected).to.equal(false);
+    });
+
+    it('a start that fails after a stop reports nothing and is not tried again', async () => {
+      const warn = sinon.stub(Logger.prototype, 'warn');
+      let tries = 0;
+      let fail: (error: Error) => void = () => undefined;
+      const consumer = {
+        connect: () => new Promise<void>((_resolve, reject) => { fail = reject; }),
+        isConnected: () => false,
+      };
+      const subscriber = new RecordIndexedSubscriber(() => { tries += 1; return consumer as never; }, timing());
+      const loop = subscriber.startWithRetry();
+      await subscriber.stop();
+      fail(new Error('broker away'));
+      await loop;
+      expect(tries).to.equal(1);
+      expect(warn.args.map(([message]) => message)).to.not.include('citation_verify.indexed_events_not_started');
+    });
   });
 
   describe('the sweep', () => {

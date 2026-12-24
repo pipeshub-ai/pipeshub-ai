@@ -7,6 +7,7 @@
  * Nothing runs for an org without the agent harness (`orgHarnessOn`) and memory on: answer rows are no exception, so
  * an org that never turned the harness on gets no new work and no new rows.
  */
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   basisOf,
   getCitationVerificationWriter,
@@ -564,7 +565,8 @@ export interface RecordIndexedTiming {
   abortGraceMs: number;
   parkDeadlineMs: number;
   startRetryDelaysMs: readonly number[];
-  sleep: (ms: number) => Promise<void>;
+  /** Resolves after `ms`, or at once when `signal` is aborted. */
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 const realTiming: RecordIndexedTiming = {
@@ -573,7 +575,8 @@ const realTiming: RecordIndexedTiming = {
   abortGraceMs: EVENT_ABORT_GRACE_MS,
   parkDeadlineMs: EVENT_PARK_DEADLINE_MS,
   startRetryDelaysMs: START_RETRY_DELAYS_MS,
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  sleep: (ms, signal) =>
+    delay(ms, undefined, { signal }).catch(() => undefined),
 };
 
 /** `work`, or a rejection once `ms` pass; the work itself is not stopped. */
@@ -609,12 +612,17 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
  */
 export class RecordIndexedSubscriber {
   private consumer: IMessageConsumer | null = null;
-  private stopped = false;
+  private readonly stopping = new AbortController();
 
   constructor(
     private readonly createConsumer: () => IMessageConsumer,
     private readonly timing: RecordIndexedTiming = realTiming,
   ) {}
+
+  /** A call, not the field: TypeScript would keep a narrowing of the field across the awaits a stop lands in. */
+  private stopped(): boolean {
+    return this.stopping.signal.aborted;
+  }
 
   async start(): Promise<void> {
     if (this.consumer !== null) return;
@@ -622,29 +630,37 @@ export class RecordIndexedSubscriber {
     await consumer.connect();
     await consumer.subscribe([ENTITY_EVENTS_TOPIC], false);
     await consumer.consume((message) => this.handle(message));
+    // A stop that came while this started found no consumer to disconnect.
+    if (this.stopped()) {
+      if (consumer.isConnected()) await consumer.disconnect();
+      return;
+    }
     this.consumer = consumer;
   }
 
   /** Starts, and while that fails tries again with backoff until it starts or is stopped. */
   async startWithRetry(): Promise<void> {
     const delays = this.timing.startRetryDelaysMs;
-    for (let attempt = 0; !this.stopped; attempt += 1) {
+    for (let attempt = 0; !this.stopped(); attempt += 1) {
       try {
         await this.start();
         return;
       } catch (error) {
+        // A start that failed after a stop is no outage to report.
+        if (this.stopped()) return;
         logger.warn('citation_verify.indexed_events_not_started', {
           error_class: classifyError(error),
         });
         await this.timing.sleep(
           delays[Math.min(attempt, delays.length - 1)] ?? 0,
+          this.stopping.signal,
         );
       }
     }
   }
 
   async stop(): Promise<void> {
-    this.stopped = true;
+    this.stopping.abort();
     const consumer = this.consumer;
     this.consumer = null;
     if (consumer?.isConnected() === true) await consumer.disconnect();

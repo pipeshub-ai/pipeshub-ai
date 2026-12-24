@@ -100,9 +100,11 @@ describe('QA-26 cross-tenant route inventory (QA26-1)', () => {
     container = await productionContainer();
   });
 
-  after(() => {
-    sinon.restore();
+  after(async () => {
     (EnterpriseSearchAgentContainer as unknown as { instance: Container | undefined }).instance = undefined;
+    // Stops the recordIndexed subscriber the container started; it retries until stopped with no broker here.
+    await EnterpriseSearchAgentContainer.quiesce();
+    sinon.restore();
   });
 
   it('has a row for every tenant-facing route of the production container, and no row without a route', () => {
