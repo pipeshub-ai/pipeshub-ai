@@ -1,7 +1,7 @@
 """The projection worker: projects the change log and publishes the gauges. Woken by NOTIFY, with a safety poll.
 
 ``pipeshub_kg_changes`` is sent at commit by a write unit that changed the graph (flush.wake, coalesced); it only wakes
-the worker, which reads the log itself, so a lost notification costs at most ``poll_s``. The projection is on: the connectors service starts the worker, which also takes each connector
+the worker, which reads the log itself, so a lost notification costs at most ``SAFETY_S`` (``poll_s`` while a listener is down). The projection is on: the connectors service starts the worker, which also takes each connector
 to ``enforce`` (:mod:`bootstrap`), and refuses to start with a kg setting it does not understand, ``PG_KG_PROJECT=0`` among them (:func:`start_for`).
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import time
 import uuid
@@ -39,6 +40,8 @@ logger = logging.getLogger(__name__)
 CHANNELS = ("pipeshub_kg_changes", "pipeshub_kg_restamp")
 
 RECHECK_S = 0.3
+POLL_S = 5.0
+SAFETY_S = 60.0                                    # the longest idle rest while every listener is up: what no notification announces waits at most this
 STOP_TIMEOUT_S = 10.0                              # how long stop() lets the pass in flight end before it cancels it
 MAX_DOUBLINGS = 8                                  # RECHECK_S * 2**8 is past any sensible poll interval
 
@@ -46,11 +49,12 @@ MAX_DOUBLINGS = 8                                  # RECHECK_S * 2**8 is past an
 class KgWorker:
     """``orgs()`` names the organisations to serve (one in the open-source edition). ``dsn``: a direct address to LISTEN on; without one the worker only polls."""
 
-    def __init__(self, db: KernelDB, orgs: Callable[[], Awaitable[list[str]]], *, dsn: str | None = None, poll_s: float = 5.0, page: int = PAGE,
+    def __init__(self, db: KernelDB, orgs: Callable[[], Awaitable[list[str]]], *, dsn: str | None = None, poll_s: float = POLL_S, page: int = PAGE,
                  stale_ms: int = restamp.STALE_MS, batch: int | None = None) -> None:
         self._db, self._orgs, self._dsn, self._poll, self._page, self._stale, self._batch = db, orgs, dsn, poll_s, page, stale_ms, batch
         self.id = f"kg-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._wake = asyncio.Event()
+        self._boot_wake, self._depth_wake = asyncio.Event(), asyncio.Event()
         self._listeners: list[PgListener] = []
         self._demotes: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
@@ -69,9 +73,29 @@ class KgWorker:
         task = spawn_detached(net.demote_requested(self._db, self._orgs, payload), name="kg-demote")
         self._demotes.add(task)
         task.add_done_callback(self._demotes.discard)
+        task.add_done_callback(lambda _t: self._wake_all())          # the request row it wrote is acted on by the next pass
 
     def _on_notify(self, _payload: str) -> None:
-        self._wake.set()
+        self._wake_all()
+
+    def _wake_all(self) -> None:
+        for wake in (self._wake, self._boot_wake, self._depth_wake):
+            wake.set()
+
+    def _idle_s(self, floor: float, due_in: float = SAFETY_S) -> float:
+        """How long a loop with nothing to do rests: ``floor`` (its usual rest) unless every listener is up. Then a notification ends the rest, so it
+        lasts until the loop's next work due by time, at most SAFETY_S. A listener that loses its connection wakes the loops (``on_lost``)."""
+        if not self._listeners or not all(ln.healthy() for ln in self._listeners):
+            return floor
+        return max(floor, min(SAFETY_S, due_in))
+
+    async def _rest(self, wake: asyncio.Event, due_in: float) -> None:
+        """A side loop's rest after a pass that made nothing: the poll first, as before, so a burst of notifications runs it no more often; then until a
+        notification, its next due or the safety net."""
+        seconds = self._idle_s(self._poll, due_in)
+        await self._pause(self._poll)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(wake.wait(), max(seconds - self._poll, 0.0))
 
     async def run_once(self) -> int:
         """One pass over every org: drain the change log, finish the claimable restamp jobs, fold the counters and publish the gauges. Returns the log rows projected plus the jobs finished. Each phase has
@@ -149,13 +173,13 @@ class KgWorker:
         if rows:
             return 0                                   # more may have arrived while this pass ran
         await self._pause(RECHECK_S)                   # a wake-up the writers coalesced away (flush.wake) is covered by one more look
-        if self._wake.is_set():
+        if self._wake.is_set() or gone._fast:          # a sweep after a purge runs every pass until it ends, and its pages may drop nothing
             return stuck
         if await self._more():                         # rows are waiting and the pass took none: it gave up (or failed); try again, further apart each time
             await self._pause(self._backoff(stuck + 1))
             return stuck + 1
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(self._wake.wait(), self._poll)
+            await asyncio.wait_for(self._wake.wait(), self._idle_s(self._poll))
         return 0
 
     async def _loop(self) -> None:
@@ -179,12 +203,15 @@ class KgWorker:
             except Exception:
                 platform_events.emit("knowledge_graph.worker.iteration_failed", stage="verify")
                 logger.exception("kg verify iteration failed; continuing")
+            now = time.monotonic()
+            due_in = min((-math.inf if st.cursor is not None else st.due - now for st in self._verify_states.values()), default=SAFETY_S)
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._stop.wait(), net.verify_rest(time.monotonic() - t0))
+                await asyncio.wait_for(self._stop.wait(), self._idle_s(net.verify_rest(now - t0), due_in))
 
     async def _depth_loop(self) -> None:
         """The connectors' stored depths (``depth.run_due``), in a task of their own: a walk of a large connector takes minutes and must not hold up the drain."""
         while not self._stop.is_set():
+            self._depth_wake.clear()
             made = 0
             try:
                 orgs = await self._orgs()
@@ -201,12 +228,13 @@ class KgWorker:
                     platform_events.emit("knowledge_graph.worker.iteration_failed", stage="depth")
                     logger.exception("kg depth recompute failed for an org; retrying")
             if not made:
-                await self._pause(self._poll)
+                await self._rest(self._depth_wake, self._depth_state.due_in(time.monotonic()))
 
     async def _bootstrap_loop(self) -> None:
         """The connectors' turns (``bootstrap.bring_to_enforce``), in a task of their own: a drain of the pass that waits for the lock of a connector whose verify is in flight
         must not hold up the turns of the others."""
         while not self._stop.is_set():
+            self._boot_wake.clear()
             made = 0
             try:
                 orgs = await self._orgs()
@@ -223,7 +251,7 @@ class KgWorker:
                     platform_events.emit("knowledge_graph.worker.iteration_failed", stage="bootstrap")
                     logger.exception("kg bootstrap failed for an org; retrying")
             if not made:
-                await self._pause(self._poll)
+                await self._rest(self._boot_wake, bootstrap.next_turn_in(self._due, time.monotonic()))
 
     def _died(self, task: asyncio.Task) -> None:
         if not task.cancelled() and task.exception() is not None:
@@ -231,8 +259,8 @@ class KgWorker:
 
     def start(self) -> None:
         if self._dsn:
-            self._listeners = [PgListener(self._dsn, ch, self._on_notify, on_reconnect=self._wake.set) for ch in CHANNELS]
-            self._listeners.append(PgListener(self._dsn, net.CHANNEL, self._on_demote, on_reconnect=self._wake.set))
+            self._listeners = [PgListener(self._dsn, ch, self._on_notify, on_reconnect=self._wake_all, on_lost=self._wake_all) for ch in CHANNELS]
+            self._listeners.append(PgListener(self._dsn, net.CHANNEL, self._on_demote, on_reconnect=self._wake_all, on_lost=self._wake_all))
             for ln in self._listeners:
                 ln.start()
         self._task = spawn_detached(self._loop(), name="kg-worker")
@@ -245,7 +273,7 @@ class KgWorker:
 
     async def stop(self) -> None:
         self._stop.set()
-        self._wake.set()
+        self._wake_all()
         for ln in self._listeners:
             await ln.stop()
         for t in (*self._demotes, self._verify_task, self._boot_task, self._depth_task):      # the bootstrap loop only waits on its turns: they end (or are cut) below
@@ -278,10 +306,16 @@ def start_for(graph_provider: object, logger: logging.Logger) -> KgWorker | None
         return None
     flush.check_env()
 
+    listed: tuple[float, list[str]] | None = None
+
     async def orgs() -> list[str]:
-        with system("kg_worker"):
-            docs = await graph_provider.get_all_orgs(active=False)
-        return [str(o.get("_key") or o["id"]) for o in docs if o.get("_key") or o.get("id")]
+        """The orgs, read at most once per poll for all the worker's loops: a new org is served within the poll, as before."""
+        nonlocal listed
+        if listed is None or time.monotonic() - listed[0] >= POLL_S:
+            with system("kg_worker"):
+                docs = await graph_provider.get_all_orgs(active=False)
+            listed = (time.monotonic(), [str(o.get("_key") or o["id"]) for o in docs if o.get("_key") or o.get("id")])
+        return list(listed[1])
     worker = KgWorker(graph_provider._db, orgs, dsn=listen_dsn())
     worker.start()
     logger.info("kg worker started (projection of the typed graph)")

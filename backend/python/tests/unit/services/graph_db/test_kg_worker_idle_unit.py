@@ -24,7 +24,7 @@ from app.services.graph_db.postgres.kg.worker import RECHECK_S, KgWorker
 from tests.support.loop_clock import virtual_loop_time
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
 ORG = "o"
 
@@ -94,7 +94,7 @@ class Rig:
 
 
 @pytest.fixture
-async def rig(monkeypatch: pytest.MonkeyPatch):
+async def rig(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Rig]:
     virtual_loop_time(monkeypatch)
     r = Rig(monkeypatch)
     yield r
