@@ -154,8 +154,15 @@ describe('MEM-V2 parts registry: one failing conversation on a real Redis broker
     const [[, owner, idle, count]] = (await entry()) as [[string, string, number, number]];
     expect([owner, count]).to.deep.equal(['b', deliveries]);
     expect(idle).to.be.at.least(idleBefore);
-    expect(await redis.eval(RENEW_OWN_CLAIM, 1, stream, 'g', 'b', id)).to.equal(1);
-    const [[, ownerAfter, idleAfter, countAfter]] = (await entry()) as [[string, string, number, number]];
+    // The renewal and the read run in one MULTI, so no client pause between them can add to the idle time read.
+    const renewed = (await redis
+      .multi()
+      .eval(RENEW_OWN_CLAIM, 1, stream, 'g', 'b', id)
+      .xpending(stream, 'g', '-', '+', 1)
+      .exec()) as Array<[Error | null, unknown]>;
+    expect(renewed.map(([error]) => error)).to.deep.equal([null, null]);
+    expect(renewed[0]![1]).to.equal(1);
+    const [[, ownerAfter, idleAfter, countAfter]] = renewed[1]![1] as [[string, string, number, number]];
     expect([ownerAfter, countAfter]).to.deep.equal(['b', deliveries]);
     expect(idleAfter).to.be.below(idle);
   });

@@ -230,6 +230,25 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect([...(nodes.nodes.get(ORG)?.keys() ?? [])]).to.deep.equal([]);
   });
 
+  it('an org deleted while a pass that then failed wrote some of its nodes still loses them; the failure is logged', async () => {
+    const { store } = world({ a: { owner: 'u1' }, b: { owner: 'u1' } });
+    const nodes = new InMemoryChatNodes();
+    let deleted = false;
+    const writes = nodes.sync.bind(nodes);
+    nodes.sync = async (org, put, remove) => {
+      await writes(org, put, remove);
+      if (put.length > 0) {
+        deleted = true; // the org is deleted, and erased, just after the put
+        throw Object.assign(new Error('batch failed'), { statusCode: 503 });
+      }
+    };
+    const warned: Array<Record<string, unknown>> = [];
+    const logger = { ...silentHarnessLogger, warn: (_e: string, meta?: Record<string, unknown>) => { warned.push(meta ?? {}); } };
+    await passOver(store, nodes, new InMemoryPartRegistry(), async () => deleted, logger).tick();
+    expect([...(nodes.nodes.get(ORG)?.keys() ?? [])]).to.deep.equal([]);
+    expect(warned.map((m) => [m['event'], m['statusCode']])).to.deep.include(['memory_chat_nodes.reconcile_failed', 503]);
+  });
+
   it('erasing an org\'s nodes takes every page, and only its own', async () => {
     const { store } = world({});
     const nodes = new InMemoryChatNodes();

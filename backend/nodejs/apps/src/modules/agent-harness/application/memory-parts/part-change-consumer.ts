@@ -155,6 +155,8 @@ interface Ready {
 /** How long a ready batch waits for others to be applied with it, and the most applied together. */
 const FLUSH_MS = 5;
 const FLUSH_MAX = 100;
+/** Inside a container's stop grace period, with room for the reconciler and the erasure worker that stop after it. */
+export const STOP_START_WAIT_MS = 5_000;
 
 /**
  * Follows `conversation-changes` in its own consumer group and brings the registry in line with each named
@@ -196,6 +198,8 @@ export class PartChangeConsumer {
     private readonly probe: () => Promise<void> = () => Promise.resolve(),
     /** Memory's chat nodes (CHAT-3): their tombstones; absent, nodes go only with the reconciliation. */
     private readonly chatNodes?: Pick<ChatNodeReconciler, 'removeIfGone'>,
+    /** The longest `stop()` waits for a start-up still in progress before it disconnects what is tracked. */
+    private readonly stopStartWaitMs = STOP_START_WAIT_MS,
   ) {}
 
   /** Composition does not await `start()`: `stop()` waits for it, so a consumer it connects late is still let go. */
@@ -221,29 +225,60 @@ export class PartChangeConsumer {
       this.consumers.push(consumer);
       try {
         await consumer.connect();
-        if (stopped()) return;
+        if (stopped()) {
+          await this.letGo(consumer);
+          return;
+        }
         await consumer.subscribe([BrokerTopic.CONVERSATION_CHANGES], true);
-        if (stopped()) return;
+        if (stopped()) {
+          await this.letGo(consumer);
+          return;
+        }
         await consumer.consume((message) => this.handle(message));
       } catch (error) {
-        this.consumers.pop();
-        if (consumer.isConnected())
-          await consumer.disconnect().catch(() => undefined);
+        await this.letGo(consumer);
         throw error;
       }
     }
+  }
+
+  /**
+   * Untracks and disconnects one consumer. Disconnect is not gated on `isConnected()`: that is false while the
+   * connection is down, and a skipped disconnect left the consumer running. A consumer `stop()` already let go is
+   * disconnected again here, since its setup may have connected it after that (disconnect is idempotent).
+   */
+  private async letGo(consumer: IMessageConsumer): Promise<void> {
+    const at = this.consumers.indexOf(consumer);
+    if (at >= 0) this.consumers.splice(at, 1);
+    await consumer.disconnect().catch(() => undefined);
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
     for (const listener of [...this.onStop]) listener();
     this.releaseReady();
-    await this.starting?.catch(() => undefined);
+    // A setup command queued on a broker connection that is down can wait for ever (the streams clients retry without
+    // limit), so the wait for start-up is bounded; a setup that ends later lets its consumer go itself (`letGo`).
+    await this.boundedStartWait();
     const consumers = this.consumers;
     this.consumers = [];
     await Promise.all(
-      consumers.filter((c) => c.isConnected()).map((c) => c.disconnect()),
+      consumers.map((c) => c.disconnect().catch(() => undefined)),
     );
+  }
+
+  private async boundedStartWait(): Promise<void> {
+    const starting = this.starting;
+    if (starting === null) return;
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.stopStartWaitMs);
+    });
+    try {
+      await Promise.race([starting.catch(() => undefined), bound]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async handle(message: StreamMessage<unknown>): Promise<void> {

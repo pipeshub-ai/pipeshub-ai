@@ -256,27 +256,39 @@ export class PartReconciler {
 
   /** A graph that cannot be reached fails only the chat nodes: the parts stand, and the next pass tries again. */
   private async reconcileChatNodes(orgId: string): Promise<void> {
-    if (this.deps.chatNodes === undefined) return;
+    const chatNodes = this.deps.chatNodes;
+    if (chatNodes === undefined) return;
+    let failure: { error: unknown } | undefined;
+    let r: Awaited<ReturnType<typeof chatNodes.reconcileOrg>> | undefined;
     try {
-      const r = await this.deps.chatNodes.reconcileOrg(orgId);
+      r = await chatNodes.reconcileOrg(orgId);
+    } catch (error) {
+      failure = { error };
+    }
+    try {
       // No pass visits a deleted org again, and its erasure may have run while this one wrote its nodes. Read after the
-      // writes, its deletion either comes after them (the erasure then takes them) or is seen here.
-      if (await this.deps.orgDeleted(orgId))
-        await this.deps.chatNodes.eraseOrg(orgId);
+      // writes, its deletion either comes after them (the erasure then takes them) or is seen here. A pass that failed
+      // part-way may still have written some, so the check runs after a failure too.
+      if (await this.deps.orgDeleted(orgId)) await chatNodes.eraseOrg(orgId);
+    } catch (error) {
+      failure ??= { error };
+    }
+    if (failure === undefined) {
       this.deps.logger.info(
         'memory_chat_nodes.reconciled',
         harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),
       );
-    } catch (error) {
-      this.deps.logger.warn(
-        'memory_chat_nodes.reconcile_failed',
-        harnessLogMeta('memory_chat_nodes.reconcile_failed', {
-          orgId,
-          errorType: error instanceof Error ? error.name : typeof error,
-          // A 4xx from the graph's service is a bug that will not heal; a 503 is an outage that will.
-          statusCode: statusCodeOf(error),
-        }),
-      );
+      return;
     }
+    const { error } = failure;
+    this.deps.logger.warn(
+      'memory_chat_nodes.reconcile_failed',
+      harnessLogMeta('memory_chat_nodes.reconcile_failed', {
+        orgId,
+        errorType: error instanceof Error ? error.name : typeof error,
+        // A 4xx from the graph's service is a bug that will not heal; a 503 is an outage that will.
+        statusCode: statusCodeOf(error),
+      }),
+    );
   }
 }

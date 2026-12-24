@@ -213,9 +213,8 @@ export function describePartsE2e(
         redisCfg('e2e-other', 'e2e-other-group'),
         logger,
       );
-      started.push(async () => {
-        if (other.isConnected()) await other.disconnect();
-      });
+      // Not gated on isConnected(): that is false while the connection is down, and disconnect also stops the loop.
+      started.push(() => other.disconnect());
       const oid = (): string =>
         STORE === 'mongo'
           ? new mongoose.Types.ObjectId().toHexString()

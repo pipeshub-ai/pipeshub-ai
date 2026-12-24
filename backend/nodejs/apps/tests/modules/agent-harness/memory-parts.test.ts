@@ -599,6 +599,36 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
     });
 
+    it('a stop does not wait for ever on a setup that hangs, and the consumer is let go once that setup ends', async () => {
+      const calls: string[] = [];
+      let connected!: () => void;
+      const gate = new Promise<void>((resolve) => (connected = resolve));
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: async () => {
+            calls.push(`connect ${i}`);
+            await gate;
+          },
+          subscribe: () => Promise.resolve(void calls.push(`subscribe ${i}`)),
+          consume: () => Promise.resolve(void calls.push(`consume ${i}`)),
+          isConnected: () => false, // a connection that is down: disconnect must not depend on it
+          disconnect: () => Promise.resolve(void calls.push(`disconnect ${i}`)),
+        }) as unknown as IMessageConsumer;
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, silentHarnessLogger, 2, undefined, undefined, undefined, undefined, 20,
+      );
+      const started = consumer.start();
+      const outcome = await Promise.race([
+        consumer.stop().then(() => 'stopped'),
+        new Promise((resolve) => setTimeout(() => resolve('stop still waiting'), 1_000)),
+      ]);
+      expect(outcome).to.equal('stopped');
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+      connected();
+      await started;
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0', 'disconnect 0']);
+    });
+
     it('a stop cancels a batch waiting for the flush: nothing is applied after it', async () => {
       let synced = 0;
       const counting = { syncMany: async () => ((synced += 1), []) } as unknown as PartIngestion;
