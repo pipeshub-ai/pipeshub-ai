@@ -256,6 +256,7 @@ export function forkWorld<Tx>(backend: ForkBackend<Tx>): ForkWorld<Tx> {
         workspaces: {
           service: backend.workspaceService,
           objects: new WorkspaceObjectResealer(backend.keys, backend.objects),
+          shown: (scope, revision) => backend.workspaceService.sessionFiles(scope, revision),
         },
         transaction: backend.transaction,
         newSessionId: backend.newId,
@@ -752,6 +753,30 @@ export function describeSessionForkContract<Tx>(
       // A viewer has nothing to copy: no copier needed.
       expect((await forkAs(world, s, s.carol, 'k-c', { copier: null, workspaces: null })).role).to.equal('viewer');
       expect((await allEvents(world.backend, s.orgId, s.sessionId)).filter((e) => e.type === 'session.forked')).to.have.length(1);
+    });
+
+    it('a file the owner is not shown in the source is not in the copy', async () => {
+      const s = await aliceAndBob(world);
+      await seedWorkspace(world.backend, s.orgId, s.sessionId, [
+        { path: 'mine.txt', text: 'mine' },
+        { path: 'facts.txt', text: 'the facts' },
+      ]);
+      const asked: Array<number | undefined> = [];
+      const forked = await forkAs(world, s, s.alice, 'key-1', {
+        workspaces: {
+          service: world.backend.workspaceService,
+          objects: new WorkspaceObjectResealer(world.backend.keys, world.backend.objects),
+          shown: async (scope, revision) => {
+            asked.push(revision);
+            const view = await world.backend.workspaceService.sessionFiles(scope, revision);
+            return { ...view, files: view.files.filter((file) => file.path !== 'facts.txt') };
+          },
+        },
+      });
+      expect(asked).to.deep.equal([1]);
+      expect(forked.counts.files).to.equal(1);
+      const copied = (await workspaceFiles(world.backend, s.orgId, forked.sessionId))!;
+      expect(copied.files.map((file) => file.path)).to.deep.equal(['mine.txt']);
     });
 
     it('FK-14: a workspace over the fork limit is refused (WORKSPACE_TOO_LARGE), nothing written', async () => {
