@@ -8,6 +8,7 @@ ArangoDB REST API Documentation: https://www.arangodb.com/docs/stable/http/
 """
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import json
@@ -17,7 +18,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from logging import Logger
-from typing import Any, Dict, List, Optional, TypeVar, Union, cast
+from typing import Any, ClassVar, Dict, List, Optional, TypeVar, Union, cast
 
 import aiohttp
 
@@ -233,6 +234,37 @@ def _record_schema_guarded(write: Callable[..., Awaitable[_W]]) -> Callable[...,
     return run
 
 
+# An AQL statement that can change data; a failed one of these may still have written.
+_MAY_WRITE = re.compile(r"\b(?:INSERT|UPDATE|REPLACE|REMOVE|UPSERT)\b", re.IGNORECASE)
+
+
+def _observed(*, ddl: bool = False) -> Callable[[Callable[..., Awaitable[_W]]], Callable[..., Awaitable[_W]]]:
+    """Tell the write observer (set only while the graph write capture is armed) which collections a call wrote, failed or not."""
+
+    def decorate(write: Callable[..., Awaitable[_W]]) -> Callable[..., Awaitable[_W]]:
+        signature = inspect.signature(write)
+
+        @functools.wraps(write)
+        async def run(self: "ArangoHTTPClient", *args: object, **kwargs: object) -> _W:
+            observer = ArangoHTTPClient.write_observer
+            if observer is None:
+                return await write(self, *args, **kwargs)
+            named = signature.bind(self, *args, **kwargs).arguments
+            collections = [str(named[n]) for n in ("collection", "edge_collection", "name", "new_name") if named.get(n)]
+            try:
+                result = await write(self, *args, **kwargs)
+            except BaseException:
+                with contextlib.suppress(Exception):  # the write's own error is the answer; the runtime keeps a marker it could not write
+                    await observer("arangodb", collections, ddl=ddl, unsure=True)
+                raise
+            await observer("arangodb", collections, ddl=ddl)
+            return result
+
+        return run
+
+    return decorate
+
+
 def _retries_write_conflicts(write: Callable[..., Awaitable[_W]]) -> Callable[..., Awaitable[_W]]:
     """Run a write outside a transaction again when it fails with errorNum 1200.
 
@@ -298,6 +330,13 @@ def _same_schema(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
     return norm(live) == norm(wanted)
 
 
+def _same_computed_value(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """The live computed value says what ``wanted`` says, by the fields ``wanted`` names (the server fills the rest)."""
+    if not live:
+        return False
+    return all(json.dumps(live.get(k), sort_keys=True) == json.dumps(v, sort_keys=True) for k, v in wanted.items())
+
+
 class ArangoHTTPClient:
     """Fully async HTTP client for ArangoDB REST API
 
@@ -305,6 +344,9 @@ class ArangoHTTPClient:
     Each event loop gets its own session, reused within that loop. A call from
     one loop never closes the session of another.
     """
+
+    #: Awaited as ``observer("arangodb", collections, ddl=...)`` after each call that wrote, while the graph write capture is armed.
+    write_observer: ClassVar[Callable[..., Awaitable[None]] | None] = None
 
     def __init__(
         self,
@@ -751,6 +793,7 @@ class ArangoHTTPClient:
                 raise
             return None
 
+    @_observed()
     @_logged("create_document")
     @_retries_write_conflicts
     async def create_document(
@@ -795,6 +838,7 @@ class ArangoHTTPClient:
                 raise Exception(f"Failed to create document (status={resp.status}): {error}")
 
 
+    @_observed()
     @_record_schema_guarded
     @_logged("update_document")
     @_retries_write_conflicts
@@ -835,6 +879,7 @@ class ArangoHTTPClient:
                 raise Exception(f"Failed to update document (status={resp.status}): {error}")
 
 
+    @_observed()
     @_record_schema_guarded
     async def patch_document_if_match(
         self,
@@ -861,6 +906,7 @@ class ArangoHTTPClient:
                 return False
             raise Exception(f"Failed to update document (status={resp.status}): {error}")
 
+    @_observed()
     @_logged("delete_document")
     @_retries_write_conflicts
     async def delete_document(
@@ -974,35 +1020,46 @@ class ArangoHTTPClient:
         headers = {"x-arango-trx-id": txn_id} if txn_id else {}
         limit = {"timeout": aiohttp.ClientTimeout(total=client_timeout)} if client_timeout is not None else {}
 
-        session = await self._get_session()
-        async with session.post(url, json=payload, headers=headers, **limit) as resp:
-            if resp.status not in [200, 201]:
-                error = await resp.text()
-                raise ArangoQueryError("Query failed", resp.status, error)
+        try:
+            session = await self._get_session()
+            async with session.post(url, json=payload, headers=headers, **limit) as resp:
+                if resp.status not in [200, 201]:
+                    error = await resp.text()
+                    raise ArangoQueryError("Query failed", resp.status, error)
 
-            result = await resp.json()
-            self._check_response_for_errors(result, "Query execution")
-            results = result.get("result", [])
-            server_s = self._cursor_seconds(result)
+                result = await resp.json()
+                self._check_response_for_errors(result, "Query execution")
+                results = result.get("result", [])
+                server_s = self._cursor_seconds(result)
+                writes = self._cursor_writes(result)
 
-            try:
-                # Handle cursor for large result sets
-                while result.get("hasMore"):
-                    cursor_id = result.get("id")
-                    cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
+                try:
+                    # Handle cursor for large result sets
+                    while result.get("hasMore"):
+                        cursor_id = result.get("id")
+                        cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
 
-                    async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
-                        if cursor_resp.status not in [200, 201]:
-                            error = await cursor_resp.text()
-                            raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
+                        async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
+                            if cursor_resp.status not in [200, 201]:
+                                error = await cursor_resp.text()
+                                raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
 
-                        result = await cursor_resp.json()
-                        self._check_response_for_errors(result, "Cursor fetch")
-                        results.extend(result.get("result", []))
-                        server_s = max(server_s, self._cursor_seconds(result))
-            finally:
-                self._note_cursor_time(server_s)      # a failed page keeps the time already reported
-            return results
+                            result = await cursor_resp.json()
+                            self._check_response_for_errors(result, "Cursor fetch")
+                            results.extend(result.get("result", []))
+                            server_s = max(server_s, self._cursor_seconds(result))
+                            writes = max(writes, self._cursor_writes(result))
+                finally:
+                    self._note_cursor_time(server_s)      # a failed page keeps the time already reported
+        except BaseException:
+            if ArangoHTTPClient.write_observer is not None and _MAY_WRITE.search(query):
+                # a failed or abandoned query may have written (intermediate commits, or the server ran on); the query's error is the answer
+                with contextlib.suppress(Exception):
+                    await ArangoHTTPClient.write_observer("arangodb", ["*"], ddl=False, unsure=True)
+            raise
+        if writes and ArangoHTTPClient.write_observer is not None:
+            await ArangoHTTPClient.write_observer("arangodb", ["*"], ddl=False)
+        return results
 
 
     @staticmethod
@@ -1013,6 +1070,12 @@ class ArangoHTTPClient:
         return float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else 0.0
 
     @staticmethod
+    def _cursor_writes(body: dict) -> int:
+        """``extra.stats.writesExecuted`` of one cursor reply (a streaming cursor gives it on its last page only)."""
+        writes = ((body.get("extra") or {}).get("stats") or {}).get("writesExecuted")
+        return writes if isinstance(writes, int) and not isinstance(writes, bool) else 0
+
+    @staticmethod
     def _note_cursor_time(seconds: float) -> None:
         """The server's own time for one cursor, for the call being measured; a retried call adds its attempts up."""
         call = graph_call_metrics.current_call()
@@ -1021,6 +1084,7 @@ class ArangoHTTPClient:
 
     # ==================== Batch Operations ====================
 
+    @_observed()
     @_record_schema_guarded
     @_sends_per_item
     @_logged("batch_insert_documents")
@@ -1123,6 +1187,7 @@ class ArangoHTTPClient:
         }
 
 
+    @_observed()
     @_record_schema_guarded
     @_sends_per_item
     @_logged("batch_upsert_documents")
@@ -1242,6 +1307,7 @@ class ArangoHTTPClient:
             refound.update(missed)
         raise Exception(f"Batch upsert did not settle after 3 rounds for keys {insert_keys[:5]}")
 
+    @_observed()
     @_logged("batch_delete_documents")
     async def batch_delete_documents(
         self,
@@ -1317,6 +1383,7 @@ class ArangoHTTPClient:
 
     # ==================== Edge Operations ====================
 
+    @_observed()
     @_logged("create_edge")
     @_retries_write_conflicts
     async def create_edge(
@@ -1369,6 +1436,7 @@ class ArangoHTTPClient:
                 raise Exception(f"Failed to create edge (status={resp.status}): {error}")
 
 
+    @_observed()
     async def delete_edge(
         self,
         edge_collection: str,
@@ -1630,6 +1698,28 @@ class ArangoHTTPClient:
             error_class.log_failure(self.logger, "db.schema.failed", e, backend="arango", op="update_collection_schema")
             return False
 
+    async def ensure_computed_values(self, name: str, wanted: list[dict[str, Any]]) -> None:
+        """Make the collection's computed values include ``wanted`` (by name), leaving any others as they are.
+
+        Read first: a properties change takes the collection's exclusive lock (see ``update_collection_schema``), so one
+        already in place is not sent again. Raises when the collection cannot be read or changed.
+        """
+        url = f"{self.base_url}/_db/{self.database}/_api/collection/{name}/properties"
+        session = await self._get_session()
+        async with session.get(url) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"collection properties of {name} not read (HTTP {resp.status})")
+            have = list((await resp.json()).get("computedValues") or [])
+        by_name = {cv.get("name"): cv for cv in have}
+        if all(_same_computed_value(by_name.get(cv["name"]), cv) for cv in wanted):
+            return
+        names = {cv["name"] for cv in wanted}
+        payload = {"computedValues": [cv for cv in have if cv.get("name") not in names] + wanted}
+        async with session.put(url, json=payload) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"computed values of {name} not set (HTTP {resp.status})")
+
+    @_observed(ddl=True)
     async def rename_collection(self, name: str, new_name: str) -> bool:
         """Rename a collection.
 
@@ -1656,6 +1746,7 @@ class ArangoHTTPClient:
             error_class.log_failure(self.logger, "db.schema.failed", e, backend="arango", op="rename_collection")
             return False
 
+    @_observed(ddl=True)
     async def delete_collection(self, name: str) -> bool:
         """Drop a collection and everything in it."""
         url = f"{self.base_url}/_db/{self.database}/_api/collection/{name}"
@@ -1677,6 +1768,7 @@ class ArangoHTTPClient:
             error_class.log_failure(self.logger, "db.schema.failed", e, backend="arango", op="delete_collection")
             return False
 
+    @_observed(ddl=True)
     async def remove_edge_definition(self, graph_name: str, edge_collection: str) -> bool:
         """Take an edge collection out of a named graph, keeping the collection.
         True when the graph no longer names it (including when it never did)."""

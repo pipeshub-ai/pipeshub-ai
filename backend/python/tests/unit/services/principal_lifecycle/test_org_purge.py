@@ -95,6 +95,10 @@ class Graph:
         self.calls.append("graph_page")
         return self.pages.pop(0) if self.pages else 0
 
+    async def purge_deletion_log(self, org_id) -> int:
+        self.calls.append("deletion_log_purge")
+        return 0
+
     async def count_org_nodes(self, org_id) -> int:
         return self.nodes_left
 
@@ -319,8 +323,10 @@ async def test_order_graph_last(tmp_path, vectors) -> None:
     result = await purge_org(deps, "o1", dry_run=False)
     assert result["state"] == "done" and result["graphRemoved"] == 8 and result["graph"] == 0
     assert order == ["kb_mark", "kb_delete", "kb_release", "paid", "kv"]
+    # a delete after the graph step must not leave rows of an org nothing lists again
+    assert graph.calls[-1] == "deletion_log_purge" and graph.calls.count("deletion_log_purge") == 1
     assert vectors["deleted"] == 1
-    assert graph.calls[-4:] == ["in_flight", "graph_page", "graph_page", "graph_page"]
+    assert graph.calls[-5:-1] == ["in_flight", "graph_page", "graph_page", "graph_page"]
 
 
 @pytest.mark.asyncio
