@@ -467,7 +467,10 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         elif graph_state == "ready" and code_changed_at > (built_at or 0):
             # built_at is when the last build STARTED (the code graph's lastEdgeBuildAt): a build that began before the last upload cannot have
             # seen it, however late it finished.
-            # Every record is done, but the last build predates the files pushed since: the build has not been asked for yet.
+            # Every record is done, but the last build predates the files pushed since. A build is asked for only when a record of the repository
+            # finishes indexing, so a commit that changed code the sync then wrote no record for (bytes it already held) is owed one nobody asks
+            # for: ask here. The mark makes the graph pending, so the next poll does not ask again, and the reconciler starts the build.
+            await _ask_for_owed_build(graph, org_id, user_id, connector_id)
             out["codeGraph"], state = "stale", "indexing"
     if state == "ready" and files_pushed and not total:
         state = "indexing"  # records of the synced files are not visible yet: never "ready" with nothing to read
@@ -519,10 +522,26 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
         if not repos:
             return "no_code", None  # no readable code file: nothing for a graph to be built from
         state = await BuildStateStore(graph).read(org_id, repos[0].group_id)
-        return graph_status(state).value, (state.last_build if state else None)
+        # A build that found nothing new keeps the watermark (last_build) but has still seen the code pushed before it began.
+        seen = max((t for t in (state.last_build, state.last_check) if t is not None), default=None) if state else None
+        return graph_status(state).value, seen
     except Exception as exc:
         log_failure(logger, "local_repo.graph_status_unreadable", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
         return "unknown", None
+
+
+async def _ask_for_owed_build(graph: Any, org_id: str, user_id: str, connector_id: str) -> None:  # noqa: ANN401
+    """Mark this connector's code graph as owed a build. A failure is logged and left to the next status read."""
+    from app.agents.actions.code_graph.repos import list_code_repos
+    from app.modules.code_graph.build_state import BuildStateStore
+
+    try:
+        for code_repo in await list_code_repos(graph, org_id, user_id):
+            if code_repo.connector_id == connector_id:
+                await BuildStateStore(graph).mark_requested(org_id, connector_id, code_repo.group_id, get_epoch_timestamp_in_ms())
+                return
+    except Exception as exc:
+        log_failure(logger, "local_repo.graph_build_request_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 
 
 # --------------------------------------------------------------------------------------------- calls

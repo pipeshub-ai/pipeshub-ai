@@ -47,6 +47,27 @@ entry of the same name replaces the chart's value and is the one that is checked
 {{- $doclingStop := 10 }}
 {{- /* CANCEL_CLEANUP_WAIT_S (5) plus DRAIN_BOUND_MARGIN_SECONDS (5) of the service, kept inside the in-flight bound. */ -}}
 {{- $cancelCleanup := 10 }}
+{{- /* The table row budget: core derives its per-record row ceiling from MAX_TABLE_ROWS_FOR_LLM and the pod batches by
+INDEXING_TABLE_ROW_BATCH_SIZE. A value set on one Deployment only would give the pod and core two budgets, and core would
+refuse the rows the pod legitimately sends. The parsing pod inherits extraEnv (pipeshub-ai.appEnv) and parsing.extraEnv
+overrides it, so what is compared is that effective value: a value set in extraEnv alone reaches both, and only a
+parsing.extraEnv entry that differs is refused. Checked only in remotePaidCore (in remoteLegacy core serves no pod call, so
+the two budgets are independent, as before). Only literal ``value`` entries are compared: the render cannot read what a
+``valueFrom`` entry (a ConfigMap or Secret) resolves to, so when either effective entry is one the check is skipped and
+keeping the two in step is yours. */}}
+{{- if eq (include "pipeshub-ai.podMode" .) "remotePaidCore" }}
+{{- range $name := list "MAX_TABLE_ROWS_FOR_LLM" "INDEXING_TABLE_ROW_BATCH_SIZE" }}
+{{- $app := "" }}
+{{- $appRef := false }}
+{{- range $.Values.extraEnv }}{{- if and (kindIs "map" .) (eq (toString .name) $name) }}{{- $app = toString (.value | default "") }}{{- $appRef = hasKey . "valueFrom" }}{{- end }}{{- end }}
+{{- $pod := $app }}
+{{- $podRef := $appRef }}
+{{- range $.Values.parsing.extraEnv }}{{- if and (kindIs "map" .) (eq (toString .name) $name) }}{{- $pod = toString (.value | default "") }}{{- $podRef = hasKey . "valueFrom" }}{{- end }}{{- end }}
+{{- if and (not $appRef) (not $podRef) (ne $app $pod) }}
+{{- fail (printf "%s is %q in extraEnv and %q in parsing.extraEnv: the parsing pods and the application pods (which serve their paid calls) must use one value. Set it in extraEnv only (the parsing pods inherit it) and remove it from parsing.extraEnv." $name $app $pod) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* A drain entry with a blank value is "not set": it is neither checked nor rendered, so the chart's value stands. */}}
 {{- $overridden := $settings.overridden | default list }}
 {{- $drainNames := list "PARSING_DRAIN_DELAY_SECONDS" "PARSING_DRAIN_INFLIGHT_SECONDS" "PARSING_DRAIN_ANSWER_SECONDS" }}
@@ -96,8 +117,8 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
-      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
+      maxSurge: {{ dig "maxSurge" .Values.rollingUpdate.maxSurge (.Values.parsing.rollingUpdate | default dict) }}
+      maxUnavailable: {{ dig "maxUnavailable" .Values.rollingUpdate.maxUnavailable (.Values.parsing.rollingUpdate | default dict) }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.parsingSelectorLabels" . | nindent 6 }}
@@ -143,6 +164,15 @@ spec:
               value: parsing
             - name: PARSING_SERVICE_PORT
               value: {{ .Values.parsing.port | quote }}
+            # Where a record's paid calls run (remoteLegacy: here, as before) and the endpoint that serves them.
+            - name: PARSING_POD_MODE
+              value: {{ include "pipeshub-ai.podMode" . | quote }}
+            - name: PAID_CALLS_URL
+              value: {{ printf "%s://%s:%s" (include "pipeshub-ai.paidCallsScheme" .) (include "pipeshub-ai.paidCallsName" .) (include "pipeshub-ai.paidCallsPort" .) | quote }}
+            {{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+            - name: PAID_CALLS_CA_FILE
+              value: /etc/paid-calls-tls/ca.crt
+            {{- end }}
             # The pod runs no Node app. The stored endpoints name Node as http://localhost:3001 (its own pod's address), so the
             # service puts this address over the Node-served ones: the application Service, which serves Node on 3001.
             - name: PIPESHUB_NODE_ENDPOINT
@@ -194,6 +224,8 @@ spec:
               mountPath: /root/.local
             {{- /* appEnv names the etcd client certificate and the root-key file; both live here as on the app pods. */}}
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -256,6 +288,8 @@ spec:
       {{- end }}
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+        {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         - name: app-logs
           emptyDir: {}
@@ -359,6 +393,13 @@ spec:
         - protocol: TCP
           port: 3001
     {{- end }}
+    # The application pods' paid-call endpoint: the one edge the paid-call path adds.
+    - to:
+        - podSelector:
+            {{- include "pipeshub-ai.np.component" (dict "root" . "component" "main") | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "pipeshub-ai.paidCallsPort" . }}
     {{- with .Values.networkPolicy.appExternalEgress }}
     {{- if .enabled }}
     - to:
@@ -396,5 +437,12 @@ spec:
       ports:
         - protocol: TCP
           port: 3001
+    # The paid-call endpoint (parsing.podMode): the parsing pods' only other edge into the application pods.
+    - from:
+        - podSelector:
+            {{- include "pipeshub-ai.np.component" (dict "root" . "component" "parsing") | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "pipeshub-ai.paidCallsPort" . }}
 {{- end }}
 {{- end }}

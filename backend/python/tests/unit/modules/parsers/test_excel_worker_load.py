@@ -253,7 +253,7 @@ async def test_the_whole_llm_path_makes_identical_blocks() -> None:
         parser.get_table_summary = AsyncMock(return_value="summary")
         parser.get_rows_text = AsyncMock(side_effect=lambda rows, _summary, **_kw: [f"row {r[0]['row']}: " + ", ".join(str(c['value']) for c in r) for r in rows])
         parser.llm = MagicMock()
-        with patch.object(module, "get_llm_gateway", MagicMock()), patch.object(parser, "process_sheet_with_summaries", wraps=parser.process_sheet_with_summaries):
+        with patch("app.services.llm_gateway.gateway.get_llm_gateway", MagicMock()), patch.object(parser, "process_sheet_with_summaries", wraps=parser.process_sheet_with_summaries):
             out.append(_shape(await parser.get_blocks_from_workbook(MagicMock())))
     assert out[0] == out[1]
 
@@ -362,7 +362,7 @@ def _small_xlsx() -> bytes:
 async def test_parse_loads_in_the_worker_off_the_event_loop(worker_calls: list[int]) -> None:
     parser = _parser()
     _stub_llm(parser)
-    with patch.object(module, "get_llm_for_role", AsyncMock(return_value=(MagicMock(), {}))), patch.object(
+    with patch("app.utils.llm.get_llm_for_role", AsyncMock(return_value=(MagicMock(), {}))), patch.object(
         ExcelParser, "create_blocks", AsyncMock(return_value=BlocksContainer(blocks=[], block_groups=[]))
     ):
         await parser.parse(_small_xlsx(), "book.xlsx")
@@ -671,7 +671,7 @@ async def test_the_batches_of_one_table_share_one_retry_budget(monkeypatch: pyte
 
     parser.get_rows_text = rows_text
     parser.llm = MagicMock()
-    with patch.object(module, "get_llm_gateway", MagicMock()):
+    with patch("app.services.llm_gateway.gateway.get_llm_gateway", MagicMock()):
         await parser.get_blocks_from_workbook(MagicMock())
 
     assert len(budgets) == 6, budgets  # 3 batches of 50 rows or fewer per 120-row table

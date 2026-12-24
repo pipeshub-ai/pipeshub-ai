@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -382,6 +383,51 @@ class TestExecuteSearchFanOut:
         hits = seen[0]
         assert [h["metadata"]["blockId"] for h in hits] == ["a0", "b0", "a1", "b1", "a2"]
         assert [h["score"] for h in hits] == sorted((h["score"] for h in hits), reverse=True)
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_fan_out_asks_each_source_for_no_hosted_rerank_plan(self, mock_parse) -> None:
+        """The standard mode's rerank plan keeps one search's count and a fan-out has one per source, so each source's
+        search is told to make no such plan: it fetches what it was asked for and the merged list is built as before."""
+        from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+
+        def response(vrid: str) -> dict:
+            return {
+                "status_code": 200,
+                "searchResults": [
+                    {"score": 1 - i / 100, "metadata": {"virtualRecordId": vrid, "blockId": f"{vrid}{i}"}}
+                    for i in range(50)
+                ],
+                "virtual_to_record_map": {vrid: {"id": vrid}},
+            }
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [response("a"), response("b")]
+        state = {
+            "logger": MagicMock(),
+            "retrieval_service": retrieval,
+            "graph_provider": AsyncMock(),
+            "config_service": MagicMock(),
+            "org_id": "o1",
+            "user_id": "u1",
+            "filters": {"apps": [], "kb": ["kb-1", "kb-2"]},
+        }
+        built: dict = {}
+
+        async def build(self, search_results, virtual_to_record_map, **kwargs) -> None:
+            built.update(hits=search_results, **kwargs)
+            raise RuntimeError("stop after the fan-out")
+
+        with patch("app.agents.actions.knowledge_graph.ops.search.BlobStorage"), patch.object(
+            KnowledgeContextBuilder, "build", build,
+        ):
+            await execute_search(state, "test query", source_ids=["kb-1", "kb-2"])
+
+        calls = retrieval.search_with_filters.await_args_list
+        assert len(calls) == 2
+        assert all(c.kwargs["hosted_rerank"] is False and c.kwargs["limit"] == 50 for c in calls)
+        assert len(built["hits"]) == 100
+        assert built["evidence"] is None and built["max_units"] is None
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
@@ -940,6 +986,33 @@ class TestSearchThatDidNotCoverEverything:
 
         assert f"Note: {self._INCOMPLETE}" in result
         assert "search again before saying it does not" in result
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_a_record_storage_could_not_read_while_the_context_was_built_reaches_the_model(self, mock_parse) -> None:
+        """The search page was complete, but storage failed while its records were read for the answer: the model's
+        tool result says the results are incomplete, so the answer cannot claim completeness."""
+        from app.modules.retrieval import degraded_notice
+        from app.modules.retrieval.retrieval_service import (
+            SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+        )
+
+        loaded = _flatten_into({"vr1": {"id": "r1"}}, [{"virtual_record_id": "vr1", "block_index": 0}])
+
+        async def flatten_with_a_failed_read(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            degraded_notice.note("storage_unavailable")
+            return await loaded(*args, **kwargs)
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [_found()]
+        patches = [*_RENDER_PATCHES[:8], patch("app.modules.retrieval.context.builder.get_flattened_results",
+                                               side_effect=flatten_with_a_failed_read), *_RENDER_PATCHES[9:]]
+        with contextlib.ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            result = await execute_search(_state(retrieval), "pricing")
+
+        assert f"Note: {SEARCH_STORAGE_UNAVAILABLE_MESSAGE}" in result
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))

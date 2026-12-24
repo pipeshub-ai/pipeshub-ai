@@ -78,11 +78,16 @@ import {
   PlatformScheduledRuns,
 } from '../../agent-harness/adapters/configuration/platform-rollout-settings';
 import { ConnectorPersonalInstanceEraser } from '../../agent-harness/adapters/connector-personal-instances';
+import { ConnectorChatNodes } from '../../agent-harness/adapters/connector-chat-nodes';
 import { ConnectorRepositoryToolsets } from '../../agent-harness/adapters/connector-repository-toolsets';
 import { ConnectorToolRuleWriter } from '../../agent-harness/adapters/connector-tool-rule-writer';
 import { QueryPublicationAuthority } from '../../agent-harness/adapters/query-publication-authority';
 import { recordEventStreams } from '../../agent-harness/adapters/messaging/broker-trigger-source';
-import { createDedicatedMessageConsumer } from '../../../libs/services/message-broker.factory';
+import { IDLE_GROUP_S } from '../../../libs/services/pg-queue.service';
+import {
+  createCitationVerifyMessageConsumer,
+  createDedicatedMessageConsumer,
+} from '../../../libs/services/message-broker.factory';
 import { isRedisBroker, laneCount } from '../../../libs/utils/lane.utils';
 import {
   createGatewayTokenStores,
@@ -106,12 +111,26 @@ import { preparePolicyStore } from '../../agent-harness/adapters/configuration/p
 import { HarnessApproverDirectory } from '../../../libs/repositories/agent-harness/approver-directory/mongo';
 import { createApproverPeople } from '../../../libs/repositories/agent-harness/approver-directory';
 import {
+  agentHarnessSwitchedOn,
   isAgentHarnessInfrastructureReady,
   recordOrgHarnessReader,
   recordOrgSchedulesReader,
 } from '../../agent-harness/config';
+import { classifyError } from '../../../libs/utils/error-class';
+import { QueryCitationVerifier } from '../adapters/query-citation-verifier';
+import {
+  configureCitationTriggers,
+  dropCitationVerifyGroup,
+  KeyValueParkedRecords,
+  RecordIndexedSubscriber,
+} from '../services/citation-verification-triggers';
 import { sandboxBrokerEndpoint } from '../../agent-harness/adapters/configuration/sandbox-broker-endpoint';
 import { RedisLiveBus } from '../../agent-harness/adapters/redis/redis-live-bus';
+import {
+  ACTIVITY_BUFFER_FRAMES,
+  InMemoryLiveBus,
+} from '../../agent-harness/adapters/in-memory-live-bus';
+import { LiveFrameIngest } from '../../agent-harness/application/live-frame-ingest';
 import {
   ACTIVITY_LIVE_CHANNEL,
   ActivityFrame,
@@ -162,6 +181,8 @@ const loggerConfig = {
 export class EnterpriseSearchAgentContainer {
   protected static instance: Container | null = null;
   protected static logger: Logger = Logger.getInstance(loggerConfig);
+  /** MEM-V2-CIT-3b: re-checks a record's memory citations once it is indexed; null with the harness switched off. */
+  protected static citationEvents: RecordIndexedSubscriber | null = null;
 
   static async initialize(
     configurationManagerConfig: ConfigurationManagerConfig,
@@ -262,26 +283,44 @@ export class EnterpriseSearchAgentContainer {
       const redis = isAgentHarnessInfrastructureReady()
         ? harnessRedisProvider(configurationManagerConfig.redisConfig)
         : null;
-      const liveBus = redis !== null ? new RedisLiveBus(redis) : null;
+      // Without a Redis server the workers post their frames to this process (`…/internal/runs/{runId}/live`), and
+      // erasure clears them here. Asking a Redis that is not there would fail the erasure for ever; a configured
+      // Redis that is down still fails the step, so the erasure is retried.
+      const redisToErase = redis instanceof NoRedisProvider ? null : redis;
+      const inMemory =
+        redis instanceof NoRedisProvider
+          ? {
+              chat: new InMemoryLiveBus(),
+              activity: new InMemoryLiveBus<ActivityFrame>(
+                ACTIVITY_BUFFER_FRAMES,
+                ACTIVITY_LIVE_CHANNEL,
+              ),
+            }
+          : null;
+      const liveFrames =
+        inMemory !== null
+          ? new LiveFrameIngest(inMemory.chat, inMemory.activity)
+          : null;
+      const liveBus =
+        inMemory?.chat ?? (redis !== null ? new RedisLiveBus(redis) : null);
       const activityBus =
-        redis !== null
+        inMemory?.activity ??
+        (redis !== null
           ? new RedisLiveBus<ActivityFrame>(
               redis,
               undefined,
               ACTIVITY_LIVE_CHANNEL,
             )
-          : null;
-      // Without a Redis server there is nothing in it to erase, and asking it would fail the erasure for ever. A
-      // configured Redis that is down still fails the step, so the erasure is retried.
-      const redisToErase = redis instanceof NoRedisProvider ? null : redis;
+          : null);
       const liveStreams: LiveBusEraser | null =
-        redisToErase !== null && liveBus !== null && activityBus !== null
+        liveFrames ??
+        (liveBus !== null && activityBus !== null
           ? {
               erase: async (runIds) =>
                 (await liveBus.erase(runIds)) +
                 (await activityBus.erase(runIds)),
             }
-          : null;
+          : null);
       const approvalsDocument = createApprovalsStore(keyValueStoreService);
       const personalChoices = createCodingEnginePreferences();
       const approverDirectory = new HarnessApproverDirectory(
@@ -293,6 +332,40 @@ export class EnterpriseSearchAgentContainer {
         jwtSecret: appConfig.jwtSecret,
         scopedJwtSecret: appConfig.scopedJwtSecret,
       }));
+      // MEM-V2-CIT-3b: citation checks ask the query service's verifier; they run only for orgs with the harness and memory on.
+      const citationVerifier = new QueryCitationVerifier(() => ({
+        aiBackend: appConfig.aiBackend,
+        jwtSecret: appConfig.jwtSecret,
+        scopedJwtSecret: appConfig.scopedJwtSecret,
+      }));
+      configureCitationTriggers({
+        verifier: citationVerifier,
+        // MEM-V2-CIT-5: the backfill of older answer citations' block references reads through the same client.
+        locator: citationVerifier,
+        parking: new KeyValueParkedRecords(keyValueStoreService),
+      });
+      if (agentHarnessSwitchedOn()) {
+        const citationEvents = new RecordIndexedSubscriber(() =>
+          createCitationVerifyMessageConsumer(
+            appConfig,
+            container.get<Logger>('Logger'),
+          ),
+        );
+        this.citationEvents = citationEvents;
+        void citationEvents.startWithRetry();
+      } else {
+        // Switched off, no consumer here reads the group: on PostgreSQL its durable rows would keep collecting a delivery
+        // per event. Dropped once idle; tried again after the idle window, when a process just stopped may have left it.
+        const drop = (): void => {
+          dropCitationVerifyGroup().catch((error: unknown) => {
+            this.logger.warn('citation_verify.group_not_dropped', {
+              error_class: classifyError(error),
+            });
+          });
+        };
+        drop();
+        setTimeout(drop, (IDLE_GROUP_S + 60) * 1000).unref();
+      }
       const modelAccountVault = createModelAccountVault(keyValueStoreService);
       const queryServiceEraser = new HarnessArtifactEraser(() => ({
         aiBackend: appConfig.aiBackend,
@@ -368,6 +441,7 @@ export class EnterpriseSearchAgentContainer {
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
         liveBus: liveBus,
+        liveFrames,
         activity: {
           setting: new PlatformActivityPanel(),
           bus: activityBus,
@@ -470,6 +544,12 @@ export class EnterpriseSearchAgentContainer {
               PART_CONSUMER_TUNING,
             ),
           concurrency: partConsumerCount(),
+          // MEM-V2 CHAT-3: memory's chat-record nodes, in the graph the connectors service holds.
+          chatNodes: new ConnectorChatNodes(() => ({
+            connectorBackend: appConfig.connectorBackend,
+            jwtSecret: appConfig.jwtSecret,
+            scopedJwtSecret: appConfig.scopedJwtSecret,
+          })),
         },
         forks: {
           store: createSessionForkStore(),
@@ -596,12 +676,16 @@ export class EnterpriseSearchAgentContainer {
 
   /** Stops the background loops and gives up their leader leases, ahead of the disposal that closes the stores. */
   static async quiesce(): Promise<void> {
+    await this.citationEvents?.stop();
+    this.citationEvents = null;
     if (this.instance) await stopAgentHarnessBackgroundServices(this.instance);
   }
 
   static async dispose(): Promise<void> {
     if (!this.instance) return;
     try {
+      await this.citationEvents?.stop();
+      this.citationEvents = null;
       await stopAgentHarnessBackgroundServices(this.instance);
       // Get only services that need to be disconnected
       const keyValueStoreService = this.instance.isBound('KeyValueStoreService')

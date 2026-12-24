@@ -155,12 +155,12 @@ class AppProbes(unittest.TestCase):
             {"initialDelaySeconds": 30, "periodSeconds": 10, "timeoutSeconds": 5, "failureThreshold": 12},
         )
 
-    def test_liveness_timing_is_unchanged(self) -> None:
+    def test_liveness_timing_tolerates_a_starved_node(self) -> None:
         probe = app_container(render())["livenessProbe"]
         self.assertEqual(
             {k: probe[k] for k in ("initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold")},
-            {"initialDelaySeconds": 120, "periodSeconds": 15, "timeoutSeconds": 5, "failureThreshold": 3},
-        )
+            {"initialDelaySeconds": 120, "periodSeconds": 15, "timeoutSeconds": 10, "failureThreshold": 10},
+        )  # see test_rollout_availability.py
 
 
 if __name__ == "__main__":

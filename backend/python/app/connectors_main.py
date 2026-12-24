@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import functools
 import gc
+import json
 import logging
 import os
 import time
@@ -76,10 +77,12 @@ from app.connectors.core.sync.resume_claim import (
     uncorrected_pod_clock_start,
 )
 from app.connectors.core.sync.sync_coordinator import (
+    SYNC_RUN_POD,
     connector_processes,
     executor_identity,
     get_coordinator,
     process_identity,
+    run_left_by_this_pod,
     set_coordinator,
 )
 from app.connectors.core.sync.sync_dispatcher import (
@@ -90,12 +93,14 @@ from app.connectors.core.sync.sync_dispatcher import (
 )
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
+    SYNC_STOP_REQUESTED_FOR,
     drain_queued_syncs,
     join_cleanup_tasks,
     observe_pod_heartbeat,
     repair_stale_sync,
     resumes_interrupted_full_sync,
-    sync_progress_is_stale,
+    run_looks_dead,
+    stop_was_requested,
 )
 from app.connectors.core.sync.task_manager import (
     code_edge_build_task_manager,
@@ -243,6 +248,32 @@ async def initialize_sync_coordinator(
     )
 
 
+def interrupted_run_record(doc: dict, now: int) -> dict:
+    """The history fields for a run this process died during: its live snapshot becomes a failed run."""
+    # Imported here: every top-level import in this module counts against its E402 baseline.
+    from app.connectors.core.sync.sync_errors import SyncErrorCode
+    from app.connectors.core.sync.sync_progress import (
+        merged_run_history,
+        parse_json_field,
+    )
+
+    snapshot = parse_json_field(doc.get(ConnectorStateKeys.SYNC_PROGRESS))
+    if not snapshot or not snapshot.get("runId"):
+        return {ConnectorStateKeys.SYNC_PROGRESS: None}
+    error = {"code": SyncErrorCode.INTERRUPTED.value, "detail": None}
+    entry = {
+        **{k: snapshot.get(k) for k in ("runId", "trigger", "full", "startedAt", "counts", "approximate", "unit")},
+        "finishedAt": now,
+        "outcome": SyncRunOutcome.FAILED.value,
+        "error": error,
+    }
+    return {
+        ConnectorStateKeys.SYNC_PROGRESS: None,
+        ConnectorStateKeys.SYNC_RUNS: merged_run_history(doc.get(ConnectorStateKeys.SYNC_RUNS), entry),
+        ConnectorStateKeys.LAST_SYNC_ERROR: json.dumps({**error, "runId": entry["runId"], "at": now}),
+    }
+
+
 async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None:
     """Reset sync state left behind by a crash.
 
@@ -303,7 +334,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             CollectionNames.APPS.value,
             "status",
             [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value],
-            _STALE_CHECK_FIELDS,
+            [*_STALE_CHECK_FIELDS, ConnectorStateKeys.SYNC_PROGRESS, ConnectorStateKeys.SYNC_RUNS],
         ), org_id)
         locked = of_org(await graph_provider.get_nodes_by_field_in(
             CollectionNames.APPS.value,
@@ -351,6 +382,15 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             # otherwise this would reset a sync running elsewhere to IDLE, and the
             # start guard would then read IDLE and let a second one begin.
             if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
+                # A run this pod's earlier process started died with it: repaired now, not after the stale window, while
+                # its document still shows that run (a sync that started since keeps it).
+                workers, executor = max_connector_workers(), sync_executor_enabled()
+                left_here = [doc for doc in stuck if doc.get("id") and run_left_by_this_pod(doc, workers=workers, sync_executor=executor)]
+                if left_here:
+                    now = coordination_now_ms()
+                    gone = [doc["id"] for doc in left_here if await repair_stale_sync(graph_provider, doc["id"], doc, now)]
+                    logger.warning("Startup sweep: marked failed the syncs this pod's previous process left running", extra={"repaired": len(gone)})
+                    stuck = [doc for doc in stuck if doc not in left_here]
                 # A running sync moves its heartbeat every minute; only one that has not for the whole stale window is
                 # repaired, and only while its document still shows that run (a sync that started since keeps it).
                 await _note_pod_heartbeats(graph_provider, stuck, coordination_now_ms())
@@ -358,7 +398,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 logger.warning(
                     "Startup sweep: sync leases are unavailable, so only syncs with no progress for the stale window "
                     "were repaired",
-                    extra={"repaired": len(repaired), "left_running": len(stuck_keys) - len(repaired)},
+                    extra={"repaired": len(repaired), "left_running": len(stuck) - len(repaired)},
                 )
                 return
         if coordinator is not None:
@@ -380,8 +420,11 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 return
 
         now = coordination_now_ms()
+        docs_by_key = {doc["id"]: doc for doc in (stuck or []) if doc.get("id")}
+        stopped_keys = {doc["id"] for doc in stuck if doc.get("id") and stop_was_requested(doc)}
         payloads = [
             {
+                **interrupted_run_record(docs_by_key.get(key) or {}, now),
                 "id": key,
                 "status": AppStatus.IDLE.value,
                 "isLocked": False,
@@ -394,7 +437,8 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
                 # Every interrupted run is owed a resume, an incremental one too: with several
                 # processes booting, a peer's resume marker must not hide it (see ``resume_claim``).
-                ConnectorStateKeys.PENDING_RESYNC: True,
+                # Not when a person asked to stop that very run (``stop_was_requested``).
+                **({ConnectorStateKeys.PENDING_RESYNC: True} if key not in stopped_keys else {}),
                 **({ConnectorStateKeys.PENDING_FULL_SYNC: True} if key in full_sync_keys else {}),
             }
             for key in stuck_keys
@@ -423,7 +467,10 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
 
 
 _RUNNING_STATUSES = [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value]
-_STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT]
+_STALE_CHECK_FIELDS = [
+    "id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT, SYNC_RUN_POD,
+    SYNC_STOP_REQUESTED_FOR,
+]
 
 
 async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict], now_ms: int) -> None:
@@ -434,14 +481,18 @@ async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict
                 await observe_pod_heartbeat(graph_provider, doc["id"], doc, now_ms)
 
 
+def _progress_stale(doc: dict, now_ms: int, logger: logging.Logger) -> bool:
+    return run_looks_dead(doc, now_ms, logger, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
+
+
 async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict], *, requeue: bool = False) -> list[str]:
-    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window, only while its document
-    still shows that run (a sync that started since keeps it). Returns the connector ids repaired. ``requeue``: see
-    ``repair_stale_sync``."""
+    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window (``_progress_stale``), only
+    while its document still shows that run (a sync that started since keeps it). Returns the connector ids repaired.
+    ``requeue``: see ``repair_stale_sync``."""
     now = coordination_now_ms()
     return [
         doc["id"] for doc in docs
-        if doc.get("id") and sync_progress_is_stale(doc, now, logger)
+        if doc.get("id") and _progress_stale(doc, now, logger)
         and await repair_stale_sync(graph_provider, doc["id"], doc, now, requeue=requeue)
     ]
 
@@ -456,7 +507,7 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
     ), org_id)
     now = coordination_now_ms()
     await _note_pod_heartbeats(graph_provider, docs, now)
-    docs = [doc for doc in docs if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
+    docs = [doc for doc in docs if doc.get("id") and _progress_stale(doc, now, logger)]
     coordinator = get_coordinator()
     if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
         # As the start-up sweep does: a run that still holds its lease is alive even with no heartbeat (one started by a
@@ -1131,6 +1182,7 @@ async def _publish_startup_resync(
                 connector_name=connector_name,
                 org_id=org_id,
                 boot_resume=manual,
+                trigger="resume",
                 resume_licence=resume_token,
             )
         )
@@ -1759,6 +1811,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"S3 created date filter migration failed: {error_text(e)}", exc_info=True)
 
+    # Before syncs resume, at every start: bucket groups written without the console-link flag (by a build from before it) get it.
+    try:
+        from app.migrations.bucket_group_link_migration import (
+            run_bucket_group_link_migration,
+        )
+
+        await run_bucket_group_link_migration(graph_provider, logger)
+    except Exception as e:
+        error_class.log_failure(logger, "bucket_group_link_migration.failed", e, step="start", include_error_text=False)
+
     # Before syncs resume: earlier Nextcloud syncs linked whoever had the Nextcloud profile email to the app.
     try:
         from app.migrations.nextcloud_user_app_edges_migration import (
@@ -1899,6 +1961,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("Code edge build reconciler started")
 
         try:
+            from app.connectors.core.sync.first_sync_watch import (
+                watch_first_syncs_forever,
+            )
+
+            app.state.first_sync_watch_task = spawn_detached(
+                watch_first_syncs_forever(graph_provider, app_container.connector_notification_service(), logger),
+                name="first_sync_watch",
+            )
+        except Exception as e:
+            # Only the "is ready" notice depends on it; the steps below must still run.
+            logger.error(f"Failed to start the first-sync watch: {e}", exc_info=True)
+
+        try:
             await start_reconciler()
         except Exception as e:
             # Attempt 1 of the retry below, which writes the one ERROR if the outage lasts.
@@ -2005,6 +2080,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.late_write_sweep_task = spawn_detached(
         run_late_write_sweep_loop(app_container, graph_provider), name="late_write_sweep",
     )
+    # Keeps the graph's deletion log to its retention; a Redis lease keeps it to one replica.
+    from app.connectors.services.deletion_log_trim import run_deletion_log_trim_loop
+    app.state.deletion_log_trim_task = spawn_detached(
+        run_deletion_log_trim_loop(app_container, graph_provider), name="deletion_log_trim",
+    )
 
     # Here, not in indexing: it publishes re-index events on this service's producer.
     from app.connectors.services.stored_content_heal import run_stored_content_heal_loop
@@ -2106,9 +2186,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # sweep cannot start a build into the unwind.
     for task_name in (
         "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task",
-        "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
+        "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
-        "stale_sync_repair_task", "licence_watch_task", "janitor_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -2251,15 +2331,11 @@ async def graph_db_health_check(request: Request) -> JSONResponse:
             arangodb_config = await config_service.get_config(
                 config_node_constants.ARANGODB.value
             )
-            username = arangodb_config["username"]
-            password = arangodb_config["password"]
+            from app.health.health import arango_server_version
 
             client = await container.arango_client()
             # python-arango is synchronous; offload so the event loop stays free.
-            sys_db = await asyncio.to_thread(
-                client.db, "_system", username=username, password=password
-            )
-            await asyncio.to_thread(sys_db.version)
+            await asyncio.to_thread(arango_server_version, client, arangodb_config)
 
             return JSONResponse(
                 status_code=200,

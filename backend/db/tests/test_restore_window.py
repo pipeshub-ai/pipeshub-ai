@@ -33,6 +33,21 @@ def conns(org_db):
             c.close()
 
 
+def backup_body(admin, body: str) -> None:
+    """What an extra migration location's run does: the owner replaces the body of the backup read rule."""
+    admin.execute("SET ROLE pipeshub_owner")
+    admin.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+    admin.execute("RESET ROLE")
+
+
+def deny_global_reads(admin, deny: bool) -> None:
+    """Deny (or give back) the backup login's reads of the global tables, then secure every global table again."""
+    admin.execute("SET ROLE pipeshub_owner")
+    admin.execute("UPDATE kernel.settings SET backup_reads_global = %s", (not deny,))
+    admin.execute("SELECT kernel.apply_rls(rel, 'global', jobs_access, vetted_read, '5s', vetted_write) FROM kernel.rls_registry WHERE class = 'global'")
+    admin.execute("RESET ROLE")
+
+
 def wait_until_pooled(org_db):
     """PgBouncer remembers a failed server login for server_login_retry seconds."""
     for _ in range(50):
@@ -56,6 +71,123 @@ def test_window_refuses_an_org_that_already_has_rows(conns):
     assert admin.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'pipeshub_restore'").fetchone()[0] is False
     with pytest.raises(restore_window.Refused, match="not an org id"):
         restore_window.open_window(admin, migrate, backup, "org_x", PASSWORD)
+
+
+def test_open_and_export_refuse_when_the_backup_login_may_not_read_the_org(conns, tmp_path):
+    """The emptiness check and the export read as the backup login: where kernel.backup_allows does not admit the org (a body an
+    extra migration location may plant), they would see nothing and pass or export nothing, so both refuse instead."""
+    org_db, admin, migrate, backup = conns
+    backup_body(admin, "SELECT false")
+    # a direct application session: PgBouncer would hide a terminated server connection behind a new one
+    app = psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_node_login", dbname=org_db.name, autocommit=True)
+    try:
+        with pytest.raises(restore_window.Refused, match="backup login may not read"):
+            restore_window.open_window(admin, migrate, backup, ORG_A, PASSWORD)
+        assert app.execute("SELECT 1").fetchone() == (1,)                            # the refusal threw no session off
+        assert migrate.execute("SELECT count(*) FROM kernel.restore_window").fetchone()[0] == 0
+        assert admin.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'pipeshub_node_login'").fetchone()[0] is True
+        with pytest.raises(restore_window.Refused, match="backup login may not read"):
+            restore_window.export_org(migrate, backup, ORG_B, tmp_path)
+        assert not list(tmp_path.iterdir())
+    finally:
+        app.close()
+        backup_body(admin, "SELECT true")
+
+
+@pytest.mark.parametrize("deny_after", [1, 2])
+def test_open_reads_its_check_and_the_emptiness_in_one_snapshot(conns, monkeypatch, deny_after):
+    """A replacement body may read a table. A denial committed after the check that comes before the emptiness reads would make a
+    populated org look empty, so open checks again after the sessions are gone and reads that check and every emptiness probe in one
+    snapshot: whichever check the denial follows, open refuses."""
+    org_db, admin, migrate, backup = conns
+    admin.execute("CREATE TABLE public.backup_read_denials (org text PRIMARY KEY)")
+    admin.execute("GRANT SELECT ON public.backup_read_denials TO pipeshub_backup")
+    backup_body(admin, "SELECT NOT EXISTS (SELECT 1 FROM public.backup_read_denials d WHERE d.org = p_org)")
+    calls = []
+    check = restore_window._backup_may_read
+
+    def check_then_deny(conn, org):
+        check(conn, org)
+        calls.append(org)
+        if len(calls) == deny_after:     # committed by another session, between this check and what follows it
+            admin.execute("INSERT INTO public.backup_read_denials VALUES (%s)", (org,))
+
+    monkeypatch.setattr(restore_window, "_backup_may_read", check_then_deny)
+    try:
+        with pytest.raises(restore_window.Refused, match="backup login may not read|already has rows"):
+            restore_window.open_window(admin, migrate, backup, ORG_A, PASSWORD)
+        assert migrate.execute("SELECT count(*) FROM kernel.restore_window").fetchone()[0] == 0
+    finally:
+        backup_body(admin, "SELECT true")
+        admin.execute("DROP TABLE public.backup_read_denials")
+
+
+def test_sequences_refuse_when_the_backup_login_may_not_read_the_window_org(conns):
+    """The restored maxima of the org tables are read as the backup login. Where kernel.backup_allows no longer admits the
+    window's org (a body that reads a table can change its answer after the load), those reads would see no rows and leave the
+    sequences behind the restored ids, so `sequences` refuses and leaves the window unfinished: `close` still refuses."""
+    org_db, admin, migrate, backup = conns
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    with as_restore(org_db) as r:
+        r.execute("INSERT INTO kt.events (org_id, id, created_at) OVERRIDING SYSTEM VALUE VALUES (%s, 900, '2026-02-01')", (NEW_ORG,))
+    backup_body(admin, f"SELECT p_org <> '{NEW_ORG}'")
+    try:
+        with pytest.raises(restore_window.Refused, match="backup login may not read"):
+            restore_window.restore_sequences(migrate, backup)
+        assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone()[0] is False
+        with pytest.raises(restore_window.Refused, match="sequences"):
+            restore_window.close_window(admin, migrate)
+    finally:
+        backup_body(admin, "SELECT true")
+
+
+def test_sequences_never_lower_an_uncalled_sequence(conns):
+    """An uncalled sequence hands out last_value next. Above the restored maximum it is left alone (it may cover rows the
+    backup login cannot see); at the maximum it is set, so the next id is past it."""
+    org_db, admin, migrate, backup = conns
+    admin.execute("SET ROLE pipeshub_owner")
+    admin.execute("CREATE TABLE kt.counters (id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY)")
+    admin.execute("SELECT kernel.apply_rls('kt.counters', 'global')")
+    admin.execute("RESET ROLE")
+    admin.execute("INSERT INTO kt.counters (id) VALUES (5)")
+    seq = "kt.counters_id_seq"
+    try:
+        admin.execute("ALTER TABLE kt.counters ALTER COLUMN id RESTART WITH 1000")
+        restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+        assert seq not in restore_window.restore_sequences(migrate, backup)
+        assert admin.execute(f"SELECT last_value, is_called FROM {seq}").fetchone() == (1000, False)
+        admin.execute("ALTER TABLE kt.counters ALTER COLUMN id RESTART WITH 5")
+        assert seq in restore_window.restore_sequences(migrate, backup)
+        assert admin.execute(f"SELECT last_value, is_called FROM {seq}").fetchone() == (5, True)
+        restore_window.close_window(admin, migrate)
+    finally:
+        admin.execute("DELETE FROM kernel.rls_registry WHERE rel = 'kt.counters'::regclass")
+        admin.execute("DROP TABLE kt.counters")
+
+
+def test_sequences_are_set_when_the_backup_login_may_not_read_global_tables(conns):
+    """The backup login may be denied the global tables. Their maxima are read by the migrator (they have no row security, so it
+    reads every row), so `sequences` still sets them and `close` is not refused. The table's name holds a quote character: the
+    names are composed as identifiers."""
+    org_db, admin, migrate, backup = conns
+    rel = 'kt."se""rials"'                             # the table se"rials: a quote character in its name
+    admin.execute("SET ROLE pipeshub_owner")
+    admin.execute(f"CREATE TABLE {rel} (id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, v text)")
+    admin.execute("SELECT kernel.apply_rls(%s::regclass, 'global')", (rel,))
+    admin.execute("RESET ROLE")
+    admin.execute(f"INSERT INTO {rel} (id, v) VALUES (50, 'x')")
+    deny_global_reads(admin, True)
+    try:
+        assert backup.execute("SELECT has_table_privilege(%s, 'SELECT')", (rel,)).fetchone()[0] is False
+        restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+        assert 'kt."se""rials_id_seq"' in restore_window.restore_sequences(migrate, backup)
+        assert admin.execute("SELECT last_value FROM kt.\"se\"\"rials_id_seq\"").fetchone()[0] == 50
+        restore_window.close_window(admin, migrate)
+        assert admin.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'pipeshub_node_login'").fetchone()[0] is True
+    finally:
+        deny_global_reads(admin, False)
+        admin.execute("DELETE FROM kernel.rls_registry WHERE rel = %s::regclass", (rel,))
+        admin.execute(f"DROP TABLE {rel}")
 
 
 def test_window_is_maintenance_mode_and_scoped_to_one_org(conns):
@@ -131,18 +263,139 @@ def test_command_line(org_db, monkeypatch):
     assert run("close").returncode == 0 and org_db.violations() == []
 
 
+def test_command_line_restores_one_org_end_to_end(conns, tmp_path):
+    """open, load, sequences and close through the command line, on a dump of one org. `load` clears the sequences mark, so
+    `close` would refuse until `sequences` runs."""
+    org_db, admin, migrate, backup = conns
+    at = f"127.0.0.1:{org_db.cluster.port}/{org_db.name}"
+    env = {"PG_ADMIN_URL": f"postgresql://postgres@{at}", "PG_MIGRATE_URL": f"postgresql+psycopg://pipeshub_migrate@{at}",
+           "PG_BACKUP_URL": f"postgresql://pipeshub_backup@{at}", "PG_RESTORE_URL": f"postgresql://pipeshub_restore:{PASSWORD}@{at}",
+           "PG_RESTORE_PASSWORD": PASSWORD, "PYTHONPATH": str(BACKEND)}
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-m", "db.restore_window", *args], env=env, capture_output=True, text=True)
+    (tmp_path / "order.txt").write_text("kt.docs\n")
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},e1,t\n{NEW_ORG},e2,\\N\n")
+    r = run("open", "--org", NEW_ORG, "--hours", "1")
+    assert r.returncode == 0, r.stderr
+    r = run("load", "--org", NEW_ORG, "--dir", str(tmp_path))
+    assert r.returncode == 0 and "kt.docs=2" in r.stdout, r.stderr
+    assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone() == (False,)
+    assert run("close").returncode == restore_window.EXIT_REFUSED
+    assert run("sequences").returncode == 0
+    r = run("close")
+    assert r.returncode == 0, r.stderr
+    assert admin.execute("SELECT id, title FROM kt.docs WHERE org_id = %s ORDER BY id", (NEW_ORG,)).fetchall() == [("e1", "t"), ("e2", None)]
+
+
 def test_a_batch_with_another_orgs_row_is_refused_loudly_and_inserts_nothing(conns):
     org_db, admin, migrate, backup = conns
     restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
     cols = ["org_id", "id", "title"]
     with as_restore(org_db) as r:
         with pytest.raises(restore_window.Refused, match=r"1 row\(s\) belong to other orgs"):
-            restore_window.restore_rows(r, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "x1", "t"], [ORG_A, "x2", "t"]])
+            restore_window.restore_rows(r, migrate, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "x1", "t"], [ORG_A, "x2", "t"]])
         assert admin.execute("SELECT count(*) FROM kt.docs WHERE id = 'x1'").fetchone()[0] == 0     # not silently half-loaded
-        assert restore_window.restore_rows(r, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "x1", "t"], [NEW_ORG, "x3", None]]) == 2
+        assert restore_window.restore_rows(r, migrate, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "x1", "t"], [NEW_ORG, "x3", None]]) == 2
     assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 2
     restore_window.close_window(admin, migrate, abandon=True)
     admin.execute("DELETE FROM kt.docs WHERE org_id = %s", (NEW_ORG,))
+
+
+def test_a_load_after_sequences_makes_close_refuse_until_they_are_set_again(conns):
+    """Rows loaded after `sequences` may hold ids above what it set, so a load clears its marker and `close` refuses until
+    `sequences` runs again. A load with no window open is refused before anything is written."""
+    org_db, admin, migrate, backup = conns
+    cols = ["org_id", "id", "title"]
+    with pytest.raises(restore_window.Refused, match="no restore window is open"):
+        restore_window.restore_rows(admin, migrate, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "s0", "t"]])
+    assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 0
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    with as_restore(org_db) as r:
+        restore_window.restore_rows(r, migrate, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "s1", "t"]])
+        restore_window.restore_sequences(migrate, backup)
+        restore_window.restore_rows(r, migrate, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "s2", "t"]])
+    with pytest.raises(restore_window.Refused, match="sequences have not been restored"):
+        restore_window.close_window(admin, migrate)
+    restore_window.restore_sequences(migrate, backup)
+    restore_window.close_window(admin, migrate)
+
+
+def test_sequences_that_overlap_a_load_are_refused_so_close_waits_for_a_later_run(conns, tmp_path, monkeypatch):
+    """`sequences` started while a load's rows are in but not committed would set its mark from data without them. load,
+    sequences and close take one lock on the migrate login's session, so the overlapping run is refused and `close` waits for
+    a run that starts after the load. The overlapping run is made deterministic: it runs inside the load, after its insert."""
+    org_db, admin, migrate, backup = conns
+    (tmp_path / "order.txt").write_text("kt.docs\n")
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},o1,t\n")
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    real, overlapped = restore_window.restore_rows, []
+
+    def mid_load(*args):
+        n = real(*args)                                          # inserted, not committed
+        with psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_migrate", dbname=org_db.name, autocommit=True) as other:
+            try:
+                overlapped.append(restore_window.restore_sequences(other, backup))
+            except restore_window.Refused as exc:
+                overlapped.append(str(exc))
+        return n
+    monkeypatch.setattr(restore_window, "restore_rows", mid_load)
+    with as_restore(org_db) as r:
+        assert restore_window.load_org(r, migrate, NEW_ORG, tmp_path, {"kt.docs"}) == {"kt.docs": 1}
+    with pytest.raises(restore_window.Refused, match="sequences have not been restored"):
+        restore_window.close_window(admin, migrate)
+    assert "another load, sequences or close" in overlapped[0]
+    restore_window.restore_sequences(migrate, backup)
+    restore_window.close_window(admin, migrate)
+
+
+def test_a_load_keeps_the_window_lock_when_its_migrate_session_is_lost(conns, tmp_path, monkeypatch):
+    """The load's lock lives in its restore transaction, so a migrate session that ends mid-load does not let a `sequences` run
+    read the data before the load's rows commit. The migrate backend is terminated inside the load, after its insert."""
+    org_db, admin, migrate, backup = conns
+    (tmp_path / "order.txt").write_text("kt.docs\n")
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},k1,t\n")
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    real, overlapped, failed = restore_window.restore_rows, [], []
+    lost = psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_migrate", dbname=org_db.name, autocommit=True)
+
+    def mid_load(*args):
+        n = real(*args)                                          # inserted, not committed
+        pid = lost.info.backend_pid
+        admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        for _ in range(100):                                     # gone, with every session lock it held
+            if not admin.execute("SELECT 1 FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone():
+                break
+            time.sleep(0.05)
+        try:
+            overlapped.append(restore_window.restore_sequences(migrate, backup))
+        except restore_window.Refused as exc:
+            overlapped.append(str(exc))
+        return n
+    monkeypatch.setattr(restore_window, "restore_rows", mid_load)
+    try:
+        with as_restore(org_db) as r:
+            restore_window.load_org(r, lost, NEW_ORG, tmp_path, {"kt.docs"})
+    except psycopg.OperationalError as exc:                      # the lost session's own statements
+        failed.append(exc)
+    finally:
+        lost.close()
+    assert "another load, sequences or close" in str(overlapped[0])
+    assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 1 and not failed
+    with pytest.raises(restore_window.Refused, match="sequences have not been restored"):
+        restore_window.close_window(admin, migrate)
+    restore_window.restore_sequences(migrate, backup)
+    restore_window.close_window(admin, migrate)
+
+
+def test_the_window_steps_refuse_a_pooled_migrate_connection(conns):
+    """The steps' lock is a session lock, which a transaction pooler would not keep: through PgBouncer the server session is not
+    the one the client was told about, so the step is refused."""
+    org_db, admin, migrate, backup = conns
+    with org_db.pooled_as("pipeshub_jobs", autocommit=True) as pooled:     # the fixture's pooler serves no migrate login; refused first
+        for step in (lambda: restore_window.restore_sequences(pooled, backup), lambda: restore_window.close_window(admin, pooled)):
+            with pytest.raises(restore_window.Refused, match="connection pooler"):
+                step()
 
 
 def test_export_and_load_move_one_org_without_losing_a_row(conns, tmp_path):
@@ -160,13 +413,13 @@ def test_export_and_load_move_one_org_without_losing_a_row(conns, tmp_path):
         registered = set(order)
         restore_window.open_window(admin, migrate, backup, ORG_B, PASSWORD, hours=1)
         with as_restore(org_db) as r:
-            counts = restore_window.load_org(r, ORG_B, tmp_path, registered)
+            counts = restore_window.load_org(r, migrate, ORG_B, tmp_path, registered)
         assert counts["kt.docs"] == 5 and counts["kt.events"] == 3 and counts["kt.cfg"] == 3 and counts["kt.apps"] == 1 and before
         assert admin.execute("SELECT v FROM kt.cfg WHERE org_id = %s AND k IN ('empty', 'null') ORDER BY k", (ORG_B,)).fetchall() == [("",), (None,)]
         # a file that holds another org's row is refused before anything is inserted
         (tmp_path / "kt.cfg.csv").write_text("org_id,k,v\n" + f"{ORG_A},x,y\n")
         with as_restore(org_db) as r, pytest.raises(restore_window.Refused, match="other orgs"):
-            restore_window.load_org(r, ORG_B, tmp_path, registered)
+            restore_window.load_org(r, migrate, ORG_B, tmp_path, registered)
     finally:
         restore_window.close_window(admin, migrate, abandon=True)
         admin.execute("DELETE FROM kt.cfg WHERE k IN ('empty', 'null')")
@@ -183,7 +436,7 @@ def test_an_export_leaves_generated_columns_out_so_the_load_computes_them(conns,
             admin.execute(f"DELETE FROM {t} WHERE org_id = %s", (ORG_B,))
         restore_window.open_window(admin, migrate, backup, ORG_B, PASSWORD, hours=1)
         with as_restore(org_db) as r:
-            restore_window.load_org(r, ORG_B, tmp_path, set(order))
+            restore_window.load_org(r, migrate, ORG_B, tmp_path, set(order))
         assert admin.execute("SELECT k, v, v_len FROM kt.cfg WHERE org_id = %s ORDER BY k", (ORG_B,)).fetchall() == want
     finally:
         restore_window.close_window(admin, migrate, abandon=True)
@@ -243,13 +496,13 @@ def test_load_is_one_transaction_and_never_runs_file_supplied_names(conns, tmp_p
     try:
         with as_restore(org_db) as r:
             with pytest.raises(pg.UniqueViolation) as exc:
-                restore_window.load_org(r, NEW_ORG, tmp_path, set(order))
+                restore_window.load_org(r, migrate, NEW_ORG, tmp_path, set(order))
             assert exc.value.diag.table_name == "cfg"                       # the duplicate key, not an earlier table
             assert admin.execute("SELECT count(*) FROM kt.apps WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 0      # kt.apps loaded first and was rolled back
             assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 0     # nothing is left behind
             (tmp_path / "order.txt").write_text("kt.docs\nkt.docs; DROP TABLE kt.cfg; --\n")
             with pytest.raises(restore_window.Refused, match="not a registered table"):
-                restore_window.load_org(r, NEW_ORG, tmp_path, set(order))
+                restore_window.load_org(r, migrate, NEW_ORG, tmp_path, set(order))
         assert admin.execute("SELECT to_regclass('kt.cfg') IS NOT NULL").fetchone()[0]
     finally:
         restore_window.close_window(admin, migrate, abandon=True)
@@ -285,7 +538,7 @@ def test_the_org_defaults_to_the_only_one_with_rows(conns, tmp_path):
     with admin.transaction() as tx:                                                           # one org left: it is the default
         for t in ("kt.docs", "kt.events", "kt.cfg", "kt.apps"):
             admin.execute(f"DELETE FROM {t} WHERE org_id <> %s", (ORG_B,))
-        assert restore_window.sole_org(admin, admin) == ORG_B
+        assert restore_window.sole_org(migrate, admin) == ORG_B           # the rule is read outside this transaction
         raise psycopg.Rollback(tx)
 
 
@@ -329,3 +582,75 @@ def test_export_refuses_what_is_not_an_org_or_has_no_rows(conns, tmp_path):
     r = run(NEW_ORG)                                                                   # well formed, but nothing to export
     assert r.returncode == restore_window.EXIT_REFUSED and "no rows" in r.stderr
     assert not list(tmp_path.glob("*.csv"))
+
+
+def test_a_load_for_another_org_than_the_windows_leaves_its_sequences_mark(conns):
+    """A load clears the mark of `sequences` only for the window it loads into: files of another org are refused before the mark is
+    touched, so a finished window still closes."""
+    org_db, admin, migrate, backup = conns
+    cols = ["org_id", "id", "title"]
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    with as_restore(org_db) as r:
+        restore_window.restore_rows(r, migrate, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "m1", "t"]])
+        restore_window.restore_sequences(migrate, backup)
+        with pytest.raises(restore_window.Refused, match=f"no restore window is open for {ORG_B}"):
+            restore_window.restore_rows(r, migrate, ORG_B, "kt.docs", cols, [[ORG_B, "m2", "t"]])
+    assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone()[0] is True
+    restore_window.close_window(admin, migrate)
+
+
+def test_a_load_refuses_a_migrate_connection_inside_a_transaction(conns):
+    """The mark is cleared before the rows commit, so it must be committed on its own: a migrate connection in a transaction could
+    roll the clear back after the rows are in, and `close` would take the old mark."""
+    org_db, admin, migrate, backup = conns
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    with as_restore(org_db) as r, psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_migrate",
+                                                   dbname=org_db.name) as in_tx:
+        with pytest.raises(restore_window.Refused, match="outside a transaction"):
+            restore_window.restore_rows(r, in_tx, NEW_ORG, "kt.docs", ["org_id", "id", "title"], [[NEW_ORG, "t1", "t"]])
+    assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 0
+
+
+def test_a_volatile_backup_read_rule_is_refused(conns, tmp_path):
+    """The checks read the rule once per snapshot and trust its answer for every read in it: a VOLATILE body may answer each
+    statement differently, so the steps that read as the backup login refuse it."""
+    org_db, admin, migrate, backup = conns
+    admin.execute("SET ROLE pipeshub_owner")
+    admin.execute("CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql VOLATILE AS $fn$ SELECT true $fn$")
+    admin.execute("RESET ROLE")
+    try:
+        with pytest.raises(restore_window.Refused, match="VOLATILE"):
+            restore_window.export_org(migrate, backup, ORG_A, tmp_path / "out")
+        with pytest.raises(restore_window.Refused, match="VOLATILE"):
+            restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    finally:
+        backup_body(admin, "SELECT true")
+
+
+def test_an_org_with_graph_capture_intents_round_trips_and_no_later_intent_reuses_a_position(conns, tmp_path):
+    """The restore role may only insert: it holds no privilege on the capture sequence, so the load keeps the exported positions and
+    the `sequences` step moves the sequence past them. The load's own transaction is stamped, so the copy reads the rows as new."""
+    org_db, admin, migrate, backup = conns
+    intent = "INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', %s) RETURNING seq"
+    try:
+        seqs = [admin.execute(intent, (NEW_ORG, k)).fetchone()[0] for k in ("r1", "r2")]
+        order = restore_window.export_org(migrate, backup, NEW_ORG, tmp_path)
+        assert "migration.graph_capture" in order
+        exported_txids = {r[0] for r in admin.execute("SELECT txid FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))}
+        admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
+        admin.execute("SELECT setval('migration.capture_seq', 1)")                         # a restore into an install that handed out fewer
+        restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+        with as_restore(org_db) as r:
+            assert restore_window.load_org(r, migrate, NEW_ORG, tmp_path, set(order))["migration.graph_capture"] == 2
+        rows = admin.execute("SELECT seq, txid FROM migration.graph_capture WHERE org_id = %s ORDER BY seq", (NEW_ORG,)).fetchall()
+        assert [s for s, _ in rows] == seqs
+        assert len({t for _, t in rows}) == 1 and not {t for _, t in rows} & exported_txids
+        assert "migration.capture_seq" in restore_window.restore_sequences(migrate, backup)
+        restore_window.close_window(admin, migrate)
+        with admin.transaction():
+            admin.execute("SET LOCAL ROLE pipeshub_connectors")
+            admin.execute("SELECT set_config('app.org_id', %s, true)", (NEW_ORG,))
+            assert admin.execute(intent, (NEW_ORG, "r3")).fetchone()[0] > max(seqs)
+    finally:
+        restore_window.close_window(admin, migrate, abandon=True)
+        admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))

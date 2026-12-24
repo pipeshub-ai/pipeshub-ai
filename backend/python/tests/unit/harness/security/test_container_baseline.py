@@ -35,8 +35,12 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # Its shadow reads during the online move (#5978): in PIPESHUB_COMPOSE_OVERRIDES until the switch.
+           "docker-compose.docstore-shadow.yml",
            # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-graph.yml",
+           # Rootful Podman: layered on an install as docs/deployment/podman.md says.
+           "docker-compose.podman.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from
@@ -655,6 +659,10 @@ def neo4j_memory_gaps(svc: dict[str, Any]) -> list[str]:
     they exceed the limit, and exits 3 at start; so both are set, and fit under the limit together."""
     if _image_repo(_image_ref(svc)) != "neo4j":
         return []
+    # A service of the image that runs a client (neo4j-users runs cypher-shell) starts no server to size.
+    cmd = svc.get("command")
+    if cmd and (cmd if isinstance(cmd, list) else str(cmd).split())[0] not in ("neo4j", "console"):
+        return []
     limit = _bytes(_limits(svc).get("memory"))
     if limit is None:
         return []
@@ -688,6 +696,12 @@ def test_the_neo4j_memory_rule_sees_each_shape(env: object, limit: str | None, e
     if limit:
         svc["deploy"] = {"resources": {"limits": {"memory": limit}}}
     assert neo4j_memory_gaps(svc) == expect
+
+
+def test_the_neo4j_memory_rule_skips_a_client_but_not_the_server() -> None:
+    base: dict[str, Any] = {"image": "neo4j:5.26.0", "deploy": {"resources": {"limits": {"memory": "512M"}}}}
+    assert neo4j_memory_gaps({**base, "command": ["cypher-shell -d system"]}) == []
+    assert neo4j_memory_gaps({**base, "command": ["neo4j"]}) == ["memory limit without a heap and page cache size"]
 
 
 def test_the_same_image_rule_sees_each_shape() -> None:

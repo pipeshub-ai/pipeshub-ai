@@ -2,7 +2,7 @@
 
 FLOWASK counted the skill reads as carrying no record content, since a skill is the agent's configuration a person put
 in the catalog. A skill a run's model wrote (``skill_manage``, post-run learning, an approved candidate) can summarise
-what that run read, and with ``PIPESHUB_SKILLS_AUTO_APPROVE`` on nobody reviews it. So it carries the writing run's
+what that run read, and a ``skill_manage`` write is published without review. So it carries the writing run's
 label, as a memory does (P7.3), through edits, versions, export and import, the bundle an engine mounts, and is
 erased with the conversation it came from.
 """

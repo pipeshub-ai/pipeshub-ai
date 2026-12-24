@@ -1552,7 +1552,7 @@ class BlobStorage(Transformer):
         if total_download_duration_ms > 0:
             effective_speed_mbps = total_size_mb / (total_download_duration_ms / 1000)
 
-        self.logger.info(
+        self.logger.debug(
             "Parallel download complete: %.2f MB in %.0fms (%.2f MB/s, %d chunks)",
             total_size_mb, total_download_duration_ms, effective_speed_mbps, num_chunks
         )
@@ -1851,10 +1851,11 @@ class BlobStorage(Transformer):
     # Stored-write helpers
     # ------------------------------------------------------------------
 
-    async def _mapping_node(self, virtual_record_id: str) -> dict[str, Any] | None:
-        """The vrid's own (keyed) mapping node. A failed read raises: it must not read as "none"."""
+    async def _mapping_node(self, virtual_record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        """The vrid's own (keyed) mapping node. With ``raise_on_error`` a failed read raises instead of reading as "none"."""
         return await self.graph_provider.get_document(
             virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+            **({"raise_on_error": True} if raise_on_error else {}),
         )
 
     @staticmethod
@@ -3473,14 +3474,14 @@ class BlobStorage(Transformer):
         try:
             fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
         except Exception as e:
-            self.logger.warning(
-                "Re-lookup of virtual_record_id %s after a failed read failed: %s",
-                virtual_record_id, _error_text(e),
-            )
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
             if trigger == "not_found":
                 # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
                 raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
+            self.logger.warning(
+                "Re-lookup of virtual_record_id %s after a failed read failed: %s",
+                virtual_record_id, _error_text(e),
+            )
             return None
         fresh_id = (fresh or {}).get("record_doc_id")
         if not fresh_id:
@@ -3676,7 +3677,7 @@ class BlobStorage(Transformer):
         self, org_id: str, record_id: str, virtual_record_id: str, metadata_dict: dict,
         document_path: str | None = None,
         *, connector_id: str | None = None, record_group_id: str | None = None,
-        create_if_missing: bool = True,
+        create_if_missing: bool = True, require_mapping: bool = False,
     ) -> str | None:
         """
         On first call, creates a new document. On subsequent calls, overrides in place.
@@ -3696,6 +3697,10 @@ class BlobStorage(Transformer):
                 at a guessed path (no document means no stale state to reset).
                 Raises StorageLookupUnavailableError when the existing one could
                 not be updated, so the caller retries.
+            require_mapping: True when the record's mapping must already exist
+                (the run that saves wrote it): with none, nothing is saved and
+                None is returned, and no mapping is created, so a save racing the
+                record's delete does not bring back what the delete removed.
 
         Returns:
             str | None: metadata document_id if successful
@@ -3709,8 +3714,12 @@ class BlobStorage(Transformer):
                 # As for the record document: a failed lookup must not create a
                 # second metadata document beside the unreferenced first one.
                 doc = await self.graph_provider.get_document(
-                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+                    # A failed read is not "no mapping": the save would be skipped and COMPLETED written without it.
+                    **({"raise_on_error": True} if require_mapping else {}),
                 )
+                if doc is None and require_mapping:
+                    return None
                 if doc and doc.get("record_metadata_doc_id"):
                     existing_metadata_doc_id = doc["record_metadata_doc_id"]
                 else:
@@ -3771,7 +3780,15 @@ class BlobStorage(Transformer):
                 )
 
             if metadata_document_id and self.graph_provider:
-                await self._map_reconciliation_document(org_id, virtual_record_id, metadata_document_id)
+                mapped = await self._map_reconciliation_document(
+                    org_id, virtual_record_id, metadata_document_id, create_mapping=not require_mapping,
+                )
+                if not mapped:
+                    # The record was deleted while this save ran: no mapping leads a sweep to what it uploaded, so
+                    # that goes now (QA-CIT3b-3).
+                    for stranded in {metadata_document_id, replaced_metadata_doc_id} - {None}:
+                        await self._delete_replaced_document(org_id, stranded, virtual_record_id)
+                    return None
                 self.logger.debug(
                     "Stored metadata mapping: %s -> record_metadata_doc_id=%s",
                     virtual_record_id, metadata_document_id
@@ -3788,8 +3805,8 @@ class BlobStorage(Transformer):
             raise e
 
     async def _map_reconciliation_document(
-        self, org_id: str, virtual_record_id: str, metadata_document_id: str
-    ) -> None:
+        self, org_id: str, virtual_record_id: str, metadata_document_id: str, *, create_mapping: bool = True,
+    ) -> bool:
         """Name the metadata document on the mapping.
 
         When the mapping already names a stored document, this is a compare-and-set on
@@ -3806,7 +3823,8 @@ class BlobStorage(Transformer):
         collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         node: dict[str, Any] | None = None
         for _ in (1, 2):
-            node = await self._mapping_node(virtual_record_id)
+            # Where a missing mapping means "deleted, save nothing", a failed read must not look like one (QA-CIT3b-2).
+            node = await self._mapping_node(virtual_record_id, raise_on_error=not create_mapping)
             document_id = (node or {}).get("documentId")
             if not document_id:
                 break
@@ -3824,21 +3842,23 @@ class BlobStorage(Transformer):
             if await self.graph_provider.update_node_fields_if_match(
                 virtual_record_id, collection, updates, expected,
             ):
-                return
+                return True
         fields: dict[str, Any] = {
             "record_metadata_doc_id": metadata_document_id,
             "updatedAt": get_epoch_timestamp_in_ms(),
         }
+        if node is None and not create_mapping:
+            return False
         if node is None and await self.graph_provider.create_node_if_absent(
             virtual_record_id, collection,
             {"id": virtual_record_id, "orgId": org_id, "virtualRecordId": virtual_record_id, **fields},
         ):
-            return
+            return True
         updates, expected = _with_missing_org(node, org_id, fields, {})
         if expected and await self.graph_provider.update_node_fields_if_match(
             virtual_record_id, collection, updates, expected,
         ):
-            return
+            return True
         # The row names its org (or another writer named it since the read): the fields alone.
         if not await self.graph_provider.batch_update_nodes(
             [{"_key": virtual_record_id, **fields}], collection,
@@ -3847,6 +3867,7 @@ class BlobStorage(Transformer):
                 f"mapping for {virtual_record_id} disappeared before metadata document "
                 f"{metadata_document_id} was named on it"
             )
+        return True
 
     async def _update_metadata_buffer(
         self,
@@ -3863,7 +3884,7 @@ class BlobStorage(Transformer):
             file_size_bytes = len(json_bytes)
 
             buffer_url = f"{nodejs_endpoint}{Routes.STORAGE_BUFFER.value.format(documentId=document_id)}"
-            self.logger.info("Overriding metadata buffer for document: %s", document_id)
+            self.logger.debug("Overriding metadata buffer for document: %s", document_id)
 
             session = get_shared_session()
             form_data = aiohttp.FormData()
@@ -3880,7 +3901,7 @@ class BlobStorage(Transformer):
                         resp.status, f"Failed to update metadata buffer: {resp.status} {error_text[:200]}"
                     )
 
-            self.logger.info("Successfully overrode metadata buffer for document: %s", document_id)
+            self.logger.debug("Successfully overrode metadata buffer for document: %s", document_id)
             return document_id, file_size_bytes
 
         except StorageDocumentNotFoundError:
@@ -4296,6 +4317,12 @@ class BlobStorage(Transformer):
         version_query = f"?version={version}" if version is not None else ""
         return f"{public_base_url}{Routes.KB_STREAM_RECORD.value.format(recordId=record_id)}{version_query}"
 
+    async def get_record_page_url(self, record_id: str) -> str:
+        """Link to the record's page in the app, for a person to open: the page reads the record with the viewer's
+        own sign-in, so it shows only to people with access, and offers the download. The stream route above needs a
+        bearer header, which a link a person clicks never sends."""
+        return f"{await self._get_public_download_base_url()}/record/{record_id}"
+
     async def read_binary_from_storage(
         self,
         org_id: str,
@@ -4527,7 +4554,7 @@ class BlobStorage(Transformer):
                     virtual_record_id, collection_name
                 )
                 if not doc or not doc.get("record_metadata_doc_id"):
-                    self.logger.info("No metadata document found for virtual_record_id: %s", virtual_record_id)
+                    self.logger.debug("No metadata document found for virtual_record_id: %s", virtual_record_id)
                     return None
                 metadata_document_id = doc["record_metadata_doc_id"]
             except Exception as e:

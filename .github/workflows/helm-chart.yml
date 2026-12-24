@@ -24,6 +24,8 @@ on:
       - 'deployment/helm/**'
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'
+      # test_compose_env_parity.py reads it: a variable Compose adds must reach the chart too.
+      - 'deployment/docker-compose/docker-compose.yml'
       - '.github/workflows/helm-chart.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -56,7 +58,7 @@ jobs:
   check:
     name: Lint and validate every configuration
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,8 +102,9 @@ jobs:
 
   helm-3-18:
     # Helm 3.18.0 alone decodes a number from a values file as json.Number (3.18.1 reverted it), a type the chart's
-    # helpers must read as a number. The default Helm above never produces one, so the budget's render tests run here too.
-    name: Render the disruption budget on Helm 3.18.0
+    # helpers must read as a number. The default Helm above never produces one, so the render tests of the budget and of the platform
+    # presets (network policy ports) run here too.
+    name: Render the disruption budget and presets on Helm 3.18.0
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -127,6 +130,9 @@ jobs:
         env:
           HELM_EXPECT_JSON_NUMBER: '1'
         run: python3 -m unittest discover -s deployment/helm/tests -p test_pdb.py
+
+      - name: Run the platform preset tests
+        run: python3 -m unittest discover -s deployment/helm/tests -p test_platform_presets.py
 
   install:
     name: Install on kind (${{ matrix.variant }})
@@ -155,6 +161,14 @@ jobs:
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
           version: ${{ env.HELM_VERSION }}
+
+      # The rollout leg loads the app image onto two kind workers, so it needs the runner's spare disk. Only this leg pays.
+      - name: Free runner disk
+        if: matrix.variant == 'arangodb-redis'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
 
       - name: Install kind
         run: |
@@ -195,6 +209,8 @@ jobs:
         env:
           SMOKE_VARIANT: ${{ matrix.variant }}
           SMOKE_DIAG: ${{ runner.temp }}/diag
+          # One variant also scales the app to two replicas and upgrades it, asserting a Ready pod throughout.
+          SMOKE_ROLLOUT: ${{ matrix.variant == 'arangodb-redis' && '1' || '' }}
         run: bash deployment/helm/tests/kind_smoke.sh
 
       - name: Upload diagnostics
