@@ -5,10 +5,13 @@ before every use, and neither is used more than ``TTL_S`` seconds after the read
 What it never holds: anything from the caller's token (scopes, connected-app limit), the caller's connector list, or a
 per-record verdict of an answer. Those stay live on every call; the cached verdict only decides whether a repo name
 resolves, never what content is shown. No epoch store, an unreadable one, or a failed epoch move in this process within
-the last ``TTL_S`` turns it off.
+the last ``TTL_S`` turns it off, and so does ``REDIS_MODE=inprocess`` (each process has its own counters, so a move made by
+another process never reaches this one) or an epoch read that takes longer than ``EPOCH_READ_BUDGET_S``.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import time
 from collections import OrderedDict
@@ -16,6 +19,8 @@ from typing import TYPE_CHECKING, Any
 
 from app.services.cache import invalidation_hooks
 from app.services.permissions import epochs as epoch_keys
+from app.services.redis.connection_provider_factory import default_redis_mode
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -30,7 +35,11 @@ def _ttl() -> float:
     return min(max(ttl, 0.0), 30.0)
 
 
+logger = logging.getLogger(__name__)
+
 TTL_S = _ttl()
+# One epoch read per resolution; past this the call goes uncached rather than wait for the client's own timeout (Node: EPOCH_READ_TIMEOUT_MS).
+EPOCH_READ_BUDGET_S = 0.25
 # Repos held across every connector's group list, and verdicts held: a few MB at most per worker.
 MAX_REPOS = 50_000
 MAX_VERDICTS = 20_000
@@ -72,6 +81,7 @@ class RepoResolutionCache:
         self._groups = _Lru(MAX_REPOS, len)
         self._verdicts = _Lru(MAX_VERDICTS)
         self._failures_seen = (invalidation_hooks.epoch_bump_failures(), float("-inf"))
+        self._slow_read_logged = False
 
     def _usable(self, now: float) -> bool:
         if TTL_S <= 0:
@@ -87,14 +97,22 @@ class RepoResolutionCache:
     async def epochs(self, org_id: str, user_id: str, connector_ids: list[str]) -> dict[str, int] | None:
         """The epochs one resolution depends on, read before any load; None means nothing may be served from or stored in the cache."""
         counters = invalidation_hooks.get_permission_epochs()
-        if counters is None or not self._usable(self.clock()):
+        # In-process counters are this process's own: the writers in other processes bump theirs (as Node and membership_seq treat it).
+        if counters is None or default_redis_mode() == "inprocess" or not self._usable(self.clock()):
             return None
         try:
             keys = [epoch_keys.connector_epoch_key(org_id, c) for c in connector_ids]
             keys.append(epoch_keys.principal_epoch_key(org_id, user_id))
         except ValueError:
             return None
-        values = await epoch_keys.read_values(counters, keys)
+        try:
+            values = await asyncio.wait_for(epoch_keys.read_values(counters, keys), EPOCH_READ_BUDGET_S)
+        except TimeoutError as exc:
+            if not self._slow_read_logged:
+                self._slow_read_logged = True
+                log_failure(logger, "code_graph.repo_cache.epoch_read_slow", exc, include_error_text=False,
+                            level=logging.WARNING, budget_s=EPOCH_READ_BUDGET_S)
+            return None  # unknown: this call neither reads nor stores an entry
         return None if values is None else dict(zip(keys, values, strict=True))
 
     async def groups(self, org_id: str, connector_id: str, epochs: dict[str, int] | None,

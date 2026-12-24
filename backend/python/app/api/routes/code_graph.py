@@ -434,8 +434,9 @@ async def code_repos(request: Request) -> JSONResponse:
     try:
         states: dict[str, Any] | None = await BuildStateStore(graph_provider).read_many(
             org_id, [r.group_id for r in repos])
-    except Exception:
-        container.logger().warning("code-graph build states unreadable", exc_info=True)
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.build_states_unreadable", exc, include_error_text=False,
+                    level=logging.WARNING)
         states = None
     out = []
     for r in repos:

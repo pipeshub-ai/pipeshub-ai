@@ -1,13 +1,31 @@
 """The repo-resolution cache: checked against the permission epochs before every use, never past its limit."""
+import ast
+import asyncio
+import logging
+import pathlib
+
 import pytest
 
 from app.agents.actions.code_graph import repo_cache
 from app.agents.actions.code_graph.repos import list_code_repos, matching_code_repos
+from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from app.services.cache import invalidation_hooks
 from app.services.permissions.epochs import connector_epoch_key, principal_epoch_key
+from app.utils.error_class import classify_error
+from tests.support.log_capture import failure_line
 
 from .conftest import CONN, ORG, USER
-from .test_external_access import LIMITED, MAIN, Repos, _client, _limit_admits
+from .test_external_access import (
+    LIMITED,
+    MAIN,
+    MIRROR,
+    WHOLE_CONNECTOR,
+    RecordGrantsOnly,
+    Repos,
+    _client,
+    _limit_admits,
+    blobs,  # noqa: F401  (fixture)
+)
 from .test_tool_call_overhead import Counting
 
 OTHER = "user-2"
@@ -245,15 +263,19 @@ def test_repos_route_reuses_verdicts_on_the_second_listing(env) -> None:
     assert graph.calls["sample_record_ids_in_group"] == 0
 
 
-def test_repos_route_with_unreadable_build_states_reports_every_repo_unknown() -> None:
+def test_repos_route_with_unreadable_build_states_reports_every_repo_unknown(caplog) -> None:
     class Down(Repos):
         async def get_nodes_by_field_in(self, collection, *a, **k):  # noqa: ANN202
             if collection == "syncPoints":
-                raise ConnectionError("down")
+                raise ConnectionError("driver said secret-text")
             return await super().get_nodes_by_field_in(collection, *a, **k)
-    repos = _client(Down()).get("/api/v1/code-graph/repos").json()["repos"]
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        repos = _client(Down()).get("/api/v1/code-graph/repos").json()["repos"]
     assert sorted(r["repo"] for r in repos) == ["acme/admin", "acme/shop"]
     assert {r["graph_status"] for r in repos} == {"unknown"}
+    # One line for the batch, without the driver's text.
+    failure_line(caplog.records, "code_graph.build_states_unreadable", classify_error(ConnectionError("x")),
+                 logging.WARNING, "secret-text")
 
 
 def test_a_503_carries_retry_after() -> None:
@@ -264,6 +286,15 @@ def test_a_503_carries_retry_after() -> None:
     assert res.status_code == 503 and res.headers.get("Retry-After") == "5"
     res = _client(Broken()).post("/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": MAIN})
     assert res.status_code == 503 and res.headers.get("Retry-After") == "5"
+
+
+def test_a_permission_check_outage_503_carries_retry_after(blobs) -> None:  # noqa: F811
+    graph = RecordGrantsOnly()
+    graph.down = True
+    client = _client(graph, user=WHOLE_CONNECTOR)
+    for res in (client.get("/api/v1/code-graph/repos"),
+                client.post("/api/v1/code-graph/read", json={"repo": "acme/shop", "file_path": MAIN})):
+        assert res.status_code == 503 and res.headers.get("Retry-After") == "5"
 
 
 async def test_read_many_keeps_only_the_callers_org() -> None:
@@ -300,3 +331,81 @@ async def test_a_verdict_is_kept_per_organisation_even_for_the_same_ids(env) -> 
         return False
     assert await repo_cache.CACHE.readable(ORG, USER, CONN, "g1", stamps, yes) is True
     assert await repo_cache.CACHE.readable("org-2", USER, CONN, "g1", stamps, no) is False
+
+
+class _OneStore:
+    def __init__(self, hang: bool = False) -> None:
+        self.hang = hang
+
+    async def bump(self, keys) -> None: ...
+
+    async def retire(self, keys, ttl_s) -> None: ...
+
+    async def values(self, keys):  # noqa: ANN202
+        if self.hang:
+            await asyncio.Event().wait()
+        return [1] * len(keys)
+
+
+async def test_inprocess_mode_turns_the_cache_off(monkeypatch) -> None:
+    """REDIS_MODE=inprocess keeps the counters in each process's memory, so bumps made by the connector service or the
+    entity consumer never reach the query process (Node: unavailableEpochSource; membership_seq turns its skip off)."""
+    monkeypatch.setenv("REDIS_MODE", "inprocess")
+    invalidation_hooks.init_permission_epochs(_OneStore())
+    try:
+        assert await repo_cache.CACHE.epochs(ORG, USER, [CONN]) is None
+        monkeypatch.setenv("REDIS_MODE", "standalone")
+        assert await repo_cache.CACHE.epochs(ORG, USER, [CONN]) is not None
+    finally:
+        invalidation_hooks.reset_permission_epochs()
+
+
+async def test_a_hung_epoch_store_does_not_hold_the_resolution(monkeypatch, caplog) -> None:
+    """A read that does not answer within the budget means no cache for that call, logged once without error text."""
+    monkeypatch.setattr(repo_cache, "EPOCH_READ_BUDGET_S", 0.01)
+    invalidation_hooks.init_permission_epochs(_OneStore(hang=True))
+    try:
+        with caplog.at_level(logging.DEBUG, logger=repo_cache.__name__):
+            for _ in range(2):
+                assert await asyncio.wait_for(repo_cache.CACHE.epochs(ORG, USER, [CONN]), 1.0) is None
+        failure_line(caplog.records, "code_graph.repo_cache.epoch_read_slow", classify_error(TimeoutError()), logging.WARNING)
+    finally:
+        invalidation_hooks.reset_permission_epochs()
+
+
+async def test_a_connector_bump_reloads_its_repo_list(env) -> None:
+    """The groups entry is stamped with the connector epoch, so a sync's bump shows its new commit at once."""
+    epochs, _ = env
+    graph = AnyUser()
+    shop = next(g for g in graph.groups if g["_key"] == "g-shop-code")
+    shop[LAST_SYNCED_COMMIT] = "a" * 40
+    first = {r.group_id: r.synced_commit for r in await list_code_repos(graph, ORG, USER)}
+    shop[LAST_SYNCED_COMMIT] = "b" * 40
+    await epochs.bump([connector_epoch_key(ORG, CONN)])
+    second = {r.group_id: r.synced_commit for r in await list_code_repos(graph, ORG, USER)}
+    assert first["g-shop-code"] == "a" * 40 and second["g-shop-code"] == "b" * 40
+
+
+@pytest.mark.parametrize(("connector", "record"), [(CONN, "rec-shop"), (MIRROR, "rec-mirror")])
+async def test_each_connectors_own_bump_rechecks_its_repos(env, connector, record) -> None:
+    """With two code connectors, a bump on either one (not only the first read) drops a revoked repo."""
+    epochs, _ = env
+    graph = AnyUser(mirror=True)
+    before = {r.group_id for r in await list_code_repos(graph, ORG, USER)}
+    group = graph.records[record]["recordGroupId"]
+    assert group in before
+    graph.deny_records.add(record)
+    await epochs.bump([connector_epoch_key(ORG, connector)])
+    after = {r.group_id for r in await list_code_repos(graph, ORG, USER)}
+    assert group not in after
+
+
+def test_app_disable_moves_the_disabled_connectors_epoch() -> None:
+    """The call names (connector_id, org_id) in that order; a name-only check passes a swapped call."""
+    import app.services.messaging.kafka.handlers.entity as entity
+
+    tree = ast.parse(pathlib.Path(entity.__file__).read_text())
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_handle_app_disabled")
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "notify_connector_permissions_changed"]
+    assert calls
+    assert all([getattr(a, "id", None) for a in c.args] == ["connector_id", "org_id"] for c in calls)
