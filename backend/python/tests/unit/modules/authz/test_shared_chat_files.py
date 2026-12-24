@@ -174,7 +174,7 @@ async def test_an_undecided_file_is_left_out_of_a_list_and_is_an_error_to_open(
     chats.opens, chats.undecided = {(ORG, "u-carol", MADE)}, {FILE}
     with caplog.at_level("WARNING"):
         found = await provider.check_access(CAROL, ORG, node_ids=[FILE, MADE], virtual_record_ids=[f"v-{FILE}"])
-    assert (found.node_ids, found.records_by_vrid, found.undecided) == ({MADE}, {}, {FILE})
+    assert (found.node_ids, found.records_by_vrid, found.undecided) == ({MADE}, {}, {FILE, f"v-{FILE}"})
     assert logged_line(caplog.records, logging.WARNING, "too many chats").getMessage().endswith(": 1")
     assert_not_logged(caplog.records, FILE, "u-carol", "u-bob", ORG)
     assert await provider.filter_accessible_record_ids([FILE, MADE], "u-carol", ORG) == {MADE}
