@@ -225,3 +225,35 @@ class TestUnchangedRecords:
         assert update is not None
         assert not update.is_updated
         assert update.record.external_revision_id == "etag-82"
+
+
+async def test_two_pages_of_activity_write_one_completed_line(
+    connector: NextcloudConnector, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The summary is the run's line; a line per page would be one per 200 activities."""
+    connector.data_source = MagicMock()
+    connector.current_user_id = "user-1"
+    connector.data_entities_processor.get_record_group_by_external_id = AsyncMock(
+        return_value=MagicMock(external_group_id="group-1")
+    )
+    connector.activity_sync_point.read_sync_point = AsyncMock(return_value={"cursor": "10"})
+    connector._retry_pending_deletes = AsyncMock(return_value=[])
+    connector._retry_pending_changes = AsyncMock()
+    connector._raise_if_app_password_rejected = AsyncMock()
+    connector._parse_activity_response = MagicMock(return_value=[{"activity_id": 11}])
+    connector._apply_activity_page = AsyncMock(side_effect=["11", "12"])
+    first, last = _response({}), _response({})
+    first.headers = {"Link": '<https://cloud.example/activity?since=11>; rel="next"', "X-Activity-Last-Given": "11"}
+    last.headers = {"X-Activity-Last-Given": "12"}
+    connector.data_source.get_activities = AsyncMock(side_effect=[first, last])
+
+    with caplog.at_level(logging.DEBUG, logger="test.nextcloud.incremental"):
+        await connector._run_incremental_sync_internal()
+
+    assert connector._apply_activity_page.await_count == 2
+    completed = [r for r in caplog.records if "Incremental Sync] Completed" in r.getMessage()]
+    assert [(r.levelname, r.getMessage()) for r in completed] == [
+        ("INFO", "[Incremental Sync] Completed: 2 page(s) of activity applied")
+    ]
+    fetches = [r.levelname for r in caplog.records if "Fetching activities since ID" in r.getMessage()]
+    assert fetches == ["DEBUG", "DEBUG"]

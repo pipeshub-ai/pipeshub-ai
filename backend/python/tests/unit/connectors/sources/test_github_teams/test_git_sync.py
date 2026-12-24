@@ -26,6 +26,7 @@ from tests.support.git_host import (
     https_pki,
     working_copy,
 )
+from tests.support.log_capture import logged_line
 from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
@@ -565,6 +566,19 @@ async def test_a_memory_that_never_frees_defers_the_chunk_to_the_next_sync_not_t
     assert await repos._full_sync(rig.repo(), rig.head()) is False, "a deferred chunk holds the checkpoint back"
     assert repos.git.stats.rest == 0 and repos.git.stats.deferred == N_FILES
     assert not blobs(rig.proc) and not rig.rest.await_count
+
+
+async def test_deferred_chunks_are_summed_in_one_info_line(rig: Rig, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="app.connectors.sources.github_teams.git_sync")
+    repos, _ = rig.repos()
+    repos.git._ledger = _Ledger(refusals=float("inf"))  # type: ignore[assignment]
+    repos.git.rates.observe("chunk_s", 0.05)
+    repos.git.rates.observe("sync_s", 0.3)
+    repos.git.rates.observe("listing_s", 0.3)
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    logged_line(caplog.records, logging.INFO, "github.git_sync.deferred", f"blobs={N_FILES}", "reasons=")
+    chunks = [r.levelno for r in caplog.records if r.getMessage().startswith("github.git_sync.chunk ")]
+    assert chunks and set(chunks) == {logging.DEBUG}
 
 
 async def test_the_owed_ledger_key_survives_a_token_refresh_and_old_keys_are_removed(rig: Rig) -> None:
