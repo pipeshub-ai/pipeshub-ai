@@ -102,8 +102,9 @@ jobs:
 
   helm-3-18:
     # Helm 3.18.0 alone decodes a number from a values file as json.Number (3.18.1 reverted it), a type the chart's
-    # helpers must read as a number. The default Helm above never produces one, so the budget's render tests run here too.
-    name: Render the disruption budget on Helm 3.18.0
+    # helpers must read as a number. The default Helm above never produces one, so the render tests of the budget and of the platform
+    # presets (network policy ports) run here too.
+    name: Render the disruption budget and presets on Helm 3.18.0
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -129,6 +130,9 @@ jobs:
         env:
           HELM_EXPECT_JSON_NUMBER: '1'
         run: python3 -m unittest discover -s deployment/helm/tests -p test_pdb.py
+
+      - name: Run the platform preset tests
+        run: python3 -m unittest discover -s deployment/helm/tests -p test_platform_presets.py
 
   install:
     name: Install on kind (${{ matrix.variant }})

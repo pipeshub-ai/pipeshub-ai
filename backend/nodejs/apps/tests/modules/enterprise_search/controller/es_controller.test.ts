@@ -100,6 +100,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/schema/search.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { CitationVerificationModel } from '../../../../src/modules/enterprise_search/schema/citation.verification.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
@@ -3773,6 +3774,7 @@ describe('Enterprise Search Controller', () => {
         citationIds: [VALID_OID3],
       } as any)
       sinon.stub(Citation, 'deleteMany').resolves({} as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -4150,6 +4152,7 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(EnterpriseSemanticSearch, 'find').returns(findChain as any)
       sinon.stub(EnterpriseSemanticSearch, 'deleteMany').resolves({} as any)
       sinon.stub(Citation, 'deleteMany').resolves({} as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         user: { userId: VALID_OID, orgId: VALID_OID2 },
@@ -5531,7 +5534,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: {
           searchResults: [],
-          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked }],
+          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked, headerDetails: ['Status: approved'], editionFields: { status: 'approved' } }],
         },
       } as any)
       let savedSearch: any
@@ -5554,6 +5557,7 @@ describe('Enterprise Search Controller', () => {
       expect(stored).to.deep.equal({ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open' })
       const body = res.json.firstCall.args[0]
       expect(body.searchResponse.records[0].linkedRecords).to.deep.equal(linked)
+      expect(body.searchResponse.records[0].headerDetails).to.deep.equal(['Status: approved'])
     })
 
     it('saves a record and its hits without the searcher\'s provenance (their own folder trail among it)', async () => {
@@ -10521,6 +10525,7 @@ describe('Enterprise Search Controller', () => {
       stubMongooseFind(EnterpriseSemanticSearch, 'find', [{ _id: VALID_OID, citationIds: [VALID_OID3] }])
       sinon.stub(EnterpriseSemanticSearch, 'deleteMany').resolves({ deletedCount: 5 } as any)
       sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 10 } as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         user: { userId: VALID_OID, orgId: VALID_OID2 },
