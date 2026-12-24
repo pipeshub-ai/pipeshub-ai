@@ -191,6 +191,7 @@ def _operators(plan: Any) -> list[str]:  # noqa: ANN401
     return out
 
 
+@pytest.mark.neo4j_only
 @pytest.mark.parametrize("where", [
     [{"field": "priority", "in": ["HIGH"]}], [], [{"field": "updated", "from": "2026-12-01", "to": "2026-12-20"}],
 ])
@@ -201,8 +202,7 @@ async def test_the_neo4j_candidate_statement_reads_with_one_index_seek(
     a large store, each reading the whole connector (about seventeen times the db hits at a million records), and a
     scan with no seek on a small one."""
     graph, org = store
-    if not isinstance(graph, Neo4jProvider):
-        pytest.skip("the plan is Neo4j's")
+    assert isinstance(graph, Neo4jProvider), "neo4j_only leaves the ArangoDB leg out of collection"
     await _seed(graph, org, f"{org}-app")
     sent: list[tuple[str, dict[str, Any]]] = []
     real = graph.client.execute_query

@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services.vector_db.errors import ExactSearchRefused
+from app.services.vector_db.errors import EXACT_BUSY, ExactSearchRefused
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     MAX_TEXT_EXACT_POINTS,
@@ -87,6 +87,24 @@ async def test_opensearch_without_the_flag_keeps_the_knn_leg() -> None:
     client.indices.get_mapping = AsyncMock(return_value=_mapping())
     await svc.query_nearest_points("col", [_exact(exact=False)])
     assert not [c for c in client.search.await_args_list if "script_score" in c.kwargs["body"]["query"]]
+
+
+async def test_opensearch_refuses_as_busy_an_exact_reply_that_timed_out() -> None:
+    svc, client = sr._opensearch()
+    client.indices.get_mapping = AsyncMock(return_value=_mapping())
+    client.search = AsyncMock(return_value={"timed_out": True, "_shards": {"failed": 0}, "hits": {"hits": []}})
+    with pytest.raises(ExactSearchRefused) as refused:
+        await svc.query_nearest_points("col", [_exact()])
+    assert refused.value.reason == EXACT_BUSY
+
+
+async def test_opensearch_marks_an_approximate_reply_that_timed_out_partial() -> None:
+    svc, client = sr._opensearch()
+    client.indices.get_mapping = AsyncMock(return_value=_mapping())
+    hit = {"_id": "p1", "_score": 1.0, "_source": {"page_content": "x", "metadata": {"virtualRecordId": "r1"}}}
+    client.search = AsyncMock(return_value={"timed_out": True, "_shards": {"failed": 0}, "hits": {"hits": [hit]}})
+    [found] = await svc.query_nearest_points("col", [_exact(exact=False)])
+    assert found and all(p.degraded == "partial" for p in found)
 
 
 def test_opensearch_scans_up_to_the_default() -> None:
@@ -277,3 +295,39 @@ async def test_pgvector_asks_the_sizer_for_an_exact_count_only_for_an_exact_sear
     with pytest.raises(ExactSearchRefused):
         await dense.search(_Db(RuntimeError("unused")), Sizer(), _query(), Tuning(), exact=True)  # type: ignore[arg-type]
     assert asked == [True]
+
+
+async def test_pgvector_counts_an_exact_search_up_to_its_own_ceiling_when_the_index_cap_stopped_the_count() -> None:
+    """An owned leaf's count stops at the point where the index is the better answer (about 10,000 of a 50,000-row leaf), far
+    below what an exact scan reads: a filter of 12,000 was refused as too many and ranked from the top passages instead."""
+    from app.services.vector_db.pgvector import dense
+    from app.services.vector_db.pgvector.tuning import Tuning
+    from app.services.vector_db.pgvector.visibility import Scope
+
+    t = Tuning()
+    caps: list[int] = []
+
+    class Db:
+        async def run(self, fn: Any, **_: Any) -> Any:  # noqa: ANN401
+            class Tx:
+                async def fetchrow(self, *_a: Any) -> Any:  # noqa: ANN401
+                    return {"relname": "points_o_x", "reltuples": 50_000}
+
+                async def fetchval(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+                    if sql == dense._TOMBSTONES:
+                        return 0
+                    cap = args[4 + len(q.scope.args())]
+                    caps.append(cap)
+                    return min(12_000, cap)
+
+            return await fn(Tx())
+
+    q = dense.Query("o" * 24, 1, 1, 4, "cosine", "[0,0,0,0]", Scope(must_vrids=["v1", "v2"]), 10)
+    sizer = dense.Sizer(Db(), t)
+    index = await sizer.of(q)
+    assert index.capped and index.n_hat < 12_000, "the index tiers keep their capped count"
+    exact = await sizer.of(q, exact=True)
+    assert (exact.n_hat, exact.capped) == (12_000, False)
+    assert dense.choose(exact, 50, t, exact=True).tier in (dense.Tier.E0, dense.Tier.E0X)
+    assert caps[-1] == dense.exact_count_cap(t)
+    assert (await sizer.of(q)).n_hat == index.n_hat

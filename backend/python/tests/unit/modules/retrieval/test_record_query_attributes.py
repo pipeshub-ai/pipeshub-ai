@@ -22,7 +22,7 @@ from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
-from app.modules.retrieval.record_query.evaluate import evaluate
+from app.modules.retrieval.record_query.evaluate import _group_keys, evaluate
 from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
@@ -413,6 +413,12 @@ async def test_a_value_extraction_decided_is_labelled(readable: set[str]) -> Non
             FakeProvider(rows), CONTEXT, q(where=[{"field": SEVERITY, "in": ["High"]}]),
             attributes=attr.AttributeBinding({SEVERITY: extracted_def}, {}))
     assert (result.total, result.includes_extracted) == (2, True)
+    with use_clock(NOW):
+        described = await engine.run_record_query(
+            FakeProvider(rows), CONTEXT, q(where=[{"field": SEVERITY, "in": ["High"]}], describe=[SEVERITY]),
+            attributes=attr.AttributeBinding({SEVERITY: extracted_def}, {}))
+    # Also described, the key still decided the match.
+    assert (described.total, described.includes_extracted) == (2, True)
     plain = await _run(FakeProvider([rows[1]]), q(where=[{"field": SEVERITY, "in": ["High"]}]), SEVERITY)
     assert plain.includes_extracted is False
 
@@ -530,3 +536,30 @@ async def test_a_rescan_gets_what_is_left_of_the_deadline_and_the_scan_ends_with
     assert all(later[1] < earlier[1] for earlier, later in zip(reads, reads[1:]))
     started = reads[0][0]
     assert max(at + timeout for at, timeout in reads) <= started + engine.DEADLINE_SECONDS + engine._SERVER_GRACE_SECONDS
+
+
+def test_a_boolean_value_is_summarized_and_grouped_in_the_form_a_filter_matches() -> None:
+    flag = f"{JIRA}/customfield_88"
+    rows = [{attr.VALUES: {flag: True}}, {attr.VALUES: {flag: [False, True]}}, {attr.VALUES: {flag: " Web "}}]
+    summary = attr.summarize(flag, rows)
+    assert summary.values == [("true", 2), ("Web", 1), ("false", 1)]
+    for shown, _ in summary.values:
+        cond = FieldCondition.model_validate({"field": flag, "in": [shown]})
+        assert any(evaluate(cond, row).value for row in rows)
+    by = RecordQuery.model_validate({"group_by": {"field": flag}})
+    assert [k for row in rows[:2] for k, _ in _group_keys(by, row)] == ["true", "false", "true"]
+
+
+def test_a_negation_names_an_applicable_key_or_a_synced_empty_list_it_matched_for_having_no_value() -> None:
+    not_high = q(where=[{"not": {"field": SEVERITY, "in": ["High"]}}]).where[0]
+    held = evaluate(not_high, _resolved({POINTS: 3}))
+    assert (held.value, held.included) == (True, frozenset({SEVERITY}))
+    # A record of another connector is outside the key: matched, but it lacks nothing.
+    other = evaluate(not_high, _resolved({POINTS: 3}, connector="other"))
+    assert (other.value, other.included) == (True, frozenset())
+    row = _resolved(None)
+    row["ticket"]["labels"] = []
+    not_bug = q(where=[{"not": {"field": "labels", "in": ["bug"]}}]).where[0]
+    assert evaluate(not_bug, row).included == frozenset({"labels"})
+    row["ticket"]["labels"] = ["ops"]
+    assert evaluate(not_bug, row).included == frozenset()

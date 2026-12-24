@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.agents.agent_loop.knowledge_graph_policy import KnowledgeGraphMode
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.record_query.model import (
     TEXT_NESTED_MSG,
@@ -254,3 +255,41 @@ async def test_a_phrase_lookup_that_timed_out_before_finding_any_says_it_did_not
     _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"phrases": ["refund"]})
     assert "at least 0" not in text
     assert ": not counted among the 2 matches searchable by text; the lookups timed out" in text
+
+
+def _admit_only(monkeypatch: pytest.MonkeyPatch, readable: set[str]) -> None:
+    async def admitted(provider: object, context: object, ids: list[str]) -> frozenset[str]:
+        return frozenset(i for i in ids if i in readable)
+
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
+
+
+@pytest.mark.parametrize("mode", [KnowledgeGraphMode.FULL, KnowledgeGraphMode.TAXONOMY])
+async def test_text_alone_shows_people_and_companies_only_where_the_policy_does(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: KnowledgeGraphMode,
+) -> None:
+    world["outcome"] = TextOutcome(ranked=["r9"], ranked_within=RankedWithin.SCOPE)
+    state = _state_with_search()
+    state.update({k: v for k, v in _state(mode).items() if k != "graph_provider"})
+    state["graph_provider"].get_record_query_rows = AsyncMock(return_value=[{
+        "_key": "r9", "recordName": "Refund policy", "people": [{"id": "u1", "name": "Ada Lovelace", "role": "ASSIGNED_TO"}],
+        "organizations": [{"id": "o1", "name": "Acme Holdings"}],
+    }])
+    _admit_only(monkeypatch, {"r9"})
+    ok, text = await op.execute_find_records(state, text={"about": "refund policy"})
+    shown = mode is KnowledgeGraphMode.FULL
+    assert ok and "Refund policy" in text
+    assert ("Ada Lovelace" in text) is shown and ("Acme Holdings" in text) is shown
+
+
+async def test_text_alone_lists_only_admitted_records_when_their_rows_cannot_be_read(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world["outcome"] = TextOutcome(ranked=["r9", "r8"], ranked_within=RankedWithin.SCOPE)
+    state = _state_with_search()
+    state["graph_provider"].get_record_query_rows = AsyncMock(side_effect=RuntimeError("store down"))
+    remember = MagicMock()
+    monkeypatch.setattr(op, "remember_record_ids", remember)
+    _admit_only(monkeypatch, {"r9"})
+    ok, _ = await op.execute_find_records(state, text={"about": "refund policy"})
+    assert ok and remember.call_args.args[1] == ["r9"]

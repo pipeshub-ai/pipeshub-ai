@@ -325,7 +325,10 @@ async def test_grouping_summing_and_describing_a_key_read_no_unreadable_value(se
     teams = result.attribute_summaries[g.key(TEAMS)]
     assert (teams.holders, teams.values) == (2, [("Web", 2), ("Core", 1)])
     shown = json.dumps(result.rows)
-    assert "sourceAttributes" not in shown and "valuesAsOf" not in shown and "13" not in shown
+    assert "sourceAttributes" not in shown and "valuesAsOf" not in shown
+    # The unreadable value is checked in the values themselves: a generated id can hold "13".
+    values = [v for r in result.rows for v in (r.get("attributes") or {}).values()]
+    assert 13 not in values and "13" not in values
 
 
 async def test_past_due_follows_the_askers_calendar_date_west_of_utc(seeded: Graph) -> None:

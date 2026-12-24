@@ -296,10 +296,14 @@ async def run_text_step(
     for state in phrases:
         jobs[spawn_in_request(_phrase(state, vrids, searcher, part_size=part_size), name="record-query-text-phrase")] = "phrase"
     remaining = max(deadline_seconds - (time.monotonic() - started), 0.0)
-    _done, late = await asyncio.wait(jobs, timeout=remaining) if jobs else (set(), set())
-    for task in late:
-        task.cancel()
-    await asyncio.gather(*late, return_exceptions=True)
+    late: set[asyncio.Task] = set(jobs)
+    try:
+        _done, late = await asyncio.wait(jobs, timeout=remaining) if jobs else (set(), set())
+    finally:
+        # Also when the caller cancels this step: the searches are not tied to its lifetime and would run on.
+        for task in late:
+            task.cancel()
+        await asyncio.gather(*late, return_exceptions=True)
     outcome = TextOutcome(no_searchable_text=no_text)
     for task in jobs:
         if jobs[task] != "rank":

@@ -7,8 +7,8 @@ The corpus is clustered and heavy-tailed in chunks per record (most records one 
 
 * every run of the store jobs: a corpus of about 11,400 points, admitted sets of about 5,700 points (any records, and medium or
   heavy ones only), 25 queries each;
-* at each store's cap (marked ``slow``; skipped unless ``EXACT_AT_CAP_GATE=1``, which is what keeps it out of the store
-  jobs, as their lanes do not filter ``slow``): a corpus of at least 1.3 x the cap and one admitted set
+* at each store's cap (marked ``slow`` and ``exact_at_cap``; deselected unless ``EXACT_AT_CAP_GATE=1``, which is what keeps
+  it out of the store jobs, as their lanes do not filter ``slow`` and fail on a skip): a corpus of at least 1.3 x the cap and one admitted set
   filled to the cap (Qdrant 100,000 points, OpenSearch 40,000, Redis 20,000, pgvector 100,000 on its ``e0x`` tier), 10 queries.
 
 Run, one store at a time (add ``EXACT_AT_CAP_GATE=1`` for the at-cap rows):
@@ -20,7 +20,6 @@ Run, one store at a time (add ``EXACT_AT_CAP_GATE=1`` for the at-cap rows):
 from __future__ import annotations
 
 import dataclasses
-import os
 import random
 from typing import TYPE_CHECKING, Any
 
@@ -125,7 +124,24 @@ def missed(store: str, c: Corpus, vrids: list[str], query: np.ndarray, got: list
     order = np.argsort(-scores)
     kth = scores[order[K - 1]]
     truth = {ids[i] for i in order[:K]}
-    return [pid for pid in truth - set(got) if abs(scores[ids.index(pid)] - kth) > TIE[store]]
+    score_of = dict(zip(ids, scores, strict=True))
+    lost = truth - set(got)
+    # A missing point is a tie only when what was returned in its place scores at the boundary too: the kth point is
+    # always within the tolerance of itself, so its absence alone proves nothing.
+    if any(score_of.get(pid, -np.inf) < kth - TIE[store] for pid in got if pid not in truth):
+        return sorted(lost)
+    return [pid for pid in lost if abs(score_of[pid] - kth) > TIE[store]]
+
+
+@pytest.mark.parametrize("store", sorted(TIE))
+def test_the_oracle_never_takes_a_low_replacement_of_the_kth_point_for_a_tie(store: str) -> None:
+    ids = [f"p{i}" for i in range(K + 2)]
+    angles = [0.05 * i for i in range(K + 1)] + [1.5]
+    c = Corpus(points=[], vectors={pid: np.array([np.cos(a), np.sin(a)]) for pid, a in zip(ids, angles, strict=True)},
+               vrid_of=dict.fromkeys(ids, "v"), chunks={"v": ids}, centers=np.zeros((1, 2)))
+    query = np.array([1.0, 0.0])
+    assert missed(store, c, ["v"], query, ids[:K]) == []
+    assert missed(store, c, ["v"], query, [*ids[:K - 1], ids[-1]]) == [ids[K - 1]]
 
 
 async def upsert(svc: IVectorDBService, collection: str, c: Corpus) -> None:
@@ -323,10 +339,8 @@ AT_CAP_QUERIES = 10
 # Records of each kind per unit of ``corpus(scale=)``: about 11,400 points, so the scale that holds 1.3 x a cap.
 _POINTS_PER_SCALE = 11_400
 
-at_cap_gate = [
-    pytest.mark.slow,
-    pytest.mark.skipif(os.environ.get("EXACT_AT_CAP_GATE") != "1", reason="the at-cap gate runs by hand: EXACT_AT_CAP_GATE=1"),
-]
+# Deselected, not skipped, without EXACT_AT_CAP_GATE=1 (tests/support/exact_at_cap.py): a skip fails the store jobs.
+at_cap_gate = [pytest.mark.slow, pytest.mark.exact_at_cap]
 
 
 def _at_cap_corpus(cap: int, **kw: Any) -> Corpus:  # noqa: ANN401

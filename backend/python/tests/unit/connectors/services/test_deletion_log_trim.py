@@ -13,6 +13,7 @@ from app.connectors.services.deletion_log_trim import (
 )
 from app.core.org_context import current_org_id
 from app.services.graph_db.deletion_log import RETENTION_S
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     import pytest
@@ -76,10 +77,8 @@ async def test_one_org_failing_leaves_the_others_trimmed(caplog: pytest.LogCaptu
     with caplog.at_level(logging.INFO):
         out = await _trimmer(graph, Lock()).tick()
     assert out == {"orgs": 2, "removed": 3, "failed": 1}
-    failed = [r for r in caplog.records if r.getMessage() == "deletion_log.trim.org_failed"]
-    assert len(failed) == 1
-    # the traceback quotes the raising source line; the exception's own text is left out
-    assert "RuntimeError: store down" not in str(failed[0].__dict__)
+    # One text-free failure line: no error_message field, no exc_info, and the error's text in no field or stack.
+    failure_line(caplog.records, "deletion_log.trim.org_failed", "internal", logging.ERROR, "store down")
 
 
 async def test_a_replica_that_does_not_lead_trims_nothing() -> None:

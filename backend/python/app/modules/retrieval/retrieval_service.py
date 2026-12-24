@@ -3880,14 +3880,15 @@ class RetrievalService:
             )
             searched_collections = len(per_collection) + failed_collections
             for j, i in enumerate(sent):
-                # Judged per collection: merging dedupes chunks across them, and
-                # a merged list shorter than the limit can hide one that was full.
-                capped[i] = any(len(results[j]) >= limit for _name, results in per_collection)
                 batches[i] = merge_collection_results(
                     [CollectionResults(collection_name=name, results=results[j]) for name, results in per_collection],
                     limit,
                     self._result_merger,
                 )
+                # Judged per collection (merging dedupes chunks across them, and a merged list shorter than the limit
+                # can hide one that was full) and on the merge, which trims collections none of them full to the limit.
+                capped[i] = (any(len(results[j]) >= limit for _name, results in per_collection)
+                             or len(batches[i]) >= limit)
 
         returned = {
             vid

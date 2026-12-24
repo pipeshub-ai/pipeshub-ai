@@ -211,9 +211,10 @@ def record_replacers(files: dict[str, str]) -> list[tuple[str, str]]:
         if not (_AQL_REPLACE.search(source) or _REPLACE_MODE.search(source)):
             continue
         for name, body in _functions(source).items():
-            hits = [t for t in _AQL_REPLACE.findall(body)
-                    if not re.fullmatch(r"\{CollectionNames\.(\w+)\.value\}", t) or "RECORDS" in t]
-            risky = (hits and "_aql_replacement(" not in body) or _REPLACE_MODE.search(body)
+            hits = [m for m in _AQL_REPLACE.finditer(body)
+                    if not re.fullmatch(r"\{CollectionNames\.(\w+)\.value\}", m.group(1)) or "RECORDS" in m.group(1)]
+            # Each statement on its own: one that keeps the stored fields does not clear another in the same function.
+            risky = any("_aql_replacement(" not in m.group(0) for m in hits) or _REPLACE_MODE.search(body)
             if risky and (rel, name) not in REPLACES and (rel, "*") not in REPLACES:
                 out.append((rel, name))
     return sorted(out)
@@ -235,6 +236,13 @@ def test_no_code_path_replaces_a_whole_record_without_its_attr_rev() -> None:
 def test_a_planted_record_replace_is_caught(statement: str) -> None:
     planted = f"async def planted(self):\n    await self.q({statement})\n"
     assert record_replacers({"services/x.py": planted}) == [("services/x.py", "planted")]
+
+
+def test_a_record_replace_beside_one_that_keeps_the_stored_fields_is_caught() -> None:
+    mixed = ('async def mixed(self, c):\n'
+             '    q = f"REPLACE d WITH {_aql_replacement(c, \'@n\', \'d\')} IN @@c"\n'
+             '    q2 = "FOR d IN @@c FILTER d._key == @k REPLACE d WITH @node IN @@c"\n')
+    assert record_replacers({"services/x.py": mixed}) == [("services/x.py", "mixed")]
 
 
 def test_a_replace_that_keeps_the_stored_fields_passes() -> None:

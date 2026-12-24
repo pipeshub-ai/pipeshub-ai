@@ -18,6 +18,7 @@ from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
+from app.modules.retrieval.record_query.model import RecordQuery
 from app.utils.clock import use_clock, use_monotonic
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.retrieval.test_record_query_attributes import (
@@ -663,3 +664,27 @@ async def test_a_condition_on_a_key_held_behind_readable_records_that_name_it_em
     ok, text = await _find(world, where=where, limit=0)
     assert ok, text
     assert text != str(attr.UnknownAttribute(tier.key)) and ra.NOT_FOUND_IN_SCOPE_MSG.split("{")[0] not in text
+
+
+async def test_describe_under_a_condition_on_another_key_counts_the_matches_that_hold_it(world: dict[str, Any]) -> None:
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}], describe=[POINTS])
+    assert ok and text.splitlines()[0] == "Total: 2 matching records you can open (exact)"  # r001, r002
+    assert "2 matches hold a value" in text and "from 3 to 5" in text
+
+
+async def test_holders_under_a_company_condition_keep_the_requests_people_policy(world: dict[str, Any]) -> None:
+    for row in world["provider"].rows[:2]:
+        row["organizations"] = [{"id": "acme", "name": "Acme"}]
+    where = RecordQuery.model_validate({"where": [{"organization": {"ids": ["acme"]}}]}).where
+    catalog = ra.Catalog(attr.visible(EVERY, CONTEXT.app_ids), EVERY)
+    with use_clock(NOW):
+        held = await ra.holders(world["state"], CONTEXT, catalog, POINTS, where=where, correlation_id="q")
+    assert held.summary.holders == 2  # r001, r002
+
+
+def test_two_keys_that_share_a_label_each_keep_their_value() -> None:
+    other = _definition(f"{JIRA}/customfield_77", "Severity", AttributeType.KEYWORD)
+    ship = DEFS[SHIP]
+    binding = attr.AttributeBinding({SEVERITY: DEFS[SEVERITY], other.key: other, ship.key: ship})
+    shown = op._attribute_view({SEVERITY: "High", other.key: "Sev-2", ship.key: _day("2026-12-25")}, binding)
+    assert shown == {f"Severity ({SEVERITY})": "High", f"Severity ({other.key})": "Sev-2", "Ship date": "2026-12-25"}

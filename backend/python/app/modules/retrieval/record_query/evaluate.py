@@ -197,8 +197,10 @@ def _attribute(cond: FieldCondition, row: Row) -> Verdict:
         if not attr.applies(row, key):
             return Verdict(False)
         return Verdict((value is None) is cond.missing)
-    if value is None:
-        return Verdict(False)
+    if value is None or value == []:
+        # An applicable record known to hold no value is a miss for that reason alone, which a negation reports; a
+        # record of another connector is outside the key and lacks nothing.
+        return Verdict(False, absent=frozenset({key}) if attr.applies(row, key) else frozenset())
     if cond.in_ is not None:
         wanted = keyword_set(cond.in_, Case.PRESERVE)
         return Verdict(bool(keyword_set(value, Case.PRESERVE) & wanted))
@@ -238,8 +240,8 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
         case = keyword_case(spec.kind)
         wanted = keyword_set(cond.in_, case)
         if isinstance(value, list):
-            # Any stored value wanted; a record that carries none is a miss, not unknown.
-            return Verdict(bool(keyword_set(value, case) & wanted))
+            # Any stored value wanted; a record that carries none is a miss, not unknown, and lacks the field.
+            return Verdict(bool(keyword_set(value, case) & wanted), absent=frozenset() if value else frozenset({cond.field}))
         return Verdict(canonical_keyword(value, case) in wanted)
     if spec.kind is FieldKind.DATE:
         low, high = cond.bounds_ms(calendar=spec.calendar_dates and _calendar_date(value))
@@ -435,14 +437,19 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> tuple[float | None, 
     return result, missing
 
 
+def _group_label(value: object) -> str:
+    """A boolean as ``in`` compares it (``true``), so a group's label used as a filter value matches its records."""
+    return (canonical_keyword(value) or "") if isinstance(value, bool) else value if isinstance(value, str) else str(value)
+
+
 def _group_keys(query: RecordQuery, row: Row) -> list[tuple[str, str]]:
     by = query.group_by
     assert by is not None
     if by.field is not None:
         value = field_value(row, by.field)
         if isinstance(value, list):
-            return [(v, v) for v in value]
-        return [] if value is None else [(str(value), str(value))]
+            return [(_group_label(v),) * 2 for v in value]
+        return [] if value is None else [(_group_label(value),) * 2]
     if by.month is not None:
         value = field_value(row, by.month)
         return [] if value is None else [(_iso(value)[:7],) * 2]

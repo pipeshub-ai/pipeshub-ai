@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.attributes.claims import (
     EXTRACTED_ATTRIBUTES,
     SOURCE_ATTRIBUTES,
@@ -306,10 +307,12 @@ def summarize(key: str, rows: Iterable[Mapping[str, Any]], *, top: int = MAX_ATT
         if value is None:
             continue
         out.holders += 1
+        # Shown in the form ``in`` compares (``true``, not ``True``), so a value copied from the summary matches.
         if isinstance(value, list):
-            counts.update({str(v) for v in value})
+            counts.update(keyword_set(value, Case.PRESERVE))
         elif isinstance(value, bool) or not isinstance(value, (int, float)):
-            counts[str(value)] += 1
+            if (shown := canonical_keyword(value, Case.PRESERVE)) is not None:
+                counts[shown] += 1
         else:
             numbers.append(float(value))
     out.values = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top]

@@ -38,6 +38,7 @@ from app.services.graph_db.common.record_query_rows import (
     RecordCandidates,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.log_capture import assert_not_logged
 from tests.unit.modules.retrieval.record_query_reference import world as w
 
 PR_CASES = 200
@@ -191,7 +192,8 @@ async def test_a_hidden_record_leaves_no_trace_in_the_answer_or_the_logs(
         tree = {"any_of": [{"field": "points", "missing": True}, {"field": "points", "missing": False}]}
         result, _ = await _run(w.with_canaries(records, asker), tree, asker)
         assert w.SENTINEL not in result.model_dump_json() + repr(result.matched_ids)
-    assert w.SENTINEL not in caplog.text
+    # Every record's message, fields and stack text: a value logged as a structured field is not in caplog.text.
+    assert_not_logged(caplog.records, w.SENTINEL)
 
 
 @pytest.mark.parametrize("step", ["grants", "check", "scan", "rows"])

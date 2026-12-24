@@ -15,6 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.modules.attributes.coverage import chunk_of
 from app.modules.attributes.definition import AttributeType
 from app.modules.record_index.catalog import (
@@ -152,10 +153,13 @@ async def holders(
     ``run_record_query``'s."""
     present = FieldCondition.model_validate({"field": key, "missing": False})
     query = RecordQuery.model_validate({"where": [*where, present], "describe": [key], "limit": 0})
+    # Every key the conditions read is bound and the request's people policy holds, as for the main query: an unbound
+    # key or a person condition evaluated over rows stripped of people matches nothing, and the holders read as none.
     result = await run_record_query(
         state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-        user_id=state.get("user_id") or "", attributes=catalog.binding([key]), anchor=anchor, scan_cap=scan_cap,
-        deadline_seconds=_left(deadline), until_deadline=until_deadline,
+        user_id=state.get("user_id") or "", attributes=catalog.binding(query.attribute_keys), anchor=anchor,
+        scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline,
+        people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
     summary = result.attribute_summaries.get(key) or attr.AttributeSummary(key)
     # A value nobody holds but whose record is unknown for the key still names a holder the asker reads.

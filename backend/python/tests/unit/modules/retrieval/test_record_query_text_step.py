@@ -128,6 +128,32 @@ async def test_past_the_deadline_the_step_did_not_run_and_the_call_still_answers
     assert (out.step, out.reason) == (ts.TextStep.DID_NOT_RUN, "timeout")
 
 
+@dataclass
+class _Hanging(Fake):
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    cancelled: list[str] = field(default_factory=list)
+
+    async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled.append(query)
+            raise
+        raise AssertionError("never answers")
+
+
+async def test_a_step_its_caller_cancels_cancels_its_searches_and_still_raises() -> None:
+    fake = _Hanging(chunks={"a": ["x"]}, order=["a"])
+    step = asyncio.ensure_future(run_text_step(TextPart(about=ABOUT), _matches("a"), fake, limit=10,
+                                               deadline_seconds=60))
+    await fake.started.wait()
+    step.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await step
+    assert fake.cancelled == [ABOUT]
+
+
 async def test_matches_without_searchable_text_are_counted_apart() -> None:
     fake = Fake(chunks={"a": ["x"]}, order=["a"])
     matches = [*_matches("a"), Match("r-pending", "p", False), Match("r-empty", None, False), Match("r-novrid", None, True)]

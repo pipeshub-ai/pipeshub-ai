@@ -641,15 +641,19 @@ class RecordQuery(_Strict):
                 cond.anchor(anchor)
 
     @property
-    def attribute_keys(self) -> list[str]:
-        """Every attribute catalog key the query names: in conditions, the grouping, the aggregate and ``describe``."""
+    def deciding_attribute_keys(self) -> list[str]:
+        """The attribute catalog keys that decide the result: in conditions, the grouping and the aggregate."""
         keys = [c.field for c in walk_conditions(self.where) if isinstance(c, FieldCondition) and c.attribute]
         if self.group_by is not None and is_attribute_key(self.group_by.field):
             keys.append(str(self.group_by.field))
         if is_attribute_key(self.aggregate.field):
             keys.append(str(self.aggregate.field))
-        keys += [n for n in self.describe if is_attribute_key(n)]
         return list(dict.fromkeys(keys))
+
+    @property
+    def attribute_keys(self) -> list[str]:
+        """Every attribute catalog key the query names: those that decide the result, then ``describe``'s."""
+        return list(dict.fromkeys([*self.deciding_attribute_keys, *(n for n in self.describe if is_attribute_key(n))]))
 
     def hold_to_turn_window(self, window: Mapping[str, int] | None) -> None:
         """Hold every date this query pushes down inside the turn's bounds."""

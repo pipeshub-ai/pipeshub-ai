@@ -66,6 +66,7 @@ from app.modules.retrieval.record_query.engine import (
     QueryNotRunnable,
     row_view,
     run_record_query,
+    without_people,
 )
 from app.modules.retrieval.record_query.evaluate import (
     CLASSIFICATION_FAILED,
@@ -564,7 +565,10 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     else:
         outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid)
     records = await _records_by_id(state, context, outcome.ranked)
-    rows = [row_view(records[i], context.app_names) for i in outcome.ranked if i in records]
+    # The policy the main query applies: a request without people and companies shows neither, whichever path ran.
+    people = knowledge_graph_policy_in(state).people_and_companies
+    rows = [row_view(records[i] if people else without_people(records[i]), context.app_names)
+            for i in outcome.ranked if i in records]
     _keep_outcome(result, outcome, rows)
     if rows:
         remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
@@ -588,7 +592,9 @@ async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: li
         rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
     except Exception:  # the ranking stands without rows; they are listed by id
         logger.warning("find_records text rows: read failed", exc_info=True)
-        return {i: {"_key": i} for i in ids}
+        # Only the records the check admitted now: one whose grant left since the search is never listed.
+        admitted = set(proof.ids)
+        return {i: {"_key": i} for i in ids if i in admitted}
     return {str(r["_key"]): r for r in rows}
 
 
@@ -989,14 +995,16 @@ def render(
 
 
 def _attribute_view(values: Mapping[str, Any], binding: attr.AttributeBinding | None) -> dict[str, Any]:
-    """A row's attribute values by label, dates as days."""
+    """A row's attribute values by label, dates as days. Labels are not unique: two keys that share one are each
+    shown with their key, so neither value replaces the other."""
+    bound = [(key, value, binding.definitions[key]) for key, value in values.items()
+             if binding is not None and key in binding.definitions]
+    labels = Counter(d.label for _, _, d in bound)
     out: dict[str, Any] = {}
-    for key, value in values.items():
-        d = binding.definitions.get(key) if binding is not None else None
-        if d is None:
-            continue
+    for key, value, d in bound:
         is_day = d.type.value == "date" and isinstance(value, (int, float))
-        out[d.label] = dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).date().isoformat() if is_day else value
+        name = d.label if labels[d.label] == 1 else f"{d.label} ({key})"
+        out[name] = dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).date().isoformat() if is_day else value
     return out
 
 

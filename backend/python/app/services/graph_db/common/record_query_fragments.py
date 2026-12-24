@@ -23,6 +23,7 @@ fragment here re-states who may read what.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -87,17 +88,33 @@ def _ids(admitted: AdmittedIds) -> list[str]:
     return list(admitted.ids)
 
 
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SQL_PLACEHOLDER = re.compile(r"\$[1-9][0-9]*")
+
+
+def _checked(name: str, form: re.Pattern[str] = _IDENTIFIER) -> str:
+    """``name`` as a query names an alias or a parameter: the only text a fragment puts into a statement, so it is
+    checked here rather than trusted from the caller."""
+    if not isinstance(name, str) or not form.fullmatch(name):
+        raise ValueError("a fragment's alias or parameter must be a plain identifier")
+    return name
+
+
+# Filled with checked identifiers only (``_checked``); the ids are bound as the parameter, never written in.
+_CYPHER_ADMITTED = "UNWIND $<param> AS <alias>_id WITH DISTINCT <alias>_id MATCH (<alias>:Record {id: <alias>_id})"
+
+
 class CypherFragments:
     dialect = Dialect.CYPHER
     KINDS = _KINDS
 
     def live_record(self, alias: str) -> str:
-        return cypher_live_record(alias)
+        return cypher_live_record(_checked(alias))
 
     def admitted_records(self, alias: str, param: str, *, admitted: AdmittedIds) -> FactScope:
         ids = _ids(admitted)
-        return FactScope(f"UNWIND ${param} AS {alias}_id WITH DISTINCT {alias}_id "
-                         f"MATCH ({alias}:Record {{id: {alias}_id}})", {param: ids})
+        text = _CYPHER_ADMITTED.replace("<param>", _checked(param)).replace("<alias>", _checked(alias))
+        return FactScope(text, {param: ids})
 
 
 class AqlFragments:
@@ -105,10 +122,11 @@ class AqlFragments:
     KINDS = _KINDS
 
     def live_record(self, alias: str) -> str:
-        return aql_live_record(alias)
+        return aql_live_record(_checked(alias))
 
     def admitted_records(self, alias: str, param: str, *, admitted: AdmittedIds) -> FactScope:
         ids = _ids(admitted)
+        alias, param = _checked(alias), _checked(param)
         return FactScope(f"FOR {alias}_id IN @{param} "
                          f"LET {alias} = DOCUMENT({CollectionNames.RECORDS.value}, {alias}_id) "
                          f"FILTER {alias} != null", {param: ids})
@@ -121,10 +139,11 @@ class SqlFragments:
     KINDS = _KINDS
 
     def live_record(self, alias: str) -> str:
-        return sql_live_record(alias)
+        return sql_live_record(_checked(alias))
 
     def admitted_records(self, alias: str, param: str, *, admitted: AdmittedIds) -> FactScope:
         ids = _ids(admitted)
+        alias, param = _checked(alias), _checked(param, _SQL_PLACEHOLDER)
         return FactScope(f"{alias}.coll = '{CollectionNames.RECORDS.value}' AND {alias}.id = ANY({param}::text[])",
                          {param: ids})
 

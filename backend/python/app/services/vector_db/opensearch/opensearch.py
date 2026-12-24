@@ -75,7 +75,7 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
     SCOPE_KEYWORD_INDEXES,
 )
-from app.services.vector_db.errors import EXACT_UNSUPPORTED, ExactSearchRefused, OrgRequired, PartialResult
+from app.services.vector_db.errors import EXACT_BUSY, EXACT_UNSUPPORTED, ExactSearchRefused, OrgRequired, PartialResult
 from app.services.vector_db.filters import (
     FilterTooLarge,
     forbid_fence_in_payload,
@@ -1290,9 +1290,15 @@ class OpenSearchService(IVectorDBService):
         await self._assert_connected()
         rank_constant = self._cfg.rrf_rank_constant if self._cfg else _DEFAULT_RRF_RANK_CONSTANT
 
-        async def _hits(body: dict[str, Any], partial: list[int]) -> list[SearchResult]:
+        async def _hits(body: dict[str, Any], partial: list[int], *, exact: bool = False) -> list[SearchResult]:
             result = await self.client.search(index=collection_name, body=body)  # type: ignore
             _refuse_terms_limit(result)
+            if result.get("timed_out"):
+                # A shard that ran out of time answers with what it collected and is not counted as failed: an exact
+                # ranking built from that is not exact, and any other is partial.
+                if exact:
+                    raise ExactSearchRefused(f"exact search on {collection_name} timed out", reason=EXACT_BUSY)
+                partial.append(1)
             if failed := _shards_failed(result):
                 partial.append(failed)
             return [OpenSearchUtils.hit_to_search_result(h) for h in result.get("hits", {}).get("hits", [])]
@@ -1330,7 +1336,8 @@ class OpenSearchService(IVectorDBService):
             # is exact, so it reads only what it returns.
             depth = req.limit if req.dense_query is None else max(req.limit * 2, 20)
             answers = await asyncio.gather(*(
-                read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space, exact_space=exact_space)[i], partial), depth)
+                read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space, exact_space=exact_space)[i], partial,
+                                                 exact=exact_space is not None), depth)
                 for i in range(legs)
             ))
             if legs == 1:

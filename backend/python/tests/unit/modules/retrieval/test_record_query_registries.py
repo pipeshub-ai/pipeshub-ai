@@ -410,3 +410,32 @@ def test_a_fact_fragment_binds_only_the_admitted_ids(dialect: fragments.Dialect)
     assert list(scope.params.values()) == [["r1", "r2"]]
     with pytest.raises(TypeError, match="AdmittedIds"):
         builder.admitted_records("rec", "ids", admitted=("r1", "r2"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("dialect", list(fragments.Dialect))
+@pytest.mark.parametrize("alias", ["rec) DETACH DELETE rec //", "rec id", "1rec", ""])
+def test_a_fragment_writes_only_a_plain_identifier_into_its_statement(dialect: fragments.Dialect, alias: str) -> None:
+    builder = fragments.fragments_for(dialect)
+    param = "$2" if dialect is fragments.Dialect.SQL else "ids"
+    proof = AdmittedIds.for_system_job("o", ["r1"])
+    with pytest.raises(ValueError, match="plain identifier"):
+        builder.live_record(alias)
+    with pytest.raises(ValueError, match="plain identifier"):
+        builder.admitted_records(alias, param, admitted=proof)
+    with pytest.raises(ValueError, match="plain identifier"):
+        builder.admitted_records("rec", "ids}) DETACH DELETE r //", admitted=proof)
+
+
+def test_the_cypher_fact_fragment_binds_each_admitted_record() -> None:
+    scope = fragments.fragments_for(fragments.Dialect.CYPHER).admitted_records(
+        "rec", "ids", admitted=AdmittedIds.for_system_job("o", ["r1"]))
+    assert scope.text == "UNWIND $ids AS rec_id WITH DISTINCT rec_id MATCH (rec:Record {id: rec_id})"
+
+
+def test_the_fragment_builders_build_no_statement_the_security_gate_rejects() -> None:
+    import yaml
+
+    rules = yaml.safe_load((_APP.parent.parent.parent / "scripts/security/semgrep/injection.yml").read_text())["rules"]
+    rule = next(r for r in rules if r["id"] == "pipeshub-cypher-fstring")
+    pattern = re.compile(rule["pattern-either"][0]["pattern-regex"])
+    assert not pattern.search(_FRAGMENTS.read_text())

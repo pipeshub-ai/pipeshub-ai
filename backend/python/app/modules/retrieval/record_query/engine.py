@@ -263,7 +263,7 @@ async def run_record_query(
                 if row is not None:
                     # Claim maps never travel past this point: only bound keys' resolved values do.
                     row = attr.resolve_row(row, attributes)
-                decided[k.id] = _without_people(row) if row is not None and not people_and_companies else row
+                decided[k.id] = without_people(row) if row is not None and not people_and_companies else row
                 admitted_count += row is not None
             if admitted_count >= scan_cap:
                 break
@@ -314,7 +314,7 @@ async def run_record_query(
     return result
 
 
-def _without_people(row: Row) -> Row:
+def without_people(row: Row) -> Row:
     """A row of a request whose policy has no people and companies: none of them, so no later step can show one."""
     return {k: v for k, v in row.items() if k not in ("people", "organizations")}
 
@@ -707,7 +707,8 @@ def _counts_extracted(query: RecordQuery, binding: attr.AttributeBinding | None,
     """Whether a value extraction found decided a match: a condition, the grouping or the aggregate read one."""
     if binding is None:
         return False
-    read = set(query.attribute_keys) - {k for k in query.describe if is_attribute_key(k)}
+    # A key ``describe`` also names still decided the match when a condition, the grouping or the aggregate read it.
+    read = set(query.deciding_attribute_keys)
     return any(set(r.get(attr.EXTRACTED) or ()) & read for r in matched)
 
 

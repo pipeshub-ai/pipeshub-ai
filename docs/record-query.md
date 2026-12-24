@@ -122,11 +122,16 @@ or one connector.
 - A store fragment (the text of one rule in Cypher, AQL or SQL) is a method
   of the `RecordQueryFragments` protocol in
   `app/services/graph_db/common/record_query_fragments.py`, built by each
-  dialect's builder. Every fragment method takes the asker's
-  `AccessPredicate` (keyword `access`, required, never defaulted) and builds
-  that predicate AND its rule, so no fragment can count, group or read
-  records past the access check; a unit test holds every method to it. A
-  store difference is a per-dialect constant there, never a store-name
+  dialect's builder, and named in its `KINDS` as one of two kinds. A key
+  fragment (`live_record`) takes only the alias and narrows a scan, so a
+  query built from key fragments returns record ids and sort keys, never a
+  record's property. A fact fragment (`admitted_records`) reads record
+  facts and takes `admitted: AdmittedIds`, keyword only, required, never
+  defaulted: the access check's proof for exactly the ids it binds, so no
+  fact is read for a record the check has not admitted; a unit test holds
+  every method to its kind. No fragment restates who may read what. A
+  fragment writes only a plain identifier (an alias, a parameter name) into
+  its statement and binds every id as a parameter. A store difference is a per-dialect constant there, never a store-name
   branch in shared code. Existing inline fragments move there when a change
   touches them.
 - No connector name appears in code under `record_query/` (a unit test reads

@@ -113,6 +113,11 @@ def count_cap(t: Tuning, sz_leaf: tuple[bool, int] | None = None) -> int:
     return min(max(t.n_own + 1, -(-int(t.own_min_share * 1000) * sz_leaf[1] // 1000)), t.n_e0 + 1)
 
 
+def exact_count_cap(t: Tuning) -> int:
+    """How far an exact search counts: one past the most candidates its exact tiers scan (4 x ``n_e0``)."""
+    return 4 * t.n_e0 + 1
+
+
 def choose(sz: Sizing, leg: int, t: Tuning, *, bq_ok: bool = True, exact: bool = False) -> Plan:
     """The tier for ``sz`` (see the module docstring). ``bq_ok=False``: the bit index failed its recall check for this embedding
     space; everything above ``n_e0`` is then served by a bounded path and flagged ``quantization``: exact while there are at most
@@ -123,7 +128,7 @@ def choose(sz: Sizing, leg: int, t: Tuning, *, bq_ok: bool = True, exact: bool =
     if exact:
         if sz.assumed:
             raise ExactSearchRefused("the candidates could not be counted in time", reason=EXACT_BUSY)
-        if sz.capped or sz.n_hat > 4 * t.n_e0:
+        if sz.capped or sz.n_hat >= exact_count_cap(t):
             raise ExactSearchRefused("more candidates than an exact scan reads")
         if sz.n_hat <= t.n_e0:
             return Plan(Tier.E0, 0, t.e0_timeout_ms, exact_slot, band)
@@ -350,16 +355,26 @@ class Sizer:
                 if leaf is None or count is None:
                     raise
                 platform_events.emit("vector_search.leg.timed_out", leg="sizing", tier="stale")
+        if exact and count[2] and not count[4] and count[1] < exact_count_cap(self._t):
+            # Capped below the exact ceiling (an owned leaf's cap says only "use the index"): counted again, apart and up to
+            # that ceiling, so a filter an exact scan can read is not refused as too many and the index tiers keep their count.
+            leaf, count = await self._exact_count(q, lkey, (*ckey, "exact"), now, leaf)
         return Sizing(count[1], count[2], leaf[1], leaf[2], count[3], count[4])
 
-    async def _shared_measure(self, q: Query, lkey: tuple, ckey: tuple, now: float) -> tuple[tuple, tuple]:
+    async def _exact_count(self, q: Query, lkey: tuple, xkey: tuple, now: float, leaf: tuple) -> tuple[tuple, tuple]:
+        count = self._counts.get(xkey)
+        if count is not None and count[0] >= now and not (count[4] and now >= count[0] - self._t.estimate_ttl_s + EXACT_ASSUMED_REUSE_S):
+            return leaf, count
+        return await self._shared_measure(q, lkey, xkey, now, exact=True)
+
+    async def _shared_measure(self, q: Query, lkey: tuple, ckey: tuple, now: float, *, exact: bool = False) -> tuple[tuple, tuple]:
         task = self._inflight.get(ckey)
         if task is None:
-            task = self._inflight[ckey] = spawn_in_request(self._measure(q, lkey, ckey, now))
+            task = self._inflight[ckey] = spawn_in_request(self._measure(q, lkey, ckey, now, exact=exact))
             task.add_done_callback(lambda t: (self._inflight.pop(ckey, None), t.cancelled() or t.exception()))      # also marks a failure as seen
         return await asyncio.shield(task)      # one waiter giving up must not cancel the measurement the others wait for
 
-    async def _measure(self, q: Query, lkey: tuple, ckey: tuple, now: float) -> tuple[tuple, tuple]:
+    async def _measure(self, q: Query, lkey: tuple, ckey: tuple, now: float, *, exact: bool = False) -> tuple[tuple, tuple]:
         async def read(tx: Tx) -> tuple[tuple[str, int] | None, int, bool]:
             row = await tx.fetchrow(_LEAF, q.org, q.collection_id, q.space_id)
             leaf = (row["relname"], max(row["reltuples"], 0)) if row else None
@@ -370,7 +385,7 @@ class Sizer:
             # and a timeout takes the bounded degraded path. It can never return a wrong row.
             if leaf and 0 < leaf[1] <= self._t.n_own:
                 return leaf, leaf[1], False, await tx.fetchval(_TOMBSTONES, q.org, self._t.tombstone_hash_max + 1)
-            cap = count_cap(self._t, (own, leaf[1]) if leaf else None)
+            cap = exact_count_cap(self._t) if exact else count_cap(self._t, (own, leaf[1]) if leaf else None)
             n = await tx.fetchval(count_sql(q), *q.args(cap))
             tomb = await tx.fetchval(_TOMBSTONES, q.org, self._t.tombstone_hash_max + 1)
             return leaf, n, n >= cap, tomb
