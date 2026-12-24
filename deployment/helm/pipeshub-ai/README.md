@@ -5,7 +5,7 @@ Production-ready Helm chart for deploying PipesHub-AI with optional enterprise f
 ## Prerequisites
 
 - Kubernetes 1.24+
-- Helm 3.11+
+- Helm 3.11+ (3.14+ for upgrade commands that use `--reset-then-reuse-values`)
 - (Optional) External Secrets Operator for `secretManagement.externalSecrets`
 - An open-file limit of at least 64000 for containers on the nodes that run the data stores. Kubernetes has no
   per-pod setting: a container gets the limit of the node's container runtime (`LimitNOFILE` of containerd's
@@ -1370,6 +1370,7 @@ Node serves its event-loop utilization on the container port named `node-metrics
 - the Secret `<release fullname>-secrets`, which holds `secretKey` and the passwords (inline mode). With
   `externalSecrets` the Secret goes with its `ExternalSecret`, and the values in your secret store stay. A Secret you
   created yourself (`existingSecrets`) stays.
+- the bundled MongoDB's own Secret `<release name>-mongodb`, unless `mongodb.auth.existingSecret` names one of yours.
 - the app volume claim `<release fullname>`, with the files kept by Local storage. Whether the disk behind it survives
   depends on the storage class's reclaim policy.
 - the volume claims of ArangoDB and etcd, when those are enabled, and of a standalone MongoDB from the bundled chart.
@@ -1381,12 +1382,12 @@ Local storage.
 
 The command below saves `pipeshub-ai-secrets` (the encryption key and the passwords the app uses) and, where it exists,
 `pipeshub-ai-mongodb` (the bundled MongoDB's user password and replica set key). It uninstalls only if the saved file
-holds the key. With `existingSecrets` your own Secret stays, so run `helm uninstall` alone.
+holds the key. With `existingSecrets` under a name of your own, use the [steps below](#uninstall-with-your-own-secrets).
 
 ```bash
 NAMESPACE=pipeshub
-BACKUP="pipeshub-secrets-$(date +%Y%m%d-%H%M%S).yaml"
-(umask 077; kubectl get secret pipeshub-ai-secrets pipeshub-ai-mongodb --ignore-not-found -n "$NAMESPACE" -o yaml > "$BACKUP") \
+BACKUP="$(mktemp "pipeshub-secrets-$(date +%Y%m%d-%H%M%S)-XXXXXX")" \
+  && kubectl get secret pipeshub-ai-secrets pipeshub-ai-mongodb --ignore-not-found -n "$NAMESPACE" -o yaml >| "$BACKUP" \
   && grep -q ' secret-key: [A-Za-z0-9+/]' "$BACKUP" \
   && { grep -q '^ *name: pipeshub-ai-mongodb$' "$BACKUP" || echo "pipeshub-ai-mongodb was not found and is not in the backup."; } \
   && helm uninstall pipeshub-ai -n "$NAMESPACE" \
@@ -1398,6 +1399,26 @@ file, for example `secretKey`:
 
 ```bash
 grep ' secret-key:' "$BACKUP" | awk '{print $2}' | base64 -d
+```
+
+### Uninstall with your own Secrets
+
+Your Secrets stay, and the command above stops without uninstalling. The bundled MongoDB may still have a Secret that
+the release made, which `helm uninstall` deletes. Look for it:
+
+```bash
+kubectl get secret pipeshub-ai-mongodb -n pipeshub
+```
+
+If it is not found, run `helm uninstall pipeshub-ai -n pipeshub`. If it is there, this saves it and then uninstalls:
+
+```bash
+NAMESPACE=pipeshub
+BACKUP="$(mktemp "pipeshub-mongodb-$(date +%Y%m%d-%H%M%S)-XXXXXX")" \
+  && kubectl get secret pipeshub-ai-mongodb -n "$NAMESPACE" -o yaml >| "$BACKUP" \
+  && grep -q ' mongodb-root-password: [A-Za-z0-9+/]' "$BACKUP" \
+  && helm uninstall pipeshub-ai -n "$NAMESPACE" \
+  || echo "Check the messages above: the Secret was not saved, or the uninstall failed."
 ```
 
 ## Validation

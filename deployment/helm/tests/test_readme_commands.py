@@ -21,6 +21,7 @@ CHART = REPO / "deployment" / "helm" / "pipeshub-ai"
 README = (CHART / "README.md").read_text(encoding="utf-8")
 EKS = (REPO / "docs" / "deployment" / "aws-eks.md").read_text(encoding="utf-8")
 SHELLS = [s for s in ("bash", "zsh") if shutil.which(s)]
+UNINSTALL = re.findall(r"```bash\n(.*?)```", README.split("\n## Uninstalling\n")[1].split("\n## ")[0], re.S)
 
 
 def block(text: str, heading: str) -> str:
@@ -45,9 +46,9 @@ class InstallCommands(unittest.TestCase):
 
     def test_commands_carry_no_comments(self) -> None:
         """Interactive zsh, the macOS default, does not treat `#` as a comment: an assignment before it is lost."""
-        for heading in (*INSTALLS, "## Uninstalling"):
-            with self.subTest(block=heading):
-                for line in block(README, heading).splitlines():
+        for code in (*(block(README, heading) for heading in INSTALLS), *UNINSTALL):
+            with self.subTest(block=code.splitlines()[0]):
+                for line in code.splitlines():
                     self.assertNotRegex(re.sub(r"'[^']*'|\"[^\"]*\"", "", line), r"(^|\s)#", line)
 
     def test_a_released_image_gets_a_writable_root_and_the_named_classes(self) -> None:
@@ -102,18 +103,51 @@ class UpgradeCommands(unittest.TestCase):
                     self.assertNotIn("--reuse-values", code)
 
 
+class EksImageChange(unittest.TestCase):
+    def test_moving_to_a_capable_image_replaces_the_released_image_settings(self) -> None:
+        """`--reset-then-reuse-values` keeps what the release was installed with, so the upgrade has to override it."""
+        section = EKS.split("\n## 11. Upgrades\n")[1].split("\n## ")[0]
+        flags = [part for name, value in re.findall(r"`--set ('?)((?:image|securityContext)\.[^`]*?)\1`", section)
+                 for part in ("--set", value)]
+        back = [f for f in flags if f.endswith(("=none", "=false"))]
+        forward = [part for f in flags if f != "--set" and f not in back for part in ("--set", f)]
+        with tempfile.TemporaryDirectory() as tmp:
+            run("bash", re.search(r"```bash\n(printf .*?)```", EKS, re.S).group(1), tmp)
+            out = subprocess.run(
+                ["helm", "template", "pipeshub-ai", str(CHART), "-f", str(CHART / "values-eks.yaml"),
+                 "-f", str(Path(tmp, "pipeshub-released-image.yaml")), "--set", "hardened=true",
+                 "--set", "secretManagement.existingSecrets.enabled=true",
+                 "--set", "secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets",
+                 "--set", "config.frontendPublicUrl=https://p.example.com",
+                 "--set", "config.allowedOrigins=https://p.example.com", *forward],
+                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        (app,) = [c for d in yaml.safe_load_all(out.stdout) if d and d["kind"] == "Deployment"
+                  and d["metadata"]["name"] == "pipeshub-ai"
+                  for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "pipeshub-ai"]
+        self.assertIn("SECRET_KEY_FILE", {e["name"] for e in app["env"]})
+        self.assertIs(app["securityContext"]["readOnlyRootFilesystem"], True)
+        self.assertEqual(len(back), 2, "the guide also gives the way back")
+
+    def test_the_guide_asks_for_the_helm_its_upgrades_need(self) -> None:
+        """`--reset-then-reuse-values` is Helm 3.14."""
+        deps = (REPO / "deployment" / "helm" / "aws" / "install-deps.sh").read_text(encoding="utf-8")
+        self.assertIn("\nMIN_HELM=3.14.0\n", deps)
+        self.assertIn("`helm` 3.14 or newer", EKS)
+
+
 class UninstallCommand(unittest.TestCase):
     SAVED = "data:\n  secret-key: a2V5\n"
 
     MISSING = "pipeshub-ai-mongodb was not found and is not in the backup."
 
-    def uninstall(self, shell: str, tmp: str, kubectl: str, stamp: str = "1") -> tuple[bool, str]:
+    def uninstall(self, shell: str, tmp: str, kubectl: str, code: str = UNINSTALL[0]) -> tuple[bool, str]:
         """Runs the documented block with `kubectl` as the stub's body: did it uninstall, and what did it print."""
         calls = Path(tmp, "helm-calls")
         calls.unlink(missing_ok=True)
         stubs = (f"kubectl() {{ {kubectl}; }}\nhelm() {{ echo \"$*\" >> helm-calls; }}\n"
-                 f"date() {{ echo {stamp}; }}\n")
-        done = run(shell, stubs + block(README, "## Uninstalling"), tmp)
+                 "date() { echo 1; }\n")
+        done = run(shell, stubs + code, tmp)
         return calls.exists(), done.stdout
 
     def test_nothing_is_uninstalled_unless_the_key_was_saved(self) -> None:
@@ -131,15 +165,26 @@ class UninstallCommand(unittest.TestCase):
                 went, printed = self.uninstall(shell, tmp, saved)
                 self.assertTrue(went)
                 self.assertIn(self.MISSING, printed)
-                (backup,) = Path(tmp).glob("pipeshub-secrets-*.yaml")
+                (backup,) = Path(tmp).glob("pipeshub-secrets-*")
                 self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
                 asked = Path(tmp, "asked").read_text(encoding="utf-8")
                 for word in ("pipeshub-ai-mongodb", "--ignore-not-found"):
                     self.assertIn(word, asked)
-                # A second run, after the Secrets are gone, must leave the only copy alone.
+                # A second run in the same second, after the Secrets are gone, must leave the only copy alone.
                 first = backup.read_text(encoding="utf-8")
-                self.assertFalse(self.uninstall(shell, tmp, ":", stamp="2")[0])
+                self.assertFalse(self.uninstall(shell, tmp, ":")[0])
                 self.assertEqual(backup.read_text(encoding="utf-8"), first)
+
+    def test_with_your_own_secrets_the_mongodb_secret_is_saved_first(self) -> None:
+        mongodb = "printf 'data:\\n  mongodb-root-password: cHc=\\n'"
+        for shell in SHELLS:
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as tmp:
+                self.assertFalse(self.uninstall(shell, tmp, f"{mongodb}; return 1", UNINSTALL[-1])[0])
+                self.assertFalse(self.uninstall(shell, tmp, ":", UNINSTALL[-1])[0])
+                self.assertTrue(self.uninstall(shell, tmp, mongodb, UNINSTALL[-1])[0])
+                saved = [f for f in Path(tmp).glob("pipeshub-mongodb-*") if "mongodb-root-password" in f.read_text()]
+                self.assertEqual([stat.S_IMODE(f.stat().st_mode) for f in saved], [0o600] * len(saved))
+                self.assertTrue(saved)
 
     def test_a_saved_mongodb_secret_is_not_reported_missing(self) -> None:
         both = f"printf '{self.SAVED}metadata:\\n  name: pipeshub-ai-mongodb\\n'"

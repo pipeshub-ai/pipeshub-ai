@@ -254,7 +254,7 @@ export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 You need:
 
 - An AWS account and a user or role that can create EKS, IAM roles, KMS keys, EBS volumes, S3 buckets, and load balancers
-- `aws` CLI v2, `kubectl`, `helm` 3.11 or newer (Helm 4 works), `eksctl` 0.200 or newer, `openssl`, `jq`
+- `aws` CLI v2, `kubectl`, `helm` 3.14 or newer (Helm 4 works), `eksctl` 0.200 or newer, `openssl`, `jq`
 - A domain name you can point at an Application Load Balancer
 - A clone of this repository. Run every command from its root
 
@@ -713,6 +713,14 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
 ```
 
 The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps the values `--reuse-values` keeps, described below, and also takes this chart's new defaults, which plain `--reuse-values` drops.
+
+A release installed with the two [released-image settings](#quick-install-one-command) keeps them through this command. When the new
+image's `ai.pipeshub.capabilities` label lists the capabilities, replace both by adding to the command
+`--set 'image.capabilities=sandbox-broker\,secret-key-file\,agent-harness'` (the label's value, each comma escaped) and,
+on a hardened release, `--set securityContext.readOnlyRootFilesystem=true`. Without them the key stays in an environment
+variable, code keeps running beside the app and the agent harness stays off. Also take `pipeshub-released-image.yaml` out
+of `PIPESHUB_EXTRA_VALUES`, or the next `deploy.sh` run sets them again. To go back to a release up to 1.3.0, pass
+`--set image.capabilities=none` and `--set securityContext.readOnlyRootFilesystem=false`.
 
 `--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. It does not keep a TLS policy you chose with `ALB_SSL_POLICY`: `values-eks.yaml` sets the default policy and wins over the stored value. Export the same `ALB_SSL_POLICY` before these commands and the line above passes it again; with it unset, the line adds nothing. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
 
