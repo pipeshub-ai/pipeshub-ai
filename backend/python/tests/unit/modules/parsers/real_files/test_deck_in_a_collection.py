@@ -15,6 +15,7 @@ from pptx.chart.data import CategoryChartData, XyChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches
 
+from app.models.blocks import CitationMetadata
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
     _parse_document_in_worker,
@@ -155,6 +156,24 @@ async def test_a_short_first_block_keeps_its_slide_line_in_a_small_budget() -> N
 
     fits = next(chars for chars in range(1, 1000) if "Go" in read(chars))
     assert "Slide 1:" in read(fits + 2 * len("Slide 1:\n"))
+
+
+async def test_a_clipped_first_table_leaves_out_its_slide_line_rather_than_pass_its_budget() -> None:
+    deck, chart = Presentation(), CategoryChartData()
+    chart.categories = ["Q1"]
+    chart.add_series("U", (1,))
+    _add_chart(deck.slides.add_slide(deck.slide_layouts[6]), XL_CHART_TYPE.COLUMN_CLUSTERED, chart)
+    container = presentation_to_blocks(_save(deck), CAPS)
+    row = next(b for b in container.blocks if b.type == "table_row")
+
+    def lengths(slide: int | None) -> dict[int, int]:
+        row.citation_metadata = CitationMetadata(slide_number=slide)
+        return {chars: len(_read(container, start_block=row.index, budget=RenderBudget(max_chars=chars, max_blocks=None)))
+                for chars in range(600)}
+
+    plain, named = lengths(None), lengths(1)
+    assert plain != named
+    assert [c for c in plain if plain[c] <= c < named[c]] == []
 
 
 async def test_a_comment_is_not_a_speaker_note() -> None:

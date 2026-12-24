@@ -5626,7 +5626,9 @@ def record_to_message_content(
             marker = gap_markers.get(block_index, "")
             slide = _slide_of(block)
             slide_line = _slide_line(slide, shown_slide)
-            block_needs = min(_MIN_PROGRESS_CHARS, estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD)
+            block_needs = _MIN_PROGRESS_CHARS
+            if block_type != BlockType.TABLE_ROW.value:  # a table prints its header too, or is clipped with a marker
+                block_needs = min(block_needs, estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD)
             if slide_line and render_budget.can_afford_chars(len(marker) + len(slide_line) + block_needs):
                 marker += slide_line
             elif slide_line and _renderable_rendered:
