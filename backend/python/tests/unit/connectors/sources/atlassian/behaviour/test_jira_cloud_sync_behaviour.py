@@ -2016,6 +2016,44 @@ class TestUnreadApplicationRoles:
 
         assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None), ("EntityType.USER", "me", "sync@acme.com")]
 
+    @pytest.mark.parametrize("holder", [
+        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, id="named role"),
+        pytest.param({"type": "applicationRole"}, id="any logged in user"),
+    ])
+    async def test_a_forbidden_application_role_list_with_a_hidden_account_email_keeps_the_project_access(
+        self, api, site_db, checkpoints, search, holder
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs", "value": "grp-dev"}},
+            {"permission": "BROWSE_PROJECTS", "holder": holder},
+        ]})
+        api.on("GET", f"{JIRA}/myself", {"accountId": "me", "timeZone": "America/New_York"})
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+        assert ("EntityType.GROUP", "grp-sw", None) in before
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        assert acl(site_db) == before, "a 403 doesn't mean the role has no groups"
+
+        checkpoints.sync_points.clear()
+        await run_full_sync(connector, site_db)
+        assert acl(site_db) == before, "the role's group survives a full sync's unlink"
+
+    async def test_a_first_sync_with_forbidden_application_roles_and_a_hidden_email_saves_the_grants_that_were_read(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/myself", {"accountId": "me", "timeZone": "America/New_York"})
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None)], "never widened, and not held back"
+
     def test_the_connector_class_keeps_its_registration(self) -> None:
         # The helper exception lives in the same module; the builder decorator must still land on the connector.
         assert "_connector_metadata" in JiraConnector.__dict__

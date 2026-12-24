@@ -664,6 +664,22 @@ class TestAccessControlSafety:
         assert not any(p.entity_type == EntityType.ORG for p in acl), "never widen to the whole org"
         assert any("admin permission" in t for t in notes.titles())
 
+    async def test_application_roles_forbidden_with_no_owner_email_keeps_the_project_acl(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        assert any(external_id == "jira-software-users" for _, _, external_id, _ in before)
+
+        connector.creator_email = None
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "a 403 doesn't mean the role has no groups"
+
+        store.sync_points.clear()
+        await run_full_sync(connector, db)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "the role's group survives a full sync's unlink"
+
     async def test_an_unreadable_group_list_skips_role_sync(self, jira, db, store, search) -> None:
         stub_site(jira, search)
         connector, _ = await make_connector(db, store)

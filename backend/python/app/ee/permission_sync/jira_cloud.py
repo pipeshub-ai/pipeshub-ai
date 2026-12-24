@@ -539,9 +539,10 @@ class JiraCloudPermissionsMixin:
                         "applicationRole '%s' unresolvable (403) — granting the Jira account direct access on %s",
                         role_key, project_key
                     )
-            elif self._app_roles_unread:
-                # The role's groups are unknown, not none: run_sync keeps this project's
-                # stored access, or saves what was read when nothing is stored.
+            elif self._app_roles_unread or self._app_roles_forbidden:
+                # Unread, or refused (403) with no account email to grant instead. The role's
+                # groups are unknown, not none: run_sync keeps this project's stored access,
+                # or saves what was read when nothing is stored.
                 self._projects_naming_unread_roles.add(project_key)
                 self.logger.warning(
                     "Cannot resolve applicationRole '%s' for project %s: the application roles "
