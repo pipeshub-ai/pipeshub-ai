@@ -221,6 +221,27 @@ if gone "$H_PID"; then echo "STOPPED"; else echo "STILL RUNNING"; fi
     assert out.stdout.index("GOT-TERM") < out.stdout.index("STOPPED")
 
 
+def test_a_child_its_parent_does_not_pass_sigterm_to_is_stopped_without_waiting_out_the_drain(tmp_path: Path) -> None:
+    # The parent exits on SIGTERM and leaves its child, which would stop on SIGTERM but never gets one from it. The child
+    # gets SIGTERM from stop_child, so the stop ends when the tree has gone, not after DRAIN_WAIT_S.
+    child_pid = tmp_path / "child.pid"
+    script = _definitions() + GONE + f"""
+DRAIN_WAIT_S=30
+bash -c 'sleep 600 & echo $! > {child_pid}; trap "exit 0" TERM; wait' & parent=$!
+until [ -s {child_pid} ]; do sleep 0.05; done
+child=$(cat {child_pid})
+began=$EPOCHSECONDS
+stop_child "$parent"
+echo "TOOK $((EPOCHSECONDS - began))"
+if gone "$child"; then echo "CHILD STOPPED"; else echo "CHILD RUNNING"; fi
+"""
+    out = _bash(script)
+    assert out.returncode == 0, out.stdout
+    assert "CHILD STOPPED" in out.stdout
+    took = int(re.search(r"^TOOK (\d+)$", out.stdout, re.M).group(1))
+    assert took < 10, out.stdout
+
+
 def test_a_service_in_backoff_does_not_hold_back_another_or_touch_a_running_one() -> None:
     script = _definitions() + FAILING + """
 start_b() { echo "ATTEMPT b $SECONDS"; sleep 600 & B_PID=$!; }
