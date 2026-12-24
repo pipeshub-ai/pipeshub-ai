@@ -226,13 +226,25 @@ export async function appendRows(
  * citations and feedback). The row gets a fresh change stamp, taken before it is written, and the label of the version
  * it replaces is archived whole into `labelHistory` in the same write.
  */
+const timeOf = (at: unknown): number | null =>
+  at instanceof Date
+    ? at.getTime()
+    : at == null
+      ? null
+      : new Date(at as string).getTime();
+
 export async function replaceRow(
   messageId: string,
   orgId: string,
   newContent: NewMessage,
   tx?: Tx,
   sealed = false,
-  onReplaced?: (previousCitationIds: string[], textChanged: boolean) => void,
+  onReplaced?: (
+    previousCitationIds: string[],
+    textChanged: boolean,
+    /** When it was said moved (a regenerated answer): readers keyed by that time are told, the revision is not. */
+    saidChanged: boolean,
+  ) => void,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // The history comes from the stored row, never from the new content.
@@ -284,6 +296,7 @@ export async function replaceRow(
           c.citationId ? [String(c.citationId)] : [],
         ),
         textChanged,
+        timeOf(existing.createdAt) !== timeOf(replaced.createdAt),
       );
       return messageOf(replaced);
     }
