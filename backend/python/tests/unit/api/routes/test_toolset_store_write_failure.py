@@ -37,6 +37,7 @@ from app.config.configuration_service import (
     ConfigStoreUnavailable,
     ConfigurationService,
 )
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 from tests.support.config_double import bridge_cas
 from tests.unit.api.routes import test_mcp_servers as mcp_tests
@@ -133,6 +134,11 @@ async def _authenticate(cs: Any) -> dict:  # noqa: ANN401
     req.app.state.toolset_registry = _make_registry("jira")
     with patch(f"{T}._load_toolset_instances", new_callable=AsyncMock, return_value=[API_TOKEN_INSTANCE]):
         return await authenticate_toolset_instance("i1", req, cs)
+
+
+@pytest.fixture(autouse=True)
+def _caller_administers_the_org() -> Iterator[AsyncMock]:
+    yield from caller_administers_the_org()
 
 
 @pytest.mark.parametrize("writes", [None, False], ids=["store-raises", "store-refuses"])
