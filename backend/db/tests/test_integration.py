@@ -619,9 +619,9 @@ def test_the_owner_removes_rows_only_of_an_org_that_org_erase_allows_names_with_
 
 def test_the_backup_login_reads_only_what_backup_allows_admits(db):
     """Every org table's backup_read policy asks kernel.backup_allows(org_id), and a global table's SELECT for the backup login
-    follows kernel.backup_allows(NULL). Here both answer true, so the backup login reads the install's org and its global tables,
-    as before. A body that admits only that org (as an extra migration location would plant) refuses a row of any other org; one
-    that admits nothing shows none, and a re-applied global table loses the backup login's SELECT."""
+    follows kernel.settings.backup_reads_global. Here both admit everything, so the backup login reads the install's org and its
+    global tables, as before. A body that admits only that org (as an extra migration location would plant) refuses a row of any
+    other org; one that admits nothing shows none; with the setting off, a re-applied global table loses the backup login's SELECT."""
     cluster, name = db
     assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
     mine, other = "a" * 24, "b" * 24
@@ -643,25 +643,26 @@ def test_the_backup_login_reads_only_what_backup_allows_admits(db):
                 b.execute(f"SELECT count(*) FROM {rel}")
             return orgs, b.execute("SELECT has_table_privilege(%s, 'SELECT')", (glob[0],)).fetchone()[0]
 
-    def backup_body(body: str) -> None:     # what an extra migration location's run does: the owner replaces the body
+    def backup_body(body: str, reads_global: bool) -> None:    # what an extra migration location's run does, as the owner
         with connect(cluster, name) as c:
             c.execute("SET ROLE pipeshub_owner")
             c.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            c.execute("UPDATE kernel.settings SET backup_reads_global = %s", (reads_global,))
             c.execute("SELECT kernel.apply_rls(%s::regclass, 'global', %s, %s, '5s', %s)", glob)
 
     assert backup_sees() == ({mine}, True)
     with connect(cluster, name, "pipeshub_backup") as b:    # the default body is inlined: no call per row
         plan = "\n".join(r for (r,) in b.execute("EXPLAIN (COSTS OFF) SELECT * FROM graph.nodes"))
         assert "backup_allows" not in plan, plan
-    backup_body(f"SELECT p_org = '{mine}'")
+    backup_body(f"SELECT p_org = '{mine}'", False)
     with connect(cluster, name) as c:       # a row of another org, only to prove the narrowed bodies refuse it
         c.execute(seed, (other,))
     try:
         assert backup_sees() == ({mine}, False)
-        backup_body("SELECT false")
+        backup_body("SELECT false", False)
         assert backup_sees() == (set(), False)
     finally:
-        backup_body("SELECT true")
+        backup_body("SELECT true", True)
         with connect(cluster, name) as c:
             c.execute("DELETE FROM graph.nodes WHERE org_id = %s", (other,))
     assert backup_sees() == ({mine}, True)
@@ -676,7 +677,31 @@ def test_the_backup_login_reads_only_what_backup_allows_admits(db):
             assert c.execute("SELECT has_function_privilege(%s, 'kernel.backup_allows(text)', 'EXECUTE')", (role,)).fetchone()[0] is False
 
 
+def test_global_backup_reads_follow_the_setting_not_who_asks_the_row_rule(db):
+    """kernel.backup_allows is asked only by the backup login (its policies, and db.restore_window on that login's connection).
+    Whether that login reads the global tables is the setting kernel.settings.backup_reads_global, which kernel.apply_rls reads as
+    the migrator: a row rule that depends on who asks (here: only the backup login itself) cannot take the global tables away."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+
+    def reapply_globals(c) -> set:
+        c.execute("SELECT kernel.apply_rls(rel, 'global', jobs_access, vetted_read, '5s', vetted_write) FROM kernel.rls_registry WHERE class = 'global'")
+        return {s for (s,) in c.execute("SELECT has_table_privilege('pipeshub_backup', rel, 'SELECT') FROM kernel.rls_registry WHERE class = 'global'")}
+
+    with connect(cluster, name) as c:
+        c.execute("SET ROLE pipeshub_owner")
+        c.execute("CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE "
+                  "AS $fn$ SELECT current_user = 'pipeshub_backup' $fn$")
+        assert reapply_globals(c) == {True}
+        c.execute("UPDATE kernel.settings SET backup_reads_global = false")
+        assert reapply_globals(c) == {False}
+        c.execute("UPDATE kernel.settings SET backup_reads_global = true")
+        assert reapply_globals(c) == {True}
+
+
 def test_the_backup_read_rule_downgrades_to_the_open_policy_and_back(db):
+    """The downgrade gives the backup login back what it read before the rule, even where a narrowed rule had taken the global
+    tables' SELECT and nothing re-granted it: every global table is secured again from its registry row."""
     cluster, name = db
     url = cluster.url(name, MIGRATE)
     assert run_migrate(url).returncode == 0
@@ -685,9 +710,26 @@ def test_the_backup_read_rule_downgrades_to_the_open_policy_and_back(db):
         with connect(cluster, name) as c:
             return {q for (q,) in c.execute("SELECT DISTINCT pg_get_expr(polqual, polrelid) FROM pg_policy WHERE polname = 'backup_read'")}
 
+    def backup_reads_globals() -> set:
+        with connect(cluster, name) as c:
+            return {(r, s, u) for r, s, u in c.execute(
+                "SELECT g.rel::text, has_table_privilege('pipeshub_backup', g.rel, 'SELECT'), has_schema_privilege('pipeshub_backup', c.relnamespace, 'USAGE') "
+                "FROM kernel.rls_registry g JOIN pg_class c ON c.oid = g.rel WHERE g.class = 'global'")}
+
+    before = backup_reads_globals()
+    assert before and all(s and u for _, s, u in before)
+    with connect(cluster, name) as c:       # a narrowed rule, as an extra migration location would plant
+        c.execute("SET ROLE pipeshub_owner")
+        c.execute("CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ SELECT false $fn$")
+        c.execute("UPDATE kernel.settings SET backup_reads_global = false")
+        c.execute("SELECT kernel.apply_rls(rel, 'global', jobs_access, vetted_read, '5s', vetted_write) FROM kernel.rls_registry WHERE class = 'global'")
+        for (rel,) in c.execute("SELECT rel::text FROM kernel.rls_registry WHERE class = 'global'").fetchall():
+            c.execute(f"REVOKE USAGE ON SCHEMA {rel.split('.')[0]} FROM pipeshub_backup")
+    assert not any(s for _, s, _ in backup_reads_globals())
     r = run_migrate(url, "downgrade", "kernel_0025", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout + r.stderr
     assert quals() == {"true"}
+    assert backup_reads_globals() == before
     with connect(cluster, name) as c:
         assert c.execute("SELECT to_regprocedure('kernel.backup_allows(text)')").fetchone()[0] is None
         assert c.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0] == 0

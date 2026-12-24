@@ -8,7 +8,8 @@ restorable by this role; they load through the vetted import functions. Sequence
 migrator from the restored data (the restore role cannot call setval), and ``close`` refuses until that happened.
 
 Credentials (environment): ``PG_ADMIN_URL`` (CREATEROLE: switches logins), ``PG_MIGRATE_URL`` (owns the window row),
-``PG_BACKUP_URL`` (reads the rows ``kernel.backup_allows`` admits, all of them here, to prove emptiness and to find sequence maxima;
+``PG_BACKUP_URL`` (reads the rows ``kernel.backup_allows`` admits, all of them here, to prove emptiness and to find the org tables'
+sequence maxima, which the migrator reads for global tables;
 an org it may not read is refused, not taken as empty), ``PG_RESTORE_PASSWORD``
 (the restore login's password for this window). ``export [--org <id>] --dir <d>`` (migrate and backup credentials) writes one CSV per table with
 ONLY that org's rows; ``load [--org <id>] --dir <d>`` (``PG_RESTORE_URL``) inserts them in key order and refuses, loudly and before
@@ -94,9 +95,14 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
             time.sleep(0.1)
         else:
             raise Refused(f"{left} application session(s) could not be disconnected")
-        for (rel,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1").fetchall():
-            if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(rel)), (org,)).fetchone():
-                raise Refused(f"{rel} already has rows for {org}: a restore needs an empty org")
+        rels = [r for (r,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1")]
+        # the check again, and every emptiness probe, in one snapshot: a body that reads a table cannot be denied in between
+        with backup.transaction():
+            backup.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            _backup_may_read(backup, org)
+            for rel in rels:
+                if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(rel)), (org,)).fetchone():
+                    raise Refused(f"{rel} already has rows for {org}: a restore needs an empty org")
         # the server sees (and may log) a SCRAM verifier, never the password
         verifier = admin.pgconn.encrypt_password(password.encode(), s["restore"].encode(), b"scram-sha-256").decode()
         admin.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
@@ -111,14 +117,16 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
 def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -> list[str]:
     """setval every column-owned sequence to the restored maximum (never backwards). Returns the sequences set."""
     owned = migrate.execute(
-        "SELECT s.oid::regclass::text, d.refobjid::regclass::text, a.attname FROM pg_class s "
+        "SELECT s.oid::regclass::text, d.refobjid::regclass::text, a.attname, "
+        "EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'global') FROM pg_class s "
         "JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass "
         "AND d.deptype IN ('a', 'i') JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid "
         "JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname NOT IN ('kernel', 'pg_catalog') "
         "AND NOT EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'internal') ORDER BY 1").fetchall()
     done = []
-    for seq, rel, col in owned:
-        top = backup.execute(sql.SQL("SELECT max({}) FROM {}").format(sql.Identifier(col), sql.SQL(rel))).fetchone()[0]
+    for seq, rel, col, is_global in owned:
+        # a global table has no row security, so the migrator reads all of it; the backup login may be denied it
+        top = (migrate if is_global else backup).execute(sql.SQL("SELECT max({}) FROM {}").format(sql.Identifier(col), sql.SQL(rel))).fetchone()[0]
         if top is None:
             continue
         last, called = migrate.execute(sql.SQL("SELECT last_value, is_called FROM {}").format(sql.SQL(seq))).fetchone()

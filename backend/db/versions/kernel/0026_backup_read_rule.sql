@@ -1,11 +1,15 @@
--- What the backup login reads is one rule, kernel.backup_allows: every org table's backup_read policy admits the rows of an org it
--- admits, and a global table (rows of no single org) gives the backup login SELECT while it admits NULL. Here it admits everything,
--- as before: the install's org and its global tables. An extra migration location may replace the body (the security surface pins
--- it); a global table follows a new body the next time kernel.apply_rls secures it. It runs as the backup login (a policy's
--- expression runs with the rights of the user running the query), which alone may call it. It has no SET clause, so the planner
--- inlines this body and the policy costs nothing per row (a SET clause stops inlining); the body names no object, so the search
--- path cannot change it. A replacement body must schema-qualify every relation it reads: it runs under the backup login's
--- search_path. A SET clause also keeps it safe, but costs a call per row.
+-- What the backup login reads is two rules. Rows of org tables: kernel.backup_allows(org), which every org table's backup_read
+-- policy asks; it is asked only as the backup login (a policy's expression runs with the rights of the user running the query, and
+-- db.restore_window asks it on that login's connection), which alone may call it. Global tables (rows of no single org, no row
+-- security): kernel.settings.backup_reads_global, which kernel.apply_rls reads when it secures one, granting or revoking the backup
+-- login's SELECT. It is a setting rather than a question to the function because apply_rls runs as the migrator, and a body whose
+-- answer depends on who asks would answer it differently. Here both admit everything, as before: the install's org and its global
+-- tables. An extra migration location may replace the function's body (the security surface pins it), or change the setting and
+-- then secure every global table again. The function has no SET clause, so the planner inlines this body and the policy costs
+-- nothing per row (a SET clause stops inlining); the body names no object, so the search path cannot change it. A replacement body
+-- must schema-qualify every relation it reads: it runs under the backup login's search_path. A SET clause also keeps it safe, but
+-- costs a call per row.
+ALTER TABLE kernel.settings ADD COLUMN backup_reads_global boolean NOT NULL DEFAULT true;
 CREATE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean
 LANGUAGE sql STABLE AS $$ SELECT true $$;
 REVOKE ALL ON FUNCTION kernel.backup_allows(text) FROM PUBLIC;
@@ -80,7 +84,7 @@ BEGIN
   END IF;
 END $$;
 
--- kernel_0003's apply_rls, with a global table's backup SELECT following kernel.backup_allows(NULL).
+-- kernel_0003's apply_rls, with a global table's backup SELECT following kernel.settings.backup_reads_global.
 CREATE OR REPLACE FUNCTION kernel.apply_rls(p_rel regclass, p_class text, p_jobs boolean DEFAULT false, p_vetted boolean DEFAULT false,
                                  p_lock_timeout text DEFAULT '5s', p_vetted_write boolean DEFAULT false)
 RETURNS int LANGUAGE plpgsql SET search_path = pg_catalog, kernel, pg_temp AS $$
@@ -100,7 +104,7 @@ BEGIN
     v_vetted := s.vetted_prefix || (SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = p_rel);
     EXECUTE format('REVOKE ALL ON %s FROM PUBLIC, %I', p_rel, s.app_group);
     -- restore gets nothing: global rows load through vetted import functions
-    IF kernel.backup_allows(NULL) THEN
+    IF s.backup_reads_global THEN
       EXECUTE format('GRANT SELECT ON %s TO %I', p_rel, s.backup);
       EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', (SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                                                          WHERE c.oid = p_rel), s.backup);
