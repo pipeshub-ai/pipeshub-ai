@@ -17,7 +17,7 @@ from db import epoch_lint, locations, restore_window, surface
 from db.lib import ddl
 from db.locations import version_locations
 
-from .conftest import BACKEND, _free_port, run_migrate, start_migrate
+from .conftest import BACKEND, MIGRATE_TIMEOUT_S, _free_port, run_migrate, start_migrate
 
 MIGRATE = "pipeshub_migrate"
 
@@ -201,7 +201,7 @@ def test_concurrent_runners_serialise(db):
             assert c.execute("SELECT to_regclass('kernel.schema_epoch')").fetchone()[0] is None
     finally:
         holder.close()
-    out, _ = p.communicate(timeout=120)
+    out, _ = p.communicate(timeout=MIGRATE_TIMEOUT_S)
     assert p.returncode == 0, out
     assert epochs(cluster, name) == BUILT_HEADS
 
@@ -210,7 +210,7 @@ def test_two_runners_at_once_apply_once(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
     procs = [start_migrate(url), start_migrate(url)]
-    outs = [p.communicate(timeout=120)[0] for p in procs]
+    outs = [p.communicate(timeout=MIGRATE_TIMEOUT_S)[0] for p in procs]
     assert [p.returncode for p in procs] == [0, 0], outs
     assert epochs(cluster, name) == BUILT_HEADS
     with connect(cluster, name) as c:
@@ -1846,6 +1846,10 @@ KV_MATRIX = [
     ("connectors", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, True), ("query", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False),
     *[(r, "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False) for r in ("indexing", "kv")],
     ("connectors", "/services/attributeCatalogx", True, False),
+    # each connector's attribute coverage (platform_0029): written by connectors, read by query too; indexing and kv neither
+    ("connectors", "/services/attributeCoverage/v1/o1/c1", True, True), ("query", "/services/attributeCoverage/v1/o1/c1", True, False),
+    *[(r, "/services/attributeCoverage/v1/o1/c1", False, False) for r in ("indexing", "kv")],
+    ("connectors", "/services/attributeCoveragex", True, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -2314,6 +2318,30 @@ def test_platform_0027_downgrades_to_the_matrix_of_platform_0026_and_upgrades_ag
     _set_mode(cluster, name, True)
     with _as(cluster, name, "connectors") as c:
         c.execute(UPSERT, (pointer,))
+        c.rollback()
+
+
+def test_platform_0029_downgrades_to_the_matrix_of_platform_0027_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    coverage = "/services/attributeCoverage/v1/o1/c2"
+    # platform_0028 does not touch platform.kv_may, so its matrix is platform_0027's
+    assert run_migrate(url, "downgrade", "platform_0028", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (coverage,))
+    with _as(cluster, name, "connectors") as c:                                  # platform_0027's grants are kept
+        c.execute(UPSERT, ("/services/attributeCatalog/v2/o1/jira-1/pointer3",))
+        c.rollback()
+    with _as(cluster, name, "indexing") as c:                                    # and platform_0026's memory watermarks
+        c.execute(UPSERT, ("/services/memory_index/watermark/o1/memory/person/u4",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        c.execute(UPSERT, (coverage,))
         c.rollback()
 
 

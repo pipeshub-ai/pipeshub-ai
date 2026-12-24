@@ -26,7 +26,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PgBase,
     _arango,
     _doc,
@@ -544,7 +543,7 @@ class PermissionsMixin(PgBase):
             return []
         org = current_org_id()
         for role in set(last.values()):
-            _VALIDATOR.validate_edge_update("permission", {"role": role, "updatedAtTimestamp": timestamp})
+            self._validator.validate_edge_update("permission", {"role": role, "updatedAtTimestamp": timestamp})
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.batch_update_team_member_roles */ UPDATE graph.edges e
             SET doc = jsonb_strip_nulls(e.doc || jsonb_build_object('role', x.role, 'updatedAtTimestamp', $4::bigint))
             FROM jsonb_to_recordset($3::jsonb) AS x("userId" text, role text)
