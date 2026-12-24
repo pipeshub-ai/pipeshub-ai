@@ -25,7 +25,7 @@ from app.services.vector_db.pgvector.errors import (
 from app.services.vector_db.pgvector.pgvector import UNKNOWN_MODEL, PgVectorService
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
     from contextlib import AbstractContextManager
 
 ORG = "a" * 24
@@ -843,10 +843,11 @@ class _ChecksDB:
 
     def __init__(self, refused: set[str], *, error=_read_only, stored: float | None = None, claimed: bool = True) -> None:
         self.refused, self.error, self.writes, self.claimed, self.gate = refused, error, [], claimed, None
+        self.pause: dict[str, tuple[asyncio.Event, asyncio.Event, Exception | None]] = {}   # tag: (entered, release, raise after), once
         self.stored = None if stored is None else {"recall": stored, "checked_at": None, "next_try_at": None, "attempts": 0,
                                                    "now": __import__("datetime").datetime.now(__import__("datetime").timezone.utc)}
 
-    async def run(self, fn, **opts) -> object:
+    def tx(self) -> object:
         db = self
 
         class Tx:
@@ -860,13 +861,32 @@ class _ChecksDB:
             async def write(self, sql, *args) -> object:
                 tag = sql.split("pipeshub:pgvector.", 1)[1].split(" ", 1)[0]
                 db.writes.append(tag)
+                if tag in db.pause:                                                 # a write still in flight
+                    entered, release, error = db.pause.pop(tag)
+                    entered.set()
+                    await release.wait()
+                    if error is not None:
+                        raise error
                 if tag in db.refused:
                     raise db.error()
                 return {"claimed": True} if db.claimed else None
 
             execute = fetchval = write
 
-        return await fn(Tx())
+        return Tx()
+
+    def uow(self, **opts) -> object:
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def one() -> AsyncIterator[object]:
+            yield self.tx()
+
+        return one()
+
+    async def run(self, fn, **opts) -> object:
+        async with self.uow(**opts) as tx:
+            return await fn(tx)
 
 
 @pytest.fixture
@@ -1045,3 +1065,33 @@ async def test_a_scan_that_a_check_on_demand_finished_during_is_dropped(checker,
     release.set()
     await scan
     assert svc._bq[(ORG, 5)] is True and db.writes.count("space_check_save") == 1   # the older scan neither applies nor stores its 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tag", "error"), [("space_check_claim", "read-only"), ("space_check_save", None), ("space_check_save", "read-only")],
+                         ids=["claim-refused", "saved", "save-refused"])
+async def test_no_check_applies_what_it_found_over_a_check_on_demand_that_finished_during_its_write(checker, monkeypatch, tag, error) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, q = checker
+    svc._db = db = _ChecksDB(set())
+    entered, release = asyncio.Event(), asyncio.Event()
+    db.pause[tag] = (entered, release, _read_only() if error else None)
+    found = iter([0.5, 0.99])                                                       # the background check's, then the on-demand one's
+
+    async def bit_recall(*args, **kw) -> float:
+        return next(found)
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(validate, "bit_recall", bit_recall)
+    monkeypatch.setattr(reads, "count", count)
+    background = asyncio.create_task(svc._check_space(q, 5, 1_000))
+    await entered.wait()                                                            # its claim or its save is in flight ...
+    if tag == "space_check_claim":
+        found = iter([0.99])
+    assert await svc.validate_space("records", ORG) == 0.99                         # ... while a check on demand stores 0.99
+    release.set()
+    await background
+    assert svc._bq[(ORG, 5)] is True and (ORG, 5) not in svc._held                 # nothing it found replaces the newer verdict

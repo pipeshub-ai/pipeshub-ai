@@ -520,7 +520,11 @@ async def test_a_check_runs_once_and_its_deadline_starts_before_its_setup(monkey
     assert db.attempts == 1                                                  # not re-run past the claim's lease
     assert await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=5) is None
     assert not any("check_next" in s for s in seen)                          # the bounds read used up the deadline: no sample started
-    assert validate.CHECK_LEASE_S >= validate.CHECK_DEADLINE_S + 3 * validate.CHECK_STATEMENT_MS / 1000
+    assert validate.CHECK_LEASE_S >= validate.CHECK_DEADLINE_S + 4 * validate.CHECK_STATEMENT_MS / 1000      # and the save's statement
+    db = Db(conflict=True)
+    with pytest.raises(SerializationConflict):
+        await validate.save(db, ORG, 1, 0.99, 5)
+    assert db.attempts == 1                                                  # the save is one attempt too: inside the lease
 
 
 @pytest.mark.asyncio

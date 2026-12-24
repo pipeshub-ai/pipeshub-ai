@@ -765,7 +765,7 @@ class PgVectorService(IVectorDBService):
                 except (WritesRefused, asyncpg.PostgresError) as e:
                     if not isinstance(e, WritesRefused) and e.sqlstate not in _WRITE_REFUSED:
                         raise                                              # a passing failure: the next verdict read claims again
-                    self._hold(key, None, e)                               # a scan nobody can record would be repeated by every process
+                    self._apply_if_current(key, gen, None, refused=e)      # a scan nobody can record would be repeated by every process
                     return
                 try:
                     samples = validate.samples_for(t, rows)
@@ -780,13 +780,24 @@ class PgVectorService(IVectorDBService):
                     if not await validate.save(self._db, q.org, space_id, mean, samples, started_at=started):
                         return                                             # a check that began later stored its verdict: the next read applies it
                 except (DbError, asyncpg.PostgresError) as e:
-                    self._hold(key, mean, e)
-                self._bq[key] = mean >= t.validate_floor
+                    self._apply_if_current(key, gen, mean, refused=e)
+                else:
+                    self._apply_if_current(key, gen, mean)
                 if mean < t.validate_floor:
                     logger.warning("bit HNSW + rerank finds %.3f of the exact neighbours in this embedding space (floor %.2f): "
                                    "searches above the exact-scan size are served by a bounded path and flagged", mean, t.validate_floor)
         except Exception:
             logger.exception("bit-quantisation check failed; the stored verdict, or the vector index, keeps serving this space")
+
+    def _apply_if_current(self, key: tuple[str, int], gen: int, recall: float | None, *, refused: BaseException | None = None) -> None:
+        """Apply what a check found after an await (its claim, its save) unless a check on demand set a newer verdict meanwhile.
+        ``recall``: the verdict found (None: none); ``refused``: the write that failed, so this process holds ``recall``."""
+        if self._verdict_gen.get(key, 0) != gen:
+            return
+        if refused is not None:
+            self._hold(key, recall, refused)
+        if recall is not None:
+            self._bq[key] = recall >= self._cfg.search.validate_floor
 
     def _hold(self, key: tuple[str, int], recall: float | None, error: BaseException) -> None:
         """This process could not write the check's claim or verdict: it keeps ``recall`` (None: the stored verdict) and claims no

@@ -28,12 +28,13 @@ if TYPE_CHECKING:
     from app.services.vector_db.pgvector.tuning import Tuning
 
 CHECK_DEADLINE_S = 90     # wall-clock budget of one check from its start (pool, slot, bounds and samples): no sample is started after it
-CHECK_STATEMENT_MS = 60_000     # per statement of the check, and never above the org's own limit
-# The longest one check can run. It runs once (no re-run) and starts no sample after the deadline, so past it only the step in flight
-# finishes: its setup (bounds, then settings: 2 statements) or one sample (next, exact, index: 3 statements). That is at most
-# 90 s + 3 x 60 s = 270 s, plus 30 s for the transaction's own begin and end and the event loop. A claim holds at least this long,
-# whatever check_backoff_s says, so a second process never claims a check that is still scanning.
-CHECK_LEASE_S = CHECK_DEADLINE_S + 3 * CHECK_STATEMENT_MS / 1000 + 30
+CHECK_STATEMENT_MS = 60_000     # per statement of the check and of its save (with the wait for a connection), never above the org's limit
+# The longest one check can run, its save included. The check runs once (no re-run) and starts no sample after the deadline, so past it
+# only the step in flight finishes: its setup (bounds, then settings: 2 statements) or one sample (next, exact, index: 3 statements).
+# Then its save, one attempt of one statement. That is at most 90 s + 3 x 60 s + 60 s = 330 s, plus 30 s for the transactions' own
+# begin and end and the event loop: 360 s. A claim holds at least this long, whatever check_backoff_s says, so a second process never
+# claims a check that is still scanning or saving.
+CHECK_LEASE_S = CHECK_DEADLINE_S + (3 + 1) * CHECK_STATEMENT_MS / 1000 + 30
 LEG = 20          # the check asks for ten results the way a search does: a leg of twice the limit
 SCAN_BUDGET_ROWS = 30_000_000     # rows the check may scan in total (about half a minute of exact scans)
 _BOUNDS = "/* pipeshub:pgvector.check_bounds */ SELECT min(p.point_sk), max(p.point_sk) FROM retrieval.points p WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3"
@@ -83,10 +84,9 @@ async def load(db: KernelDB, t: Tuning, org: str, space_id: int) -> Stored:
 
 async def save(db: KernelDB, org: str, space_id: int, recall: float, samples: int, *, started_at: datetime | None = None) -> bool:
     """Store the verdict of a check that began at ``started_at`` (the claim's time; None: now). False: a newer verdict is stored."""
-    async def write(tx: Tx) -> bool:
+    # One attempt, not db.run: its retries would outlast the claim's lease (CHECK_LEASE_S). A failed save is the caller's to hold.
+    async with db.uow(write=True, timeout_ms=CHECK_STATEMENT_MS, custom_plan=True) as tx:
         return bool(await tx.fetchval(_SAVE, org, space_id, recall, samples, started_at))
-
-    return await db.run(write, write=True, idempotent=True, custom_plan=True)
 
 
 async def claim(db: KernelDB, t: Tuning, org: str, space_id: int) -> datetime | None:
