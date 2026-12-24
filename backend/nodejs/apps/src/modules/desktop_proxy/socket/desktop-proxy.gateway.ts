@@ -257,6 +257,7 @@ export class DesktopProxySocketGateway {
     } catch (error) {
       // The socket is refused here, so this is the one place it is logged.
       this.logger.warn('socket.auth.rejected', {
+        outcome: 'failure',
         error_class: classifyError(error),
         error,
       });
