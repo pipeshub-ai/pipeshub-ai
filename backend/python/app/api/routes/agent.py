@@ -2433,6 +2433,7 @@ async def get_agent_run_definition(
     request: Request, agent_id: str, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
     *, first_use: Annotated[bool, Query(alias="mcpFirstUse")] = False,
     actions_off: Annotated[bool, Query(alias="actionsOff")] = False,
+    mcp_names: Annotated[str, Query(alias="mcpNames")] = "",
 ) -> JSONResponse:
     """What this agent grants a run by the caller, for Node's durable-run admission.
 
@@ -2449,6 +2450,10 @@ async def get_agent_run_definition(
     ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
     toolsets and MCP servers, so none of their configuration is read; a saved agent's is unchanged (the grant drops
     them in Node).
+
+    ``mcpNames`` (with ``mcpFirstUse``): the MCP tools the turn picked, by full name, comma-separated (``true``: too many
+    to send). Each server granted whole that one is named after also names its tools, from this sign-in's stored
+    catalog; only such a server with nothing stored is listed.
 
     Execute-scoped: an ``agent:execute``-only token may run an agent without
     being able to read its full definition (prompts, sharing). Access is the
@@ -2478,6 +2483,7 @@ async def get_agent_run_definition(
         if agent_id == ASSISTANT_AGENT_KEY:
             definition = await _assistant_run_definition(
                 request, services, user_context, first_use=first_use, actions_off=actions_off,
+                mcp_names=[name for name in mcp_names.split(",") if name],
             )
             return JSONResponse(
                 status_code=200,
@@ -2560,6 +2566,7 @@ async def get_agent_run_definition(
 async def _assistant_run_definition(
     request: Request, services: dict[str, Any], user_context: dict[str, Any], *, first_use: bool = False,
     actions_off: bool = False,
+    mcp_names: list[str] | None = None,
 ) -> AgentRunDefinition:
     """The system assistant definition (ASSIST1): what Universal Agent Mode gives this caller now, from the same
     source (``get_assistant_agent``) and through the same projection as a saved agent's. The route's scope rule is the
@@ -2573,7 +2580,11 @@ async def _assistant_run_definition(
         with_offered_skills,
     )
     from app.harness.assembly.descriptor_pins import ToolDescriptors
-    from app.harness.mcp_hub.run_pinning import McpListing, mcp_run_pinning
+    from app.harness.mcp_hub.run_pinning import (
+        McpListing,
+        mcp_run_pinning,
+        name_first_use_servers,
+    )
     from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
     from app.services.featureflag.platform_settings import is_actions_enabled
 
@@ -2598,9 +2609,12 @@ async def _assistant_run_definition(
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)
 
-    async def list_servers() -> McpListing:
+    async def list_servers(only: set[str] | None = None) -> McpListing:
         failures: list[dict[str, Any]] = []
-        live, answered = await _live_mcp_listing(listed, config_service, user_context, user_doc, logger, failures=failures)
+        live, answered = await _live_mcp_listing(
+            listed if only is None else [server for server in listed if server.get("instanceId") in only],
+            config_service, user_context, user_doc, logger, failures=failures, stored_first=only is not None,
+        )
         return McpListing(live, answered, failures)
 
     pinning = await mcp_run_pinning(current_org_id(), config_service, hub=mcp_hub_enabled(harness=True))
@@ -2610,6 +2624,8 @@ async def _assistant_run_definition(
         first_use=first_use,
         list_servers=list_servers if servers and mcp_enabled else None,
     )
+    if first_use and mcp_names and mcp_enabled:
+        servers = await name_first_use_servers(servers, descriptors, mcp_names, list_servers)
     web_search = await resolve_web_search(config_service, logger)
     definition = build_run_definition(
         {**assistant, "mcpServers": servers},
@@ -2647,12 +2663,15 @@ async def _live_mcp_listing(
     agent_id: str = ASSISTANT_AGENT_KEY,
     is_service_account: bool = False,
     failures: list[dict[str, Any]] | None = None,
+    stored_first: bool = False,
 ) -> tuple[dict[str, dict[str, str]], frozenset[str]]:
     """The assistant's MCP tools as a durable run's claim will discover them for this caller now, and the servers
     whose listing answered: the same credential path (the caller's own records) and the same discovery
     (``MCPToolProvider``, through the hub where it governs harness runs), bounded for admission. ``failures``, when
-    given, receives why each server's listing named nothing (``{instanceId, reason}``, never a credential)."""
+    given, receives why each server's listing named nothing (``{instanceId, reason}``, never a credential).
+    ``stored_first``: a server this sign-in has a stored catalog of is named by it, with no digest, and not listed."""
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.mcp_known import stored_tool_names
     from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
     from app.agents.mcp.failure import MCPFailureReason
 
@@ -2696,7 +2715,10 @@ async def _live_mcp_listing(
         harness_run=True,
     )
     try:
-        listed = await MCPToolProvider().live_listing(context)
+        named = await stored_tool_names(context) if stored_first else {}
+        context.mcp_servers = [server for server in configured if server["instanceId"] not in named]
+        live, answered = await MCPToolProvider().live_listing(context) if context.mcp_servers else ({}, frozenset())
+        listed = {**live, **{instance: dict.fromkeys(names, "") for instance, names in named.items()}}, answered
     finally:
         await context.close_credentials()
     if failures is not None:
