@@ -112,6 +112,8 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
             "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE g.class NOT IN ('global', 'internal') ORDER BY 1").fetchall()
         with _backup_snapshot(backup, org):                 # the check again, with every emptiness probe
             for rel, schema, name in rels:
+                # identifiers composed with psycopg.sql.Identifier; values are parameters
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                 if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.Identifier(schema, name)), (org,)).fetchone():
                     raise Refused(f"{rel} already has rows for {org}: a restore needs an empty org")
         # the server sees (and may log) a SCRAM verifier, never the password
@@ -142,12 +144,16 @@ def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -
     with _backup_snapshot(backup, window[0]):     # the restored org's rows are all read, or nothing is set
         for seq, seq_schema, seq_name, rel_schema, rel_name, col, is_global in owned:
             # a global table has no row security, so the migrator reads all of it; the backup login may be denied it
+            # identifiers composed with psycopg.sql.Identifier; values are parameters
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
             top = (migrate if is_global else backup).execute(sql.SQL("SELECT max({}) FROM {}").format(
                 sql.Identifier(col), sql.Identifier(rel_schema, rel_name))).fetchone()[0]
             if top is None:
                 continue
+            # identifiers composed with psycopg.sql.Identifier; values are parameters
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
             last, called = migrate.execute(sql.SQL("SELECT last_value, is_called FROM {}").format(sql.Identifier(seq_schema, seq_name))).fetchone()
-            if top > last or not called:
+            if top > last or (not called and top >= last):     # never lower it: an uncalled sequence hands out last_value next
                 migrate.execute("SELECT setval(%s::regclass, %s)", (seq, top))
                 done.append(seq)
     migrate.execute("UPDATE kernel.restore_window SET sequences_restored = true")
@@ -238,7 +244,15 @@ def org_in_files(directory: Path) -> str:
     return next(iter(orgs))
 
 
-def restore_rows(restore: psycopg.Connection, org: str, table: str, columns: list[str], rows: list[list[str | None]]) -> int:
+def _loading(migrate: psycopg.Connection) -> None:
+    """Rows loaded after `sequences` may hold ids above what it set: clear its marker before any row is written, so `close`
+    refuses until it runs again."""
+    if migrate.execute("UPDATE kernel.restore_window SET sequences_restored = false RETURNING org").fetchone() is None:
+        raise Refused("no restore window is open")
+
+
+def restore_rows(restore: psycopg.Connection, migrate: psycopg.Connection, org: str, table: str, columns: list[str],
+                 rows: list[list[str | None]]) -> int:
     """Insert ``rows`` for the open window's org, one transaction per call. Rows of any other org are never sent (one such
     row would make the database reject its whole batch): they are refused up front with a count per org, and nothing is inserted."""
     at = columns.index("org_id")
@@ -248,6 +262,7 @@ def restore_rows(restore: psycopg.Connection, org: str, table: str, columns: lis
             foreign[r[at] or ""] = foreign.get(r[at] or "", 0) + 1
     if foreign:
         raise Refused(f"{table}: {sum(foreign.values())} row(s) belong to other orgs ({foreign}); nothing was inserted")
+    _loading(migrate)
     if not rows:
         return 0
     cols = sql.SQL(", ").join(map(sql.Identifier, columns))
@@ -258,7 +273,7 @@ def restore_rows(restore: psycopg.Connection, org: str, table: str, columns: lis
     return len(rows)
 
 
-def load_org(restore: psycopg.Connection, org: str, directory: Path, registered: set[str]) -> dict[str, int]:
+def load_org(restore: psycopg.Connection, migrate: psycopg.Connection, org: str, directory: Path, registered: set[str]) -> dict[str, int]:
     """Load what ``export_org`` wrote, in order, in ONE transaction: either every table is loaded or none is. Every file is
     checked first: a table name that is not in ``registered`` (the registry's own spelling) or a file holding another org's
     rows fails the whole load before anything is inserted. File contents never reach SQL as identifiers."""
@@ -273,8 +288,9 @@ def load_org(restore: psycopg.Connection, org: str, directory: Path, registered:
         at = columns.index("org_id")
         if foreign := sorted({r[at] or "" for r in files[table][1] if r[at] != org}):
             raise Refused(f"{table}: rows belong to other orgs ({foreign}); nothing was inserted")
+    _loading(migrate)
     with restore.transaction():
-        return {table: restore_rows(restore, org, table, columns, rows) for table, (columns, rows) in files.items()}
+        return {table: restore_rows(restore, migrate, org, table, columns, rows) for table, (columns, rows) in files.items()}
 
 
 def _options(args: list[str], allowed: set[str]) -> dict[str, str] | None:
@@ -326,8 +342,8 @@ def main(argv: list[str]) -> int:
                 with _connect("PG_MIGRATE_URL") as migrate:
                     _check_org(migrate, org)
                     registered = {r[0] for r in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal')")}
-                with _connect("PG_RESTORE_URL") as restore:
-                    counts = load_org(restore, org, directory, registered)
+                    with _connect("PG_RESTORE_URL") as restore:
+                        counts = load_org(restore, migrate, org, directory, registered)
                 print("loaded " + ", ".join(f"{t}={n}" for t, n in counts.items()))
             return 0
         with _connect("PG_ADMIN_URL") as admin, _connect("PG_MIGRATE_URL") as migrate:

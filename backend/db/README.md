@@ -331,7 +331,7 @@ Restore: `python -m db.restore_window open --org <id> [--hours N]` (needs `PG_AD
 and gives `pipeshub_restore` a login that expires by itself. Export the org with `export [--org <id>] --dir <d>` (only that org's rows, parents first; without `--org` it takes the only org that has rows, and refuses when there are none or several), `load [--org <id>] --dir <d>` it as `pipeshub_restore` (without `--org`, the only org in the files)
 (a file holding another org's row is refused before anything is inserted: the database rejects a whole multi-row INSERT if
 one row is foreign, so a mixed dump would lose rows), then
-`sequences` (the migrator sets every column-owned sequence from the restored data), then `close`. Global tables are not
+`sequences` (the migrator moves every column-owned sequence up to the restored data, never down), then `close`. A `load` after `sequences` clears its mark, so `close` refuses until `sequences` runs again; `load` refuses when no window is open. Global tables are not
 restorable by this role; they load through vetted import functions. `load` is one transaction for every table and takes table names only from
 the registry (it refuses anything else). If `open` is interrupted, `close --abandon` brings the logins back. PgBouncer should set `server_login_retry` low so
 the logins come back quickly (2 works well).
