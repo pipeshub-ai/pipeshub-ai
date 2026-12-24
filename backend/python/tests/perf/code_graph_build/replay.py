@@ -10,7 +10,6 @@ import json
 import sqlite3
 from typing import Any
 
-from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph.facts_source import RecordFacts
 from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
 
@@ -46,9 +45,8 @@ class ReplayProvider:
     async def count_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> int:
         return self.db.execute(f"SELECT count(*) FROM {self._blocks}").fetchone()[0]
 
-    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, *, raise_on_error=False):  # noqa: ANN201
-        assert collection == CollectionNames.RECORDS.value
-        return [{"_key": r} for (r,) in self.db.execute("SELECT record_id FROM files WHERE rowid<=?", (self.max_rowid,))]
+    async def get_code_file_ids(self, org_id, record_group_id) -> list[str]:
+        return [r for (r,) in self.db.execute("SELECT record_id FROM files WHERE rowid<=?", (self.max_rowid,))]
 
     async def get_file_paths_for_records(self, org_id, record_ids, transaction=None, raise_on_error=False) -> dict:
         out = {}

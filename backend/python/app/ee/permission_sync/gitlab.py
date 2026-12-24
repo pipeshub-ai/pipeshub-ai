@@ -224,7 +224,7 @@ class GitLabProjectsPermissionsMixin:
         project_id = project.id
         project_name = project.name
         dict_member: dict[int, GroupMember] = {}
-        self.logger.info("Syncing users for project %s", project_name)
+        self.logger.debug("Syncing users for project %s", project_name)
         c._project_reader_ids.pop(int(project_id), None)
         members_res = await c.runtime.ds_call(WholePages(c.data_source.list_project_members_all), project_id=project_id)
         listing_failed = not members_res.success
@@ -268,7 +268,7 @@ class GitLabProjectsPermissionsMixin:
                         project_id, project_name, getattr(members_res, "error", "unknown"),
                     )
                 else:
-                    self.logger.info("No members found for project %s", project_id)
+                    self.logger.debug("No members found for project %s", project_id)
                 # Access is unknown: the groups are written with no grants (hidden) so the
                 # project's records still sit under their named groups.
                 await c.data_entities_processor.on_new_record_groups(
@@ -782,8 +782,11 @@ class GitLabProjectsPermissionsMixin:
                     raise_on_error=True,
                 )
                 if user:
+                    # The GitLab user id the member is listed with (``id`` on each member, Group and project members
+                    # API), so at a re-used address the grant reaches only the account holding it now.
                     return Permission(
                         email=user.email,
+                        external_id=principal_id,
                         type=permission_type,
                         entity_type=EntityType.USER,
                     )
@@ -837,7 +840,7 @@ class GitLabProjectsPermissionsMixin:
             org_id=c.data_entities_processor.org_id,
         )
         await c.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-        self.logger.info("Created pseudo-group for user without email: %s", account_id)
+        self.logger.debug("Created pseudo-group for user without email: %s", account_id)
         return pseudo_group
 
 

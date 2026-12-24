@@ -711,6 +711,7 @@ async def _agent_environment(
         "response_language": await response_language(config_service) if agent is None or system_assistant else None,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
+        "admittedOn": run.admitted_on,
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
@@ -789,6 +790,9 @@ async def _agent_environment(
         is_reasoning_model=model.is_reasoning,
         run_id=run.run_id,
     )
+    context.agent_assigned_skills = [
+        skill["name"] for skill in (agent or {}).get("skills") or [] if isinstance(skill, dict) and skill.get("name")
+    ]
     _log(run).info(
         "run.tool_environment",
         toolsets=len(toolsets),
