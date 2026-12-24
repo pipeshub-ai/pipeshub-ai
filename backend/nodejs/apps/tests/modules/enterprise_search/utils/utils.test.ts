@@ -2080,17 +2080,17 @@ describe('Enterprise Search Utils', () => {
       stubSessionWrite()
     })
 
-    it('should replace the message by id with an error, preserving its identity', async () => {
+    it('should replace an earlier failure by id with an error, preserving its identity', async () => {
       const originalId = new mongoose.Types.ObjectId()
       const existingMessage = {
         _id: originalId,
         sessionId: 'conv-1',
         orgId: 'org-1',
         seq: 2,
-        messageType: 'bot_response',
-        content: 'old answer',
+        messageType: 'error',
+        content: 'old failure',
       }
-      const { findByIdStub, findOneAndReplaceStub } = stubUpdateMessageById(existingMessage)
+      const { findOneAndReplaceStub } = stubUpdateMessageById(existingMessage)
 
       // A stored conversation always carries its org; the write runs as it.
       const mockConversation: any = {
@@ -2103,8 +2103,7 @@ describe('Enterprise Search Utils', () => {
 
       await inOrg('org-1', () => replaceMessageWithError(mockConversation, originalId, 'Error in regeneration'))
 
-      expect(findByIdStub.calledOnce).to.be.true
-      expect(findOneAndReplaceStub.calledOnce).to.be.true
+            expect(findOneAndReplaceStub.calledOnce).to.be.true
       const replacement = findOneAndReplaceStub.firstCall.args[1]
       expect(replacement!.messageType).to.equal('error')
       expect(replacement!.content).to.equal('Error in regeneration')

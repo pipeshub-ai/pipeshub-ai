@@ -66,6 +66,8 @@ function editFlow(options: {
   answersSentTwice?: boolean | string
   /** Whose the chat was until it was handed to the one who asks now. */
   handedOverFrom?: string
+  /** The row asked again is an earlier failure, which a run that is ended writes over. */
+  failed?: boolean
 }): Flow {
   return {
     name: 'regenerateAnswers (edited question)',
@@ -135,7 +137,7 @@ function editFlow(options: {
           })
         }
       }
-      const bot = store.addMessage(session, { messageType: 'bot_response', content: 'An older answer.' })
+      const bot = store.addMessage(session, { messageType: options.failed ? 'error' : 'bot_response', content: 'An older answer.' })
       if (options.unansweredQuestion) {
         store.addMessage(session, { messageType: 'user_query', content: options.unansweredQuestion })
       }
@@ -371,7 +373,7 @@ describe('es_controller editing the last question', () => {
 
   it('stores the edited question with the partial answer when the user leaves mid-answer', async () => {
     const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const run = await startStream(editFlow({ edit: 'What changed in v2?' }), controllerModule, undefined, { wait: false })
+    const run = await startStream(editFlow({ edit: 'What changed in v2?', failed: true }), controllerModule, undefined, { wait: false })
     await settle()
 
     run.ai.send('TEXT_MESSAGE_CONTENT', delta('Two '))
@@ -772,7 +774,7 @@ describe('es_controller editing the last question', () => {
 
     it('stores the new files with the partial answer when the user leaves mid-answer', async () => {
       const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] })
+      const run = await start({ failed: true, edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] })
 
       run.ai.send('TEXT_MESSAGE_CONTENT', delta('Two '))
       await settle()
@@ -888,7 +890,7 @@ describe('es_controller editing the last question', () => {
 
     it('drops the card rows after the partial answer when the user leaves mid-answer', async () => {
       const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      const run = await start({ edit: 'What changed in v2?', turn: 'card' })
+      const run = await start({ failed: true, edit: 'What changed in v2?', turn: 'card' })
 
       run.ai.send('TEXT_MESSAGE_CONTENT', delta('Two '))
       await settle()
@@ -1005,7 +1007,7 @@ describe('es_controller editing the last question', () => {
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
       expect(writtenTitles()).to.deep.equal([])
-      expect(run.answer()?.messageType).to.equal('error')
+      expect(run.answer()?.content, 'its answer too').to.equal('An older answer.')
     })
 
     it('keeps the whole card turn when the run ends in an error answer', async () => {
@@ -1118,6 +1120,26 @@ describe('es_controller editing the last question', () => {
         expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: null, asker: null })
         expect(lastRow(run, 'bot_response').asker).to.equal(String(OWNER))
       })
+
+      for (const [how, type, payload] of [
+        ['fails part way', 'RUN_ERROR', { runId: RUN, message: 'The AI model is not responding right now.', code: 'stream_error' }],
+        ['ends in an error answer', 'RUN_FINISHED', { runId: RUN, result: FAILURE }],
+      ] as const)
+        for (const edit of [undefined, 'What changed in v2?'])
+          it(`leaves the answer, whose the question is and its files when ${edit ? 'an edit' : 'a regenerate'} of the next owner's ${how}`, async () => {
+            canOpen(FILE_B)
+            const storedPutBy = [{ recordId: 'rec-a', userId: BOB }]
+            const run = await start({ edit, storedFiles: [FILE_A], ...(edit && { files: [FILE_B] }), storedPutBy, handedOverFrom: BOB })
+            run.ai.send(type, payload)
+            await end(run)
+
+            expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: null, asker: null })
+            expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
+            expect(lastQuestionPutBy(run)).to.deep.equal(storedPutBy)
+            expect(lastRow(run, 'bot_response')).to.deep.equal({ content: 'An older answer.', author: null, asker: null })
+            expect(run.messages().filter((m) => m.messageType === 'error')).to.deep.equal([])
+            expect(String(run.conversation().failedRunBy)).to.equal(String(OWNER))
+          })
 
       it('puts a question back as its writer\'s when the new answer cannot be saved', async () => {
         sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
