@@ -148,7 +148,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
     ``/user-access/mine`` (``get_filtered_connector_instances``) for a member: a limited connector only when it is of the request's org and its
     limit names them (CREATOR its creator, with no link to it either, ORG a member by the edge to that org, any other value nobody); an
     unlimited one as before. The limit is judged on the user's own row in this org only (its orgId names it). With the limit not applied (an
-    admin) every one is listed. ``eve``'s own orgId is this org but her membership edge is to another; ``uone`` is the reverse, so no limit
+    admin) every one of the org is listed. ``eve``'s own orgId is this org but her membership edge is to another; ``uone`` is the reverse, so no limit
     admits either of them (RULE-L23/L24)."""
     await w.nodes("organizations", {"_key": "elsewhere"})
     users = {"ann": w.org, "bob": w.org, "eve": w.org, "uone": "elsewhere"}
@@ -169,7 +169,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
         assert total == len(page)
         return {a["_key"] for a in mine}, {a["_key"] for a in page}
 
-    team = {"open", "byAnn", "orgWide", "cleared", "junk", "foreign"}
+    team = {"open", "byAnn", "orgWide", "cleared", "junk"}      # not "foreign": a connector belongs to one organization's list, for an admin too
     expected = {"ann": {"open", "byAnn", "orgWide", "cleared", "annPersonal"}, "bob": {"open", "orgWide", "cleared"},
                 "eve": {"open", "cleared"}, "uone": {"open", "cleared"}}
     for user, names in expected.items():
