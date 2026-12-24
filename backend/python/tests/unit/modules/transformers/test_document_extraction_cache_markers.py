@@ -168,6 +168,13 @@ async def test_the_fallback_summary_opens_with_the_org_salt(family: str) -> None
     assert a.find(BODY) > salt_at
 
 
+@pytest.mark.parametrize("family", ["anthropic", "bedrock-claude", "gemini"])
+async def test_the_fallback_summary_sends_no_cache_marker(family: str) -> None:
+    """The fallback runs once the structured attempts gave up, perhaps after the provider refused the marker and they
+    resent without it; a marker on the salt here would be refused again, with no retry, and lose the summary."""
+    assert [text for text, marked in _blocks(_fallback_call(await _classify(family)), {}) if marked] == []
+
+
 @pytest.mark.parametrize("family", ["anthropic", "bedrock-claude", "openrouter-claude"])
 async def test_mutant_chat_strategy_is_caught(family: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Negative control: the strategy a chat turn gets (a marker on the request's last block) fails the check."""

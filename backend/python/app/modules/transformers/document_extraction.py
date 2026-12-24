@@ -877,7 +877,7 @@ class DocumentExtraction(Transformer):
         cache: "CacheStrategy | None" = None,
     ) -> SemanticMetadata | None:
         """Plain LLM call to get a summary when structured extraction fails. ``cache``: the classify call's strategy,
-        whose salt opens this call too (no cache parameter), so a provider that caches prefixes on its own does not
+        whose salt opens this call too (with no cache marker or parameter), so a provider that caches prefixes on its own does not
         share this document's prompt with another org's."""
         try:
             fallback_prompt = [
@@ -896,7 +896,8 @@ class DocumentExtraction(Transformer):
                 elif item.get("type") in ("text", "image_url"):
                     fallback_prompt.append(item)
 
-            salt = cache.system("", "") if cache is not None else []
+            # The salt alone: a bare strategy still marks it, and the structured call may have just had that marker refused.
+            salt = cache.without(frozenset({"*"})).system("", "") if cache is not None else []
             response = await get_llm_gateway().invoke(
                 llm,
                 [*salt, HumanMessage(content=fallback_prompt)],
