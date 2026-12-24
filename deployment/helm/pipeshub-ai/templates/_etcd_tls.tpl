@@ -80,9 +80,9 @@ true
 {{- define "pipeshub-ai.etcdTls.names" -}}
 {{- if include "pipeshub-ai.etcdTls.supplied" . -}}
 {{- with .Values.etcd.tls.existingSecrets -}}
-server: {{ .server }}
-pipeshub-ai: {{ .app }}
-sandbox-broker: {{ .sandboxBroker }}
+server: {{ .server | quote }}
+pipeshub-ai: {{ .app | quote }}
+sandbox-broker: {{ .sandboxBroker | quote }}
 {{- end -}}
 {{- else -}}
 {{- $fullname := include "pipeshub-ai.fullname" . -}}

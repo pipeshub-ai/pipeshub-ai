@@ -1462,7 +1462,8 @@ etcd:
     pullPolicy: IfNotPresent
   # Your own TLS Secrets (tls.crt, tls.key, ca.crt; one CA), all three or none. Empty: the chart generates them,
   # which `helm template` and GitOps tools render anew each time. The server certificate needs the names
-  # <release fullname>-etcd and localhost, and the address 127.0.0.1.
+  # <release fullname>-etcd and localhost, and the address 127.0.0.1. Its extended key usage must include clientAuth
+  # as well as serverAuth (or be absent): the health probes present it to etcd as a client certificate.
   tls:
     existingSecrets:
       server: ""

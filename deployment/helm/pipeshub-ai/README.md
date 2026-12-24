@@ -802,7 +802,8 @@ The Bitnami subcharts generate their own passwords unless told which Secret to r
   `root`), `mongodb-password`, `mongodb-root-password` with the same value, and for a replica set
   `mongodb-replica-set-key`. With `externalSecrets` the chart maps the root password from `remoteRefs.mongodbPassword`
   and the key from `remoteRefs.mongodbReplicaSetKey`.
-  Leave `mongodb.auth.usernames` unset; with it the Secret also needs `mongodb-passwords`.
+  Leave `mongodb.auth.username` and `mongodb.auth.usernames` unset; with either the Secret also needs
+  `mongodb-passwords`.
 - `redis.auth.existingSecret=<the app's Redis Secret>` (key `redis-password`, or `redis.auth.existingSecretPasswordKey`).
 
 Passing the same password as `mongodb.auth.rootPassword` / `redis.auth.password` is also accepted. **On a release that
@@ -842,7 +843,11 @@ Argo CD does not stop this change, and would delete the Secret when it prunes th
 run the two commands, and only then sync the change.
 
 When you go back to inline values, pass the `secretKey` the app runs now. Left empty, the chart takes whatever its
-`<release fullname>-secrets` holds, which after `existingSecrets` can be an older key.
+`<release fullname>-secrets` holds, which after `existingSecrets` can be an older key. If that Secret still holds a
+different key, the upgrade is refused. Back up that Secret, confirm that no stored data still needs its key, delete only
+that Secret (keep the PersistentVolumeClaims), and run the upgrade again. Do not pass the old key as `secretKeyPrevious`
+to get past the check: images up to 1.3 do not read `SECRET_KEY_PREVIOUS`, and newer ones would keep trying a key
+nothing needs.
 
 ## Uninstall and reinstall
 

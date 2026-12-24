@@ -381,11 +381,11 @@ an install only; on a running release they may be changed on purpose. Nothing is
 
 {{/*
 The key the app reads the bundled MongoDB's password from. When the subchart reads the app's own Secret
-(mongodb.auth.existingSecret), both read the root password's key. With mongodb.auth.usernames the app may log in as
-one of those users, so its own key stays.
+(mongodb.auth.existingSecret), both read the root password's key. With custom users (the subchart's
+mongodb.auth.username or mongodb.auth.usernames) the app may log in as one of them, so its own key stays.
 */}}
 {{- define "pipeshub-ai.mongodbPasswordKey" -}}
-{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.mongodb.enabled (not .Values.mongodb.auth.usernames) (eq (.Values.mongodb.auth.existingSecret | default "") (include "pipeshub-ai.mongodbSecretName" .)) -}}
+{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.mongodb.enabled (not (or .Values.mongodb.auth.username .Values.mongodb.auth.usernames)) (eq (.Values.mongodb.auth.existingSecret | default "") (include "pipeshub-ai.mongodbSecretName" .)) -}}
 mongodb-root-password
 {{- else -}}
 mongodb-password
@@ -486,7 +486,10 @@ password is given to the subchart and no live Secret contradicts it, or when the
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- if and .Values.mongodb.enabled .Values.mongodb.auth.enabled -}}
 {{- $app := include "pipeshub-ai.mongodbSecretName" . -}}
-{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" (include "pipeshub-ai.mongodbPasswordKey" .) "existingSecret" .Values.mongodb.auth.existingSecret "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "usernames" .Values.mongodb.auth.usernames "userPasswords" .Values.mongodb.auth.passwords "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
+{{- /* The subchart's users, as it lists them: the singular username first, then usernames. */ -}}
+{{- $users := concat (compact (list .Values.mongodb.auth.username)) (.Values.mongodb.auth.usernames | default list) -}}
+{{- $passwords := concat (compact (list .Values.mongodb.auth.password)) (.Values.mongodb.auth.passwords | default list) -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" (include "pipeshub-ai.mongodbPasswordKey" .) "existingSecret" .Values.mongodb.auth.existingSecret "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "usernames" $users "userPasswords" $passwords "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
 {{- end -}}
 {{- if and .Values.redis.enabled .Values.redis.auth.enabled -}}
 {{- $app := include "pipeshub-ai.redisSecretName" . -}}
@@ -509,7 +512,7 @@ password is given to the subchart and no live Secret contradicts it, or when the
 {{- end -}}
 {{- $given := and (not .existingSecret) .password -}}
 {{- $agree := and $appValue (eq $appValue $storeValue) -}}
-{{- /* With mongodb.auth.usernames the app may log in as one of those users: their passwords count too. */ -}}
+{{- /* With MongoDB custom users the app may log in as one of them: their passwords count too. */ -}}
 {{- if .usernames -}}
 {{- if .password -}}{{- $given = not .existingSecret -}}{{- end -}}
 {{- $users := list -}}
@@ -1324,7 +1327,7 @@ The volume and mount behind etcdEnv. Call the volume with (dict "root" . "client
 {{- if .root.Values.etcd.enabled }}
 - name: etcd-tls
   secret:
-    secretName: {{ index (include "pipeshub-ai.etcdTls.names" .root | fromYaml) .client }}
+    secretName: {{ index (include "pipeshub-ai.etcdTls.names" .root | fromYaml) .client | quote }}
     defaultMode: 0440
 {{- end }}
 {{- end -}}
