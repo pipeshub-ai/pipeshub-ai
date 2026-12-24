@@ -886,8 +886,10 @@ Each phase starts only when the one before it has its measurements.
 - Whether a revision token covers every block of a record, and whether a record's internal id for content is
   stable across its revisions.
 - No calibration data exists; the confidence design is not a result.
-- Until E4's reader check is built, a kept memory served to a private run follows ADR-MEM-05: a reader added
-  later sees the answer when its record label passes for them, including a memory that has no record sources.
+- E4's reader check is built for kept memories (As built). Until parts and claims are served, a kept memory is
+  the only holder there is. An edition that turns strict labels off (`strictLabels` in the conversation reader
+  check) sends another person's harness answer to the per-record view, which does not read memory holders; such an
+  edition must apply the holder check there before it does.
 - The benchmark's judge and rubrics for contradiction questions. No target rests on a guess about them.
 
 ### Sources
@@ -943,10 +945,35 @@ Where the evidence is weak:
 - The fact-only comparison (49.00 against 82.40) does not name the LongMemEval variant it ran.
 
 ## As built
-Nothing is built.
+
+E4's reader check, for kept memories (the only memory a run is given on main):
+
+- **What an answer records.** A turn's label (`PipeshubTurnLabel`, `turn-label.schema.json`) gained `memories`: the
+  ids of the kept memories whose text reached its model. Node adds them when the run's turn is labelled
+  (`runLabel` and `memoryHolders` in `domain/turn-labels.ts`, called by `ExecutionService.turnLabel`): the ids its
+  pinned spec names, the ones its worker rendered (`x.pipeshub.memory.recalled`) and the ones its recall tool
+  handed over (`skillLabels` entries that name a `memory`), for the run and its children. `joinLabels` unions
+  them, so a turn carries the holders of every earlier turn its model saw, and a memory proposed from such a
+  turn carries them in its own label. The label is stored where it already was (the run record and the answer
+  row, JSON on both document stores), so no migration. More than 500 is unknown (`MAX_LABEL_MEMORIES`).
+- **Where it is checked.** `SharedCitationService.passingAnswers`: `passingTurns`, then every holder for the
+  reader. A holder passes when it still exists, its own label passes (its record sources, and the memories it
+  carries, followed in turn), and the reader wrote it, or the conversation it was learned in is the one being
+  shown, or the reader may open that conversation now (`ChatSessionRepository.findStreamAccess`). Fails closed.
+  Run admission (another participant's history, `visibleRuns`) and the fork (`SessionForkService`) call it with
+  the reader's own id and credential.
+- **The conversation read and the live stream** go through the conversation reader check (`privacy/visibility.ts`),
+  where a harness answer has no answer provenance (`labelStateOf` is `missing`): with strict labels, which is
+  the only mode on main, every reader but its asker already gets the hidden placeholder. There is no export of a
+  conversation to another person on main. Compaction summaries are made inside a run from the history it was
+  given, so their holders are already in that run's label.
+- **Not built:** the actor's release (E4), and the holder check in the per-record view (Open).
 
 ## Deviations
-None: nothing is built.
+
+- The reference set rides the turn label as its own field rather than beside it. Labels already join the turns a
+  run saw on main, which is the reference set E4 describes for a one-person conversation; record sources and
+  memory holders stay separate fields, and only `passingAnswers` reads `memories`.
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.
@@ -959,5 +986,5 @@ of those against the code, after reviews against seven further
 requirements: scope, tiers, context safety, write tools, lazy tool loading, a context budget, and reach through
 the knowledge graph, semantic search and exact text search; amended on 2026-12-24 after review: readers of a
 conversation shared later (E4), counts that wait for observation (E10, E11) and the withheld counts the person's own
-export and delete prompt keep (E10)). Nothing here is built. Every expected score in this
+export and delete prompt keep (E10)). Only E4's reader check, for kept memories, is built (As built). Every expected score in this
 ADR is an estimate, not a result.

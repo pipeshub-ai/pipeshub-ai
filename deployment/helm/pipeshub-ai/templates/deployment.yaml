@@ -2,6 +2,7 @@
 {{- include "pipeshub-ai.validateRequiredSecrets" . }}
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
+{{- include "pipeshub-ai.validateStoreTls" . }}
 {{- include "pipeshub-ai.validateMessageBroker" . }}
 {{- include "pipeshub-ai.validateRedisBroker" . }}
 {{- include "pipeshub-ai.brokerUpgradeCheck" . }}
@@ -56,6 +57,10 @@ spec:
       labels:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: main
+        {{- if .Values.parsing.enabled }}
+        # Selected by the paid-call Service: only pods of this release serve the endpoint.
+        pipeshub.ai/paid-calls: "true"
+        {{- end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -117,6 +122,11 @@ spec:
             - name: indexing
               containerPort: 8081
               protocol: TCP
+            {{- if .Values.parsing.enabled }}
+            - name: paid-calls
+              containerPort: {{ include "pipeshub-ai.paidCallsPort" . }}
+              protocol: TCP
+            {{- end }}
             {{- if .Values.metrics.enabled }}
             - name: metrics
               containerPort: {{ .Values.metrics.port }}
@@ -244,6 +254,15 @@ spec:
             # Parsing runs in its own Deployment: send every parse there.
             - name: USE_PARSING_SERVICE
               value: "true"
+            # The paid-call endpoint (port 8094) the parsing pods may call: started by the process monitor, waited for at start.
+            - name: PAID_CALLS_ENABLED
+              value: "true"
+            {{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+            - name: PAID_CALLS_TLS_CERT_FILE
+              value: /etc/paid-calls-tls/tls.crt
+            - name: PAID_CALLS_TLS_KEY_FILE
+              value: /etc/paid-calls-tls/tls.key
+            {{- end }}
             - name: PARSING_SERVICE_URL
               value: {{ printf "http://%s:%d" (include "pipeshub-ai.parsingName" .) (.Values.parsing.port | int) | quote }}
             {{- if ne (toString .Values.parsing.clientConcurrency) "" }}
@@ -272,6 +291,10 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+            {{- if .Values.parsing.enabled }}
+            {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
+            {{- end }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
             - name: cache
               mountPath: /root/.cache/huggingface
@@ -433,6 +456,10 @@ spec:
       {{- end }}
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+        {{- if .Values.parsing.enabled }}
+        {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
+        {{- end }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindVolume" . | nindent 8 }}

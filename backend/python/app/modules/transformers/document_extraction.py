@@ -59,6 +59,7 @@ from app.utils.user_errors import provider_error_code
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
+    from app.agents.agent_loop.prompt_cache.strategies import CacheStrategy
     from app.ai_mode.budget import EndpointBudget
     from app.config.configuration_service import ConfigurationService
 
@@ -870,7 +871,7 @@ class DocumentExtraction(Transformer):
         )
         # The instructions carry the summary rules, which the fallback summary follows too.
         fallback = await self._fallback_summary(
-            llm, [{"type": "text", "text": instructions}, *document], timeout=budget.call_timeout_s
+            llm, [{"type": "text", "text": instructions}, *document], timeout=budget.call_timeout_s, cache=cache,
         )
         if fallback is None:
             raise ExtractionLLMError(
@@ -879,9 +880,12 @@ class DocumentExtraction(Transformer):
         return fallback
 
     async def _fallback_summary(
-        self, llm: "BaseChatModel", message_content: list[str | dict[str, Any]], *, timeout: float | None = None
+        self, llm: "BaseChatModel", message_content: list[str | dict[str, Any]], *, timeout: float | None = None,
+        cache: "CacheStrategy | None" = None,
     ) -> SemanticMetadata | None:
-        """Plain LLM call to get a summary when structured extraction fails."""
+        """Plain LLM call to get a summary when structured extraction fails. ``cache``: the classify call's strategy,
+        whose salt opens this call too (with no cache marker or parameter), so a provider that caches prefixes on its own does not
+        share this document's prompt with another org's."""
         try:
             fallback_prompt = [
                 {
@@ -899,9 +903,11 @@ class DocumentExtraction(Transformer):
                 elif item.get("type") in ("text", "image_url"):
                     fallback_prompt.append(item)
 
+            # The salt alone: a bare strategy still marks it, and the structured call may have just had that marker refused.
+            salt = cache.without(frozenset({"*"})).system("", "") if cache is not None else []
             response = await get_llm_gateway().invoke(
                 llm,
-                [HumanMessage(content=fallback_prompt)],
+                [*salt, HumanMessage(content=fallback_prompt)],
                 provider=provider_key(llm),
                 call_site="classify",
                 config=get_llm_invoke_config(llm),

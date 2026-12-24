@@ -9,6 +9,8 @@ import { expect } from 'chai';
 import { PgConversationRepository } from '../../src/libs/repositories/conversation/pg';
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeCitationVerificationContract } from './contract/citation-verification.contract';
+import { PgCitationVerificationStore } from '../../src/libs/repositories/citation-verification/pg';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
 import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
@@ -50,6 +52,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
     after(async () => {
       await stack?.stop();
+    });
+
+    describe('citation verification contract (CIT-03)', () => {
+      describeCitationVerificationContract({
+        store: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
+        newOrg: newId,
+        countRows: (orgId) =>
+          stack.admin(async (c) => {
+            const { rows } = await c.query<{ n: string }>('SELECT count(*) AS n FROM conversation.citation_verifications WHERE org_id = $1', [orgId]);
+            return Number(rows[0]?.n);
+          }),
+      });
     });
 
     it('gives one runId sent several times at once to one request', async () => {
@@ -111,6 +125,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         stripsNul: true,
         aclVersions: false,
         newId,
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
         storeRawAppliedFilters: (sessionId, appliedFilters) =>
           stack.admin(async (c) => {
             const { rowCount } = await c.query(
@@ -407,6 +422,8 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
           stack.admin(async (c) => Number((await c.query('SELECT count(*)::int AS n FROM conversation.citations WHERE id = ANY($1::text[])', [ids])).rows[0].n)),
         setCreatedAt: (id, at) =>
           stack.admin(async (c) => { await c.query('UPDATE conversation.semantic_searches SET created_at = $2 WHERE id = $1', [id, at]) }),
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
+        transactional: true,
       });
     });
   });
