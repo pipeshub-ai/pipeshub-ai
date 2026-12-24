@@ -157,7 +157,7 @@ export const users: CollectionMapping = {
     {
       path: 'harnessMemoryAgents',
       reason:
-        "the agents a person let read their memory live in their harness.personal_choices row on PostgreSQL",
+        'the agents a person let read their memory live in their harness.personal_choices row on PostgreSQL',
     },
   ],
   transforms: [
