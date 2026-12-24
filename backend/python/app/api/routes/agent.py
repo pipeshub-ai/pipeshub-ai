@@ -639,8 +639,8 @@ async def _enrich_user_info(user_info: dict[str, Any], user_doc: dict[str, Any])
     enriched["userEmail"] = user_doc.get("email", "").strip()
     enriched["_key"] = user_doc.get("_key")
 
-    # Add name fields if available
-    for field in ["fullName", "firstName", "lastName", "displayName"]:
+    # Name fields, and the profile's job title (designation) shown to the model as the role, when set
+    for field in ["fullName", "firstName", "lastName", "displayName", "designation"]:
         if user_doc.get(field):
             enriched[field] = user_doc[field]
 

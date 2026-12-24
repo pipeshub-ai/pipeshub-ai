@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 from app.agent_loop_lib.core.finish_moves import TASK_COMPLETE
 from app.modules.agents.chat_extension import get_chat_extension
+from app.modules.agents.context.user_context import _user_role
 from app.utils.time_conversion import build_llm_time_context
 
 if TYPE_CHECKING:
@@ -144,6 +145,9 @@ def build_user_context_block(context: "AgentContext") -> str:
     lines = ["## Current User"]
     if name:
         lines.append(f"- Name: {name}")
+    role = _user_role(user_info)
+    if role:
+        lines.append(f"- Role: {role}")
     if email:
         lines.append(f"- Email: {email}")
     if org_name:

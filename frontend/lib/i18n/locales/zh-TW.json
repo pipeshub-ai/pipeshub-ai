@@ -10150,7 +10150,8 @@
       "effort": {
         "description": "設定下一則訊息的推理強度",
         "reason": {
-          "noEffort": "此模型沒有強度設定"
+          "noEffort": "此模型沒有強度設定",
+          "off": "你的組織已關閉推理強度選擇"
         }
       },
       "stop": {

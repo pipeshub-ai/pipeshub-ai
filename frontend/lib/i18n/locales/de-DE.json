@@ -10215,7 +10215,8 @@
       "effort": {
         "description": "Denkaufwand für Ihre nächste Nachricht festlegen",
         "reason": {
-          "noEffort": "Dieses Modell hat keine Aufwandseinstellung"
+          "noEffort": "Dieses Modell hat keine Aufwandseinstellung",
+          "off": "Ihre Organisation hat die Wahl des Denkaufwands deaktiviert"
         }
       },
       "stop": {

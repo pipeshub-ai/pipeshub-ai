@@ -43,6 +43,7 @@ import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
 import { chatExtension } from '@/config';
 import { useCompareStore } from './compare/compare-store';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { selectReasoningEffortChoiceEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
 // ── localStorage helpers for agent capabilities ──────────────────────
 
@@ -2658,6 +2659,8 @@ export function getRequestReasoningEffort(
   ctxKey: string,
   model: import('./types').ModelOverride | null,
 ): import('./types').ReasoningEffort | null {
+  // Off in Labs: send none; the server applies the agent's or the model's own effort.
+  if (!selectReasoningEffortChoiceEnabled(useFeatureFlagsStore.getState())) return null;
   const catalog = useChatStore.getState().settings.availableModels[ctxKey]?.models;
   // Effort belongs to configured models; an edition entry sends none.
   if (

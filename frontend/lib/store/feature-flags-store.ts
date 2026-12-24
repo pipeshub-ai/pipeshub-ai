@@ -248,6 +248,9 @@ export const selectChatCompareEnabled = (s: FeatureFlagsStore) =>
 /** The prompt library (Beta) defaults to disabled; admins opt in from Labs. */
 export const selectPromptLibraryEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_PROMPT_LIBRARY === true;
+/** People may choose a reasoning effort unless an admin turned that off in Labs. */
+export const selectReasoningEffortChoiceEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
+  s.flags?.ENABLE_REASONING_EFFORT_CHOICE !== false;
 /** Skills default to enabled (Beta); admins opt out from Labs. */
 export const selectSkillsEnabled = (s: FeatureFlagsStore) => s.flags?.ENABLE_SKILLS !== false;
 /** User/org prompt context defaults to enabled; admins opt out from Labs. */

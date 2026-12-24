@@ -849,12 +849,13 @@ describe('Enterprise Search Routes', () => {
       // an existing conversation also passes the role guard (SS0). The streaming twin also has the durable
       // surface-run layer and the legacy turn metrics before its handler (C-5, DUR3), and the /command expansion (SLASH1).
       // The conversation guards add caller() to a create, and authorize() and runLease() to a follow-up.
-      // Every agent turn checks a chat model is set up right after validation (424 SETUP_REQUIRED).
+      // Every agent turn checks a chat model is set up right after validation (424 SETUP_REQUIRED), after dropping a
+      // reasoning effort the admin does not let people choose (Labs ENABLE_REASONING_EFFORT_CHOICE).
       for (const [path, guard, historyGuard, conversationGuards] of [['/:agentKey/conversations', 0, 1, 1], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2]] as const) {
         const nonStreaming = routes.find((r: any) => r.path === path && r.methods.post)
         const streaming = routes.find((r: any) => r.path === `${path}/stream` && r.methods.post)
-        expect(nonStreaming?.stack.length, path).to.equal(5 + guard + historyGuard + conversationGuards)
-        expect(streaming?.stack.length, path).to.equal(8 + guard + historyGuard + conversationGuards)
+        expect(nonStreaming?.stack.length, path).to.equal(6 + guard + historyGuard + conversationGuards)
+        expect(streaming?.stack.length, path).to.equal(9 + guard + historyGuard + conversationGuards)
       }
     })
 

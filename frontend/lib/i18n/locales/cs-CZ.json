@@ -10489,7 +10489,8 @@
       "effort": {
         "description": "Nastavit úsilí uvažování pro další zprávu",
         "reason": {
-          "noEffort": "Tento model nemá nastavení úsilí"
+          "noEffort": "Tento model nemá nastavení úsilí",
+          "off": "Vaše organizace vypnula volbu úrovně uvažování"
         }
       },
       "stop": {
