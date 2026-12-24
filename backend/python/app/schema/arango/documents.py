@@ -251,6 +251,14 @@ app_schema = {
             "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
+            # app.connectors.core.sync.sync_progress: the running sync's live view,
+            # the last runs, and why the last run failed (JSON text).
+            "syncProgress": {"type": ["string", "null"]},
+            "syncRuns": {"type": ["string", "null"]},
+            "lastSyncError": {"type": ["string", "null"]},
+            # app.connectors.core.sync.first_sync_watch
+            "awaitingFirstSync": {"type": ["boolean", "null"]},
+            "readyAtTimestamp": {"type": ["number", "null"]},
             "queuedAtTimestamp": {"type": ["number", "null"]},
             # Set when sync is turned on; see toggle_connector_instance.
             "enabledAtTimestamp": {"type": ["number", "null"]},
@@ -280,6 +288,8 @@ app_schema = {
             # The process paging the connector and when its hold runs out (store clock, ms), so one process pages it.
             "roleCarriersClaim": {"type": ["string", "null"]},
             "roleCarriersClaimUntil": {"type": ["number", "null"]},
+            # app.connectors.core.interfaces.connector.declaration: what the connector declares about the records it writes (JSON text).
+            "connectorDeclaration": {"type": ["string", "null"]},
             "vectorMembershipBackfillAfterKey": {"type": ["string", "null"]},
             # The version-time runner's scan cursor, its end, and the connector drained once.
             "versionTimeMarkAfterKey": {"type": ["string", "null"]},
@@ -397,9 +407,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 14
+APP_SCHEMA_GENERATION = 16
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -1326,6 +1336,8 @@ record_group_schema = {
             "connectorId": {"type": ["string", "null"]},
             "parentExternalGroupId": {"type": ["string", "null"]},
             "webUrl": {"type": ["string", "null"]},
+            # The group's webUrl is not to be shown (an object-store console link).
+            "hideWeburl": {"type": ["boolean", "null"], "default": False},
             "createdBy":{"type": ["string", "null"]},
             "deletedByUserId":{"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
@@ -1353,7 +1365,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 2
+RECORD_GROUP_SCHEMA_GENERATION = 3
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {

@@ -152,6 +152,13 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       where.push(`scope = ANY(${p.add([...filter.scopes])}::text[])`);
     if (filter.statuses !== undefined)
       where.push(`status = ANY(${p.add([...filter.statuses])}::text[])`);
+    if (filter.current === true) where.push('superseded_by IS NULL');
+    if (filter.sessionOf !== undefined)
+      where.push(
+        filter.sessionOf === null
+          ? "scope <> 'session'"
+          : `(scope <> 'session' OR session_id = ${p.add(filter.sessionOf)})`,
+      );
     if (filter.after !== undefined) {
       const at = p.add(filter.after.createdAt);
       where.push(

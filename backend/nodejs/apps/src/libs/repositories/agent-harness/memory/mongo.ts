@@ -94,6 +94,19 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     if (filter.statuses !== undefined) {
       query.status = { $in: [...filter.statuses] };
     }
+    if (filter.current === true) query.supersededBy = null;
+    if (filter.sessionOf !== undefined) {
+      query.$and = [
+        {
+          $or: [
+            { scope: { $ne: 'session' } },
+            ...(filter.sessionOf !== null
+              ? [{ sessionId: filter.sessionOf }]
+              : []),
+          ],
+        },
+      ];
+    }
     if (filter.after !== undefined) {
       query.$or = [
         { createdAt: { $lt: filter.after.createdAt } },
