@@ -20,6 +20,7 @@ How a query reaches each store:
 - **ArangoDB.** An `ArangoHTTPProvider` method builds AQL and sends it through `ArangoHTTPClient` (`arango/arango_http_client.py`), which logs the same way.
 - **PostgreSQL.** `PostgresGraphProvider` is one mixin per group of methods (`postgres/identity.py`, `records.py`, `permissions.py`, `core.py`, and so on). Nodes are rows of `graph.nodes` and edges are rows of `graph.edges`. Every statement goes through `PgBase._q` into `KernelDB.run` (`app/core/db/uow.py`), which opens a unit of work for the bound org. An interface method that no mixin defines is stubbed to raise `NotImplementedInPostgres`, and `unimplemented()` lists the stubs. `postgres/kg/` projects `graph.*` into the typed `kg` tables the listings read. The schema and the vetted SQL functions live in `backend/db/versions/graph/`.
 - **Org check.** `IGraphDBProvider.__init_subclass__` wraps every `org_id` argument with `instrument_org_methods`, which runs the shadow and enforce check from [docs/org-context.md](../../../../../docs/org-context.md).
+- **Write capture.** `__init_subclass__` also routes every public coroutine method of a provider that `captures_writes` (Neo4j and ArangoDB, mixins' methods included; not PostgreSQL) through `capture/runtime.py`, between the record-group stamp and the org check, so the org check runs first. An inherited method is wrapped on the class that defines it, so `vars(cls)` still lists only a class's own overrides; a class PostgreSQL shares carries the wrapper too, which stays a pass-through while no switch is configured, and PostgreSQL classes carry no capture specs. It is for copying a running install's graph into PostgreSQL. While capture is off a call costs one attribute read; the first call of a process reads the switch, and none is read while no switch is configured. Nothing arms until `REGISTRY_COMPLETE` is set (see "Arming" below). The three wraps share `app/utils/wrap_coroutines.py`.
 
 ## Files
 
@@ -35,6 +36,7 @@ How a query reaches each store:
 | `postgres/kg/registry.py` | Every PostgreSQL method that writes `graph.nodes` or `graph.edges`, and whether it changes `kg` |
 | `memory_collections.py` | Memory's own graph collections (`memoryItems`, memory v2), kept out of `CollectionNames` |
 | `common/` | Helpers shared by the providers (record visibility, name matching, cascade retry) |
+| `capture/` | The graph write capture: its two ports (`ports.py`: `GraphCapture`, `ChangeFeed`), the per-process runtime and the wrapper on every provider method (`runtime.py`), and what holds the copy's floor (`ledger.py`). `Neo4jClient.write_observer` and `ArangoHTTPClient.write_observer` tell it about writes that bypass a provider method |
 | `record_choice.py` | The one rule for which record to cite when several accessible records share a `virtualRecordId`: the smallest record id. `check_access`, the Neo4j and ArangoDB maps and `dated_scope` call it; PostgreSQL sorts its candidates by id and keeps the first of each |
 | `conditions.py`, `push_claim.py`, `edge_effects.py` | Shared types for conditional writes, push claims and edge-write results |
 | `graph_db_factory.py`, `arango/arango.py`, `interface/graph_db.py` | The old `GraphDBFactory` / `ArangoService` / `IGraphService`. Only example scripts and `sources/client/asana` use them. Don't use them in new code |
@@ -111,6 +113,20 @@ Memory's own collections (`memory_collections.py`: `memoryItems`, where a chat r
 
 **`ArangoHTTPClient` asks through its own database, never `_system`.**
 The app's ArangoDB login (`ARANGO_APP_USERNAME`, written by `arango-users` in Compose) has read-write on its database and no access to `_system`, so a call to `/_api/...` or `/_admin/...` without `/_db/<name>/` answers 401 for it. Use `/_db/{self.database}/...`; only `create_database` asks `_system`, and only root needs it. The health checks ask through `arango_server_version` (`app/health/health.py`) for the same reason. Pinned by `test_connect_asks_through_the_database_not_system` and `TestDatabaseExists` (`test_arango_http_client.py`).
+
+## Arming
+
+`REGISTRY_COMPLETE` in `capture/runtime.py` stays `False`, which makes an armed switch refuse every graph call, until all of these hold, each with a test:
+
+- **Every write method has a capture spec**, and `execute_query` is refused or captured while armed.
+- **A transaction that ends anywhere settles its writes.** The clients' own commit and abort (helpers that commit inside the provider, an ArangoDB stream transaction that expires idle, a Neo4j transaction the driver rolls back) end the transaction's tickets, and a transaction's tickets are held at most `T_write` after its last captured call settled. Today only the provider's `commit_transaction` and `rollback_transaction` do, so a transaction that ends elsewhere holds the floor until the process restarts.
+- **A marker for a write inside an open source transaction holds the floor until that transaction ends.** Today a bypass or DDL marker is recorded at once, so the copy can re-read the collection before the transaction commits.
+- **Every armed write carries a server-side time limit at or below `T_write`** (Neo4j transaction timeout, AQL `maxRuntime`): the ledger's hold after an abnormal end is only as good as that limit. Neo4j's default is none.
+- **A process keeps reading the switch and sending its heartbeat once a switch is configured**, from its first read on: today a first read of `off` is final, so a process started before a move is planned never learns of it.
+- **The heartbeat row exists before the process's first intent can commit, and its floor is never empty** (`capture/ledger.py`).
+- **The heartbeat retries kept markers and reports "markers pending"**, and a pending marker blocks the copy's barrier and the fence. Today a marker that could not be recorded is retried only by the next captured write, so a process that stops writing keeps it unrecorded.
+
+Collection DDL (`create_collection`, `create_graph`) is not reported: it adds no document or edge, so there is nothing for the copy to re-read.
 
 ## Decisions
 
