@@ -838,6 +838,7 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     restore applies a delta (refs aside: they are re-numbered)."""
     from app.agents.actions.knowledge_graph.ops.results import (
         dedupe_append_final_results,
+        dedupe_append_tool_records,
     )
     from app.harness.citations import keep_stubs, untrimmed
 
@@ -853,11 +854,13 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     blocks = sources.get("finalResults")
     if isinstance(blocks, list) and blocks:
         state["final_results"] = dedupe_append_final_results(state.get("final_results") or [], cast("list[Any]", blocks))
-    for key, field in (("tool_records", "toolRecords"), ("web_records", "webRecords")):
-        items = sources.get(field)
-        if isinstance(items, list) and items:
-            existing_items = state.get(key)
-            state[key] = [*(existing_items if isinstance(existing_items, list) else []), *cast("list[Any]", items)]
+    shown = sources.get("toolRecords")
+    if isinstance(shown, list) and shown:
+        state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), cast("list[Any]", shown))
+    web = sources.get("webRecords")
+    if isinstance(web, list) and web:
+        existing_web = state.get("web_records")
+        state["web_records"] = [*(existing_web if isinstance(existing_web, list) else []), *cast("list[Any]", web)]
     known = sources.get("knownRecordIds")
     if isinstance(known, list) and known:
         current = state.get("known_record_ids")

@@ -7138,7 +7138,9 @@
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
         "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
-        "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
+        "seatsChanged": "Plätze geändert.",
+        "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
+        "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
