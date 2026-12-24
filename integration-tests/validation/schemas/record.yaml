@@ -300,6 +300,9 @@ fields:
   source_updated_at:
     required: false
     type: integer
+  source_version:
+    required: false
+    type: integer
   summary_document_id:
     required: false
     type: string
