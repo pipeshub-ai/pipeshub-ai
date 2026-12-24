@@ -484,22 +484,22 @@ kubectl exec -n "$NAMESPACE" pipeshub-ai-neo4j-0 -- bash -c \
 
 Expect `ok` and `1`.
 
-Sandbox, the Docker daemon next to each app pod:
+Sandbox, the Docker daemon in the sandbox-broker pod (`config.sandboxMode: broker`, what a new install from this guide runs):
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c dind -- docker info --format '{{.ServerVersion}}'
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c dind -- docker info --format '{{.ServerVersion}}'
 ```
 
 Expect a version number. The first `run_code` call pulls `pipeshubai/pipeshub-sandbox:0.8.0` into that pod's daemon.
 
-The app reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
+The broker reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c docker-proxy -- \
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c docker-proxy -- \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:2375/_ping', timeout=3).read())"
 ```
 
-Expect `b'OK'`. If `docker-proxy` is crash-looping, `image.tag` predates the proxy. Upgrade it, or set `sandbox.proxy.image` to a newer app image.
+Expect `b'OK'`. A release that still runs `config.sandboxMode: docker` has both sidecars in the app pods instead: run the two commands against `svc/pipeshub-ai`. If `docker-proxy` is crash-looping, `image.tag` predates the proxy. Upgrade it, or set `sandbox.proxy.image` to a newer app image.
 
 ## 8. Store files in S3
 
@@ -550,10 +550,18 @@ Pods get Pod Identity credentials when they start, so the restart is required.
 Verify:
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
 ```
 
-Expect a line that ends with `169.254.170.23/v1/credentials`.
+Expect a line that ends with `169.254.170.23/v1/credentials`. If your role may not read Services, the refusal says
+nothing about Pod Identity: run the same check on an app pod named by its labels instead of `svc/pipeshub-ai`:
+
+```bash
+# A pod that is shutting down (after a restart) started before the association and has no credentials: skip it.
+POD=$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main \
+  -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | head -n 1)
+kubectl exec -n "$NAMESPACE" "$POD" -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+```
 
 During onboarding, on the Storage step, choose S3. Enter `$BUCKET` and `$AWS_REGION` from this section. Leave the access key and secret key empty, so the app uses the Pod Identity role. Save before uploading documents or connecting sources.
 

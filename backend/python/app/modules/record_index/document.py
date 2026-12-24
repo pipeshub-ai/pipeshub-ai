@@ -6,24 +6,31 @@ always with a ``/``), so the two never collide. Value fields are stored upper
 case and text fields lower case: a query compares both without case, and the
 index compares exactly, so the case is decided once, here.
 
-A restricted attribute is never written: until field grants exist a
+A restricted or row-only attribute is never written: until field grants exist a
 value the source hides per user must not reach any index a filter reads.
+Every value goes through ``app.modules.attributes.canonical``, as the graph
+evaluator's do, so the two paths compare alike.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from app.modules.attributes.canonical import (
+    MAX_KEYWORD_CHARS,
+    canonical_bool,
+    canonical_epoch_ms,
+    canonical_keyword,
+    canonical_number,
+    index_keyword,
+)
 from app.modules.record_index.catalog import (
     AttributeDefinition,
     AttributeType,
-    Visibility,
 )
 from app.modules.retrieval.record_fields import FIELDS, FieldKind, Store
-from app.modules.retrieval.record_query.evaluate import field_value
+from app.modules.retrieval.record_query.evaluate import field_value, keyword_case
 from app.services.vector_db.record_index import (
     ELEMENT_KEY,
     ELEMENT_VALUE,
@@ -38,8 +45,9 @@ if TYPE_CHECKING:
 
 #: Values kept per keyword attribute of one record; a multi-select past it is cut (and counted by the caller).
 MAX_VALUES_PER_ATTRIBUTE = 100
-#: Characters kept of one keyword value; the index matches values exactly, so a longer one is cut, not hashed.
-MAX_KEYWORD_CHARS = 256
+# MAX_KEYWORD_CHARS is exported as the bound on every stored keyword; a longer value is stored by index_keyword.
+__all__ = ["CORE_FIELDS", "MAX_KEYWORD_CHARS", "MAX_VALUES_PER_ATTRIBUTE", "BuildNotes", "build_document", "core_keys",
+           "epoch_ms", "keyword_case", "keyword_terms"]
 
 #: Core fields the document carries: every stored or derived field except people, organisations,
 #: links and the container (which the access fields already hold).
@@ -57,41 +65,18 @@ class BuildNotes:
 
 
 def _keyword(value: object, kind: FieldKind | None) -> str | None:
-    if value is None or isinstance(value, (dict, list)):
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    text = text.upper() if kind is FieldKind.VALUE else text.lower() if kind is FieldKind.TEXT else text
-    return text[:MAX_KEYWORD_CHARS]
-
-
-def _number(value: object) -> float | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    try:
-        number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
+    text = canonical_keyword(value, keyword_case(kind))
+    return None if text is None else index_keyword(text)
 
 
 def epoch_ms(value: object) -> int | None:
     """Epoch ms from epoch ms or an ISO date/datetime string (a date alone is midnight UTC)."""
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return int(value) if math.isfinite(value) else None
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return int(parsed.timestamp() * 1000)
+    return canonical_epoch_ms(value)
+
+
+def keyword_terms(key: str, values: Iterable[object], kind: FieldKind | None = None) -> list[str]:
+    """The index terms a membership condition on ``key`` asks for, canonicalised as documents are."""
+    return sorted({kw_term(key, k) for v in values if (k := _keyword(v, kind)) is not None})
 
 
 class _Builder:
@@ -108,23 +93,31 @@ class _Builder:
             self.notes.values_cut += len(values) - MAX_VALUES_PER_ATTRIBUTE
             values = values[:MAX_VALUES_PER_ATTRIBUTE]
         for v in values:
-            if attr_type is AttributeType.KEYWORD:
+            if attr_type in _KEYWORD_TYPES:
                 text = _keyword(v, kind)
                 if text is not None:
                     self.kw.append(kw_term(key, text))
                     continue
+            elif attr_type is AttributeType.BOOL:
+                flag = canonical_bool(v)
+                if flag is not None:
+                    self.kw.append(kw_term(key, "true" if flag else "false"))
+                    continue
             elif attr_type is AttributeType.NUMBER:
-                number = _number(v)
+                number = canonical_number(v)
                 if number is not None:
                     self.num.append({ELEMENT_KEY: key, ELEMENT_VALUE: number})
                     continue
-            else:
+            elif attr_type is AttributeType.DATE:
                 ms = epoch_ms(v)
                 if ms is not None:
                     self.date.append({ELEMENT_KEY: key, ELEMENT_VALUE: ms})
                     continue
             self.notes.unreadable_values += 1
 
+
+#: Types stored as exact keywords: an enum's option id, a person's or record's source form, as given.
+_KEYWORD_TYPES = frozenset({AttributeType.KEYWORD, AttributeType.ENUM, AttributeType.PERSON, AttributeType.REFERENCE})
 
 _KIND_TYPE = {FieldKind.VALUE: AttributeType.KEYWORD, FieldKind.TEXT: AttributeType.KEYWORD,
               FieldKind.DATE: AttributeType.DATE, FieldKind.NUMBER: AttributeType.NUMBER}
@@ -151,8 +144,11 @@ def build_document(
         if definition is None:
             notes.unknown_attributes += 1
             continue
-        if definition.visibility is not Visibility.RECORD:
+        if definition.fails_closed:
             notes.restricted_skipped += 1
+            continue
+        if definition.type is AttributeType.TEXT:
+            # Free text is searched, never filtered: it has no place among exact keywords.
             continue
         builder.add(definition.key, definition.type, raw)
     return RecordIndexDocument(

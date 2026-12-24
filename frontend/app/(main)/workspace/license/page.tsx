@@ -264,11 +264,10 @@ export default function LicensePage() {
               ) : (
                 view.upcoming && <LicenseDetails view={view} license={view.upcoming} pending />
               )}
-              <Detail label={t('workspace.license.fields.permissionSync')}>
-                {syncOff ? t('workspace.license.off') : t('workspace.license.on')}
-              </Detail>
-              {!view.permissionSync && (
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('workspace.license.notEnforced')}</Text>
+              {view.permissionSync && (
+                <Detail label={t('workspace.license.fields.permissionSync')}>
+                  {syncOff ? t('workspace.license.off') : t('workspace.license.on')}
+                </Detail>
               )}
               {(view.status === 'expiring' || view.status === 'grace' || view.status === 'expired') && (
                 <Text size="2" style={{ color: 'var(--slate-11)' }}>

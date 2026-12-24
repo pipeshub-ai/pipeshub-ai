@@ -62,7 +62,7 @@ def store_serves_scope_filter() -> bool:
 
 def blockers(default: AclFilterMode, *, store_serves: bool) -> list[str]:
     """Why no connector of this deployment can be searched with the scope filter, whatever its own mode: `serving_off` (``ACL_FILTER_MODE`` is
-    legacy, so scope-filter serving is disabled; ``ACL_SCOPE_FIELDS`` may still write the stamps ahead of it), `store_unsupported` (the vector
+    legacy, so scope-filter serving is disabled; the stamps are still written ahead of it), `store_unsupported` (the vector
     store has no scope filter). A connector whose stamps are not current yet is not
     blocked: each search reads it with the legacy filter until they are."""
     return [code for code, on in (("serving_off", default is AclFilterMode.LEGACY), ("store_unsupported", not store_serves)) if on]

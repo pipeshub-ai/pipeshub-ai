@@ -1,5 +1,14 @@
 # Pinned by digest (SEC-SC-11); Dependabot moves the digest and the tag together.
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+# npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm and npx
+# unpack. Swapped here, in the stage every image copies npm from, so no copy of npm keeps the old tar.
+RUN cd /tmp && npm pack --silent tar@7.5.24 && \
+    test "$(node -p "'sha512-'+require('crypto').createHash('sha512').update(require('fs').readFileSync('tar-7.5.24.tgz')).digest('base64')")" \
+        = "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==" && \
+    dir=/usr/local/lib/node_modules/npm/node_modules/tar && rm -rf "$dir" && mkdir -p "$dir" && \
+    tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
+    test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
+    npm --version && rm -rf /root/.npm
 
 # Pinned to a patch release: 3.12.11 fixed tarfile's 'data' filter bypasses (CVE-2025-4517 and related). Bump
 # deliberately, never below 3.12.11; the digest pins it (SEC-SC-11) and is that release's.
@@ -14,7 +23,10 @@ LABEL maintainer="pipeshub" \
 # (app/agent_loop_lib/sandbox/coding/egress_firewall.py), then drop to `sandbox`
 # with no capabilities via setpriv (util-linux). Without iptables, networked runs
 # fall back to no network.
-RUN apt-get update && \
+# upgrade: the digest-pinned base keeps the Debian packages it was published with, so without it a rebuild still
+# ships every base-layer CVE (libc, OpenSSL, zlib, Kerberos) that Debian has fixed since.
+RUN apt-get update --error-on=any && \
+    apt-get upgrade -y --no-install-recommends && \
     apt-get install -y --no-install-recommends \
         libcairo2 \
         libpango-1.0-0 \
@@ -36,7 +48,8 @@ COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
-    node --version
+    node --version && \
+    test "$(node -p "require('/usr/local/lib/node_modules/npm/node_modules/tar/package.json').version")" = 7.5.24
 
 # Global Node tools, from a committed lock (integrity-checked by npm ci)
 COPY tsx/package.json tsx/package-lock.json /opt/tsx/

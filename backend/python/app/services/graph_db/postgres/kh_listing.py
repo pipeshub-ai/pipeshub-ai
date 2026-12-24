@@ -197,6 +197,8 @@ def flat_row_fields(d: dict[str, Any], app_id: str, app_doc: dict[str, Any], f: 
     the flat page and the named listing (which has no kg rows) both take them from, so the two cannot drift."""
     return {
         "connector": d.get("connector") or app_doc.get("type"), "connectorId": d.get("connectorId") or app_id,
+        # The record's own source name: the link rule checks it against its app (``keeps_source_link``).
+        "connectorName": d.get("connectorName"),
         "sizeInBytes": d.get("sizeInBytes") if d.get("sizeInBytes") is not None else (int(f["size"]) if f and f["size"] not in (None, "") else None),
         "extension": f["ext"] if f else d.get("extension"), "sharingStatus": d.get("sharingStatus"), "isInternal": bool(d.get("isInternal")),
     }
@@ -1450,7 +1452,7 @@ class KhListingMixin(PgBase):
                 "id": c["id"], "name": d.get("name") or d.get("recordName") or d.get("groupName"), "nodeType": _node_type(coll, d), "parentId": None, "parentType": None,
                 "parentName": None, "parentIsInternal": False, "origin": "COLLECTION" if app_doc.get("type") == "KB" else "CONNECTOR", **flat_row_fields(d, app_id, app_doc, f), "recordType": d.get("recordType"), "recordGroupType": d.get("groupType"), "indexingStatus": d.get("indexingStatus"),
                 "reason": d.get("reason"), "uploadedBy": d.get("uploadedBy"), "embedDone": d.get("embedDone"), "embedTotal": d.get("embedTotal"), "createdAt": c["created_ms"], "updatedAt": c["updated_ms"],
-                "mimeType": d.get("mimeType"), "webUrl": shown_weburl(d),
+                "mimeType": d.get("mimeType"), "webUrl": shown_weburl(d), "hideWeburl": d.get("hideWeburl"),
                 "isPlaceholder": bool(c["placeholder"]), "hasChildren": False, "userRole": None,
                 "sortKey": key, "nullRank": 1 if c[order_col] is None else 0, "parentOptions": options})
         return out, more

@@ -85,6 +85,7 @@ import {
 import {
   AgentMemoryModel,
   SUPERSEDED_MEMORIES_INDEX,
+  MEMORIES_BY_CITED_RECORD_INDEX,
   MEMORIES_BY_AGENT_INDEX,
   MEMORIES_BY_OWNER_INDEX,
   MEMORIES_BY_RUN_INDEX,
@@ -511,6 +512,16 @@ export const MEMORY_CORRECTIONS_MIGRATION = indexMigration(
     },
   ],
 );
+
+/** Memory's reverse index by cited record (CIT-2): a record's change reaches the memories resting on it. */
+export const MEMORY_CITATIONS_MIGRATION = indexMigration('memory-citations', [
+  {
+    collection: AgentMemoryModel.collection.collectionName,
+    name: MEMORIES_BY_CITED_RECORD_INDEX,
+    key: { orgId: 1, 'citations.recordId': 1, memoryId: 1 },
+    partialFilterExpression: { citations: { $exists: true } },
+  },
+]);
 
 const memories = AgentMemoryModel.collection.collectionName;
 
@@ -998,6 +1009,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   INBOX_MIGRATION,
   JOURNAL_RECORD_INDEX_MIGRATION,
   MEMORY_PARTS_MIGRATION,
+  MEMORY_CITATIONS_MIGRATION,
 ];
 
 export async function migrateHarnessIndexes(

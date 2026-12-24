@@ -901,6 +901,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "embedSeconds",
     "embedUncounted",
     "embedDone",
+    "pendingVersionRunId",
     "sourceVersionRevisionId",   # the revision a version time was read for, and the marker of a read still owed
     "sourceVersionPendingAt",
     "statedDocumentDateBy",      # who stated a knowledge-base document date: kept for the record, never answered to readers

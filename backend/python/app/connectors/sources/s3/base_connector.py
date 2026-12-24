@@ -814,6 +814,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                 connector_id=self.connector_id,
                 description=f"{self.connector_name.value} Bucket: {bucket_name}",
                 web_url=self._generate_parent_web_url(bucket_name),
+                # A console link, hidden as the bucket's files hide theirs.
+                hide_weburl=True,
                 source_created_at=creation_ms,
                 source_updated_at=creation_ms,
                 inherit_permissions=True,

@@ -68,6 +68,14 @@ class TestSubstituteUserEmail:
         assert substitute_user_email(weburl, email, self.GMAIL) == weburl
 
 
+@pytest.fixture(autouse=True)
+def _drive_app() -> None:
+    # The records built here are of app conn-456, a Drive app as the store holds it (the link rule reads the app).
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"conn-456": "Drive"})
+
+
 def _record_kwargs(**overrides):
     """Provide default keyword args for creating a Record."""
     defaults = {

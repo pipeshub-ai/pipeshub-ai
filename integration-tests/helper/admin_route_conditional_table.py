@@ -474,6 +474,9 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
     # the connector service is asked, and an allowed caller would start a crawl.
     _on_a_connector("toggle_connector_instance", "POST", "/{target}/toggle", 400,
                     "does not support agent functionality", body={"type": "agent"}),
+    # "keep" is what a connector made before the setting already reads as, so an allowed caller changes nothing.
+    _on_a_connector("update_connector_records_when_off", "PUT", "/{target}/records-when-off", 200,
+                    '"recordsWhenOff":"keep"', body={"recordsWhenOff": "keep"}),
     _on_a_connector("update_connector_instance_auth_config", "PUT", "/{target}/config/auth", 200,
                     "Authentication configuration saved", body={"auth": {}}),
     # The connector being edited goes in the body. The test world's connectors are

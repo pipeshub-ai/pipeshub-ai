@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
+from app.models.entities import answered_link
 from app.utils.chat_helpers import (
     as_blob_record,
     generate_text_fragment_url,
@@ -1285,7 +1286,10 @@ def _enrich_metadata_from_fragment(
     record_type = metadata.get("recordType") or record.get("record_type") or ""
     if origin == "UPLOAD" or record_type == "MAIL":
         return
-    base_url = record.get("weburl") or ""
+    base_url = answered_link(
+        record.get("weburl"), False, metadata.get("connector") or record.get("connector_name"), None,
+        connector_id=metadata.get("connectorId") or record.get("connector_id"),
+    )
     if not base_url:
         return
     metadata["webUrl"] = generate_text_fragment_url(base_url, fragment_text, source_format)

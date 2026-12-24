@@ -11,6 +11,17 @@ no-op defaults, so a provider overrides only what it needs:
 - ``tools(tools)``: the definitions to bind, a breakpoint after the last one.
 - ``finalize(messages)``: the messages and the per-call kwargs.
 
+Two choices are the caller's, made when the strategy is built (``registry``):
+
+- ``salt``: a line keyed to whose cache this is (``app.ai_mode.cache_params.cache_scope_line``), put first in the
+  system prompt. Only the tool definitions precede it, so every cached prefix that holds a request's own content
+  (the question, records, history) starts with bytes no other person's request has. Every strategy carries it,
+  ``NoCacheStrategy`` too: a provider that is sent no cache parameter (Gemini and the other providers that cache
+  prefixes on their own, or one that refused the parameters) may still serve one request's prefix to another.
+- ``tail``: whether the request's last block ends in a breakpoint. Each turn of a conversation or agent run reads
+  the previous one's from there; a prompt sent once (classifying a document) would only write its content to the
+  cache, so it gets none.
+
 ``sent_params`` names the request parameters the strategy adds, so a provider
 error naming one of them is recognised as a rejected cache parameter, and
 ``without(params)`` is what the strategy can still ask for once those are
@@ -41,14 +52,16 @@ _BLOCK_MARKERS = (ANTHROPIC_PARAM, OPENAI_BREAKPOINT_PARAM)
 
 
 class CacheStrategy:
-    """No caching: the system prompt joined as before, nothing added."""
+    """No cache parameter: the system prompt joined as before, opened by the salt when there is one."""
 
     name = "none"
     sent_params: frozenset[str] = frozenset()
+    _salt = ""
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
         from app.ai_mode.cache_params import declare_shared_prefix
 
+        stable = self._salt + stable
         # A local model server may share only this block between conversations (the request's own text follows it).
         declare_shared_prefix(stable)
         text = "\n\n".join(block for block in (stable, volatile) if block)
@@ -62,13 +75,16 @@ class CacheStrategy:
 
     def without(self, params: frozenset[str]) -> CacheStrategy:
         """This strategy once the provider refused ``params``: providers whose
-        markers stand or fall together drop to no caching."""
-        return NoCacheStrategy() if params & (self.sent_params | {"*"}) else self
+        markers stand or fall together drop to no cache parameter, keeping the salt."""
+        return NoCacheStrategy(self._salt) if params & (self.sent_params | {"*"}) else self
 
 
 class NoCacheStrategy(CacheStrategy):
     """Providers that cache implicitly (Gemini, ...) or not at all; also the
     strategy a transport falls back to once a provider rejects cache parameters."""
+
+    def __init__(self, salt: str = "") -> None:
+        self._salt = salt
 
 
 class AnthropicCacheStrategy(CacheStrategy):
@@ -80,12 +96,15 @@ class AnthropicCacheStrategy(CacheStrategy):
     name = "anthropic"
     sent_params = frozenset({ANTHROPIC_PARAM})
 
-    def __init__(self, marker: dict[str, str], *, top_level: bool) -> None:
+    def __init__(self, marker: dict[str, str], *, top_level: bool, tail: bool = True, salt: str = "") -> None:
         self._breakpoint = marker
         self._top_level = top_level
+        self._tail = tail
+        self._salt = salt
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
         blocks: list[dict[str, Any]] = []
+        stable = self._salt + stable
         if stable:
             blocks.append({"type": "text", "text": stable, "cache_control": dict(self._breakpoint)})
         if volatile:
@@ -102,6 +121,8 @@ class AnthropicCacheStrategy(CacheStrategy):
         return native
 
     def finalize(self, messages: list[BaseMessage]) -> tuple[list[BaseMessage], dict[str, Any]]:
+        if not self._tail:
+            return messages, {}
         if self._top_level:
             return messages, {ANTHROPIC_PARAM: dict(self._breakpoint)}
         return _mark_last_message(messages, {ANTHROPIC_PARAM: dict(self._breakpoint)}), {}
@@ -114,11 +135,14 @@ class BedrockCacheStrategy(CacheStrategy):
     name = "bedrock"
     sent_params = frozenset({BEDROCK_PARAM})
 
-    def __init__(self, *, cache_tools: bool) -> None:
+    def __init__(self, *, cache_tools: bool, tail: bool = True, salt: str = "") -> None:
         self._cache_tools = cache_tools
+        self._tail = tail
+        self._salt = salt
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
         blocks: list[dict[str, Any]] = []
+        stable = self._salt + stable
         if stable:
             blocks.extend(({"type": "text", "text": stable}, dict(_BEDROCK_CACHE_POINT)))
         if volatile:
@@ -131,6 +155,8 @@ class BedrockCacheStrategy(CacheStrategy):
         return [*tools, dict(_BEDROCK_CACHE_POINT)]
 
     def finalize(self, messages: list[BaseMessage]) -> tuple[list[BaseMessage], dict[str, Any]]:
+        if not self._tail:
+            return messages, {}
         return _append_to_last_message(messages, dict(_BEDROCK_CACHE_POINT)), {}
 
 
@@ -145,20 +171,22 @@ class OpenAICacheStrategy(CacheStrategy):
 
     name = "openai"
 
-    def __init__(self, plan: OpenAICachePlan) -> None:
+    def __init__(self, plan: OpenAICachePlan, *, tail: bool = True) -> None:
         self._plan = plan
+        self._salt = plan.salt
+        self._tail = tail
         self.sent_params = plan.sent_params
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
         if not self._plan.breakpoint or not stable:
             return super().system(stable, volatile)
         marked = SystemMessage(content=[
-            {"type": "text", "text": stable, OPENAI_BREAKPOINT_PARAM: dict(OPENAI_BREAKPOINT)},
+            {"type": "text", "text": self._salt + stable, OPENAI_BREAKPOINT_PARAM: dict(OPENAI_BREAKPOINT)},
         ])
         return [marked, SystemMessage(content=volatile)] if volatile else [marked]
 
     def finalize(self, messages: list[BaseMessage]) -> tuple[list[BaseMessage], dict[str, Any]]:
-        if self._plan.last_message:
+        if self._plan.last_message and self._tail:
             messages = _mark_last_message(messages, {OPENAI_BREAKPOINT_PARAM: dict(OPENAI_BREAKPOINT)})
         return messages, dict(self._plan.kwargs)
 
@@ -166,7 +194,7 @@ class OpenAICacheStrategy(CacheStrategy):
         if not params & (self.sent_params | {"*"}):
             return self
         plan = self._plan.without(params)
-        return NoCacheStrategy() if plan.empty else OpenAICacheStrategy(plan)
+        return NoCacheStrategy(self._salt) if plan.empty else OpenAICacheStrategy(plan, tail=self._tail)
 
 
 def without_cache_markers(

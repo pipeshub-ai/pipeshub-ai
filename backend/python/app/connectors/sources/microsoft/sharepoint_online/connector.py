@@ -4572,7 +4572,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
     async def test_connection_and_access(self) -> bool:
         """Whether the app can read what a sync needs: the sites (Graph) and site permissions (SharePoint REST).
 
-        Raises ConnectorInitError naming the Graph permission when the app is found without it.
+        Raises ConnectorInitError naming the SharePoint or Graph permission when the app is found without it.
         """
         try:
             async with self.rate_limiter:
@@ -4580,12 +4580,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             root_url = (getattr(root_site, 'web_url', None) or self.sharepoint_domain or '').rstrip('/')
             async with self.rate_limiter:
                 await self.client.sites.get()
-            async for _ in self._sharepoint_rest_pages(f"{root_url}/_api/web/roleassignments?$top=1"):
-                pass
+            try:
+                async for _ in self._sharepoint_rest_pages(f"{root_url}/_api/web/roleassignments?$top=1"):
+                    pass
+            except Exception as e:
+                if error_class.classify_error(e) != "forbidden":
+                    raise
+                raise ConnectorInitError(
+                    "SharePoint refused to list who has access to the site. The app most likely lacks the "
+                    "application permission Sites.FullControl.All of the SharePoint API, which is separate from the "
+                    "Microsoft Graph permission of the same name. Grant it in the app registration with admin consent."
+                ) from e
         except Exception as e:
             if is_source_outage(e):
                 raise
             self.logger.error(f"❌ SharePoint connection test failed: {sanitize_azure_error(e)}")
+            if isinstance(e, ConnectorInitError):
+                raise
             return False
         if await graph_sites_fullcontrol_missing(self.client, self.rate_limiter):
             self.logger.error(

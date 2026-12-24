@@ -343,7 +343,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await read()).audience).to.deep.equal({ ...alone(w.user), openProject: project });
         await repo.unlinkFromProject(w.org, w.s._id, project);
         expect(await read()).to.deep.include({ projectId: null, audience: alone(w.user) });
-        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.equal(1);
+        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.deep.equal([w.s._id]);
         expect(await read()).to.deep.include({ ownerId: heir, audience: alone(heir) });
         await repo.softDeleteByOwner(w.org, heir, Date.now());
         expect(await read()).to.deep.include({ live: false });
@@ -581,7 +581,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await stillOn('a member');
         expect(await repo.setMemoryOn(w.s._id, { orgId: fx.newId(), userId: w.user }, false), 'another org').to.equal(false);
         await stillOn('another org');
-        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.equal(1);
+        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.deep.equal([w.s._id]);
         expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: w.user }, false), 'the former owner').to.equal(false);
         await stillOn('the former owner');
         expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: heir }, false)).to.equal(true);

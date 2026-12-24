@@ -1,0 +1,92 @@
+"""ArangoDB as a copy source: every known collection, read in ``_key`` order.
+
+The primary index is sorted by the key's bytes, so ``FILTER d._key > @after SORT d._key LIMIT @k`` reads one range of it per page, and a
+page is one non-streaming query whose resources the server frees when the result is built. The cursor is the last ``_key`` read. AQL
+compares strings by the server language instead (``"a" < "B"``); the pages are complete only while FILTER and SORT both run on the index,
+which a test pins with keys whose two orders differ.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from app.edition import extra_node_collections
+from app.migrations.graph_to_pg.model import (
+    EDGE,
+    NODE,
+    PG_EDGE_COLL,
+    collapsed,
+    edge_row,
+    node_row,
+)
+from app.migrations.graph_to_pg.ports import Page, Problem, Stream, UnknownShape
+from app.services.graph_db.arango.arango_http_provider import (
+    EDGE_COLLECTIONS,
+    NODE_COLLECTIONS,
+)
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
+
+if TYPE_CHECKING:
+    from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
+
+# every node collection ensure_schema creates: memory's own are graph data too (PostgreSQL keeps them in graph.nodes)
+_NODES = frozenset([*(n for n, _ in NODE_COLLECTIONS), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS])
+_EDGES = frozenset(n for n, _ in EDGE_COLLECTIONS)
+_PAGE = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @k RETURN d"
+_PAIRS = "FOR e IN @@c COLLECT f = e._from, t = e._to WITH COUNT INTO n FILTER n > 1 RETURN [f, t]"
+_OF_PAIRS = "FOR p IN @pairs FOR e IN @@c FILTER e._from == p[0] AND e._to == p[1] RETURN e"
+# A link kept in recordLinks and one left in nodeRelations become rows of one PostgreSQL collection: the edge index finds the shared pairs.
+_CROSS = "FOR l IN @@a FOR e IN @@b FILTER e._from == l._from AND e._to == l._to RETURN [l, e]"
+# the org a document names, as org_of reads it (orgId, else org_id): the PostgreSQL writer refuses a node or edge naming another org
+_FOREIGN = "FOR d IN @@c LET o = d.orgId != null ? d.orgId : d.org_id FILTER o != null AND o != @org COLLECT WITH COUNT INTO n RETURN n"
+_PAIR_BATCH = 1000
+
+
+class ArangoReader:
+    name = "arangodb"
+
+    def __init__(self, client: ArangoHTTPClient) -> None:
+        self._c = client
+
+    async def _aql(self, query: str, bind: dict[str, Any], batch: int = 1000) -> list[Any]:
+        return await self._c.execute_aql(query, bind, batch_size=batch)
+
+    async def streams(self) -> list[Stream]:
+        names = await self._aql("FOR c IN COLLECTIONS() FILTER !STARTS_WITH(c.name, '_') RETURN c.name", {})
+        unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES)
+        if unknown:
+            raise UnknownShape(f"collections with no mapping to the PostgreSQL graph: {unknown}")
+        return [Stream(NODE if n in _NODES else EDGE, n) for n in sorted(names)]
+
+    async def page(self, stream: Stream, after: str | None, limit: int) -> Page:
+        docs = await self._aql(_PAGE, {"@c": stream.coll, "after": after or "", "k": limit}, batch=limit)
+        rows = [node_row(stream.coll, d) if stream.kind == NODE else edge_row(stream.coll, d) for d in docs]
+        return Page(rows, docs[-1]["_key"] if len(docs) == limit else None)
+
+    async def organizations(self) -> list[str]:
+        if "organizations" not in {s.coll for s in await self.streams()}:
+            return []
+        return await self._aql("FOR o IN organizations FILTER o.isExternal != true RETURN o._key", {})
+
+    async def count(self, stream: Stream) -> int:
+        return (await self._aql("RETURN LENGTH(@@c)", {"@c": stream.coll}))[0]      # the collection's stored count
+
+    async def read_only(self) -> bool:
+        return await self._c.server_mode() == "readonly"
+
+    async def uptime(self) -> float:
+        return await self._c.server_uptime()
+
+    async def preflight(self, org: str) -> list[Problem]:
+        streams = await self.streams()
+        foreign = {s.name: (await self._aql(_FOREIGN, {"@c": s.coll, "org": org}))[0] for s in streams}
+        problems = [Problem("foreign_org", f"{name}: {n} rows name another org") for name, n in foreign.items() if n]
+        edges = {s.coll for s in streams if s.kind == EDGE}
+        candidates = []          # edges sharing a pair with another: the rows that may become one PostgreSQL row
+        for coll in sorted(edges):
+            pairs = await self._aql(_PAIRS, {"@c": coll})
+            for i in range(0, len(pairs), _PAIR_BATCH):
+                candidates += [edge_row(coll, e) for e in await self._aql(_OF_PAIRS, {"@c": coll, "pairs": pairs[i:i + _PAIR_BATCH]})]
+        for a, b in ((x, y) for x, y in PG_EDGE_COLL.items() if x in edges and y in edges):
+            for la, eb in await self._aql(_CROSS, {"@a": a, "@b": b}):
+                candidates += [edge_row(a, la), edge_row(b, eb)]      # a row found twice adds nothing: groups differ by their digests
+        return problems + collapsed(candidates)

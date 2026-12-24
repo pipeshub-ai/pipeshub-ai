@@ -66,16 +66,19 @@ export function createTemporaryChatSweepTask(
         TEMPORARY_CHAT_SWEEP_BATCH,
       );
       const stopAt = Date.now() + BATCH_BUDGET_MS;
-      // One chat with many files ends at the budget too, between two pages; a later pass goes on with what is left.
+      // A chat with many files ends at the budget too, between two pages. It then comes first in the next batch, where the
+      // budget doesn't cut it: its files are asked for from the start again, so it might never get to the end otherwise.
       const budget = AbortSignal.timeout(BATCH_BUDGET_MS);
-      const signal = ctx.signal
-        ? AbortSignal.any([ctx.signal, budget])
-        : budget;
       let last: ExpiredTemporaryCursor | null = null;
       for (const row of expired) {
         if (last !== null && Date.now() >= stopAt) break;
         // The runner gave this batch up: another pass may already have the rest.
         ctx.signal?.throwIfAborted();
+        const before = last;
+        const signal =
+          before === null
+            ? ctx.signal
+            : AbortSignal.any([budget, ...(ctx.signal ? [ctx.signal] : [])]);
         last = { expiresAt: row.expiresAt, id: row.id };
         result.processed += 1;
         if (!row.userId) {
@@ -112,6 +115,11 @@ export function createTemporaryChatSweepTask(
           );
           if (removed) result.deleted += 1;
         } catch {
+          if (before !== null && budget.aborted) {
+            last = before;
+            result.processed -= 1;
+            break;
+          }
           result.failed += 1;
           ctx.logger.warn(
             'Temporary chat file cleanup failed; leaving row for retry',

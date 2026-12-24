@@ -336,15 +336,14 @@ class CodeGraphMixin(PgBase):
         if current_or_system().kind != "system":
             return [None]
         orgs: set[str] = set()
-        for external in (False, True):       # active or not, internal or external, in pages of 1,000
-            after, after_id = "", ""
-            while True:
-                rows = await self._system_read(lambda tx, a=after, i=after_id, x=external: tx.fetch(
-                    "/* pipeshub:graph.system_orgs */ SELECT org_id, node_id FROM graph.system_orgs($1, $2, $3, $4, 1000)", True, x, a, i))
-                orgs.update(r[0] for r in rows)
-                if len(rows) < 1000:
-                    break
-                after, after_id = rows[-1][0], rows[-1][1]
+        after, after_id = "", ""
+        while True:      # active or not, in pages of 1,000; an extracted (external) organization is a node in its org's partition, not an org
+            rows = await self._system_read(lambda tx, a=after, i=after_id: tx.fetch(
+                "/* pipeshub:graph.system_orgs */ SELECT org_id, node_id FROM graph.system_orgs($1, $2, $3, $4, 1000)", True, False, a, i))
+            orgs.update(r[0] for r in rows)
+            if len(rows) < 1000:
+                break
+            after, after_id = rows[-1][0], rows[-1][1]
         return sorted(orgs)
 
     @contextmanager

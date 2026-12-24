@@ -147,7 +147,7 @@ def cluster(request, tmp_path_factory):
     # jit=off as CI's server (db-migrations.yml) and migrate.py's catalog check run it: the catalog views' estimates cross the
     # JIT thresholds, and compiling one such plan costs about 20 s of CPU per read of kernel.rls_violations
     subprocess.run([f"{b}/pg_ctl", "-D", str(root / "data"), "-w", "-l", str(root / "log"), "-o",
-                    f"-p {port} -k {root} -c listen_addresses=127.0.0.1 -c jit=off", "start"], check=True, capture_output=True)
+                    f"-p {port} -k {root} -c listen_addresses=127.0.0.1 -c jit=off -c max_prepared_transactions=8", "start"], check=True, capture_output=True)
     try:
         c = Cluster(b, root, port)
         if MANAGED_ADMIN:

@@ -2,6 +2,7 @@ import type {
   ConversationRepository,
   HarnessSessionRow,
   MessageDto,
+  SessionStateDto,
 } from '../../../libs/repositories/conversation/types';
 import {
   CHAT_RECORD_TYPE,
@@ -17,6 +18,10 @@ import {
   PartPoisonError,
   partVersionIdOf,
 } from '../domain/memory-parts';
+import type {
+  MemorySettings,
+  PersonalMemoryChoice,
+} from '../ports/memory-store';
 
 /** The conversation reads a chat record is made of: no write, and nothing past the repository. */
 export type ChatRecordStore = Pick<
@@ -39,6 +44,31 @@ export interface ResolvedChatCitation {
   /** Null when the record stands but that part version is no longer current: the verifier re-locates the quote. */
   block: ChatRecordBlock | null;
 }
+
+/**
+ * Whether the conversation owner's memory is on, beside the conversation's own switch (CHAT-4): the org's policy and
+ * the person's own switch. Throws when either cannot be read, so an outage never reads as "no record".
+ */
+export interface ChatMemoryAllowance {
+  allows(orgId: string, ownerId: string): Promise<boolean>;
+}
+
+/** The allowance from the org's policy (an edition binds its own; unbound, every org is personal) and the owner's switch. */
+export const chatMemoryAllowance = (
+  settings: MemorySettings,
+  choices: Pick<PersonalMemoryChoice, 'memoryOff'> | undefined,
+): ChatMemoryAllowance => ({
+  async allows(orgId, ownerId) {
+    if ((await settings.read(orgId)).mode === 'off') return false;
+    return choices === undefined || !(await choices.memoryOff(orgId, ownerId));
+  },
+});
+
+/** A chat record's id and dates: what memory's graph node holds (CHAT-3). */
+export type ChatRecordHead = Pick<
+  ChatRecord,
+  'recordId' | 'createdAt' | 'lastActivityAt'
+>;
 
 const PAGE = 200;
 /** Reads of a chat's text before giving up on one that keeps changing under them. */
@@ -68,7 +98,10 @@ const msOf = (value: Date | number | string | undefined): number | null => {
  * decided here: the audience descriptor is returned for the serve gate.
  */
 export class ChatRecords {
-  constructor(private readonly conversations: ChatRecordStore) {}
+  constructor(
+    private readonly conversations: ChatRecordStore,
+    private readonly allowance: ChatMemoryAllowance,
+  ) {}
 
   /**
    * The chat record, or null when the id names none: not a chat id, another org's, deleted, temporary, memory off,
@@ -86,12 +119,7 @@ export class ChatRecords {
     const [state] = await this.conversations.currentSessionStates(orgId, [
       sessionId,
     ]);
-    if (
-      state === undefined ||
-      !state.live ||
-      state.temporary ||
-      !state.memoryOn
-    ) {
+    if (state === undefined || !(await this.isRecord(orgId, state))) {
       return null;
     }
     const s = row.session;
@@ -114,6 +142,37 @@ export class ChatRecords {
       blocks,
       omitted,
     };
+  }
+
+  /**
+   * The chat record's id and dates, or null when the session is none (as `resolve`), without reading its messages: what
+   * memory's graph node of it holds. A store, policy or switch that cannot be read raises.
+   */
+  async head(orgId: string, sessionId: string): Promise<ChatRecordHead | null> {
+    const row = await this.conversations.findHarnessSession(sessionId, orgId);
+    if (row?.session._id !== sessionId || !mayBeChatRecord(row)) return null;
+    const [state] = await this.conversations.currentSessionStates(orgId, [
+      sessionId,
+    ]);
+    if (state === undefined || !(await this.isRecord(orgId, state))) {
+      return null;
+    }
+    return {
+      recordId: chatRecordIdOf(sessionId),
+      createdAt: msOf(row.session.createdAt),
+      lastActivityAt: row.session.lastActivityAt ?? null,
+    };
+  }
+
+  /** Live, not temporary, and memory on for the conversation, its owner and the org (CHAT-4). */
+  private async isRecord(
+    orgId: string,
+    state: SessionStateDto,
+  ): Promise<boolean> {
+    if (!state.live || state.temporary || !state.memoryOn) {
+      return false;
+    }
+    return this.allowance.allows(orgId, state.ownerId);
   }
 
   /**

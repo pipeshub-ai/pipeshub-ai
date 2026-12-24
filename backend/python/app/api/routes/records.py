@@ -31,7 +31,7 @@ from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.utils.chat_helpers import accessible_node_ids, get_enhanced_metadata
 from app.utils.error_class import error_text, log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
+from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.fetch_slack_thread import (
     _fetch_thread_records_impl,
     _resolve_slack_channel_record,
@@ -46,7 +46,7 @@ from app.utils.record_reader import (
     read_record,
     read_thread,
 )
-from app.utils.user_lookup import get_document_or_503
+from app.utils.user_lookup import get_document_or_503, refuse_failed_record_read
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -256,16 +256,12 @@ async def read_record_content(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to fetch record content",
         ) from exc
+    refuse_failed_record_read(result, record_id)
 
     if not result.get("ok") or not result.get("records"):
         # Past the access check, so a record without indexed content is
         # described rather than reported as missing.
         unindexed = (result.get("not_indexed_records") or {}).get(record_id)
-        if not unindexed and storage_failed(result, record_id):
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail="Failed to fetch record content",
-            )
         content = (
             f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=unindexed.get('preparing'), waited=unindexed.get('waited'))}"
             if unindexed else "No record found"
@@ -372,10 +368,10 @@ async def get_block_position(
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block",
         ) from exc
-    if meta is None and storage_failed(result, record_id):
-        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block")
     if meta is None:
-        # The refusal's own answer: an out-of-range link and a record the caller can't open look alike.
+        # A store failure is the retryable 503 (the reader logged it where it failed). Otherwise the refusal's own
+        # answer: an out-of-range link and a record the caller can't open look alike.
+        refuse_failed_record_read(result, record_id)
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
     position = {out: meta[key] for key, out in _POSITION_FIELDS.items() if meta.get(key) not in (None, "", [None])}
     return {"recordId": record_id, "blockIndex": block_index, **position}

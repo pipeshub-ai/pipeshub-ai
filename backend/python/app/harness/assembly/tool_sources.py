@@ -422,7 +422,9 @@ class SkillsSource:
         # extractor resolves its transport lazily, at the end of the run.
         self._transports = TransportRegistry()
         self.provenance = RunSkillProvenance(run.run_id, run.session_id)
-        manager = await build_skill_manager(env.context, self._transports, provenance=self.provenance)
+        manager = await build_skill_manager(
+            env.context, self._transports, provenance=self.provenance, pinned=run.skill_digests
+        )
         if manager is None:
             return []
         if run.skill_digests:

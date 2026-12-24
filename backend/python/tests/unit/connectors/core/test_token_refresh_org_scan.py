@@ -201,12 +201,13 @@ async def test_pg_deauth_from_a_scan_item_writes_under_the_connector_org(with_pr
     for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
         await _detached_scan(svc)
 
-    assert len(graph.updates) == 1
     org, key, collection, updates = graph.updates[0]
     assert (org, key, collection, updates["isAuthenticated"]) == ("a", "oauth-a", "apps", False)
+    assert "isActive" not in updates              # the switch-off statement; isActive follows it
     if with_producer:
+        assert len(graph.updates) == 1
         producer.send_message.assert_awaited_once()
-        assert producer.send_message.await_args.kwargs["message"]["payload"]["orgId"] == "a"
-        assert "isActive" not in updates          # the appDisabled consumer owns isActive
+        assert producer.send_message.await_args.kwargs["message"]["payload"]["orgId"] == "a"   # the consumer owns isActive
     else:
-        assert updates["isActive"] is False
+        # The bus is down: isActive is written directly, under the same mark and in the connector's org.
+        assert [(o, k, u) for o, k, _c, u in graph.updates[1:]] == [("a", "oauth-a", {"isActive": False})]

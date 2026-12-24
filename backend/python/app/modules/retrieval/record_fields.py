@@ -101,7 +101,9 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", _TICKETS,
                 description="the milestone the source sets"),
     RecordField("points", FieldKind.NUMBER, Store.TICKET, "storyPoints", _TICKETS,
-                description="the story points the source stores"),
+                description="the normalised estimate, one number per item: the source's story points, estimate or "
+                            "weight; where a source has several estimate fields it can combine them (the first one "
+                            "filled). A source's own estimate field by its exact name is an attribute"),
     RecordField("project_status", FieldKind.TEXT, Store.PROJECT, "status", _PROJECTS,
                 description="a project's, release's or iteration's status as its source names it"),
     RecordField("health", FieldKind.VALUE, Store.PROJECT, "health", _PROJECTS,
@@ -142,8 +144,10 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
 FIELD_ALIASES: dict[str, str] = {
     "issue_type": "item_type", "label": "labels", "components": "component",
     "fix_version": "release", "fix_versions": "release", "releases": "release",
-    "sprint": "iteration", "cycle": "iteration", "iterations": "iteration", "story_points": "points",
+    "sprint": "iteration", "cycle": "iteration", "iterations": "iteration",
 }
+# No alias lands a source's own field name on a field that may combine several source fields (``points``): a question
+# about that one source field would get the combined number. The source field stays reachable as an attribute.
 # ``story`` is not a record type, it is an item_type.
 RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)

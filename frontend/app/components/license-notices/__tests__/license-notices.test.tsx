@@ -83,7 +83,7 @@ describe('polling', () => {
 });
 
 describe('LicenseBanners', () => {
-  it('shows nothing with enforcement off and no key (the server says nothing applies)', () => {
+  it('shows nothing when the server says nothing applies', () => {
     for (const role of ['admin', 'member'] as const) {
       as(role);
       served.notice = notice();
@@ -239,7 +239,7 @@ describe('LicenseBanners', () => {
       served.notice = notice({ seatLimit: seats(false, until) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        `Your install has 12 active users; your license covers 10. New users can be added until ${shortDate(until)}.`,
+        `Your install has 12 active users; your license covers 10. From ${shortDate(until)}, no new users can be added and paid features stop.`,
       );
       expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
     });
@@ -249,7 +249,7 @@ describe('LicenseBanners', () => {
       served.notice = notice({ seatLimit: seats(true) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users.",
+        "Your install is over its licensed users. New users can't be added and paid features are off until you remove users or install a key with more users.",
       );
       expect(container.textContent).not.toContain('active users');
     });

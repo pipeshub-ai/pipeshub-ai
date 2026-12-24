@@ -20,74 +20,24 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from enum import Enum
 from typing import Protocol
 
-#: The scope of an attribute a domain pack defines for every source.
-ANY_SOURCE = "*"
-KEY_SEPARATOR = "/"
+# Re-exported: pack contract 1.0 and its callers import these names from here.
+from app.modules.attributes.definition import (
+    ANY_SOURCE,
+    AttributeDefinition,
+    AttributeType,
+    Visibility,
+)
+from app.modules.attributes.definition import KEY_SEPARATOR as KEY_SEPARATOR
+from app.modules.attributes.definition import InvalidAttribute as InvalidAttribute
+from app.modules.attributes.definition import attribute_key as attribute_key
+
 #: Matches returned per lookup; a lookup is a question about one attribute, not a listing.
 MAX_MATCHES = 10
 _TOKEN = re.compile(r"[a-z0-9]+")
 #: How alike a misspelt name and a label must read (difflib ratio) to be offered as the closest attribute.
 CLOSEST_CUTOFF = 0.75
-
-
-class AttributeType(str, Enum):
-    KEYWORD = "keyword"
-    NUMBER = "number"
-    DATE = "date"  # epoch ms
-
-
-class Visibility(str, Enum):
-    """Who may see an attribute's values.
-
-    RECORD: whoever may read the record. RESTRICTED: the source restricts the field
-    per user (Salesforce field-level security); such values are never indexed and
-    the attribute is never shown until field grants are synced."""
-
-    RECORD = "record"
-    RESTRICTED = "restricted"
-
-
-class InvalidAttribute(ValueError):
-    pass
-
-
-def attribute_key(scope: str, field_id: str) -> str:
-    key = f"{scope}{KEY_SEPARATOR}{field_id}"
-    if not scope or not field_id or "=" in key or any(c.isspace() for c in key):
-        raise InvalidAttribute(f"not an attribute key: {key!r}")
-    return key
-
-
-@dataclass(frozen=True)
-class AttributeDefinition:
-    """One attribute. ``origin`` is ``connector`` or ``pack:<name>``."""
-
-    key: str
-    label: str
-    type: AttributeType
-    connector_name: str
-    connector_id: str
-    origin: str = "connector"
-    description: str = ""
-    visibility: Visibility = Visibility.RECORD
-    aliases: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        scope, sep, field_id = self.key.partition(KEY_SEPARATOR)
-        if not sep:
-            raise InvalidAttribute(f"{self.key!r} has no scope")
-        attribute_key(scope, field_id)
-        if scope != self.connector_id:
-            raise InvalidAttribute(f"{self.key!r} is not scoped to its connector {self.connector_id!r}")
-        if not self.label.strip():
-            raise InvalidAttribute(f"{self.key!r} has no label")
-
-    @property
-    def field_id(self) -> str:
-        return self.key.partition(KEY_SEPARATOR)[2]
 
 
 @dataclass(frozen=True)
@@ -151,10 +101,11 @@ class AttributeCatalog:
 
     def visible(self, readable_connectors: Iterable[str]) -> list[AttributeDefinition]:
         """Definitions whose values the asker could see on some record: from a connector they read
-        (or a pack's attribute, whose values sit on records of those connectors), never a restricted one."""
+        (or a pack's attribute, whose values sit on records of those connectors), never a restricted or row-only
+        one, which stay hidden from everyone until their grant source exists."""
         readable = set(readable_connectors)
         return [d for d in self.definitions.values()
-                if d.visibility is Visibility.RECORD and (d.connector_id in readable or d.connector_id == ANY_SOURCE)]
+                if not d.fails_closed and (d.connector_id in readable or d.connector_id == ANY_SOURCE)]
 
     def search(self, text: str, readable_connectors: Iterable[str], *, limit: int = MAX_MATCHES) -> list[AttributeMatch]:
         query = _tokens(text)

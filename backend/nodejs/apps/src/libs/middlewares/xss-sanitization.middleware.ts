@@ -176,13 +176,20 @@ interface QuestionField {
   holders: ReadonlyMap<object, readonly string[]>;
 }
 
-/** MCP tools with a free-text argument typed for chat or search, and its name.
- *  `pipeshub_grep`'s pattern is exact text to find, such as `List<String>`. */
-const MCP_QUESTION_TOOLS = new Map([
-  ['pipeshub_chat', 'query'],
-  ['pipeshub_search', 'query'],
-  ['pipeshub_search_entities', 'query'],
-  ['pipeshub_grep', 'pattern'],
+/** MCP tools with free-text arguments typed for chat or search, and their names.
+ *  `pipeshub_grep`'s pattern is exact text to find, such as `List<String>`. The
+ *  code tools take the same fields as their routes in SEARCH_QUESTION_ROUTES:
+ *  checked here, `<module>` in a traceback or `on_delete=` in Django code was
+ *  refused on /mcp before the exempt route was ever called. */
+const MCP_QUESTION_TOOLS = new Map<string, readonly string[]>([
+  ['pipeshub_chat', ['query']],
+  ['pipeshub_search', ['query']],
+  ['pipeshub_search_entities', ['query']],
+  ['pipeshub_grep', ['pattern']],
+  ['pipeshub_code_search', ['pattern', 'path']],
+  ['pipeshub_code_semantic_search', ['query']],
+  ['pipeshub_code_read', ['qualified_name', 'file_path']],
+  ['pipeshub_code_outline', ['file_path']],
 ]);
 
 /**
@@ -311,12 +318,9 @@ function findQuestionField(req: Request): QuestionField | undefined {
       );
       return holders.size > 0 ? { holders } : undefined;
     }
-    if (!MCP_QUESTION_TOOLS.has(params.name)) {
-      return undefined;
-    }
-    const field = MCP_QUESTION_TOOLS.get(params.name) as string;
-    return isPlainObject(args) && typeof args[field] === 'string'
-      ? { holders: new Map([[args, [field]]]) }
+    const fields = MCP_QUESTION_TOOLS.get(params.name);
+    return fields !== undefined && isPlainObject(args)
+      ? { holders: new Map([[args, fields]]) }
       : undefined;
   }
 

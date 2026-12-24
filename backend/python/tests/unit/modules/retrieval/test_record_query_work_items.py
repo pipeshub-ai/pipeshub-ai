@@ -115,7 +115,7 @@ def test_every_project_field_is_a_property_the_project_model_writes() -> None:
 
 def test_other_names_of_fields_and_record_types_fold_to_the_declared_ones() -> None:
     assert canonical_field("Sprint") == "iteration" and canonical_field("fix_version") == "release"
-    assert canonical_field("story_points") == "points" and canonical_field("issue_type") == "item_type"
+    assert canonical_field("issue_type") == "item_type"
     for alias in ("issue", "Issue", "ticket"):
         assert canonical_record_type(alias) == "TICKET"
     assert canonical_record_type("story") == "STORY"  # an item_type, never a record type
@@ -123,18 +123,35 @@ def test_other_names_of_fields_and_record_types_fold_to_the_declared_ones() -> N
         canonical_field("colour")
 
 
+def test_story_points_is_a_source_field_name_and_not_another_name_of_points() -> None:
+    # points is the normalised estimate and may come from another estimate field, so a question about the source's
+    # own story point field must not land on it; the name is looked up as an attribute instead.
+    with pytest.raises(ValueError, match="unknown field 'story_points'"):
+        canonical_field("story_points")
+    query = q(describe=["story_points"])
+    assert query.describe == ["story_points"] and query.attribute_lookups == ["story_points"]
+    with pytest.raises(ValidationError, match="unknown field 'story_points'"):
+        q(aggregate={"op": "sum", "field": "story_points"})
+
+
+def test_points_is_described_as_the_normalised_estimate_that_may_combine_fields() -> None:
+    description = FIELDS["points"].description
+    assert "the story points the source stores" not in description
+    assert "normalised estimate" in description and "combine" in description
+
+
 def test_a_query_reads_aliases_as_stored_and_pushes_the_record_type_down() -> None:
     query = q(where=[{"field": "record_type", "in": ["ticket", "issue"]},
                      {"field": "state_category", "in": ["Not started", "in-progress"]},
                      {"field": "sprint", "in": ["S1"]}],
-              aggregate={"op": "sum", "field": "story_points"}, group_by={"field": "fix_versions"},
+              aggregate={"op": "sum", "field": "points"}, group_by={"field": "fix_versions"},
               describe=["state_category"], sort="target_date desc")
     assert [c.field for c in query.where] == ["record_type", "state_category", "iteration"]
     assert query.where[0].in_ == ["TICKET", "TICKET"]
     assert query.where[1].in_ == ["not_started", "in_progress"]
     assert query.aggregate.field == "points" and query.group_by.field == "release"
     assert query.describe == ["state_category"] and query.sort == "target_date desc"
-    assert pushdown(query) == {"record_types": ["TICKET", "TICKET"], "state_categories": [["not_started", "in_progress"]],
+    assert pushdown(query) == {"record_types": ["TICKET"], "state_categories": [["not_started", "in_progress"]],
                                "lists": [{"property": "iterations", "values": ["S1"]}]}
 
 

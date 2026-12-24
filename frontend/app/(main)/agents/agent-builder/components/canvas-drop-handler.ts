@@ -18,6 +18,7 @@ import {
 } from '../sidebar-mcp-utils';
 import { applyAutoConnectToEdges } from '../connection-rules';
 import { resolvePremiumDropPosition } from '../drop-position';
+import { PALETTE_GROUP_ROWS } from '../sidebar-utils';
 
 type SetNodes = React.Dispatch<React.SetStateAction<Node<FlowNodeData>[]>>;
 type SetEdges = React.Dispatch<React.SetStateAction<Edge[]>>;
@@ -96,6 +97,27 @@ type DropContext = {
 /** The part of a drop event the handler reads, so a tap can stand in for a drag. */
 type DropEventLike = { preventDefault: () => void; dataTransfer: { getData: (key: string) => string } };
 
+/** Adds each row as its own "+" would. One that is on the canvas already is passed over, and said only when nothing was added. */
+function dropPaletteRows(rows: Record<string, string>[], ctx: DropContext): void {
+  let nodes = ctx.nodes;
+  const refusals: string[] = [];
+  for (const row of rows) {
+    handleFlowCanvasDrop(
+      { preventDefault: () => {}, dataTransfer: buildTapDropPayload(row) },
+      {
+        ...ctx,
+        nodes,
+        setNodes: (u) => {
+          nodes = typeof u === 'function' ? u(nodes) : u;
+          ctx.setNodes(u);
+        },
+        onError: (message) => refusals.push(message),
+      }
+    );
+  }
+  if (nodes === ctx.nodes && refusals.length > 0) ctx.onError?.(refusals[0]);
+}
+
 /** Call from onDrop with event + deps */
 export function handleFlowCanvasDrop(
   event: DropEventLike,
@@ -103,6 +125,13 @@ export function handleFlowCanvasDrop(
 ): void {
   if (ctx.readOnly) return;
   event.preventDefault();
+
+  // Not a group card with fewer entries: the builder fills a group card up with the whole list.
+  const groupRows = event.dataTransfer.getData(PALETTE_GROUP_ROWS);
+  if (groupRows) {
+    dropPaletteRows(parseJson<Record<string, string>[]>(groupRows, []), ctx);
+    return;
+  }
 
   const type = event.dataTransfer.getData('application/reactflow');
   const connectorId = event.dataTransfer.getData('connectorId');
@@ -189,8 +218,11 @@ export function handleFlowCanvasDrop(
         (existingToolsetNode.data.config?.availableTools as typeof normalizedTools) || existingTools;
       const mergedAvail = mergeToolsByKey(existingAvail, normalizedTools);
       const existingNames = new Set(existingTools.map((t) => t.fullName || t.name));
+      // Only what the drop selects, as for a new node: on a service account agent that leaves out the tools that
+      // list people, which are added one at a time.
+      const dropped = new Set(selectedTools);
       const newTools = normalizedTools.filter(
-        (t) => !existingNames.has(t.fullName) && !existingNames.has(t.name)
+        (t) => dropped.has(t.name) && !existingNames.has(t.fullName) && !existingNames.has(t.name)
       );
       if (newTools.length > 0) {
         ctx.setNodes((nds) =>
@@ -769,7 +801,9 @@ export function handleFlowCanvasDrop(
     }
   }
 
-  const fallbackId = `${type}-${Date.now()}`;
+  let fallbackId = `${type}-${Date.now()}`;
+  // Two connectors of one name have one type, and a searched group adds them in the same moment.
+  if (nodes.some((n) => n.id === fallbackId)) fallbackId += `-${nodes.length}`;
   appendNodeWithAutoConnect({
     id: fallbackId,
     type: 'flowNode',

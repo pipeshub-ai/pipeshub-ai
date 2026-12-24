@@ -6,15 +6,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 
+from app.services.permissions import mode
 from app.services.permissions.generation import (
     ENABLED_KEY,
     current_generation,
-    init_scope_generation,
 )
-from app.services.permissions.mode import ENV_SCOPE_FIELDS
+from app.services.permissions.generation import (
+    init_scope_generation as _init,
+)
 from app.services.permissions.scope_fields import (
     ENV_SCOPE_GENERATION,
     UNAVAILABLE_GENERATION,
@@ -28,7 +31,14 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 log = logging.getLogger("t")
-ON, OFF = {ENV_SCOPE_FIELDS: "on"}, {}
+#: A process of a release with the fields on, and one of an older release, where they were off unless asked for: both still meet one shared
+#: state during an upgrade or a roll-back.
+ON, OFF = {"fields": "on"}, {}
+
+
+async def init_scope_generation(config: object, logger: logging.Logger, env: dict[str, str]) -> int | None:
+    with patch.object(mode, "SCOPE_FIELDS_ON", env.get("fields") == "on"):
+        return await _init(config, logger, env)  # type: ignore[arg-type]
 
 
 @pytest.fixture(autouse=True)

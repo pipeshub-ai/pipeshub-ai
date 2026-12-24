@@ -190,6 +190,7 @@ class TestTheDefaultIsOneSearch:
         assert once.await_count == 1
         assert out is once.return_value
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_a_narrowing_without_chunks_runs_the_search_once(self, service) -> None:
         with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=_narrowing(values=["v1", "v2"]))):
@@ -200,6 +201,7 @@ class TestTheDefaultIsOneSearch:
 
 
 class TestChunksRunOneSearchEach:
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_each_chunk_is_a_search_under_the_same_filter_with_its_own_ids(self, service) -> None:
         narrowing = _narrowing(values=["v1", "v2"], chunks=[["v1", "v2"], ["v3"], ["v4", "v5"]])
@@ -211,6 +213,7 @@ class TestChunksRunOneSearchEach:
         assert all(c.kwargs["must"]["orgId"] == "o1" for c in calls)
         assert all(c.kwargs.get("should") == calls[0].kwargs.get("should") for c in calls)
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_the_first_chunk_is_the_first_search_even_if_values_differ(self, service) -> None:
         narrowing = _narrowing(values=["ignored"], chunks=[["c1"], ["c2"]])

@@ -377,6 +377,46 @@ describe('Storage routes log each failure once, with the vendor code and never i
       expect(otherLinesAtInfoOrAbove(r.lines)).to.deep.equal([])
       expect(written(r.lines)).to.not.contain(home)
     })
+
+    // Only a file that is not there is a 404: a reader takes a 404 as "the document is gone". Any other failure to
+    // open it is the disk failing, a 500 like a failed vendor read.
+    const failOpen = (code: string): void => {
+      const open = fs.openSync
+      sinon.stub(fs, 'openSync').callsFake(((file: fs.PathLike, ...rest: unknown[]) => {
+        if (String(file).endsWith('.pdf')) throw Object.assign(new Error(`${code}: ${String(file)}`), { code })
+        return (open as (...a: unknown[]) => number)(file, ...rest)
+      }) as typeof fs.openSync)
+    }
+
+    it('a stored file the open answers ENOENT for is one WARN not_found; no path on any line', async () => {
+      const id = await stored()
+      failOpen('ENOENT')
+
+      const r = await send('GET', `/internal/${id}/download`)
+
+      expect(r.status).to.equal(404)
+      const failure = failureLines(r.lines)
+      expect(failure.map((x) => [level(x), x.error_class])).to.deep.equal([['warn', 'not_found']])
+      expect(causeOf(failure[0]!)).to.deep.equal({ code: 'ENOENT' })
+      expect(written(r.lines)).to.not.contain(home)
+    })
+
+    for (const code of ['EACCES', 'EPERM', 'EMFILE', 'ENFILE', 'EIO', 'EBUSY']) {
+      it(`a stored file the open fails with ${code} for is a 500, never a 404, whose cause is the OS code; no path on any line`, async () => {
+        const id = await stored()
+        failOpen(code)
+
+        const r = await send('GET', `/internal/${id}/download`)
+
+        expect(r.status).to.equal(500)
+        const failure = failureLines(r.lines)
+        expect(failure).to.have.length(1)
+        expect(failure[0]!.status).to.equal(500)
+        expect(causeOf(failure[0]!)).to.deep.equal({ code })
+        expect(otherLinesAtInfoOrAbove(r.lines)).to.deep.equal([])
+        expect(written(r.lines)).to.not.contain(home)
+      })
+    }
   })
 
   describe('a write that succeeds', () => {

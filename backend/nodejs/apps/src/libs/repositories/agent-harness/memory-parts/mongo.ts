@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { ClientSession } from 'mongoose';
 import { idOperator } from '../../id-filter-guard/mongo';
 import { MongoUnitOfWork, sessionOf } from '../../mongo';
@@ -114,8 +115,9 @@ export class MongoPartRegistry implements PartRegistry {
         return before !== undefined && holderCurrent(before, item);
       });
       const missing = await this.withoutContent(orgId, unchanged);
-      if (missing.length > 0)
-        await this.ensureContents(orgId, missing, undefined);
+      // Its holder is written again too (by revision, as any put): a repair that found it without content deletes it
+      // only while it holds the repair's claim, which this rewrite drops, and a holder it already deleted comes back.
+      if (missing.length > 0) await this.putStandalone(orgId, missing);
       if (plan.changed.size > 0)
         await this.putStandalone(orgId, [...plan.changed.values()]);
       return;
@@ -345,8 +347,16 @@ export class MongoPartRegistry implements PartRegistry {
       { $project: { _id: 1, contentKey: 1 } },
     ]);
     if (lost.length === 0) return { parts, holders: 0 };
-    // Checked again at the delete: a holder a sync replaced since the scan names other content, and content a put wrote
-    // back since is there again; neither is deleted.
+    // Claimed, then checked again, then deleted only while still claimed. A put that writes a holder's content back
+    // then rewrites the holder, which drops the claim: so a put that lands after the check keeps its holder (or puts
+    // back one already deleted), and one before it is seen by the check. A holder a sync replaced since the scan names
+    // other content and is not claimed.
+    const claim = randomUUID();
+    const ids = lost.map((h) => h._id);
+    await AgentMemoryPartHolderModel.updateMany(
+      { $or: lost.map((h) => ({ _id: h._id, contentKey: h.contentKey })) },
+      { $set: { repairClaim: claim } },
+    );
     const stillMissing = new Set(
       await this.missingContentKeys(
         orgId,
@@ -354,10 +364,20 @@ export class MongoPartRegistry implements PartRegistry {
       ),
     );
     const doomed = lost.filter((h) => stillMissing.has(h.contentKey));
-    if (doomed.length === 0) return { parts, holders: 0 };
-    const { deletedCount } = await AgentMemoryPartHolderModel.deleteMany({
-      $or: doomed.map((h) => ({ _id: h._id, contentKey: h.contentKey })),
-    });
+    const { deletedCount } =
+      doomed.length === 0
+        ? { deletedCount: 0 }
+        : await AgentMemoryPartHolderModel.deleteMany({
+            $or: doomed.map((h) => ({
+              _id: h._id,
+              contentKey: h.contentKey,
+              repairClaim: claim,
+            })),
+          });
+    await AgentMemoryPartHolderModel.updateMany(
+      { _id: { $in: ids }, repairClaim: claim },
+      { $unset: { repairClaim: 1 } },
+    );
     return { parts, holders: deletedCount };
   }
 

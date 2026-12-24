@@ -625,6 +625,7 @@ describe('License page: the subscription', () => {
     seats: 25,
     currentPeriodEnd: '2027-11-28T10:00:00.000Z',
     cancelAtPeriodEnd: false,
+    renewalSeats: null,
     licenseExpiresAt: iso(30),
     ...over,
   });
@@ -651,7 +652,27 @@ describe('License page: the subscription', () => {
     type('Number of users', '30');
     click('Change seats');
     await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30));
-    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed. The new key is installed.' }));
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
+  });
+
+  it('says when fewer seats start, and lets the admin take the decrease back', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.changeSeats.mockResolvedValue({ subscription: sub({ renewalSeats: 10 }), ...installed('pro') });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    expect(screen.getByText(/Fewer users: starts at the next renewal, with no credit/)).toBeTruthy();
+    type('Number of users', '10');
+    click('Change seats');
+    const goesDown = 'The number of users goes down to 10 on November 28, 2027. Until then you keep the seats you paid for.';
+    expect(await screen.findByText(goesDown)).toBeTruthy();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: goesDown }));
+    expect(screen.getByText('25 users, billed Yearly')).toBeTruthy();
+
+    api.changeSeats.mockResolvedValue({ subscription: sub(), ...installed('pro') });
+    type('Number of users', '25');
+    click('Change seats');
+    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(25));
+    await waitFor(() => expect(screen.queryByText(goesDown)).toBeNull());
   });
 
   it('words a seat count below the people holding seats', async () => {

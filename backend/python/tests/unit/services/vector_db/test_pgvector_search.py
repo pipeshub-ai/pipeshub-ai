@@ -24,7 +24,8 @@ from app.services.vector_db.pgvector.visibility import Scope
 from tests.support.eventually import done_without_waiting
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
+    from contextlib import AbstractAsyncContextManager
 
 T = Tuning()
 N = T.n_e0
@@ -339,7 +340,7 @@ def test_every_statement_of_the_dense_path_pins_the_org_the_collection_and_the_s
     for sql in (validate._BOUNDS, validate._NEXT):
         assert "p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3" in sql
     assert "m.org_id = $1" in dense.exact_sql(query()) and "m.collection_id = $2" in dense.exact_sql(query())     # the membership probe too
-    for sql in (validate._LOAD, validate._SAVE, validate._FAIL):
+    for sql in (validate._LOAD, validate._SAVE, validate._CLAIM):
         assert "org_id" in sql and "$1" in sql
 
 
@@ -451,12 +452,79 @@ async def test_a_check_stops_taking_samples_after_its_deadline_and_never_sets_th
             assert opts["timeout_ms"] == 60_000                      # per statement, and never above the org's limit
             return await fn(Tx())
 
+        def uow(self, **opts: object) -> AbstractAsyncContextManager[Tx]:
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def one() -> AsyncIterator[Tx]:
+                assert opts["timeout_ms"] == 60_000                  # per statement, and never above the org's limit
+                yield Tx()
+
+            return one()
+
     assert await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=5) is None          # no exact neighbours: no verdict, 5 samples read
     assert sum("check_next" in s for s in seen) == 5 and not any("statement_timeout" in s for s in seen)
     seen.clear()
     monkeypatch.setattr(validate, "CHECK_DEADLINE_S", -1)
     await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=50)
     assert not any("check_next" in s for s in seen)                                                   # the deadline had passed: no sample started
+
+
+@pytest.mark.asyncio
+async def test_a_check_runs_once_and_its_deadline_starts_before_its_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claim's lease covers one attempt: a conflict ends the check (no re-run of its scans), and time spent on the pool, the slot
+    and the bounds counts against the deadline."""
+    from contextlib import asynccontextmanager
+
+    from app.core.db import KernelDB, SerializationConflict
+
+    clock = [0.0]
+    monkeypatch.setattr(validate, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    seen: list[str] = []
+
+    class Tx:
+        def __init__(self, conflict: bool) -> None:
+            self.conflict = conflict
+
+        async def fetchval(self, sql: str, *args: object) -> int:
+            if self.conflict:
+                raise SerializationConflict("could not serialize access")
+            return 1
+
+        async def fetchrow(self, sql: str, *args: object) -> object:
+            seen.append(sql)
+            if "min(" in sql:
+                clock[0] += validate.CHECK_DEADLINE_S + 1                      # a slow bounds read
+                return (1, 100)
+            return {"point_sk": 1, "v": "[1]"}
+
+        async def fetch(self, sql: str, *args: object) -> list:
+            return []
+
+    class Db:
+        def __init__(self, conflict: bool = False) -> None:
+            self.conflict, self.attempts = conflict, 0
+
+        @asynccontextmanager
+        async def uow(self, **opts: object) -> AsyncIterator[Tx]:
+            assert opts["timeout_ms"] == validate.CHECK_STATEMENT_MS
+            self.attempts += 1
+            yield Tx(self.conflict)
+
+        async def run(self, fn, **opts: object) -> object:
+            return await KernelDB.run(self, fn, **opts)                      # the runtime's own re-run on a conflict
+
+    db = Db(conflict=True)
+    with pytest.raises(SerializationConflict):
+        await validate.bit_recall(db, T, ORG, 1, 1, 8, "cosine", samples=5)
+    assert db.attempts == 1                                                  # not re-run past the claim's lease
+    assert await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=5) is None
+    assert not any("check_next" in s for s in seen)                          # the bounds read used up the deadline: no sample started
+    assert validate.CHECK_LEASE_S >= validate.CHECK_DEADLINE_S + 4 * validate.CHECK_STATEMENT_MS / 1000      # and the save's statement
+    db = Db(conflict=True)
+    with pytest.raises(SerializationConflict):
+        await validate.save(db, ORG, 1, 0.99, 5)
+    assert db.attempts == 1                                                  # the save is one attempt too: inside the lease
 
 
 @pytest.mark.asyncio

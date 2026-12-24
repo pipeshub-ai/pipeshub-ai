@@ -52,7 +52,7 @@ RECORD_PROPERTIES = frozenset({
     "isDependentNode", "isDirty", "isInternal", "isLatestVersion", "isPlaceholder", "isShared",
     "isVLMOcrProcessed", "lastEntityExtractionTimestamp", "lastExtractionTimestamp", "lastIndexTimestamp",
     "lastRepublishedAt", "lastSyncTimestamp", "md5Checksum", "mimeType", "orgId", "origin", "parentNodeId",
-    "parseNowAt", "parseNowReason", "parseNowRev", "parseNowStatus", "parsingStatus", "previewRenderable",
+    "parseNowAt", "parseNowReason", "parseNowRev", "parseNowStatus", "parsingStatus", "pendingVersionRunId", "previewRenderable",
     "processingStartedAt", "propsGen", "propsSet", "propsSrc", "propsVer", "purgeAttempts", "purgeLastError",
     "purgeLastFailedAt", "pushOrigin", "queuedAtTimestamp", "rateLimitedSince", "reason", "recordGroupId", "recordName",
     "recordProps", "recordType", "republishCount", "restoredAtTimestamp", "retryNotBefore",

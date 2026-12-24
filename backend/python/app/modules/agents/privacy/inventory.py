@@ -116,6 +116,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/connectors/sources/linear/source_reconciler.py": Site(SiteClass.NOT_MODEL, 1, "Linear API pagination"),
     # docling_models.complete(directory, mode) checks that the model files are on disk; it sends nothing anywhere.
     "app/modules/parsers/pdf/docling_processor.py": Site(SiteClass.NOT_MODEL, 1, "a check that the Docling model files exist"),
+    "app/ai_mode/prefetch.py": Site(SiteClass.NOT_MODEL, 2, "the same check, for the prefetch --check command"),
 }
 
 

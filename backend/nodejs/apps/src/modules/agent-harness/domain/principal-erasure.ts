@@ -28,6 +28,7 @@ export const ORG_ERASURE_STEPS = [
 
 export const USER_ERASURE_STEPS = [
   'journal_transfers',
+  'owner_workspaces',
   'unsent_uploads',
   'control_plane',
   'cost_ledger',
@@ -61,6 +62,12 @@ export interface PrincipalErasureJob {
   /** User: the conversations moved to an admin, and how many are journaled. */
   transfers: OwnerTransfer[];
   journaled: number;
+  /**
+   * Which request the job is at: every `requestOrg` that creates it and every `requestUser` gives it a new random id,
+   * so a pass that read the job before a later request (which may add no transfers, or recreate a job that was
+   * removed) neither writes its progress nor removes it. Null on a job stored before it was kept.
+   */
+  incarnation: string | null;
   counts: Record<string, number>;
   /** State the org's erasure steps keep on the job beyond these fields (`HarnessEdition.orgErasure`); null: none. */
   extension: Readonly<Record<string, unknown>> | null;
@@ -113,6 +120,7 @@ export const ORG_STORE_COVERAGE: Readonly<Record<string, OrgStoreCoverage>> = {
   chatSessionMessages: 'org_stores',
   chatAnswerClosures: 'org_stores',
   redactedRecords: 'org_stores',
+  citationVerifications: 'org_stores',
   citations: 'org_stores',
   conversations: 'org_stores',
   agentconversations: 'org_stores',

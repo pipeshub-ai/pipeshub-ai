@@ -22,6 +22,60 @@ The same `ScopeFilter` that admits a vector point admits a document: `scope_expr
 Inherited access is stored as the container id, so a re-share writes nothing. A record that cannot be stamped exactly is
 written `legacy`, which no filter admits. Every `RecordIndex` read takes a `ScopeFilter`; there is no unscoped read.
 
+A query names one of three sets of the same filter (`RecordIndexQuery.arm`): `ADMITTED` (the stamps decide and admit),
+`UNDECIDED` (the stamps cannot decide: a connector not current, a path under a pending root, a container connector being
+synced or blocked, a `legacy` or stale document) and `CANDIDATES`, their union. `scope_expr.stamp_admits`, `stamp_hides` and
+`undecided` partition every document (`test_scope_partition.py`); the undecided ones are admitted by the graph, so a count is
+exact from the index alone only when the connector is `app_is_exact` and its undecided count is 0, and otherwise is the
+admitted count plus the graph's answer on the undecided ids.
+
+### Who writes the scope part
+
+Writes are split. A document's attributes are written by the record index backfill; its scope part
+(`SCOPE_PART_KEYS`: the stamp, path, scopes, version, generation and membership) is written by the backfill only for the
+documents it inserts, and after that only by the scope jobs, under `scopeFence` (a write carries its start time in microseconds
+and is refused where the stored fence is as new or newer):
+
+- **Insert, then settle (the seqlock).** The backfill inserts every new document on the stale marker (`legacy`, version 0),
+  so a run that stops after the insert leaves work the sweep finds, never a stamp nobody checked. A document already there keeps
+  its scope part, and a retry of the page leaves it alone. The backfill reads the connector's structure generation, unsafe mark
+  and pending roots before it reads a page from the graph, again after, and a third time once the insert has landed. If all
+  three agree and no root is pending, the documents this page inserted take the stamps it read, in one write fenced just above
+  the insert's fence and matched to the insert's own token: it lands on the marker the page inserted, never on a stamp a scope
+  job wrote since, nor on a document another writer deleted and inserted again. Otherwise, or if that write does not finish,
+  they stay on the marker until the sweep stamps them. So does a record whose access could not be read (a failed graph read,
+  or one that moved between two reads): only a refusal by the stamp rules is settled as one. A document another writer
+  inserted first keeps that writer's scope part and takes this write's attributes.
+- **Rewrite.** `ScopeRewriteJob` stamps the documents of a rewritten subtree after its vector points, under the same epoch
+  checks, reads them back, and leaves the root pending if any did not end exact. A change that names no structure but
+  changes a named stamp keeps the root too.
+- **Back-fill.** Each page of `ScopeBackfill` stamps the page's documents as well.
+- **Sweep.** `ScopeSweep` (every 300 s in the indexing service) back-fills a connector never back-filled for this
+  version and generation, up to 60 s of pages per pass, and then stamps the documents of current connectors that carry no stamp
+  of this version and generation (`unstamped_ids`, 2,000 per pass), under the connector's lease. A connector whose step
+  failed, that one included, is not tried again until its backoff has passed.
+
+`RecordIndexScope` (`app/modules/record_index/scope_target.py`) is the one writer: per record it writes only documents that
+exist, reads each back, re-reads the graph, and gives a record up to three rounds; whatever is still wrong ends on the stale
+marker, and a marker that does not land raises. The writers are on by default (`permissions.mode.SCOPE_FIELDS_ON`, a constant).
+
+### Rolling upgrade
+
+The release that turns the writers on runs, during a rolling upgrade, beside processes of the previous release. Those processes
+track no structural change, and nothing tells the new ones when the last of them has stopped. So the sweep's first pass can
+finish while an old process still moves records without marking the connector stale, and those stamps stay stale after the
+rollout ends: switching a connector to `scopes` does not by itself start a new pass. While the filter mode is `legacy` (the
+default), nothing reads the stamps and this costs nothing. Before you turn on scoped reads, for a connector or the deployment:
+
+1. Wait until the rollout has finished and no pod of the previous release is running. Do not set `ACL_FILTER_MODE=scopes` in
+   the same upgrade that brings this release.
+2. Set `ACL_SCOPE_GENERATION` above the current generation and restart the services. Every stamp of an older generation is
+   stale, so each connector is served legacy until the sweep has finished a new pass for it.
+3. Then switch to `scopes`.
+
+If you switched before doing step 2, do it now: until then a stamp left stale by the rollout can leave a readable record out of
+scoped results. Scoped search still checks every hit against the graph, so a stale stamp costs recall, never access.
+
 ## Backends
 
 `IVectorDBService.record_index()` returns the backend's index, or None. Capabilities: `exact_count`, `facets` (exact
@@ -38,20 +92,52 @@ Qdrant (`qdrant/record_index.py`), configured from a measured run at 1M records:
 
 ## Attribute catalog
 
-`app/modules/record_index/catalog.py`. A definition has a key, label, type (keyword, number, date), source, origin
-(`connector` or `pack:<name>`), description, aliases and visibility (`record`, or `restricted` for per-user field security,
-never indexed until field grants exist). Persisted per org and scope under `/services/recordIndex/catalog/<org>/<scope>/`
-through `ConfigurationService`, as pages of 500 definitions in key order (`CATALOG_PAGE_SIZE`): a page stays near 150 KB, so a
-source with thousands of fields fits every key-value store, etcd's 1.5 MiB request limit included. A sync writes only the pages
-that changed and deletes the pages past the new last one; one whose fields did not change writes nothing.
+The definition is `app/modules/attributes/definition.py` (re-exported from `app/modules/record_index/catalog.py`). It merges
+this catalog's definition with the record-metadata property (`app/modules/attributes/adapters.py`): key, label, type
+(keyword, number, date, bool, enum, person, reference, text), source, origin (`connector`, `pack:<name>`, `org`,
+`discovered`), description, aliases and visibility (`record`, or `restricted` for per-user field security), plus claim
+methods, cardinality, value class, enum options, capabilities, applicability contexts, `row_only`, `volatile`, values chunk,
+status and a catalog-assigned `key_epoch`. Restricted and row-only definitions fail closed: never indexed, never listed,
+until their grant source exists. Keys follow `app/modules/attributes/keys.py` (unfrozen); the registry's `*/` keys are in
+`app/modules/attributes/core_keys.py`.
 
-The pages of one scope are not written together. While a save of a scope over 500 fields is between two page writes, a
-field added or removed before the last page moves definitions across a page boundary, so a reader in that window may miss
-one (or see one twice, which the catalog's keys absorb). That costs one describe during that sync, and the next read sees
-every definition. Follow-up, due when attributes become filters and a missed definition would change an answer:
-write each save as a new generation of pages, then flip one pointer key that readers follow, and delete the old generation
-after it, so every reader sees one whole snapshot. Until then the window is left as it is: the pointer would add a read to
-every describe and a sweep for generations a crash leaves behind, on stores with no multi-key transaction.
+**v1 store** (`record_index/stores.py`, what the Jira sync writes and describe reads today): pages of 500 definitions under
+`/services/recordIndex/catalog/<org>/<scope>/`, rewritten in place, so a reader between two page writes can miss a
+definition.
+
+**v2 store** (`app/modules/attributes/catalog_store.py`, `GenerationalCatalogStore`): each save is a new generation of
+immutable pages under `/services/attributeCatalog/v2/<org>/<scope>/g/<generation>/`, at most 500 definitions and
+`CATALOG_PAGE_MAX_STORED_BYTES` as stored (the store's ASCII `json.dumps`, so non-ASCII text counts as its escapes,
+then hex ciphertext; etcd refuses a request past 1.5 MiB), then one
+`compare_and_set_config` swaps the scope's `pointer`, so a reader sees one whole save. An unchanged save writes nothing. A
+generation the pointer left, or one never pointed at, is deleted `CATALOG_GC_GRACE_S` after it stopped being current or was
+created. Pages are created, never overwritten (`create_config_if_absent`). Delete safety comes from the pointer's
+compare-and-set, not from clocks: before its first delete `collect` swaps the pointer it read to the same pointer with
+`fence` one higher and deletes only if that swap wins, so a save that read the older pointer can no longer publish, and
+a save that published first makes the fence lose and nothing is deleted. The grace only spares a reader still on a
+generation the pointer left. A save that changes a projection-shaping field bumps that key's epoch in the generation the swap publishes: each
+row carries its epoch, and the pointer holds only a scope-wide `epoch_floor` (the highest epoch of any removed key), so
+it stays a few kilobytes whatever the key count or churn; while a save that closes keys is in flight it also holds their
+`closing` list, at most `CATALOG_CLOSING_MAX_STORED_BYTES` (64 KB) as stored. A key new to the scope starts above the floor, so one that
+comes back is always bumped; the first v2 save compares with the v1 pages. A key over `MAX_KEY_CHARS` is left out of
+the save and counted (`attribute_catalog.keys_refused`); the rest of the scope is saved. A scope with no v2 pointer is
+read from v1, and a v2 save also rewrites the v1 pages while a v1-only release may be rolled back to, leaving out every
+restricted or row-only definition: a v1 reader cannot honour either. v1 moves in the safe direction first: before the
+swap it is narrowed to definitions plain in both the old and the new generation, and it gains the ones a save made plain
+only after the swap, so a crash or failed write never leaves v1 more open than v2. The narrow checks that the pointer has
+not moved before and after its write; when another save moved it, that save's closed fields may be missing from the write,
+so v1 is rewritten from the newest generation and the save starts over. A save that closes a key the current generation
+has plain first lists it in the pointer's `closing`; every v1 write leaves those keys out until a swap publishes a
+generation (and drops the list), so another save writing v1 from the older generation cannot reopen a key after the
+narrowing. A list past its 64 KB budget is written as `["*"]`, and every v1 write then leaves out every key until the
+swap. v1 pages are bounded by stored bytes as well as rows. Parsed generations
+are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, with the claim writers.
+
+Values are compared in one form on every path: `app/modules/attributes/canonical.py` (NFC, trimmed, case by field kind),
+used by the document builder and the graph evaluator alike, always on the whole value. Only the index's stored term is
+bounded: a value over 256 characters is stored as a prefix plus a digest of the whole (`index_keyword`), so two long
+values that share a prefix stay two terms. Attribute keys are at most `MAX_KEY_CHARS` (512) encoded characters;
+a longer one is refused with `KeyTooLong`.
 
 The model never sees a listing. `find_records` `describe` with a name that is not a declared field looks it up: at most 10
 matches, only from connectors the asker reads, each labelled with its source.
@@ -124,4 +210,12 @@ and field-list read, like Jira Cloud's.
 | Index counts equal graph counts on the demo fixture | `tests/integration/record_index/test_qdrant_record_index.py` |
 | No record or attribute visible without a grant or readable record; restricted fields excluded | catalog, document and integration tests |
 | A store without a record index still constructs and returns None | `tests/unit/services/vector_db/test_record_index_stores.py` |
+| Admitted, undecided and hidden partition every document; the store's sets equal the reference | `tests/unit/services/vector_db/test_scope_partition.py`, `tests/integration/vector_db/test_record_index_scope_qdrant.py` |
+| Answers equal the graph's for every viewer, settled and at every step of a rewrite, back-fill, sync and insert | `tests/permissions/test_record_index_parity.py` (and on Qdrant, the integration file above) |
+| An insert racing a structural change is stale, not wrong; a stale document is stamped by the sweep | `tests/unit/modules/record_index/test_access_and_backfill.py`, `test_record_index_parity.py` |
+| Fenced, read-back stamping; a marker that does not land raises | `tests/permissions/test_record_index_scope_target.py` |
 | Contract: the example meets it, supported majors are pinned with no clock read, alias collisions never drop a pack | `test_pack_contract.py`, `test_packs.py` |
+| Contract 1.1: namespaced keys, relations through an access-checked view | `tests/unit/modules/attributes/test_pack_contract_1_1.py` |
+| Index and graph evaluator decide every membership pair alike | `tests/unit/modules/attributes/test_canonical_parity.py` |
+| The key grammar's golden table | `tests/unit/modules/attributes/test_keys.py` |
+| v2 catalog: whole snapshots, swap races, GC, epochs, v1 fallback, unreadable rows raise | `tests/unit/modules/attributes/test_catalog_store_v2.py` |

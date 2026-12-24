@@ -28,8 +28,9 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 SQL = """SELECT count(*) FROM (SELECT $1::text, $2::int, $3::int) a,
- unnest($4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::int[], $14::int[], $17::text[], $18::text[]) t,
- (SELECT $15::bigint[], $16::real[], $19::uuid[]) z"""
+ unnest($4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::int[], $14::int[], $17::text[], $18::text[],
+        $19::text[], $20::text[], $21::text[], $22::text[]) t,
+ (SELECT $15::bigint[], $16::real[], $23::uuid[]) z"""
 
 
 @pytest.fixture
@@ -79,7 +80,8 @@ async def test_the_bind_size_function_matches_the_bytes_asyncpg_sends(pg_port: i
         nonlocal sent
         b = writes.prepare(points)
         args = (b.org, 1, 1, b.point_ids, b.group_keys, b.vrids, b.block_ids, b.ent_types, b.ent_ids, b.ent_kinds, b.ent_levels, b.embeddings,
-                b.term_start, b.term_end, b.terms, b.weights, b.payloads, b.contents, list(b.point_ids))
+                b.term_start, b.term_end, b.terms, b.weights, b.payloads, b.contents, b.owner_ids, b.item_ids, b.partition_keys,
+                b.statuses, list(b.point_ids))
         before = sent
         await conn.fetch(SQL, *args)
         await asyncio.sleep(0.05)

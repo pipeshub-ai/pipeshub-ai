@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import RecordRelations
+from app.modules.code_graph.guards import TYPE_KINDS, lang_family
 
 from .neighbours import _override_closure
 from .ops import (
@@ -46,6 +47,7 @@ _FRONTIER_LIMIT = 2000
 _FRONTIER_SCAN_LIMIT = 4 * _FRONTIER_LIMIT
 # What `Foo()` runs: a Python, then a JS/TS constructor.
 _CONSTRUCTORS = frozenset({"__init__", "constructor"})
+_CONSTRUCTOR_BY_FAMILY = {"py": "__init__", "js": "constructor"}
 
 # ---------------------------------------------------------------------------
 # Tool 3 — how two symbols are connected
@@ -119,13 +121,29 @@ async def find_symbol_path_impl(
         return _override_closure(graph_provider, org_id, access, keys, "inbound")
 
     if start_key == target_key:
-        edges, capped = [], False
+        edges, capped, calls_capped = [], False, False
     else:
-        edges, capped = await _bfs_edges(
-            graph_provider, start_key, target_key, max_depth=max_depth, relations=edge_types,
-            undirected=undirected, org_id=org_id, access=access,
-            implementations=None if undirected else implementations,
-        )
+        edges, capped, calls_capped = None, False, False
+        # Plainest chain first: a chain of direct calls is what a reader can check line by line;
+        # a hop through an implementation or an override reads as "not a call" and gets rejected.
+        if edge_types or undirected:
+            passes = [(edge_types, None if undirected else implementations, False)]
+        else:
+            # Calls, plus the step from a class a call constructs into its constructor. No other
+            # containment: it would join a method to its siblings through their class.
+            calls_only = [RecordRelations.CALLS.value, RecordRelations.METHOD.value, RecordRelations.DEFINES.value]
+            passes = [(calls_only, None, True), (calls_only, implementations, True), (None, implementations, False)]
+        for relations, impls, calls_mode in passes:
+            edges, pass_capped = await _bfs_edges(
+                graph_provider, start_key, target_key, max_depth=max_depth, relations=relations,
+                undirected=undirected, org_id=org_id, access=access, implementations=impls,
+                calls_mode=calls_mode,
+            )
+            # A later pass that finds a path does not undo an earlier pass's cap: what it dropped may hold a call chain.
+            capped = capped or pass_capped
+            calls_capped = calls_capped or (calls_mode and pass_capped)
+            if edges is not None:
+                break
     if edges is not None and constructor_hop:
         edges = [*edges, constructor_hop]
     reversed_path = False
@@ -167,18 +185,36 @@ async def find_symbol_path_impl(
             # A hop through something the caller cannot read is not a path they
             # are allowed to see.
             return {"found": False, "hops": []}
+        # Only a class's constructor runs when the class is called (or is the start); a nested `__init__` does not.
+        constructs = (edge["relation"] in STRUCTURAL_RELATIONS and edge["direction"] == "outbound"
+                      and src.get("kind") in TYPE_KINDS and _is_constructor(dst.get("name"), dst.get("language"))
+                      and (not hops or (hops[-1]["relation"] == RecordRelations.CALLS.value
+                                        and hops[-1]["direction"] == "outbound")))
         hops.append({
             "from": SymbolRef.from_block(src),
             "to": SymbolRef.from_block(dst),
             "relation": edge["relation"],
             "direction": edge["direction"],
             **({"via": "implementation"} if of is not None else {}),
-            "explain": _explain_hop(src, dst, edge, of),
+            **({"constructs": True} if constructs else {}),
+            "explain": (f"constructing {src.get('qualifiedName')} runs {dst.get('qualifiedName')}" if constructs
+                        else _explain_hop(src, dst, edge, of)),
         })
 
     found: dict[str, Any] = touched(
         {"found": True, "connector_id": connector_id, "hops": hops}, [start, end],
     )
+    def direct(h: dict[str, Any]) -> bool:
+        return not h.get("via") and (h["relation"] == RecordRelations.CALLS.value or h.get("constructs"))
+
+    # An undirected search runs only the every-relation pass, so it proves nothing about call chains.
+    if not edge_types and not undirected and not all(direct(h) for h in hops):
+        found["note"] = (
+            ("The call-only search hit its traversal cap, so a chain of direct calls may still exist; "
+             if calls_capped else f"No chain of direct calls within {max_depth} hops joins them; ")
+            + "this one also takes hops with `via` or a relation other than CALLS, which are not calls "
+            "written in the code. For a call chain, read those hops' code: the call that really runs there "
+            "may lead on.")
     if reversed_path:
         found["reversed"] = True
         found["note"] = (
@@ -243,7 +279,7 @@ async def constructor_target(
     constructor is a path to its class, then the one step down into it. Anything else is aimed at as it is.
     """
     end_key = end.get("_key") or end.get("id")
-    if end.get("name") not in _CONSTRUCTORS or not end.get("parentBlockId"):
+    if not _is_constructor(end.get("name"), end.get("language")) or not end.get("parentBlockId"):
         return end_key, None
     # Only the one row asked about is kept, so other members of a big class cannot crowd it out.
     rows, _, _ = await _readable_neighbour_rows(
@@ -268,6 +304,7 @@ async def _bfs_edges(
     org_id: str = "",
     access: RecordAccess | None = None,
     implementations: Callable[[list[str]], Awaitable[tuple[dict[str, str], bool]]] | None = None,
+    calls_mode: bool = False,
 ) -> tuple[list[dict[str, str]] | None, bool]:
     """Breadth-first search from ``start_key`` towards ``end_key``.
 
@@ -307,6 +344,8 @@ async def _bfs_edges(
     capped = False
     # Callee -> the implementations walked from it ([] when none): each callee is looked up once.
     impls_of: dict[str, list[str]] = {}
+    # Block key -> (name, kind), looked up once per search (calls_mode).
+    block_info: dict[str, tuple[str, str, str]] = {}
 
     for _ in range(max_depth):
         if not frontier:
@@ -321,7 +360,7 @@ async def _bfs_edges(
             if not (row.get("collection") == _BLOCKS and row.get("key") and row.get("anchorKey")):
                 return False
             steps = [step for phase in phases_by_key.get(row["anchorKey"], ())
-                     if (step := _next_phase(phase, row, undirected=undirected)) is not None]
+                     if (step := _next_phase(phase, row, undirected=undirected, calls_mode=calls_mode)) is not None]
             if any((row["key"], step) not in visited for step in steps):
                 return True
             # A callee already reached another way (say through OVERRIDES) still leads on to its implementations,
@@ -330,10 +369,25 @@ async def _bfs_edges(
 
         # The shape rules and the access check run per page inside the fetch, so
         # neither a hub's unreadable callers nor its dropped ones fill the cap.
-        rows, hit_cap = await _neighbour_rows(graph_provider, phases_by_key, all_relations,
+        crossing = [r for r in all_relations if r not in STRUCTURAL_RELATIONS] if calls_mode else all_relations
+        rows, hit_cap = await _neighbour_rows(graph_provider, phases_by_key, crossing,
                                               undirected=undirected, accept=steppable,
-                                              org_id=org_id, access=access)
+                                              org_id=org_id, access=access, climb=not calls_mode)
         capped = capped or hit_cap
+        if calls_mode:
+            # A step into a class's members is only the constructor that `new C()` / `C()` runs, so only the
+            # classes on the frontier are opened: a method's members never fill the frontier cap.
+            unseen = [k for k in phases_by_key if k not in block_info]
+            block_info.update(await _block_info(graph_provider, unseen))
+            classes = {k: v for k, v in phases_by_key.items() if block_info.get(k, ("", "", ""))[1] in TYPE_KINDS}
+            if classes:
+                inner, inner_cap = await _neighbour_rows(
+                    graph_provider, classes, [r for r in all_relations if r in STRUCTURAL_RELATIONS],
+                    undirected=False, accept=steppable, org_id=org_id, access=access, climb=False)
+                capped = capped or inner_cap
+                members = [r["key"] for r in inner if r["key"] not in block_info]
+                block_info.update(await _block_info(graph_provider, members))
+                rows = [*rows, *(r for r in inner if _is_constructor(*block_info.get(r["key"], ("", "", ""))[::2]))]
         if implementations is not None:
             callees = [row for row in rows if _dispatches(row, implementations)]
             new = list(dict.fromkeys(row["key"] for row in callees if row["key"] not in impls_of))
@@ -356,7 +410,7 @@ async def _bfs_edges(
             if not key or not anchor:
                 continue
             for phase in phases_by_key.get(anchor, ()):
-                step = _next_phase(phase, row, undirected=undirected)
+                step = _next_phase(phase, row, undirected=undirected, calls_mode=calls_mode)
                 if step is None:
                     continue
                 state = (key, step)
@@ -391,6 +445,7 @@ async def _neighbour_rows(
     accept: Callable[[dict[str, Any]], bool],
     org_id: str,
     access: RecordAccess | None,
+    climb: bool = True,
 ) -> tuple[list[dict[str, Any]], bool]:
     """The frontier's neighbours a walk in this shape can step to, and whether a cap bit.
 
@@ -411,7 +466,7 @@ async def _neighbour_rows(
         batches = [await fetch(list(phases_by_key), relations, "any")]
     else:
         batches = [await fetch(list(phases_by_key), relations, "outbound")]
-        climbing = [key for key, phases in phases_by_key.items() if _CLIMBING in phases]
+        climbing = [key for key, phases in phases_by_key.items() if _CLIMBING in phases] if climb else []
         structural = [rel for rel in relations if rel in STRUCTURAL_RELATIONS]
         if climbing and structural:
             batches.append(await fetch(climbing, structural, "inbound"))
@@ -423,11 +478,34 @@ async def _neighbour_rows(
 _CLIMBING, _CROSSING, _DESCENDING = 0, 1, 2
 
 
-def _next_phase(phase: int, row: dict[str, Any], *, undirected: bool) -> int | None:
+def _is_constructor(name: str | None, language: str | None) -> bool:
+    """Whether a method of this name is what constructing its class runs, in its language."""
+    want = _CONSTRUCTOR_BY_FAMILY.get(lang_family(language) or "")
+    return name == want if want else name in _CONSTRUCTORS
+
+
+async def _block_info(graph_provider: IGraphDBProvider, keys: list[str]) -> dict[str, tuple[str, str, str]]:
+    """(name, kind, language) of each block; unknown keys get empty strings, so they are not asked again."""
+    if not keys:
+        return {}
+    rows = await graph_provider.get_nodes_by_field_in(
+        collection=_BLOCKS, field_name="_key", field_values=keys, raise_on_error=True)
+    found = {(r.get("_key") or r.get("id")): (r.get("name") or "", r.get("kind") or "", r.get("language") or "")
+             for r in rows or []}
+    return {k: found.get(k, ("", "", "")) for k in keys}
+
+
+def _next_phase(phase: int, row: dict[str, Any], *, undirected: bool, calls_mode: bool = False) -> int | None:
     if undirected:
         return _CLIMBING
     structural = row.get("relationshipType") in STRUCTURAL_RELATIONS
     outbound = row.get("direction") == "outbound"
+    if calls_mode:
+        # Calls only, and from a class a call reached into its constructor (filtered by name by the caller).
+        # A start class's own constructor step is a call chain too: `constructs` marks it (find_symbol_path_impl).
+        if structural:
+            return _CROSSING if outbound and phase != _DESCENDING else None
+        return _CROSSING if outbound else None
     if structural and not outbound:
         return _CLIMBING if phase == _CLIMBING else None
     if structural:

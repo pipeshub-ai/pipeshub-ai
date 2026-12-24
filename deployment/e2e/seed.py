@@ -22,8 +22,13 @@ from typing import Any
 
 import engines
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "integration-tests", "harness", "e2e"))
+# Removed after the import: the runner's directory holds a ``scripts.py``, which would win over
+# ``backend/python/scripts`` for every later ``scripts.<name>`` import of a test process that imports this module.
+_RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "integration-tests", "harness", "e2e")
+sys.path.insert(0, _RUNNER)
 from stack_signin import org_access_token
+
+sys.path.remove(_RUNNER)
 
 API = os.environ["E2E_API"].rstrip("/")
 EMAIL = os.environ["E2E_ADMIN_EMAIL"]

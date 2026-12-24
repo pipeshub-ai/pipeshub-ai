@@ -697,6 +697,36 @@ finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` r
 `REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
+#### The app's own store logins
+
+A new install signs the app in to MongoDB and ArangoDB with logins of its own, not as the stores' administrators, and
+adds the logins a move to PostgreSQL uses apart from the app's. The `mongodb-users`, `arango-users` and `neo4j-users`
+services write them at each start from `.env`, before the app starts; a changed password takes a restart.
+
+| Store | App login | Other login | What the app's login may do |
+|---|---|---|---|
+| MongoDB | `MONGO_APP_USERNAME` (`pipeshub_app`), `MONGO_APP_PASSWORD` | the administrator (`MONGO_USERNAME`) | `readWrite` and `collMod` on `MONGO_DB_NAME`; nothing on `admin` or any other database |
+| ArangoDB | `ARANGO_APP_USERNAME` (`pipeshub_app`), `ARANGO_APP_PASSWORD` | `pipeshub_fencer` (`ARANGO_FENCER_PASSWORD`), `_system` access to set the server's read-only mode; `root` | read and write `es`, the app's database (`ARANGO_DB_NAME` in `.env` does not change it), which `arango-users` creates; no access to `_system` |
+| Neo4j | `neo4j` (unchanged) | `pipeshub_migrator` (`NEO4J_MIGRATOR_PASSWORD`) | Neo4j Community has no roles: both may do everything. The migrator can end the app's connections and still sign in. |
+
+The app's MongoDB name and password go into its connection string as written, so `mongodb-users` takes only letters,
+digits and `. _ ~ -` in them (the installer generates hex) and refuses any other before it writes the user.
+
+An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
+PostgreSQL does) lasts across restarts. An existing user of that name with a role on any other database (`admin`
+included) is not the app's: `mongodb-users` refuses it and leaves it unchanged.
+
+`./install.sh --upgrade` keeps an existing install's app on the administrator's logins and says so.
+`./install.sh --upgrade --store-users` generates the passwords, and the next start creates the logins and moves the
+app to them; the data stays where it is. Run it before a move to PostgreSQL. The move's scripts
+(`scripts/docstore-migrate.sh` and the scripts that use it) then hand the migration tool the administrator's MongoDB
+login for that run only: the tool lists every connection and takes the app's write role away at the switch, which the
+app's login may not do. `docker-compose.mongo-app-user.yml` from an earlier release is retired: it put that login in the
+app's container, and listed in `PIPESHUB_COMPOSE_OVERRIDES` it now stops Compose and says to remove it. To go back, empty `MONGO_APP_USERNAME`,
+`MONGO_APP_PASSWORD`, `ARANGO_APP_USERNAME` and `ARANGO_APP_PASSWORD` in `.env` and restart. An app image from before
+this release cannot use the ArangoDB login (it asks `_system` for its database), so go back before you roll such an
+image back. `tests/store_users_test.sh` checks all of this on real containers.
+
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
 then `docker compose up -d`. Redis, Qdrant and Kafka take the new value on restart, and no data is lost. etcd moves to
 TLS by itself.
@@ -947,7 +977,7 @@ the table says.
 
 ## Code sandbox capacity
 
-Code the agent runs (`run_code`, `install_packages`) gets a throwaway container per run. The app counts how many run at once for the **whole app container**: every query worker (`QUERY_UVICORN_WORKERS`) shares one count, kept in lock files under the container's `/tmp`. A run that finds every sandbox busy waits up to `SANDBOX_SLOT_WAIT_S` (120 s) and shows "waiting in queue", then is refused with a message the model can act on.
+Code the agent runs (`run_code`, `install_packages`) gets a throwaway container per run. The app counts how many run at once for the **whole app container**: every query worker (`QUERY_UVICORN_WORKERS`) shares one count, kept in lock files under the container's `/tmp`. A run that finds every sandbox busy waits up to `SANDBOX_SLOT_WAIT_S` (120 s) and shows "waiting in queue", then is refused with a message the model can act on. With the sandbox broker, the same wait covers a broker that is full, engine sandboxes included.
 
 The cap is sized from the Docker host when the app starts (the app asks the Docker proxy, which answers a filtered `/info`). It is the smallest of:
 
@@ -959,11 +989,13 @@ The cap is sized from the Docker host when the app starts (the app asks the Dock
 
 It is never below `SANDBOX_MIN_TOTAL` (2). A 16 GB / 4 CPU host gets 6, 64 GB / 16 CPU gets 24, 192 GB / 48 CPU gets 72. The query log shows the result as one `sandbox capacity:` line. If Docker does not answer at startup, the app uses the minimum and retries (after 5 s, 15 s, 30 s, then every minute).
 
+With `SANDBOX_MODE=broker` the sandbox broker starts every sandbox, so it holds the ceiling: it reads these variables the same way and sizes from its own Docker daemon, counting every sandbox it runs there (code runs and coding engine sessions alike). The app then asks the broker for the daemon's size and its ceiling, and never runs more code sandboxes than that ceiling. Both log one `sandbox capacity:` line. Before this, the broker defaulted to 50 and read 0 as no ceiling; it now reads them as the app does (ADR-CAP-02).
+
 Sandboxes are marked first to be killed if the host runs out of memory, ahead of the databases and the app.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SANDBOX_MAX_TOTAL` | sized | Replaces the computed cap (up to 1024; 0 or less means 1024). |
+| `SANDBOX_MAX_TOTAL` | sized | Replaces the computed cap (up to 1024; 0 or less means 1024). With the broker, the broker's ceiling on every sandbox of its daemon. |
 | `SANDBOX_MAX_PER_ORG` | none | The most sandboxes one org may hold at once. |
 | `SANDBOX_MAX_PER_REQUEST` | 2 | The most sandboxes one request (a chat turn and its sub-agents) runs at once; its other calls wait for one of them, as above, without holding a sandbox. Never above the cap; 0 or unset means 2. Applies to chat requests; the agent library's own `ControlPlane` server shares one sandbox manager across its requests and is bounded by the cap only. |
 | `SANDBOX_MIN_TOTAL` | 2 | The floor, and the cap until the host has been read. Once it has, a value above what the host supports is lowered to that (with a warning). |
@@ -1069,7 +1101,7 @@ docker compose -p <project> run --rm --no-deps --entrypoint /usr/local/bin/docke
   -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
 ```
 
-Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a
+Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. When Docling reads its PDF models from a directory (the one in the image, or `DOCLING_ARTIFACTS_PATH`), the check also loads them once, offline, and fails naming that directory and the fix if they do not load within 10 minutes. A damaged image directory passes, with a note, when the model cache holds a copy of Docling's models that loads: the parser then uses that copy. A load that runs out of memory or does not finish fails whatever the cache holds (the parser does not switch to the cache for those), and so does a `DOCLING_ARTIFACTS_PATH` that does not load; for these the check exits 3 and the installer stops without fetching, since a fetch cannot change them. On an air-gapped host, run the fetch on a
 connected machine with `HF_HOME` set to an empty folder and copy that folder into the `<project>_pipeshub_hf_cache` volume; the installer's check then finds the models and
 downloads nothing. A missing model fails its component with an `ai_mode.model_missing` log line that names the
 command.

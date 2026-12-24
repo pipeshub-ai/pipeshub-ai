@@ -48,6 +48,14 @@ def test_prepare_last_point_wins_and_entities_group_by_id() -> None:
     assert len(b.point_ids) == 2 and b.group_keys[1] == str(uuid.UUID(int=7)) and b.vrids[1] is None and b.ent_levels[1] == "2"
 
 
+def test_prepare_carries_a_memory_points_owner_and_item_as_columns() -> None:
+    mem = VectorPoint(id=str(uuid.UUID(int=8)), dense_vector=[1.0], payload={"metadata": {
+        "orgId": A, "ownerId": "u1", "itemId": "i1", "partitionKey": "person:u1", "status": "active"}})
+    b = writes.prepare([pt(1), mem])
+    assert (b.owner_ids, b.item_ids) == ([None, "u1"], [None, "i1"]) and b.group_keys[1] == str(uuid.UUID(int=8))
+    assert (b.partition_keys, b.statuses) == ([None, "person:u1"], [None, "active"])
+
+
 def test_prepare_refuses_what_it_cannot_write() -> None:
     with pytest.raises(OrgMismatch):
         writes.prepare([pt(1), pt(2, org=B)])

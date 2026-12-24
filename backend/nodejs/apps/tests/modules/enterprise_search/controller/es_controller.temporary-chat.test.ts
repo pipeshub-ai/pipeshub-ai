@@ -695,14 +695,14 @@ describe('es_controller temporary chat', () => {
       call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, { params: { conversationId } })
     /** The other outputs of a chat, gone with the org's service tokens; as the owner they are refused (`artifacts`). */
     const outputs = { artifacts: { eraseConversation: async () => ({ remaining: false }) }, purgeFolders: async () => {} } as never
-    const sweep = (signal?: AbortSignal) =>
+    const sweep = (signal?: AbortSignal, cursor: Record<string, unknown> = {}) =>
       createTemporaryChatSweepTask(appConfig, outputs).runBatch({
         signal,
         now: new Date(),
         task: { enabled: true, dryRun: false },
         logger: { warn() {}, error() {}, info() {} },
         settings: {},
-        cursor: {},
+        cursor,
         attempts: {},
       } as never)
 
@@ -734,21 +734,25 @@ describe('es_controller temporary chat', () => {
       expect(service.erases.length).to.equal(asked)
     })
 
-    it('a chat with many files ends between two pages at the budget, keeps its place, and is finished later', async () => {
+    it('a chat with many files ends between two pages at the budget, comes first in the next batch, and is finished there', async () => {
       const ids = Array.from({ length: ATTACHMENT_ERASE_PAGE + 1 }, (_, i) => `att-${i}`)
       const { rows, service, marked } = chatWith(ids)
+      const [big] = await getConversationRepository().listExpiredTemporary(new Date(), null, 1)
+      const first = { ...big!, id: String(oid()), userId: null, expiresAt: big!.expiresAt - 1 } // nobody's: skipped
+      const list = getConversationRepository().listExpiredTemporary as sinon.SinonStub
+      list.callsFake(async (_now, after) => (after?.id === undefined ? [first, big!] : [big!]))
       const budget = new AbortController()
-      const timeout = sinon.stub(AbortSignal, 'timeout').returns(budget.signal)
+      sinon.stub(AbortSignal, 'timeout').returns(budget.signal)
       marked.callsFake(async () => (budget.abort(), 0))
 
       const out = await sweep()
-      expect(out).to.include({ processed: 1, failed: 1, deleted: 0 })
+      expect(out).to.include({ processed: 1, skipped: 1, failed: 0, more: true })
+      expect(out.cursor).to.deep.equal({ after: { expiresAt: first.expiresAt, id: first.id } })
       expect(service.erases).to.have.length(1)
       expect(rows.size, 'the chat stays until its files are gone').to.equal(1)
 
-      timeout.restore()
-      marked.resolves(0)
-      expect(await sweep()).to.include({ deleted: 1, failed: 0 })
+      // The budget is over here from the start, and still the first chat of a batch gets to its end.
+      expect(await sweep(undefined, out.cursor)).to.include({ deleted: 1, failed: 0 })
       expect([...service.files.keys()]).to.deep.equal(['cited-only'])
     })
 

@@ -13,6 +13,7 @@ import pytest
 
 from app.config.secret_key_registry_data import REGISTRY
 from app.config.secret_keys import (
+    UNENCRYPTED_KEYS,
     classify,
     is_secret_bearing,
     is_unencrypted_key,
@@ -21,7 +22,14 @@ from app.config.secret_keys import (
 
 BACKEND = Path(__file__).resolve().parents[4]
 REPO = BACKEND.parent
-CASES = json.loads((BACKEND / "config" / "secret_key_classification_cases.json").read_text())["cases"]
+# The plain keys this build adds through its extension point: merged into UNENCRYPTED_KEYS beside the registry's.
+EXTRA_PLAIN = frozenset(UNENCRYPTED_KEYS) - frozenset(REGISTRY["unencryptedKeys"])
+
+
+def built_class(key: str, shared_class: str) -> str:
+    """The class this build gives ``key``: the shared one (the cases follow the shared registry alone, checked by the
+    reference rule below), except for a key this build adds as plain through its extension point."""
+    return "plain" if unscoped_path(key) in EXTRA_PLAIN else shared_class
 
 
 def _generator() -> ModuleType:
@@ -31,11 +39,16 @@ def _generator() -> ModuleType:
     return module
 
 
+# The shared cases and any case file this build adds (the generator's ``EXTRA_CASES``).
+CASES = _generator().all_cases()["cases"]
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["key"] for c in CASES])
 def test_every_written_key_gets_the_shared_class(case: dict) -> None:
-    assert classify(case["key"]) == case["class"]
-    assert is_secret_bearing(case["key"]) == (case["class"] != "plain")
-    assert is_unencrypted_key(case["key"]) == (case["class"] == "plain")
+    expected = built_class(case["key"], case["class"])
+    assert classify(case["key"]) == expected
+    assert is_secret_bearing(case["key"]) == (expected != "plain")
+    assert is_unencrypted_key(case["key"]) == (expected == "plain")
 
 
 def test_an_org_scoped_key_is_judged_by_its_unscoped_path() -> None:
@@ -78,7 +91,27 @@ def test_the_key_scan_reads_code_literals_not_paths_quoted_in_docstrings() -> No
     assert generator.keys_in(source, python=True) == {"/services/real/key", "/services/real/x/item"}
     assert generator.keys_in("const k = `/services/node/${id}/config`;", python=False) == {"/services/node/x/config"}
     assert "/services/mcp/v1/all" not in generator.literal_keys()
+    assert generator.is_generated_module(generator.python_module('{"k": "/services/data/copy"}'))
+    assert not generator.is_generated_module(source)
     assert "/services/mcp/v1/suiteapp/com.netsuite.mcpstandardtools" not in generator.literal_keys()
+
+
+def test_a_case_file_a_build_adds_in_a_config_subfolder_counts_as_a_case(tmp_path: Path) -> None:
+    """A build keeps the cases of keys only its own code writes in its own file one subfolder down; the generator reads
+    them with the shared cases, so such a key needs no row in the shared file. A file of another name, at the top or two
+    folders down, is not read."""
+    generator = _generator()
+    shared = {"key": "/services/a", "class": "secret"}
+    added = {"key": "/services/b", "class": "secret"}
+    (tmp_path / "secret_key_classification_cases.json").write_text(json.dumps({"cases": [shared]}))
+    (tmp_path / "extra" / "deeper").mkdir(parents=True)
+    (tmp_path / "extra" / "secret_key_classification_cases_extra.json").write_text(json.dumps({"cases": [added]}))
+    not_read = {"cases": [{"key": "/services/c", "class": "plain"}]}
+    for path in ("secret_key_classification_cases_top.json", "extra/other_cases.json",
+                 "extra/deeper/secret_key_classification_cases_deep.json"):
+        (tmp_path / path).write_text(json.dumps(not_read))
+    generator.CASES = tmp_path / "secret_key_classification_cases.json"
+    assert generator.all_cases() == {"cases": [shared, added]}
 
 
 def test_the_cases_agree_with_the_independent_reference_rule() -> None:
@@ -95,7 +128,7 @@ def test_the_fuzz_vectors_get_the_shared_class_and_are_current() -> None:
     fuzz_path = BACKEND / "config" / "secret_key_classification_fuzz.json"
     assert fuzz_path.read_text() == generator.fuzz_file(REGISTRY), "run scripts/gen_secret_key_registry.py"
     wrong = [(c["key"], classify(c["key"]), c["class"]) for c in json.loads(fuzz_path.read_text())["cases"]
-             if classify(c["key"]) != c["class"]]
+             if classify(c["key"]) != built_class(c["key"], c["class"])]
     assert wrong == []
 
 

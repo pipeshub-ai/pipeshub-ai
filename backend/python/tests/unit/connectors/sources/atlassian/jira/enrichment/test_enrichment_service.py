@@ -214,12 +214,12 @@ class TestCrossIssueReferences:
 
 
 class TestBaseContextParentId:
-    """The base context's ``External Parent ID`` line follows the same access rule."""
+    """The parent issue is named (``External Parent ID``) only when the viewer can read it: the record header never names it."""
 
     async def _run(self, readable, issue: dict | None = None) -> str:
         ticket = _ticket_record(parent_external_record_id="777")
         base = ticket.to_llm_context()
-        assert "External Parent ID: 777" in base
+        assert "External Parent ID" not in base
         found = {"10324": {"id": "10324", "fields": {}}} if issue is None else {"10324": issue}
         with patch(
             "app.connectors.sources.atlassian.jira.enrichment.service._get_data_source",
@@ -250,8 +250,7 @@ class TestBaseContextParentId:
         }[mode]
         issue = {} if mode == "no_issue" else None  # empty issue: nothing fetched
         merged = await self._run(check, issue)
-        assert "External Parent ID: 777" not in merged
-        assert "External Parent ID: N/A" in merged
+        assert "External Parent ID" not in merged
 
 
     @pytest.mark.asyncio
@@ -265,8 +264,7 @@ class TestBaseContextParentId:
             merged = await ticket.to_llm_context_with_live_fields(
                 config_service=AsyncMock(), readable_issue_ids=AsyncMock(return_value={"777"}),
             )
-        assert "External Parent ID: 777" not in merged
-        assert "External Parent ID: N/A" in merged
+        assert "External Parent ID" not in merged
 
 class TestEnrichTicketLlmContext:
     @pytest.mark.asyncio

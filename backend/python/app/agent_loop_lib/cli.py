@@ -454,11 +454,9 @@ def _skill_manager_config_from_env():
     run, is exactly the "everything via tool calls" self-learning loop the
     framework is built around, and it should be visible without any config.
     `AGENT_LOOP_SKILLS_DISABLE=1` turns the whole feature off; `AGENT_LOOP_
-    SKILLS_DIR` points it elsewhere. `AGENT_LOOP_SKILLS_AUTO_APPROVE`
-    defaults to "true" here (unlike the library's own default of requiring
-    review) since the CLI doesn't expose a review UI yet for candidates
-    queued under `skills_dir/_meta/candidates/` — set it to "false" to get
-    that (safer, human-in-the-loop) behavior instead.
+    SKILLS_DIR` points it elsewhere. Learned candidates queue under
+    `skills_dir/_meta/candidates/` for review; `AGENT_LOOP_SKILLS_AUTO_APPROVE=true`
+    publishes them unreviewed, for a developer's own scratch library only.
     """
     if os.environ.get("AGENT_LOOP_SKILLS_DISABLE", "").strip().lower() in ("1", "true", "yes"):
         return None
@@ -466,7 +464,7 @@ def _skill_manager_config_from_env():
     from app.agent_loop_lib.control_plane.config import SkillManagerConfig
 
     skills_dir = os.environ.get("AGENT_LOOP_SKILLS_DIR", "").strip() or ".agent-loop/skills"
-    auto_approve = os.environ.get("AGENT_LOOP_SKILLS_AUTO_APPROVE", "true").strip().lower() not in ("0", "false", "no")
+    auto_approve = os.environ.get("AGENT_LOOP_SKILLS_AUTO_APPROVE", "").strip().lower() in ("1", "true", "yes")
     return SkillManagerConfig(skills_dir=skills_dir, auto_approve=auto_approve)
 
 

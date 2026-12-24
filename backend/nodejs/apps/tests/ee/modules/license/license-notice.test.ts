@@ -27,6 +27,7 @@ import {
   INSTALL_ID_KEY,
   LICENSE_FILES_KEY,
   licenseStatus,
+  SEAT_LIMIT_KEY,
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
@@ -128,7 +129,7 @@ describe('license notice: what every signed-in user may read', () => {
     store = new MemoryStore();
   });
 
-  describe('enforcement off, no key (the release today)', () => {
+  describe('before the first check', () => {
     it('says nothing: permission sync on, no grace, no connectors', async () => {
       connectors(connector('a'));
       const notice = await licenseNotice(store, ADMIN, NOW);
@@ -142,7 +143,7 @@ describe('license notice: what every signed-in user may read', () => {
     });
   });
 
-  describe('enforcement on, no key', () => {
+  describe('no key', () => {
     it('during the grace: its end, and the connectors it will limit, to admins only', async () => {
       upgradedDaysAgo(UPGRADE_GRACE_DAYS - 5);
       connectors(connector('a'));
@@ -252,7 +253,7 @@ describe('license notice: what every signed-in user may read', () => {
       ).to.deep.equal({ limited: 0, restoring: 1, items: null });
     });
 
-    it('a development key is not for production, with enforcement on or off', async () => {
+    it('a development key is not for production, in the upgrade grace or not', async () => {
       install({ type: 'development' });
       expect(
         (await licenseNotice(store, MEMBER, NOW)).notForProduction,
@@ -382,6 +383,7 @@ describe('license notice: what every signed-in user may read', () => {
   });
 
   describe('a key running out stops permission sync: announced before it does', () => {
+    beforeEach(() => upgradedDaysAgo(UPGRADE_GRACE_DAYS, false));
     it('a trial that ended: when sync stops, which key, and the connectors it will limit', async () => {
       // Ended two days ago; its default 14-day grace keeps permission sync on for 12 more.
       install({ type: 'trial', startDate: at(-16), endDate: at(-2) });
@@ -459,6 +461,14 @@ describe('license notice: what every signed-in user may read', () => {
       ).to.equal(at(DEFAULT_GRACE_DAYS - 2));
     });
 
+    it("keeps the key's own date while too many people would stop sync sooner", async () => {
+      install({ type: 'trial', startDate: at(-16), endDate: at(-2) });
+      const seen = (await licenseNotice(store, ADMIN, NOW)).syncEnding;
+      expect(seen?.endsAt).to.equal(at(DEFAULT_GRACE_DAYS - 2));
+      await store.write(SEAT_LIMIT_KEY, { overSince: at(-10) });
+      expect((await licenseNotice(store, ADMIN, NOW)).syncEnding).to.deep.equal(seen);
+    });
+
     it('nothing for a key without permission sync, or once sync has stopped', async () => {
       install({ type: 'trial', endDate: at(-2), features: ['sso'] });
       expect((await licenseNotice(store, ADMIN, NOW)).syncEnding).to.equal(
@@ -470,7 +480,7 @@ describe('license notice: what every signed-in user may read', () => {
       expect(stopped.syncEnding).to.equal(null);
     });
 
-    it('with enforcement on, a key still in force says nothing while the upgrade grace outlasts it', async () => {
+    it('a key still in force says nothing while the upgrade grace outlasts it', async () => {
       // The key's grace ends in 4 days, the upgrade grace in 10: sync stops at the later one, not the key's.
       install({ type: 'trial', startDate: at(-24), endDate: at(-10) });
       upgradedDaysAgo(UPGRADE_GRACE_DAYS - 10);
@@ -512,7 +522,7 @@ describe('license notice: what every signed-in user may read', () => {
       ).to.equal(at(DEFAULT_GRACE_DAYS - 10));
     });
 
-    it('with enforcement on: the upgrade grace speaks while it runs, then the key the same way', async () => {
+    it('the upgrade grace speaks while it runs, then the key the same way', async () => {
       install({ type: 'trial', startDate: at(-16), endDate: at(-2) });
       upgradedDaysAgo(1);
       // The grace outlasts the key, so it is what keeps sync on and has the notice.
@@ -720,7 +730,7 @@ describe('license notice: what every signed-in user may read', () => {
       });
     });
 
-    it('before the grace (enforcement not started, or not needed): null', async () => {
+    it('no grace (before the first check, or not needed): null', async () => {
       expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
       upgradedDaysAgo(1, false);
       expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
@@ -788,7 +798,7 @@ describe('license notice: what every signed-in user may read', () => {
       });
     });
 
-    it('before the grace (enforcement not started, or not needed): null', async () => {
+    it('no grace (before the first check, or not needed): null', async () => {
       expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
       upgradedDaysAgo(1, false);
       expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });

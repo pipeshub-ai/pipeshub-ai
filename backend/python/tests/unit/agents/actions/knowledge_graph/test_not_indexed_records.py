@@ -98,7 +98,13 @@ def _graph(*, access: bool = True, status: str = OFF, typed: Any = None) -> Magi
     graph.config_service = None
     records = InMemoryRecordAccess().user("user-1", "org-1")
     (records.readable("user-1", "org-1", PR_ID) if access else records).serve(graph)
-    graph.get_document = AsyncMock(return_value=_doc(status))
+    # The record, and its app (the link rule reads the app's type from the store).
+    def _document(*a: Any, **k: Any) -> dict | None:  # noqa: ANN401
+        if k.get("collection", a[1] if len(a) > 1 else None) != "apps":
+            return _doc(status)
+        # Only the record's own app answers.
+        return {"_key": "gh-1", "type": "GitHub"} if k.get("document_key", a[0] if a else None) == "gh-1" else None
+    graph.get_document = AsyncMock(side_effect=_document)
     graph.get_record_by_id = AsyncMock(return_value=typed)
     return graph
 
@@ -192,14 +198,14 @@ class TestHttpRecordContent:
         assert "Created At:" in content
         assert "exists, but its content is not indexed yet (status: AUTO_INDEX_OFF)" in content
 
-    async def test_a_store_that_failed_is_a_500_not_no_record_found(self) -> None:
-        """The reader answers a failed graph or blob read with a reason, not an exception: it is still a read failure."""
+    async def test_a_store_that_failed_is_a_retryable_503_not_no_record_found(self) -> None:
+        """The reader answers a failed graph or blob read with a reason, not an exception: it is still an outage."""
         fetch = AsyncMock(return_value={
             "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {PR_ID: STORAGE_ERROR},
         })
         with patch.object(connector_router, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
             await self._content(_graph(status=ProgressStatus.COMPLETED.value))
-        assert (err.value.status_code, err.value.detail) == (500, "Failed to fetch record content")
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
 
     async def test_a_record_that_is_not_there_still_reads_no_record_found(self) -> None:
         fetch = AsyncMock(return_value={

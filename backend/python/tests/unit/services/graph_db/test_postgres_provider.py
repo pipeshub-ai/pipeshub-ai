@@ -228,8 +228,8 @@ RAISING_DEFAULTS_NOT_ON_POSTGRES = {
     "remove_dangling_team_edges",
     # only the Neo4j and ArangoDB browse paths call these (_with_readable_children and _kh_v3_scoped_start_access); PostgreSQL browses in kh_browse.py
     "_kh_v3_child_ids", "_kh_v3_declared_scope", "_kh_v3_start_lineage",
-    # only with ACL_SCOPE_FIELDS on or ACL_FILTER_MODE shadow/scopes (off by default); there a search fails at start and a vector point stays on the
-    # legacy filter. shortcut: the scope filter is not served on PostgreSQL, implement this view before it is
+    # ACL_FILTER_MODE shadow/scopes fails a search at start. shortcut: the scope filter is not served on PostgreSQL, implement the view (and
+    # `permission_stamp_graph`, which it refuses with NotImplementedInPostgres) before it is
     "permission_hierarchy_view",
 }
 

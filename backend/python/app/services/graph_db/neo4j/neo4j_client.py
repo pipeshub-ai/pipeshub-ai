@@ -8,6 +8,7 @@ handling connection pooling, transaction management, and query execution.
 import asyncio
 import logging
 import math
+import os
 import random
 import re
 import threading
@@ -48,6 +49,7 @@ from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
 from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
+from app.utils.store_tls import env_flag, store_ssl_context
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 if TYPE_CHECKING:
@@ -255,6 +257,23 @@ def _notice_code(status: Any) -> str:  # noqa: ANN401
     return _HINT_NOTICE if status.classification == NotificationClassification.HINT else status.gql_status
 
 
+def neo4j_tls_options(uri: str, env: "dict[str, str] | os._Environ[str]" = os.environ) -> dict[str, Any]:
+    """Driver options for NEO4J_TLS_ENABLED / NEO4J_TLS_CA_PATH / NEO4J_TLS_REJECT_UNAUTHORIZED.
+
+    A ``+s`` or ``+ssc`` URI already turns TLS on with the system trust store, and the driver refuses an SSL context
+    alongside one, so a private CA needs a plain ``bolt://`` or ``neo4j://`` URI with these variables.
+    """
+    if not env_flag(env, "NEO4J_TLS_ENABLED", default=False):
+        return {}
+    scheme = uri.split("://", 1)[0].lower()
+    if "+" in scheme:
+        raise ValueError(
+            f"NEO4J_TLS_ENABLED=true with a {scheme}:// URI: use bolt:// or neo4j:// and let NEO4J_TLS_CA_PATH name the CA"
+        )
+    verify = env_flag(env, "NEO4J_TLS_REJECT_UNAUTHORIZED", default=True)
+    return {"encrypted": True, "ssl_context": store_ssl_context(env.get("NEO4J_TLS_CA_PATH") or None, verify=verify)}
+
+
 class Neo4jClient:
     """Async client wrapper for Neo4j driver"""
 
@@ -313,6 +332,8 @@ class Neo4jClient:
         # Assign logger first before using it
         self.logger = logger
         self.uri = uri
+        # Built here so a TLS misconfiguration fails the start, not every connect with a logged retry.
+        self._tls_options = neo4j_tls_options(uri)
         self.username = username
         self.password = password
         self.database = database
@@ -461,6 +482,7 @@ class Neo4jClient:
             driver = AsyncGraphDatabase.driver(
                 self.uri,
                 auth=(self.username, self.password),
+                **self._tls_options,
                 keep_alive=True,
                 max_connection_lifetime=self._max_connection_lifetime,
                 max_connection_pool_size=self._max_connection_pool_size,

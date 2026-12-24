@@ -10,10 +10,12 @@ import pytest
 
 from app.modules.record_index.catalog import AttributeDefinition, AttributeType
 from app.modules.record_index.stores import (
+    CATALOG_PAGE_MAX_STORED_BYTES,
     CATALOG_PAGE_SIZE,
     CATALOG_ROOT,
     ConfigCatalogStore,
     StoreWriteFailed,
+    stored_page_bytes,
 )
 from tests.support.config_double import bridge_cas_class
 
@@ -67,6 +69,16 @@ def test_a_large_scope_is_stored_as_bounded_pages_and_loads_whole() -> None:
     assert pages == [f"{CATALOG_ROOT}/org/jira-1/{n:05d}" for n in range(3)]
     assert max(len(config.data[k]) for k in pages) == CATALOG_PAGE_SIZE
     assert len(_load(config)) == 2 * CATALOG_PAGE_SIZE + 1
+
+
+def test_a_page_of_non_ascii_definitions_is_split_by_its_stored_bytes_not_only_its_row_count() -> None:
+    config = _Config()
+    wide = [replace(d, label="項目" * 128, description="説明文" * 400) for d in _defs("jira-1", CATALOG_PAGE_SIZE)]
+    _save(config, "jira-1", wide)
+    pages = sorted(config.data)
+    assert len(pages) > 1
+    assert all(stored_page_bytes(config.data[k]) <= CATALOG_PAGE_MAX_STORED_BYTES for k in pages)
+    assert len(_load(config)) == CATALOG_PAGE_SIZE
 
 
 def test_a_scope_that_did_not_change_writes_nothing() -> None:

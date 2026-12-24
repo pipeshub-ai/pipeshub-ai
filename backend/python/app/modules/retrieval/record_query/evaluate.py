@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.models.entities import pull_request_state_category
 from app.models.work_state import state_category_of
+from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.retrieval.person_identity import group_people, person_key
 from app.modules.retrieval.record_fields import (
     LIST_FIELDS,
@@ -144,6 +145,15 @@ def _iso(epoch_ms: int) -> str:
     return utc_day(epoch_ms) or "N/A"
 
 
+def keyword_case(kind: FieldKind | None) -> Case:
+    """How a field's values settle case before they are compared; the record index builds its keywords by the same
+    rule, so a filter counts alike on both paths. A catalog attribute (no field kind) keeps its case: option ids and
+    account ids are case-sensitive."""
+    if kind is None:
+        return Case.PRESERVE
+    return Case.LOWER if kind is FieldKind.TEXT else Case.UPPER
+
+
 @dataclass
 class Verdict:
     """True, False or None (unknown), and the fields that made it unknown."""
@@ -165,11 +175,12 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
         return Verdict(None, frozenset({cond.field}))
     spec = field_spec(cond.field)
     if cond.in_ is not None:
-        wanted = {v.upper() for v in cond.in_}
+        case = keyword_case(spec.kind)
+        wanted = keyword_set(cond.in_, case)
         if isinstance(value, list):
             # Any stored value wanted; a record that carries none is a miss, not unknown.
-            return Verdict(any(v.upper() in wanted for v in value))
-        return Verdict(str(value).upper() in wanted)
+            return Verdict(bool(keyword_set(value, case) & wanted))
+        return Verdict(canonical_keyword(value, case) in wanted)
     if spec.kind is FieldKind.DATE:
         low, high = cond.bounds_ms()
     else:

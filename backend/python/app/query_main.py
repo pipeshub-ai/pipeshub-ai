@@ -499,10 +499,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.sandbox_warmup_task = spawn_detached(_warmup_coding_sandbox())
 
     # The code-execution tools leave each run's files in a temp folder for the artifact upload; this removes them
-    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2).
+    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2), and repairs an artifact whose version bump was
+    # stored but not recorded (PENDING_RECONCILE).
+    from app.modules.transformers.blob_storage import BlobStorage
     from app.sandbox.artifact_cleanup import start_cleanup_task, stop_cleanup_task
 
-    start_cleanup_task()
+    start_cleanup_task(graph_provider, BlobStorage(logger, app_container.config_service(), graph_provider))
 
     # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
     try:

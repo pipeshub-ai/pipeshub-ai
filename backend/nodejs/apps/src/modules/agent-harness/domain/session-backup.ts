@@ -27,6 +27,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
       "the reader check's closures of the chat's answer versions, made from their labels: a restored chat's reads make them again, and hide what they cannot make (PostgreSQL keeps none)",
   },
   citations: { copy: 'session' },
+  citationVerifications: {
+    excluded:
+      "a citation's verification state, set by the verifier: a restored chat's citations read as unverified until they are checked again",
+  },
   conversations: { copy: 'session' },
   agentconversations: { copy: 'session' },
   agentRuns: { copy: 'session' },

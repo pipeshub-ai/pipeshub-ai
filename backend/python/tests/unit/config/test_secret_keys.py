@@ -11,12 +11,17 @@ from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
+from app.config.secret_key_registry_data import REGISTRY
 from app.config.secret_keys import (
+    COMPONENT_SEALED_KEYS,
+    LEGACY_PLAINTEXT_KEYS,
     UNENCRYPTED_KEYS,
     UNENCRYPTED_PREFIXES,
     is_secret_bearing,
     is_unencrypted_key,
+    merged_unencrypted_keys,
 )
+from app.edition import extra_unencrypted_keys
 from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
 
 log = logging.getLogger("secret-keys")
@@ -49,7 +54,20 @@ def test_a_key_is_secret_bearing_exactly_when_the_encrypted_store_encrypts_it() 
         "/services/vectordb/collection_strategy",  # a layout name, no secret: readable whatever key a process holds
         config_node_constants.PRECISION_VERDICT.value,  # the weight-precision verdict the Node health route reads
         "/system/dataEdition",  # the edition stamp: an edition name, read at boot whatever key a process holds
-    }
+    } | set(extra_unencrypted_keys())  # the plain keys this build adds through its extension point
+
+
+def test_a_build_adds_a_plain_key_only_when_the_shared_registry_does_not_classify_it() -> None:
+    assert merged_unencrypted_keys(("/services/added/key",)) == (*REGISTRY["unencryptedKeys"], "/services/added/key")
+    for key in (
+        config_node_constants.STORAGE.value,  # already plain
+        UNENCRYPTED_PREFIXES[0] + "member",  # plain through a prefix
+        LEGACY_PLAINTEXT_KEYS[0],
+        COMPONENT_SEALED_KEYS[0],
+        "org1/services/added/key",  # not an unscoped path
+    ):
+        with pytest.raises(RuntimeError, match="shared registry does not classify"):
+            merged_unencrypted_keys((key,))
 
 
 def test_both_stores_share_the_registry() -> None:

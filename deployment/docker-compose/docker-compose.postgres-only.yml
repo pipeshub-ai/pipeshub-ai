@@ -22,9 +22,13 @@ services:
   etcd: !reset null
   zookeeper: !reset null
   kafka-1: !reset null
-  # Part of their stores (SEC-D-06): kafka-init writes Kafka's SCRAM login into ZooKeeper, etcd-tls makes etcd's certificates.
+  # Part of their stores (SEC-D-06): kafka-init writes Kafka's SCRAM login into ZooKeeper, etcd-tls makes etcd's certificates, and
+  # the *-users services write each store's own logins.
   kafka-init: !reset null
   etcd-tls: !reset null
+  mongodb-users: !reset null
+  neo4j-users: !reset null
+  arango-users: !reset null
   # The sandbox plane's broker and egress proxy read their component documents with Redis or etcd users of their own, and this file
   # removes both stores: on PostgreSQL alone code runs use SANDBOX_MODE=docker (the default), and the `sandbox-broker` profile has
   # nothing to start.
@@ -151,6 +155,9 @@ services:
       arango: !reset null
       etcd: !reset null
       kafka-1: !reset null
+      mongodb-users: !reset null
+      neo4j-users: !reset null
+      arango-users: !reset null
       pgbouncer:
         condition: service_healthy
       pipeshub-migrate:

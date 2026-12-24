@@ -1585,7 +1585,7 @@ async def handle_model_change(
 
     if _spaces_per_org(retrieval_service):
         # The org's embedding space is tied to the model that first wrote to it: the org's points decide, not the records survey. Entity
-        # points do not count: they are a projection of the graph, which the entity index rebuild drops and re-embeds for the new model
+        # and memory points do not count (memory's projection is dropped by the rebuild and refilled by its reconciler): they are a projection of the graph, which the entity index rebuild drops and re-embeds for the new model
         # (``EntityVectorStore.recreate_stale_collection``), and an org that has them from its creation could otherwise never pick a
         # model. While the org holds no other point the change is allowed: the space is replaced on the first write that carries the new
         # model, and the database refuses if a point exists by then. This is a read only.
@@ -1593,7 +1593,7 @@ async def handle_model_change(
         current = f"{current_identity}:{existing_vector_size}" if current_identity and existing_vector_size else None
         try:
             holds_points = await retrieval_service.vector_db_service.org_holds_points(
-                except_collection=CollectionType.ENTITIES.value
+                except_collection=(CollectionType.ENTITIES.value, retrieval_service.collection_registry.memory_collection_name())
             )
             # Going (back) to the model and dimension the space already takes changes nothing: an admin can always return to it.
             accepts = not holds_points or await retrieval_service.vector_db_service.org_space_accepts(
@@ -1603,6 +1603,8 @@ async def handle_model_change(
             raise CollectionSurveyError(f"could not read the organisation's vector space: {type(e).__name__}") from e
         if accepts:
             if existing_vector_size != 0 or not changed:
+                if changed:
+                    await _reset_memory_projection(retrieval_service)
                 logger.info("The org's vector space accepts the embedding: allowed")
                 return
         else:
@@ -1644,6 +1646,9 @@ async def handle_model_change(
             },
         )
 
+    if existing_vector_size == 0 and changed:
+        # No records collection to rebuild, but the memory projection (it may be all the install holds) is of the outgoing model.
+        await _reset_memory_projection(retrieval_service)
     if existing_vector_size != 0:
         try:
             await recreate_collection(retrieval_service, embedding_size, logger, embedding_model=new_model_name)
@@ -1660,6 +1665,32 @@ async def handle_model_change(
                 "try again.",
                 "vector_store_rebuild_failed",
             ) from e
+
+async def _reset_memory_projection(retrieval_service) -> None:  # noqa: ANN001
+    """Remove the memory projection of the outgoing model: the org's own (a store with a space per org, where the model is the
+    org's) or the whole collection (an install-wide model). Refused, like a failed rebuild, when the store cannot do it."""
+    from app.modules.memory_index.index import MemoryIndex
+    from app.modules.memory_index.model_change import reset_for_model_change
+    from app.modules.memory_index.watermarks import ProjectionWatermarks
+    from app.services.vector_db.collection_epoch import CollectionEpochs
+
+    registry = retrieval_service.collection_registry
+    org_scoped = _spaces_per_org(retrieval_service)
+    try:
+        org_id = org_context.current_org_id() if org_scoped else None
+        index = MemoryIndex(
+            retrieval_service.vector_db_service, registry,
+            CollectionEpochs(retrieval_service.config_service, logging.getLogger(__name__)),
+            ProjectionWatermarks(retrieval_service.config_service),
+        ) if org_scoped else None
+        await reset_for_model_change(index, registry, org_id, org_scoped=org_scoped)  # type: ignore[arg-type]
+    except Exception as e:
+        raise _embedding_change_refused(
+            "The memory index could not be cleared for the new embedding model, so the model was not changed. "
+            "Check that the vector store is reachable and try again.",
+            "vector_store_rebuild_failed",
+        ) from e
+
 
 async def recreate_collection(retrieval_service, embedding_size, logger, *, embedding_model: str | None = None) -> None:
     """Rebuild every managed records collection for the new embedding dimension.

@@ -214,6 +214,25 @@ upgrade's notes name the HorizontalPodAutoscaler it deletes (read from the clust
 a `replicaRange` of your own, the Deployment keeps the pod count it has at the time of the upgrade, so handing the
 count to your controller does not reset it.
 
+**The app Deployment's selector also matches the store and broker pods.** It selects `app.kubernetes.io/name` and
+`app.kubernetes.io/instance` only, which the release's MongoDB, Neo4j, Qdrant, Redis, etcd and sandbox-broker pods
+carry too. So:
+
+- Do not point a HorizontalPodAutoscaler at it with a `Resource` or `Pods` metric. The autoscaler reads those per pod
+  through the Deployment's selector, which it cannot narrow. CPU or memory averages the store pods in, and a per-pod
+  metric only the app pods emit is no safer: on a scale-up the autoscaler counts each selected pod without the metric
+  (every store pod) as zero, so it can keep fewer app replicas than the load needs. An `External` or `Object` metric
+  with a `Value` target counts ready pods through the selector too. Use an `External` or `Object` metric with an
+  `AverageValue` target (for example the queue depth): the autoscaler divides it by the Deployment's own replica count
+  and reads no pods.
+- Do not run `kubectl exec deploy/<release fullname>` or `kubectl logs deploy/<release fullname>`: kubectl picks any
+  pod the selector matches, which can be a store pod. Use the Service, which selects the app pods only
+  (`kubectl exec svc/<release fullname> -c pipeshub-ai -- …`), or, when your role may not read Services, the labels
+  (`kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main`).
+
+The Service, the disruption budget and the network policy already select `app.kubernetes.io/component: main`. A
+Deployment's selector cannot be changed in place, so moving it is left to a future major release, as an opt-in step.
+
 ## Message broker
 
 Every preset uses Redis Streams (`messageBroker.type: redis`) on the release's Redis, so there are no Kafka or
@@ -409,7 +428,7 @@ openssl rand -hex 32
 ```
 
 On a later `helm upgrade` against the cluster you may leave `qdrant.apiKey`
-unset: the chart reuses the key already in `<release>-pipeshub-ai-secrets`
+unset: the chart reuses the key already in `<release fullname>-secrets`
 (or `pipeshub-ai-secrets` for the release name used above). `helm template`,
 `--dry-run=client`, Argo CD and Flux cannot read the cluster, so they need the
 key in values every time.
@@ -752,9 +771,14 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
 
 `config.sandboxMode` picks where `run_code` executes: `broker` (the default with `hardened=true`), `docker` (the default
 otherwise),
-`e2b` (off-cluster), or `local` (no isolation, development only, needs
-`config.sandboxAllowLocal=true`). `docker` needs a daemon, and the chart
-refuses to install without one:
+`e2b` (off-cluster), `local` (no isolation, development only, needs
+`config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
+and no Docker daemon, docker-proxy or sandbox broker even with
+`sandbox.dind.enabled=true`, so the release runs no privileged container).
+In `docker` and `broker` modes, package installs in a sandbox go to
+`config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
+in your network), else to PyPI and npm. `e2b` ignores both settings and
+installs from its own default sources. `docker` needs a daemon, and the chart refuses to install without one:
 
 - `sandbox.dind.enabled=true` (the `values-eks.yaml` default) adds two sidecars.
   `dind` is a **privileged** Docker daemon that listens only on a unix socket
