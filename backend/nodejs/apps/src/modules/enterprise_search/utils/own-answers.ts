@@ -79,6 +79,8 @@ export const senderHistoryCheck =
     ): Promise<SourcesGiven> =>
       givenWithPicks(appConfig(), viewer, filters, given, {
         agentChat,
+        // What the turn searches counts, whatever its question shows as picked.
+        sent: storedScopeOf({ filters: picks?.filters }),
         timeoutMs: HISTORY_CHECK_MS,
       });
     const asked = storedScopeOf(picks ?? {});
@@ -111,12 +113,10 @@ export const senderHistoryCheck =
       (actorId === ownerId &&
         (row.senderId == null || session.session.compareOf != null));
     const through = Math.max(0, ...stored.map((row) => row.seq));
-    // A turn asked again keeps the sources its stored question picked.
     const rows = beforeTurnOf(stored, leaving);
+    // A turn asked again keeps the sources its stored question picked.
     const filters =
-      (rows.length < stored.length
-        ? stored[rows.length]?.appliedFilters
-        : undefined) ?? asked;
+      rows.length < stored.length ? stored[rows.length]?.appliedFilters : asked;
     if (!stored.some(isAnswer))
       return {
         given: await picksGiven(filters, { recordIds: [], complete: true }),

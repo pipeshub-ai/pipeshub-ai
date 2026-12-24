@@ -17,6 +17,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     ReindexSuperseded,
 )
+from app.connectors.core.sync.run_context import reindex_withhold_scope
 from app.connectors.sources.github_teams.constants import REINDEX_SKIP
 from app.connectors.sources.github_teams.streaming import StreamingHelper
 from app.models.entities import (
@@ -222,6 +223,16 @@ class TestReindexRecords:
 
         c.data_entities_processor.on_new_records.assert_not_awaited()
         c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([unchanged])
+
+    async def test_a_skipped_record_is_noted_as_withheld_from_the_batch_recovery(self) -> None:
+        c = make_mock_connector()
+        skipped, unchanged = _ticket_record(id="t-skip"), _ticket_record(id="t-same")
+        c.issues.check_and_fetch_updated_ticket_for_reindex = AsyncMock(side_effect=[REINDEX_SKIP, None])
+
+        with reindex_withhold_scope() as withheld:
+            await StreamingHelper(c).reindex_records([skipped, unchanged])
+
+        assert withheld == {"t-skip"}
 
     async def test_a_failed_write_of_the_changed_records_still_requeues_the_unchanged_ones(self) -> None:
         c = make_mock_connector()
