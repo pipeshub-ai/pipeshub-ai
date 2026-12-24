@@ -35,7 +35,7 @@ const REACH: Record<string, Record<string, unknown>> = {
 }
 
 /** Ada's chat after her first turn, `reach` deciding who else reads it. */
-const adaSearched = (base: Flow, reach: Record<string, unknown>): Flow => ({
+const adaSearched = (base: Flow, reach: Record<string, unknown>, first: Record<string, unknown> = {}): Flow => ({
   ...base,
   prepare: (store: InMemoryChatStore): Prepared => {
     const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Plans', ...reach })
@@ -58,6 +58,7 @@ const adaSearched = (base: Flow, reach: Record<string, unknown>): Flow => ({
         { type: 'text', content: PUBLIC_ANSWER },
       ],
       referenceData: [{ name: 'Alpha plan', id: 'a1', type: 'record' }],
+      ...first,
     })
     if (base.regenerate) {
       // A regenerate of the second answer: the first, with its search, is the history it is given.
@@ -217,6 +218,30 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
       // Their asker reads every one.
       expect((await readAs(run, OWNER)).map((m) => m.content)).to.deep.equal([PUBLIC_ANSWER, 'It is 4.2M.', 'and its board? 4.2M.', 'and the date? 4.2M.', 'Nothing new.'])
     })
+
+    /** A first answer whose steps and list name all its search read. */
+    const NAMED = {
+      referenceData: [],
+      sourcesRead: { recordIds: ['a1'], complete: true },
+      sourcesGiven: { recordIds: [], complete: true },
+      parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', status: 'completed', resultPreview: 'Alpha', resultSummary: 'Alpha' }],
+    }
+    for (const [flow, name] of [[addMessage, 'the next turn'], [regenerate, 'a regenerate']] as const) {
+      for (const [said, more, shown] of [
+        ['a memory reached', { sourcesRead: { ...NAMED.sourcesRead, memories: true } }, false],
+        ['no memory reached', {}, true],
+      ] as const) {
+        it(`${name} given an answer ${said} is ${shown ? 'judged by its lists' : 'hidden from Ben as before'} once the chat is shared`, async () => {
+          const run = await startStream(adaSearched(flow, REACH['that nobody else reads'] as Record<string, unknown>, { ...NAMED, ...more }), undefined, undefined, { wait: false })
+          await answer(run, 'It is 4.2M.', run.done)
+          expect(run.answer()?.earlierResults).to.equal(true)
+          const last = (await readAs(run, BEN)).pop()
+          if (shown) expect(last?.content).to.equal('It is 4.2M.')
+          else expect(last?.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+          expect((await readAs(run, OWNER)).pop()?.content).to.equal('It is 4.2M.')
+        })
+      }
+    }
 
     it('a regenerate in a chat nobody else reads, given the earlier search, marks the answer it writes', async () => {
       const run = await startStream(adaSearched(regenerate, REACH['that nobody else reads'] as Record<string, unknown>), undefined, undefined, { wait: false })

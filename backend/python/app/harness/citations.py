@@ -503,7 +503,7 @@ def _named_only(entry: dict[str, Any]) -> tuple[dict[str, Any], bool]:
                 clean = _plain(value)
                 _ = canonical_json(clean)
                 out[key] = clean
-            except _UNRECORDABLE:
+            except Exception:  # an object's own text may raise anything
                 whole = False
     return out, whole
 
@@ -517,7 +517,7 @@ def _recorded(entry: object, plain_of: Callable[[object], Any]) -> tuple[dict[st
         _ = canonical_json(plain)
         if isinstance(plain, dict):
             return plain, True
-    except _UNRECORDABLE:
+    except Exception:  # an object's own text may raise anything
         pass
     if not isinstance(entry, dict):
         return None, False
@@ -534,6 +534,13 @@ def _ids_in(field: str, value: object) -> list[str]:
     return [i for i in ids if isinstance(i, str) and i and i.isprintable()]
 
 
+def _numbers_in(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The refs or short ids the journal can hold; the newest in any case, its text made readable: a resumed run numbers
+    on from it, so no number is given twice."""
+    clean = [{key: str(text).encode("utf-8", "replace").decode() for key, text in entry.items()} for entry in entries]
+    return [c for i, c in enumerate(clean) if c == entries[i] or i == len(clean) - 1]
+
+
 def _salvaged(data: Mapping[str, Any]) -> dict[str, Any]:
     """What can be recorded of a delta that cannot be recorded whole: the fields that can, the record ids of those that
     cannot, and an empty id, which says something was read that no id names (``note_unnamed``). The state the delta
@@ -545,7 +552,10 @@ def _salvaged(data: Mapping[str, Any]) -> dict[str, Any]:
             clean = _checked({field: value})
             _ = canonical_json(clean)
         except _UNRECORDABLE:
-            ids.extend(_ids_in(field, value))
+            if field in ("refs", "shortIds"):
+                kept[field] = _numbers_in(value)
+            else:
+                ids.extend(_ids_in(field, value))
         else:
             kept.update(clean)
     kept["knownRecordIds"] = list(dict.fromkeys(["", *(kept.get("knownRecordIds") or []), *ids]))
@@ -690,17 +700,25 @@ class CitationJournal:
             self._log.warning(
                 "citations.delta_failed", callId=call_id, errorType=type(exc).__name__, at=f"{at.name}:{at.lineno}",
             )
-            unnamed: dict[str, JsonValue] = {"toolRecords": [{TRIMMED_KEY: True}], **self._last_numbers()}
-            return unnamed if call_id is None else {**unnamed, "callId": call_id}
+            return {"toolRecords": [{TRIMMED_KEY: True}], **self._last_numbers(), **self._said_of(call_id)}
+
+    def _said_of(self, call_id: str | None) -> dict[str, JsonValue]:
+        """What a delta says of itself: its call, and that its records were read as the agent."""
+        said: dict[str, JsonValue] = {}
+        if self._names_reader and read_as_agent(self._state):
+            said["asAgent"] = True
+        if call_id is not None:
+            said["callId"] = call_id
+        return said
 
     def _last_numbers(self) -> dict[str, JsonValue]:
         """The newest ref and short id not saved yet: the model was shown them, so a resumed run numbers on from them."""
         last: dict[str, JsonValue] = {}
         mapper, shortener = self._state.get("citation_ref_mapper"), self._state.get("record_id_shortener")
         if mapper is not None and len(refs := list(mapper.url_to_ref.items())) > self._refs:
-            last["refs"] = [{"url": refs[-1][0], "ref": refs[-1][1]}]
+            last["refs"] = cast("JsonValue", _numbers_in([{"url": refs[-1][0], "ref": refs[-1][1]}]))
         if shortener is not None and len(ids := shortener.entries()) > self._shorts:
-            last["shortIds"] = [{"full": ids[-1][0], "short": ids[-1][1]}]
+            last["shortIds"] = cast("JsonValue", _numbers_in([{"full": ids[-1][0], "short": ids[-1][1]}]))
         return last
 
     def cited(self, narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]]) -> dict[str, JsonValue] | None:
@@ -723,13 +741,7 @@ class CitationJournal:
         state = self._state
         data: dict[str, Any] = {}
         self._gather(state, data)
-        if not data:
-            return {}
-        if self._names_reader and read_as_agent(state):
-            data["asAgent"] = True
-        if call_id is not None:
-            data["callId"] = call_id
-        return data
+        return {**data, **self._said_of(call_id)} if data else {}
 
     def _gather(self, state: dict[str, Any], data: dict[str, Any]) -> None:
         unnamed = False
