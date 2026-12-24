@@ -1,5 +1,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import sinon from 'sinon'
 import { createServer, Socket } from 'node:net'
 import { PassThrough } from 'node:stream'
 import { ForcedStop, Stop, forcedEscape, readWord, takeDocsHold, trapSignals, waitForWord } from '../../../src/scripts/docstore-migrate/hold'
@@ -41,9 +42,14 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(await stopped).to.deep.equal({ kind: 'abort', resumable: true, why: 'the cut was held and got SIGTERM' })
     expect(await waitForWord(new PassThrough(), 5000, stop), 'a stop that already fired ends the wait at once').to.deep.include({ resumable: true })
 
-    const t0 = Date.now()
-    expect(await waitForWord(new PassThrough(), 50)).to.deep.include({ kind: 'abort', resumable: false, why: 'the freeze budget was used up while the cut was held' })
-    expect(Date.now() - t0).to.be.lessThan(2000)
+    const clock = sinon.useFakeTimers()
+    try {
+      const spent = waitForWord(new PassThrough(), 50)
+      await clock.tickAsync(50)
+      expect(await spent).to.deep.include({ kind: 'abort', resumable: false, why: 'the freeze budget was used up while the cut was held' })
+    } finally {
+      clock.restore()
+    }
     expect(await waitForWord(new PassThrough(), -5)).to.deep.include({ kind: 'abort', resumable: false })
   })
 
@@ -136,7 +142,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
       const t0 = Date.now()
       const e = await takeDocsHold(rt).then(() => null, (x: unknown) => x)
       expect(e, 'the connect was refused').to.be.instanceOf(Error)
-      expect(Date.now() - t0).to.be.lessThan(20_000)
+      expect(Date.now() - t0).to.be.lessThan(20_000) // wall-clock-ok: a real socket; only guards against the OS connect timeout
     } finally {
       for (const s of sockets) s.destroy()
       await new Promise((r) => silent.close(r))
