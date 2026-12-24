@@ -718,7 +718,11 @@ included) is not the app's: `mongodb-users` refuses it and leaves it unchanged.
 
 `./install.sh --upgrade` keeps an existing install's app on the administrator's logins and says so.
 `./install.sh --upgrade --store-users` generates the passwords, and the next start creates the logins and moves the
-app to them; the data stays where it is. Run it before a move to PostgreSQL. To go back, empty `MONGO_APP_USERNAME`,
+app to them; the data stays where it is. Run it before a move to PostgreSQL. The move's scripts
+(`scripts/docstore-migrate.sh` and the scripts that use it) then hand the migration tool the administrator's MongoDB
+login for that run only: the tool lists every connection and takes the app's write role away at the switch, which the
+app's login may not do. `docker-compose.mongo-app-user.yml` from an earlier release is retired: it put that login in the
+app's container, and listed in `PIPESHUB_COMPOSE_OVERRIDES` it now stops Compose and says to remove it. To go back, empty `MONGO_APP_USERNAME`,
 `MONGO_APP_PASSWORD`, `ARANGO_APP_USERNAME` and `ARANGO_APP_PASSWORD` in `.env` and restart. An app image from before
 this release cannot use the ArangoDB login (it asks `_system` for its database), so go back before you roll such an
 image back. `tests/store_users_test.sh` checks all of this on real containers.

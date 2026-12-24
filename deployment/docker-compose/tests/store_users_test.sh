@@ -145,6 +145,13 @@ if start_stores; then
   expect "with them the app signs in to MongoDB as pipeshub_app" \
     '[[ "$(compose config pipeshub-ai 2>/dev/null | grep MONGO_URI)" == *"//pipeshub_app:"* ]]'
   expect "and to ArangoDB as pipeshub_app" '[[ "$(compose config pipeshub-ai 2>/dev/null | grep "ARANGO_USERNAME:")" == *pipeshub_app* ]]'
+  expect "the app's container holds no administrator login for the migration tool" \
+    '[[ "$(compose config pipeshub-ai 2>/dev/null)" != *MIGRATE_MONGO_URI* ]]'
+  # The opt-in file of an earlier release put the administrator's login in the app's container: listed now, Compose stops and
+  # says to remove it.
+  out="$(compose -f "$COMPOSE_DIR/docker-compose.mongo-app-user.yml" config pipeshub-ai 2>&1)"; rc=$?
+  expect "listing the retired docker-compose.mongo-app-user.yml stops Compose, naming the fix" \
+    '[[ "$rc" -ne 0 && "$out" == *"remove it from PIPESHUB_COMPOSE_OVERRIDES"* && "$out" != *"$ROOT_PW"* ]]'
   if want mongo; then
     out="$(run_users mongodb-users)"
     expect "mongodb-users creates the app's login" '[[ "$out" == 0* && "$out" == *"created pipeshub_app"* ]]'

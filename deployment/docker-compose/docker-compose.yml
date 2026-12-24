@@ -411,8 +411,9 @@ services:
       # transactions are available. Pointing MONGO_URI at an external
       # standalone server requires REPLICA_SET_AVAILABLE=false as well.
       # The app's own login (mongodb-users creates it: readWrite on MONGO_DB_NAME only) once MONGO_APP_PASSWORD is set, as
-      # install.sh sets it on a new install; MONGO_APP_USERNAME defaults to pipeshub_app, as docker-compose.mongo-app-user.yml's
-      # does. Until then the administrator's, as before. (With the password set, ":+" gives "<user>:" and ":-" the password.)
+      # install.sh sets it on a new install; MONGO_APP_USERNAME defaults to pipeshub_app. Until then the administrator's, as
+      # before. (With the password set, ":+" gives "<user>:" and ":-" the password.) The migration tool gets the administrator's
+      # login per run from scripts/docstore-migrate.sh, never through this service.
       - MONGO_URI=${MONGO_URI:-mongodb://${MONGO_APP_PASSWORD:+${MONGO_APP_USERNAME:-pipeshub_app}:}${MONGO_APP_PASSWORD:-${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-}}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority}
       - MONGO_DB_NAME=${MONGO_DB_NAME:-es}
       - REPLICA_SET_AVAILABLE=${REPLICA_SET_AVAILABLE:-true}

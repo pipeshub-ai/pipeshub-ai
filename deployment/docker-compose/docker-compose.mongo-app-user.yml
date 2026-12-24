@@ -1,13 +1,9 @@
-# Signs the Node API in to MongoDB as a user of its own (readWrite on the application database only) instead of MongoDB's
-# administrator, and gives the document-store migration tool the administrator login (MIGRATE_MONGO_URI). After a move to
-# PostgreSQL the tool then takes that user's write role away, so MongoDB itself refuses any later write from the API; a rollback
-# gives it back. Without this file the API and the tool share the administrator login, and only the store fence refuses those writes.
-#
-# docker-compose.yml now signs the API in as that user by itself once MONGO_APP_USERNAME and MONGO_APP_PASSWORD are in .env
-# (./install.sh --upgrade --store-users), and its mongodb-users service creates the user. This file is still needed for the
-# MIGRATE_MONGO_URI line, when the migration tool runs in the app's container.
+# Retired. docker-compose.yml now signs the Node API in to MongoDB as a user of its own once MONGO_APP_USERNAME and
+# MONGO_APP_PASSWORD are in .env (./install.sh --upgrade --store-users), its mongodb-users service creates that user, and
+# scripts/docstore-migrate.sh hands the migration tool the administrator's login for each run. This file put the administrator's
+# login in the app's container (MIGRATE_MONGO_URI), so listing it now stops Compose with the message below: remove it from
+# PIPESHUB_COMPOSE_OVERRIDES.
 services:
   pipeshub-ai:
     environment:
-      - MONGO_URI=mongodb://${MONGO_APP_USERNAME:-pipeshub_app}:${MONGO_APP_PASSWORD:?MONGO_APP_PASSWORD is empty or unset in .env}@mongodb:27017/?authSource=admin
-      - MIGRATE_MONGO_URI=mongodb://${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-}@mongodb:27017/?authSource=admin
+      - MIGRATE_MONGO_URI=${PIPESHUB_RETIRED_MONGO_APP_USER_FILE:?docker-compose.mongo-app-user.yml is retired, as docker-compose.yml now does what it did - remove it from PIPESHUB_COMPOSE_OVERRIDES}
