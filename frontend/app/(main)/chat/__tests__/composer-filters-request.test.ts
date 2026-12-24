@@ -118,6 +118,18 @@ describe('buildStreamChatRequestForSlot with composer filters', () => {
     expect(JSON.stringify(request)).not.toContain('u-now');
   });
 
+  it('Try again names no source that is shown without its id, in the filters or in what is stored of them', () => {
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    const open = { id: 'app-open', name: 'Drive', nodeType: 'app', connector: 'DRIVE' };
+    const request = buildStreamChatRequestForSlot(slotId, 'pricing', {
+      role: 'user',
+      content: [{ type: 'text', text: 'pricing' }],
+      metadata: { custom: { resendFilters: { apps: [open, { redacted: true, reason: 'no_access' }], kb: [] } } },
+    });
+    expect(request?.filters.apps).toEqual(['app-open']);
+    expect(request?.appliedFilters).toEqual({ apps: [open], kb: [] });
+  });
+
   it('another conversation sends none of them', () => {
     const a = useChatStore.getState().createSlot('conv-a');
     const b = useChatStore.getState().createSlot('conv-b');
