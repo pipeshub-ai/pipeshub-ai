@@ -76,11 +76,11 @@ export const senderHistoryCheck =
     const picksGiven = (
       filters: object | undefined,
       given: SourcesGiven | Promise<SourcesGiven>,
-      sent?: object,
     ): Promise<SourcesGiven> =>
       givenWithPicks(appConfig(), viewer, filters, given, {
         agentChat,
-        sent,
+        // What the turn searches counts, whatever its question shows as picked.
+        sent: storedScopeOf({ filters: picks?.filters }),
         timeoutMs: HISTORY_CHECK_MS,
       });
     const asked = storedScopeOf(picks ?? {});
@@ -114,17 +114,12 @@ export const senderHistoryCheck =
         (row.senderId == null || session.session.compareOf != null));
     const through = Math.max(0, ...stored.map((row) => row.seq));
     const rows = beforeTurnOf(stored, leaving);
-    // A turn asked again keeps the sources its stored question picked, beside those it is sent with now.
-    const again = rows.length < stored.length;
-    const filters = again ? stored[rows.length]?.appliedFilters : asked;
-    const sent = again ? asked : undefined;
+    // A turn asked again keeps the sources its stored question picked.
+    const filters =
+      rows.length < stored.length ? stored[rows.length]?.appliedFilters : asked;
     if (!stored.some(isAnswer))
       return {
-        given: await picksGiven(
-          filters,
-          { recordIds: [], complete: true },
-          sent,
-        ),
+        given: await picksGiven(filters, { recordIds: [], complete: true }),
         through,
       };
 
@@ -189,7 +184,6 @@ export const senderHistoryCheck =
           rows.length === stored.length
             ? given
             : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
-          sent,
         ),
         through,
       };
@@ -219,11 +213,7 @@ export const senderHistoryCheck =
           .digest('hex')
           .slice(0, 32),
       },
-      given: await picksGiven(
-        filters,
-        givenBy(rows.filter(isGiven)),
-        sent,
-      ),
+      given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
       through,
     };
   };

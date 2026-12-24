@@ -391,6 +391,15 @@ describe("the harness's checks of a person's own answers", () => {
         expect(await given({})).to.deep.equal(NONE)
       })
 
+      it('one searched that the question does not show counts, in a new chat and in the next turn', async () => {
+        const hidden = { appliedFilters: { kb: [] }, ...picks }
+        readable = ['kb-2']
+        rows = []
+        expect(await given({ sessionId: undefined, picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
+        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        expect(await given({ picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
+      })
+
       it('a regenerate goes by what its stored question picked', async () => {
         const appliedFilters = { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb' }] }
         rows = [ask(1, 'budget?', { appliedFilters }), answer(2, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: { ...NONE, unopened: ['kb-1'] } })]

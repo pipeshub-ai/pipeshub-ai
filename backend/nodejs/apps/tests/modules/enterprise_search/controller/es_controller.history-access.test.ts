@@ -249,6 +249,19 @@ describe('the history a turn sends the AI service follows what its asker can ope
     })
   }
 
+  for (const base of ['streamChat', 'addMessageStream']) {
+    it(`${base}: an answer names a source its run searches that its question does not show`, async () => {
+      const flow = flowNamed(base)
+      const prepare = (store: InMemoryChatStore): Prepared => {
+        const prepared = flow.prepare(store)
+        const body = { ...prepared.body, appliedFilters: { apps: [], kb: [] }, filters: { apps: [], kb: ['kb-sent', 'kb-closed'] } }
+        return { ...prepared, body }
+      }
+      const { run } = await send({ ...flow, prepare }, ['kb-sent'])
+      expect(run.answer()?.sourcesGiven).to.deep.include({ picked: ['kb-sent'], unopened: ['kb-closed'] })
+    })
+  }
+
   it('a regenerated answer names the sources it searches that its question is not stored with', async () => {
     const pick = (id: string) => ({ id, name: id, nodeType: 'kb' })
     for (const [stored, expected] of [

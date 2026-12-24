@@ -2862,8 +2862,8 @@ export const sourcesGivenBy = async (
  * they ask (`SourcesGiven.unopened`). One that is published to them, or that the check could not settle, is not among
  * them, so it counts as any picked one.
  * In an agent's chat only what the asker named themself is theirs (`namedByAsker`). It never rejects.
- * `sent`: what the run searches when the question is asked again. A reader sees only the stored `filters` on the
- * question, so a source that is not among them is named on the answer.
+ * `sent`: what the run searches. A reader sees only the stored `filters` on the question, so a source that is not
+ * among them is named on the answer.
  */
 export const givenWithPicks = async (
   appConfig: AppConfig | undefined,

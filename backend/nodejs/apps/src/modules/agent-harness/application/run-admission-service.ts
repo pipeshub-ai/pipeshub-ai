@@ -233,8 +233,10 @@ const picksOf = ({
   appliedFilters,
   filters,
 }: SubmitDurableRun['input']): SenderHistoryQuery['picks'] =>
-  Object.values(appliedFilters ?? filters).some(
-    (list) => Array.isArray(list) && list.length > 0,
+  [appliedFilters, filters].some((scope) =>
+    Object.values(scope ?? {}).some(
+      (list) => Array.isArray(list) && list.length > 0,
+    ),
   )
     ? { ...(appliedFilters !== undefined && { appliedFilters }), filters }
     : undefined;
