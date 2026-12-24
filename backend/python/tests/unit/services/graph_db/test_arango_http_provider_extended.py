@@ -116,7 +116,7 @@ class TestEnsureSchemaExtended:
         connected_provider.execute_query.assert_awaited()     # and the departments seed still ran
 
     @pytest.mark.asyncio
-    async def test_ensure_schema_reports_a_memory_collection_it_could_not_create(self, connected_provider) -> None:  # noqa: ANN001
+    async def test_ensure_schema_reports_a_memory_collection_it_could_not_create(self, connected_provider) -> None:
         """Chat-node reconciliation and org erasure read memory's collection: a failed create is reported (and retried)."""
         from app.services.graph_db.memory_collections import MEMORY_ITEMS
 
