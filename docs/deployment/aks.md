@@ -225,13 +225,22 @@ Never change `secret-key`. For a release after 1.3.0, read [Security profile](#s
 
 ## 10. Backups and restore
 
-Use [Azure Backup for AKS](https://learn.microsoft.com/en-us/azure/backup/azure-kubernetes-service-backup-overview) on the `pipeshub` and `pipeshub-gateway` namespaces. It snapshots both the managed disks and the SMB file share; it skips NFS shares. Files volumes keep backups for at most 30 days and are not copied out to the vault tier. The backup vault must be in the cluster's region. [Configure it](https://learn.microsoft.com/en-us/azure/backup/azure-kubernetes-service-cluster-backup) in the portal or CLI.
+Use [Azure Backup for AKS](https://learn.microsoft.com/en-us/azure/backup/azure-kubernetes-service-backup-overview) on the `pipeshub` and `pipeshub-gateway` namespaces. It snapshots both the managed disks and the SMB file share; it skips NFS shares. The two are not equally safe:
+
+| Volume | Where its restore points are | If the cluster is deleted |
+| --- | --- | --- |
+| Managed disks | A separate snapshot resource group, and the vault if the policy uses the vault tier | They stay, unless that group is deleted too |
+| SMB file share | [In the share's own storage account](https://learn.microsoft.com/en-us/azure/backup/azure-kubernetes-service-cluster-backup-support-matrix#azure-files-based-persistent-volumes---additional-considerations), for at most 30 days, never in the vault | **They are deleted with it** |
+
+To keep the file share after the cluster is gone, copy it to a storage account outside the node resource group before you delete anything. Restores are only supported for shares of up to 25,000 files.
+
+The backup vault must be in the cluster's region. [Configure it](https://learn.microsoft.com/en-us/azure/backup/azure-kubernetes-service-cluster-backup) in the portal: the CLI cannot back up file shares.
 
 Snapshots are crash-consistent and each disk is taken on its own. For a consistent set, stop writes first. Uploaded files are in your S3 bucket, not in these backups; protect them there. A restore without the matching `secret-key` cannot read the key-value store. Test a restore before you rely on it.
 
 ## 11. Remove everything
 
-The storage classes keep disks and file shares when claims are deleted. Delete the Gateway first: that releases the load balancer. The disks and shares live in the cluster's node resource group (`MC_...`) and go with the cluster. **This destroys the data**; restore points in the backup vault and the Key Vault copy of the secrets are separate.
+The storage classes keep disks and file shares when claims are deleted. Delete the Gateway first: that releases the load balancer. The disks and shares live in the cluster's node resource group (`MC_...`) and go with the cluster. **This destroys the data, and every restore point of the file share**, because Azure keeps those in the share's own storage account. If you need its files, copy them elsewhere first. Disk restore points and the Key Vault copy of the secrets are separate and stay.
 
 ```bash
 kubectl delete -n pipeshub-gateway -f deployment/helm/aks/gateway.yaml
