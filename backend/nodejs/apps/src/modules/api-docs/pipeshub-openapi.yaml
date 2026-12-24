@@ -64827,6 +64827,8 @@ paths:
             records than one query takes) answers this only when storage could read nothing in every
             part; when the other parts found nothing, the answer is empty and its `searchIncomplete` and
             `message` say it is incomplete.
+            When records matched by name, the answer is also a `200` that says it is incomplete, with
+            those records.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.

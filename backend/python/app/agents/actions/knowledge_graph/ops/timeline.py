@@ -108,7 +108,9 @@ from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
 from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.modules.retrieval.narrowing_chunks import lost_to_storage
 from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.source_diversity import plain_ranking
 from app.modules.retrieval.turn_filters import (
@@ -927,15 +929,18 @@ def _api_response(
             f"No start date was given, so this covers {_day(collected.start_ms)} on: a year "
             "before the end, or the earliest of the best matches if that is older."
         )
+    message = (
+        "Query processed successfully. Relevant records retrieved." if search_results
+        else " ".join(filter(None, ["No results found in any period.", caveat]))
+    )
+    if any(lost_to_storage(r) for r in responses):
+        message = STORAGE_INCOMPLETE_MESSAGE if search_results else f"{STORAGE_INCOMPLETE_MESSAGE} {message}"
     payload: dict[str, Any] = {
         "searchResults": search_results,
         "records": list(records.values()),
         "status": "success",
         "status_code": 200,
-        "message": (
-            "Query processed successfully. Relevant records retrieved." if search_results
-            else " ".join(filter(None, ["No results found in any period.", caveat]))
-        ),
+        "message": message,
         "virtual_to_record_map": record_map,
         "timeline": {
             "dateField": date_field,
@@ -1051,6 +1056,10 @@ async def _render_timeline(
 
     hits = collected.hits
     contexts = await _build_contexts(state, hits)
+    for period_hits, context in zip(hits, contexts):
+        if context is not None and context.storage_incomplete and not period_hits.incomplete:
+            # Found by the search, but not readable for the answer: the period is neither empty nor whole.
+            period_hits.incomplete = STORAGE_INCOMPLETE_MESSAGE
     ref_mapper = state.get("citation_ref_mapper")
     if not isinstance(ref_mapper, CitationRefMapper):
         ref_mapper = CitationRefMapper()

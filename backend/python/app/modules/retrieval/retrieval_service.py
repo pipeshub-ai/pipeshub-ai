@@ -77,7 +77,6 @@ from app.modules.retrieval.narrowing_chunks import (
     is_storage_outage,
     join_flags,
     merge_chunk_responses,
-    said_incomplete,
 )
 from app.modules.retrieval.people_filter import (
     resolve_people_refs,
@@ -1894,7 +1893,7 @@ class RetrievalService:
             return {**merged, "narrowingIncomplete": True}
         if is_storage_outage(final):
             # The fusing search could read none of its matches: the chunks' answer stands, said to be incomplete.
-            return said_incomplete(join_flags(merged, final))
+            return join_flags(merged, final)
         if final.get("status") != Status.SUCCESS.value:
             return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
         return join_flags(final, merged)
