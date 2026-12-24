@@ -6,7 +6,14 @@ import { readMongoFence } from './fence';
 import { follow, followStart } from './follow';
 import { MAPPINGS } from './mapping';
 import { migrateOffline } from './offline';
-import { cutover, onlineStart, onlineVerify, unfreeze } from './online';
+import {
+  CutoverReport,
+  cutover,
+  onlineStart,
+  onlineVerify,
+  unfreeze,
+} from './online';
+import { EX_TEMPFAIL, unlessHeld } from './hold';
 import { preflight } from './preflight';
 import { reset } from './reset';
 import { MigrationRuntime } from './runtime';
@@ -142,6 +149,8 @@ export const FLAGS: Record<string, string[]> = {
     'fence-armed',
     'shadow-clean',
     'fail-at',
+    'hold-before-flip',
+    'run-job',
   ],
   unfreeze: [],
   reset: ['yes', 'force', 'abandon-release'],
@@ -171,6 +180,7 @@ export const VALUE_FLAGS = new Set([
   'grace',
   'max-lag',
   'fail-at',
+  'run-job',
 ]);
 
 /** What can be refused from the words alone: a flag the command does not have, a `follow` that is neither `start` nor `run`, and flags that exclude each other. */
@@ -207,6 +217,13 @@ export function checkFlags(a: Args): void {
       if (a.flags.has(k) && !a.flags.has('online'))
         throw new UsageError(`--${k} is a flag of \`rollback --online\``);
   }
+  if (
+    a.cmd === 'cutover' &&
+    a.flags.has('hold-before-flip') !== a.flags.has('run-job')
+  )
+    throw new UsageError(
+      '--hold-before-flip and --run-job go together: the flip names the run job that holds the cut',
+    );
   if (a.cmd === 'verify' && a.flags.has('incremental') && a.flags.has('only'))
     throw new UsageError(
       'an incremental verify has no collection scope: --only does not apply',
@@ -222,6 +239,7 @@ function plan(a: Args): {
   waitMs: number;
   secs: Record<string, number | undefined>;
   failAt?: string;
+  runJob?: number;
 } {
   const onlyRaw = strFlag(a, 'only');
   const only = onlyRaw
@@ -242,9 +260,11 @@ function plan(a: Args): {
   const sample = numFlag(a, 'sample', { min: 0.000001, max: 1 });
   const wait = numFlag(a, 'wait', { min: 0 });
   const secs: Record<string, number | undefined> = {};
+  // past 2^31-1 ms a Node timer fires at once, so a longer wait or budget would be none
   for (const k of ['drain-wait', 'max-freeze', 'grace', 'max-lag'])
-    secs[k] = numFlag(a, k, { min: 0 });
+    secs[k] = numFlag(a, k, { min: 0, max: 2_147_483 });
   const failAt = strFlag(a, 'fail-at');
+  const runJob = numFlag(a, 'run-job', { min: 1, int: true });
   return {
     ...(only ? { only } : {}),
     ...(stop !== undefined ? { stopAfterBatches: stop } : {}),
@@ -253,6 +273,7 @@ function plan(a: Args): {
     waitMs: (wait ?? 300) * 1000,
     secs,
     ...(failAt !== undefined ? { failAt } : {}),
+    ...(runJob !== undefined ? { runJob } : {}),
   };
 }
 
@@ -271,10 +292,23 @@ export const HELP = `commands: preflight, schema, bulk, follow, post_load, verif
   whatever the fence says.
 --abandon-release (reset): reset although a rollback has not finished letting go of what the move held in PostgreSQL (run rollback
   again instead). The carriers given up are recorded in the cancelled job.
+--hold-before-flip --run-job ID (cutover): after the final verify, wait frozen for one line on standard input. Only
+  \`flip ID GEN\` goes on, and the flip commits only while run job ID is running at generation GEN; any other line, the end of the input,
+  SIGINT, SIGTERM or the freeze budget unfreezes MongoDB (exit 75 for the end of the input, a signal or a lost hold connection).
+  A line counts only once its newline is read; a line over 4096 characters is a protocol error (MongoDB unfrozen, exit 2).
+  From the freeze until the flip begins, SIGINT or SIGTERM ends the cut at its next step; the third one unfreezes MongoDB at once
+  and exits 75 without a report; once the flip has begun, signals are ignored and the cut finishes.
+  PG_MIGRATE_URL must reach PostgreSQL directly, not through any connection pooler or proxy.
+  A process killed outright (SIGKILL) while held leaves MongoDB read-only until its caller thaws it or \`unfreeze\` runs
+  (which needs PG_MIGRATE_URL and refuses while a cut is held).
 --allow-clients (migrate --offline, preflight): go on although an application is still connected to MongoDB. WRITES THAT APPLICATION
   MAKES AFTER THE COPY BEGINS CAN BE LOST (they are fenced off or land after the copy read the data). Stop the application instead.`;
 
-/** Exit codes: 0 done, 1 findings (red preflight, diffs, refused), 2 error. */
+/** A cut-over's exit: 0 flipped, 75 a held cut to start again (MongoDB unfrozen), 2 a protocol error on the hold's input, 1 otherwise. */
+export const cutoverExit = (r: CutoverReport): number =>
+  r.ok ? 0 : r.resumable ? EX_TEMPFAIL : r.badInput ? 2 : 1;
+
+/** Exit codes: 0 done, 1 findings (red preflight, diffs, refused), 2 error, 75 a held cut-over to start again. */
 export async function runCli(
   argv: string[],
   env: NodeJS.ProcessEnv,
@@ -476,13 +510,38 @@ export async function runCli(
           ...(p.failAt !== undefined && env.MIGRATE_TEST_HOOKS === '1'
             ? { failAt: p.failAt }
             : {}),
+          ...(p.runJob !== undefined
+            ? {
+                hold: { runJob: String(p.runJob), input: process.stdin },
+                onForced: () => process.exit(EX_TEMPFAIL),
+              }
+            : {}),
         });
         out(r);
-        return r.ok ? 0 : 1;
+        return cutoverExit(r);
       }
       case 'unfreeze': {
-        const changed = await unfreeze(rt);
-        out({ ok: true, changed, fence: (await readMongoFence(rt)).mode });
+        // whether a cut is held is known only from PostgreSQL: without the migrate login this process cannot tell, so it does not unfreeze
+        if (!rt.cfg.pgMigrateUrl) {
+          process.stderr.write(
+            '`unfreeze` checks that no cut-over is held: set PG_MIGRATE_URL\n',
+          );
+          return 2;
+        }
+        const r = await unlessHeld(rt, () => unfreeze(rt));
+        if (r.held) {
+          out({
+            ok: false,
+            message:
+              'a cut-over is held on this store: it unfreezes MongoDB itself when it ends; stop it instead',
+          });
+          return 1;
+        }
+        out({
+          ok: true,
+          changed: r.value,
+          fence: (await readMongoFence(rt)).mode,
+        });
         return 0;
       }
       case 'reverse': {

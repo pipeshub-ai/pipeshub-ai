@@ -38,7 +38,7 @@ from app.core.db import (
 )
 from app.core.db import capabilities as caps
 from app.core.db.pool import PooledConnection
-from app.core.db.uow import OrgLimits, Tx
+from app.core.db.uow import OrgLimits, Tx, database_key, pin_profile_epoch
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -856,7 +856,7 @@ def _side_db(monkeypatch: pytest.MonkeyPatch) -> tuple[KernelDB, list[_FakePool]
 
 
 class _StopAtFirstUnit(_FakePool):
-    async def acquire(self, **_k: object) -> object:
+    def acquire(self, **_k: object) -> object:
         raise _Stop
 
 
@@ -1142,10 +1142,13 @@ async def test_a_unit_cancelled_during_the_ping_drops_that_connection() -> None:
 
 async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_connection() -> None:
     """``pool_wait_ms`` bounds getting a connection, ping and replacement included: past it the held one is dropped (PoolTimeout)."""
+    waits: list[float] = []
+
     class _SlowPing(_Idle):
         async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
             if timeout is not None:
                 self.pinged += 1
+                waits.append(timeout)
                 await asyncio.sleep(timeout)  # no reply: asyncpg gives up after the timeout it was given
                 raise TimeoutError
             return await super().fetchval(sql, *args)
@@ -1154,11 +1157,11 @@ async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_conn
     db._home_loop = asyncio.get_running_loop()
     old, fresh = _SlowPing(181, answers=False), _Idle(0, answers=True)
     db._pool = _TwoConnections(old, fresh)
-    t0 = time.monotonic()
     with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(PoolTimeout):
         async with db.uow(pool_wait_ms=100) as tx:
             await tx.fetchval("SELECT 2")
-    assert time.monotonic() - t0 < 0.5 and (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
+    assert len(waits) == 1 and waits[0] <= 0.1               # the ping got no more than what was left of pool_wait_ms
+    assert (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
 
 
 class _LateReply(_Idle):
@@ -1676,3 +1679,55 @@ def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypa
     monkeypatch.setenv("PG_CORE_URL", dsn)
     monkeypatch.setenv("PG_RESERVED_DATABASE", database)
     assert DbConfig.from_env("query").reserved_dsn == want
+
+
+def test_a_process_pins_each_databases_profile_epoch_and_refuses_another() -> None:
+    """A database opened after a profile switch, on any loop or thread, must not write at the new epoch: the process restarts."""
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 7 to 8 after this process started: restart it"):
+        pin_profile_epoch(("core", 1), 8)
+    assert pin_profile_epoch(("vectors", 1), 3) == 3          # another database has an epoch of its own
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(("vectors", 1), 4)
+
+
+@pytest.mark.parametrize(("may", "key", "statements"), [(True, ("pipeshub", 7722), 2), (False, ("pipeshub", None), 1)])
+async def test_the_database_key_is_the_name_and_cluster_and_the_name_alone_where_the_cluster_is_not_readable(may, key, statements) -> None:
+    # pg_control_system() taken away from the login must not fail the start: the statement that runs it is not sent
+    from unittest.mock import AsyncMock
+    tx = SimpleNamespace(fetchrow=AsyncMock(return_value={"name": "pipeshub", "may": may}), fetchval=AsyncMock(return_value=7722))
+    assert await database_key(tx) == key
+    assert tx.fetchrow.await_count + tx.fetchval.await_count == statements
+
+
+def _login_on(name: str, cluster: int, *, may: bool) -> SimpleNamespace:
+    """A transaction on database ``name`` of cluster ``cluster`` whose role may (or may not) read the cluster's identifier."""
+    from unittest.mock import AsyncMock
+    return SimpleNamespace(fetchrow=AsyncMock(return_value={"name": name, "may": may}), fetchval=AsyncMock(return_value=cluster))
+
+
+@pytest.mark.parametrize("first_may", [True, False])
+async def test_a_grant_or_revoke_between_two_starts_does_not_give_one_database_a_second_pin(first_may) -> None:
+    # EXECUTE on pg_control_system() changes between two starts: the second start must still be held to the first one's epoch
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=first_may)), 1) == 1
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 1 to 2"):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 2)
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 1) == 1   # nothing moved: it starts
+
+
+async def test_databases_of_one_name_on_two_known_clusters_keep_their_own_epochs() -> None:
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 6)
+
+
+async def test_a_database_whose_cluster_is_unknown_is_held_to_every_pin_of_its_name() -> None:
+    # it may be either database of that name: refused unless it matches both, never admitted on a guess
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    for epoch in (2, 5):
+        with pytest.raises(ProfileEpochMismatch):
+            pin_profile_epoch(await database_key(_login_on("pipeshub", 3, may=False)), epoch)
+    assert pin_profile_epoch(await database_key(_login_on("other", 3, may=False)), 9) == 9         # another name is another database

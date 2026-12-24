@@ -7,6 +7,7 @@ import { MemoryEntry } from '../../../../src/modules/agent-harness/domain/memory
 import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEraser,
+  MemoryFilter,
   MemoryStore,
 } from '../../../../src/modules/agent-harness/ports/memory-store';
 
@@ -133,6 +134,24 @@ export function describeMemoryStoreContract(
       ).to.equal(null);
       expect((await store.get(entry.orgId, entry.memoryId))?.status).to.equal('accepted');
       expect(await store.update(entry.orgId, 'mem_missing', { updatedAt: 1 })).to.equal(null);
+    });
+
+    it('a list can leave out replaced memories and other conversations\' own ones', async () => {
+      const user = memoryFixture({ ownerId: 'erin', scope: 'user', createdAt: 10 });
+      const here = memoryFixture({ ownerId: 'erin', scope: 'session', sessionId: 'ses-here', createdAt: 9 });
+      const there = memoryFixture({ ownerId: 'erin', scope: 'session', sessionId: 'ses-there', createdAt: 8 });
+      const replaced = memoryFixture({ ownerId: 'erin', scope: 'user', supersededBy: 'mem_x', createdAt: 7 });
+      for (const entry of [user, here, there, replaced]) await store.propose(entry);
+      const ids = async (extra: Partial<MemoryFilter>) =>
+        (await store.list(MEMORY_ORG, { ownerId: 'erin', limit: 10, ...extra })).map((m) => m.memoryId);
+      expect(await ids({})).to.deep.equal([user, here, there, replaced].map((m) => m.memoryId));
+      expect(await ids({ current: true })).to.deep.equal([user, here, there].map((m) => m.memoryId));
+      expect(await ids({ sessionOf: 'ses-here' })).to.deep.equal([user, here, replaced].map((m) => m.memoryId));
+      expect(await ids({ sessionOf: null })).to.deep.equal([user, replaced].map((m) => m.memoryId));
+      expect(await ids({ current: true, sessionOf: 'ses-here', limit: 2 })).to.deep.equal([user, here].map((m) => m.memoryId));
+      expect(
+        await ids({ current: true, sessionOf: 'ses-here', after: { createdAt: user.createdAt, memoryId: user.memoryId } }),
+      ).to.deep.equal([here.memoryId]);
     });
 
     it('MS-4: byIds answers the org\'s named memories only', async () => {
@@ -352,6 +371,69 @@ export function describeMemoryStoreContract(
       }
       expect(await store.get(MEMORY_OTHER_ORG, otherOrg.memoryId)).to.not.equal(null);
       expect(await store.eraseAgent(MEMORY_ORG, 'agent-x')).to.equal(0);
+    });
+
+    describe('CIT-03: memory citations, found from a record id through memory\'s own index', () => {
+      const cite = (citationId: string, recordId: string) => ({
+        citationId,
+        recordId,
+        sourceKind: 'indexed',
+        blockId: `blk-${citationId}`,
+        quote: { exact: 'the quoted words', prefix: 'before ', suffix: ' after' },
+        quoteHash: 'sha256-AAAAAAAAAAAAAAAA',
+      });
+
+      it('a memory keeps its citations as written', async () => {
+        const entry = memoryFixture({ citations: [cite('c1', 'rec-a'), cite('c2', 'rec-b')] });
+        await store.propose(entry);
+        expect(await store.get(MEMORY_ORG, entry.memoryId)).to.deep.equal(entry);
+      });
+
+      it('answers the memories citing a record, by id, bounded, and none of another record, another org or without citations', async () => {
+        const second = memoryFixture({ memoryId: 'mem_cite_2', citations: [cite('c3', 'rec-x'), cite('c4', 'rec-a')] });
+        const first = memoryFixture({ memoryId: 'mem_cite_1', citations: [cite('c1', 'rec-a')] });
+        const third = memoryFixture({ memoryId: 'mem_cite_3', status: 'pending', label: null, citations: [cite('c5', 'rec-a')] });
+        const otherRecord = memoryFixture({ citations: [cite('c6', 'rec-b')] });
+        const uncited = memoryFixture();
+        const otherOrg = memoryFixture({ orgId: MEMORY_OTHER_ORG, citations: [cite('c7', 'rec-a')] });
+        for (const entry of [second, first, third, otherRecord, uncited, otherOrg]) await store.propose(entry);
+
+        const ids = async (limit: number) =>
+          (await store.citing(MEMORY_ORG, 'rec-a', { limit })).map((entry) => entry.memoryId);
+        expect(await ids(10)).to.deep.equal(['mem_cite_1', 'mem_cite_2', 'mem_cite_3']);
+        expect(await ids(2)).to.deep.equal(['mem_cite_1', 'mem_cite_2']);
+        expect((await store.citing(MEMORY_ORG, 'rec-a', { limit: 10 }))[1]).to.deep.equal(second);
+        expect(await store.citing(MEMORY_ORG, 'rec-none', { limit: 10 })).to.deep.equal([]);
+        expect((await store.citing(MEMORY_OTHER_ORG, 'rec-a', { limit: 10 })).map((entry) => entry.memoryId)).to.deep.equal([otherOrg.memoryId]);
+      });
+
+      it('pages on from the last id answered, never skipping or repeating one; a limit below 1 answers none', async () => {
+        const ids = Array.from({ length: 7 }, (_, i) => `mem_page_${i}`);
+        for (const memoryId of [...ids].reverse()) {
+          await store.propose(memoryFixture({ memoryId, citations: [cite(`c-${memoryId}`, 'rec-paged'), cite(`d-${memoryId}`, 'rec-paged')] }));
+        }
+        await store.propose(memoryFixture({ memoryId: 'mem_page_x', citations: [cite('c-x', 'rec-other')] }));
+        const seen: string[] = [];
+        let after: string | undefined;
+        for (let pages = 0; pages < 10; pages += 1) {
+          const page = await store.citing(MEMORY_ORG, 'rec-paged', { limit: 3, ...(after !== undefined ? { after } : {}) });
+          if (page.length === 0) break;
+          expect(page.length).to.be.at.most(3);
+          seen.push(...page.map((entry) => entry.memoryId));
+          after = page[page.length - 1]!.memoryId;
+        }
+        expect(seen).to.deep.equal(ids);
+        expect(await store.citing(MEMORY_ORG, 'rec-paged', { limit: 0 })).to.deep.equal([]);
+        expect(await store.citing(MEMORY_ORG, 'rec-paged', { limit: -5 })).to.deep.equal([]);
+        expect((await store.citing(MEMORY_ORG, 'rec-paged', { limit: 1e9 })).map((e) => e.memoryId)).to.deep.equal(ids);
+      });
+
+      it('a deleted memory is no longer found from the record it cited', async () => {
+        const entry = memoryFixture({ citations: [cite('c1', 'rec-gone')] });
+        await store.propose(entry);
+        expect(await store.delete(MEMORY_ORG, entry.memoryId)).to.equal(true);
+        expect(await store.citing(MEMORY_ORG, 'rec-gone', { limit: 10 })).to.deep.equal([]);
+      });
     });
   });
 }

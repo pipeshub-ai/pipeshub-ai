@@ -680,6 +680,29 @@ class ArangoHTTPClient:
             value = ((await resp.json()).get("server") or {}).get("physicalMemory")
             return int(value) if isinstance(value, int) and value > 0 else None
 
+    async def server_mode(self) -> str:
+        """``readonly`` or ``default`` (``GET /_db/{db}/_admin/server/mode``: read access to this database is enough); raises when the
+        server does not answer it."""
+        session = await self._get_session()
+        async with session.get(f"{self.base_url}/_db/{self.database}/_admin/server/mode", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"could not read the server mode (HTTP {resp.status})")
+            return str((await resp.json()).get("mode"))
+
+    async def server_uptime(self) -> float:
+        """Seconds since the server started: ``arangodb_server_statistics_server_uptime_total`` from ``GET /_db/{db}/_admin/metrics``
+        (Prometheus text); raises when the server does not say (the metrics API off, or no monitoring permission)."""
+        session = await self._get_session()
+        async with session.get(f"{self.base_url}/_db/{self.database}/_admin/metrics", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"could not read the server metrics (HTTP {resp.status})")
+            text = await resp.text()
+        for line in text.splitlines():
+            name, _, value = line.partition(" ")
+            if name.partition("{")[0] == "arangodb_server_statistics_server_uptime_total":
+                return float(value.split()[0])
+        raise RuntimeError("the server metrics hold no arangodb_server_statistics_server_uptime_total")
+
     async def list_running_transactions(self) -> list[dict[str, Any]]:
         """The stream transactions running now (``GET /_api/transaction``; per database)."""
         url = f"{self.base_url}/_db/{self.database}/_api/transaction"

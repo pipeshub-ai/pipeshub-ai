@@ -51,6 +51,12 @@ from app.models.entities import (
     TicketRecord,
     clean_edition_fields,
     edition_fields_of,
+    held_name,
+    hides_web_url,
+    learn_app_types,
+    link_source_of,
+    parsed_connector,
+    shown_web_url,
 )
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
@@ -363,6 +369,10 @@ def _is_base64_image_uncached(s: str) -> bool:
         pass
 
     return False
+
+
+# What an image block with no text of its own is cited as.
+IMAGE_PLACEHOLDER_TEXT = "image"
 
 
 def image_block_text(block: dict[str, Any]) -> str:
@@ -970,6 +980,40 @@ _GRAPH_TO_RECORD_FIELDS: dict[str, str] = {
     "sourceLastModifiedTimestamp": "source_updated_at",
 }
 
+
+def record_graph_map(record: object, record_id: str) -> dict[str, Any]:
+    """A record read from the graph (a parsed ``Record``, or a snake_case dict) as the graph document ``get_record``
+    reads. ``connectorName`` is the name the stored document held: a parser reads a missing or unknown one as the
+    knowledge base, which keeps its stored link, so the parsed ``connector_name`` must never stand in for it."""
+    if isinstance(record, dict):
+        get = record.get
+        source = held_name(record.get("connector_name"))
+    else:
+        def get(key: str, default: object = None) -> object:
+            return getattr(record, key, default)
+        source = link_source_of(record)
+
+    def plain(value: object) -> object:
+        return getattr(value, "value", value)
+
+    return {
+        "id": record_id,
+        "_key": record_id,
+        "recordName": get("record_name"),
+        "recordType": plain(get("record_type")),
+        "version": get("version"),
+        "origin": plain(get("origin")),
+        "connectorName": plain(source),
+        "connectorId": get("connector_id"),
+        "webUrl": get("weburl"),
+        "previewRenderable": get("preview_renderable", True),
+        "hideWeburl": get("hide_weburl", False),
+        "mimeType": plain(get("mime_type")),
+        "sourceCreatedAtTimestamp": get("source_created_at"),
+        "sourceLastModifiedTimestamp": get("source_updated_at"),
+    }
+
+
 # The graph holds a record's dates and what set them; a blob keeps the dates
 # the record had when it was indexed.
 _GRAPH_DATE_FIELDS: dict[str, str] = {
@@ -1082,7 +1126,8 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 id=record_dict.get("id", ""),
                 record_name=record_dict.get("record_name", ""),
                 record_type=RecordType(record_dict.get("record_type")),
-                connector_name=Connectors(record_dict.get("connector_name")) if record_dict.get("connector_name") else Connectors.KNOWLEDGE_BASE,
+                connector_name=parsed_connector(record_dict.get("connector_name")),
+                stored_connector_name=held_name(record_dict.get("connector_name")),
                 mime_type=record_dict.get("mime_type", ""),
                 external_record_id=record_dict.get("external_record_id", ""),
                 weburl=record_dict.get("weburl", ""),
@@ -1111,7 +1156,8 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
             "external_record_id": record_dict.get("external_record_id", ""),
             "version": version,
             "origin": OriginTypes(record_dict.get("origin")) if record_dict.get("origin") else OriginTypes.UPLOAD,
-            "connector_name": Connectors(record_dict.get("connector_name")) if record_dict.get("connector_name") else Connectors.KNOWLEDGE_BASE,
+            "connector_name": parsed_connector(record_dict.get("connector_name")),
+            "stored_connector_name": held_name(record_dict.get("connector_name")),
             "connector_id": connector_id,
             "mime_type": record_dict.get("mime_type", ""),
             **_record_date_args(record_dict),
@@ -1339,6 +1385,8 @@ def _merge_graph_into_blob_record(
     # A link the graph hides stays hidden, whatever the blob copy says; another
     # record's copy does not hide this one's.
     stored_hides = not copy_of_another and merged.get("hide_weburl")
+    # The record's own flag only: a link its source may not keep is replaced where it is shown (``shown_web_url``),
+    # which gives the record's page; read as hidden, the header would give no link at all.
     merged["hide_weburl"] = bool(stored_hides or base_doc.get("hideWeburl"))
     # The source's fields are this record's own in the graph; a stored copy's are never used.
     merged["edition_fields"] = edition_fields_of(base_doc)
@@ -1482,7 +1530,10 @@ def _base_record_context_metadata_from_graph(
     external_id = base_graph_doc.get("externalRecordId") or "N/A"
     connector_id = base_graph_doc.get("connectorId") or "N/A"
     mime_type = base_graph_doc.get("mimeType")
-    web_url = base_graph_doc.get("webUrl")
+    web_url = shown_web_url(
+        base_graph_doc.get("webUrl"), base_graph_doc.get("hideWeburl"), base_graph_doc.get("connectorName"),
+        base_graph_doc.get("id") or base_graph_doc.get("_key"), frontend_url, connector_id=base_graph_doc.get("connectorId"),
+    )
 
     lines = [
         f"Record ID: {record_id}",
@@ -1494,9 +1545,7 @@ def _base_record_context_metadata_from_graph(
     ]
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
-    if web_url and not base_graph_doc.get("hideWeburl"):
-        if not str(web_url).startswith("http") and frontend_url:
-            web_url = f"{frontend_url.rstrip('/')}/{str(web_url).lstrip('/')}"
+    if web_url:
         lines.append(f"Web URL: {web_url}")
     return "\n".join(lines)
 
@@ -3106,11 +3155,12 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                         rec["connector_name"] = graph_rec.get("connectorName")
                         rec["connector_id"] = graph_rec.get("connectorId")
                         await attach_connector_instance_names(graph_provider, [graph_rec], connection_sources)
+                        await learn_app_types(graph_provider, [graph_rec.get("connectorId")])
                         rec["connector_instance_name"] = graph_rec.get("connectorInstanceName")
                         rec["preview_renderable"] = graph_rec.get("previewRenderable", True)
                         rec["mime_type"] = graph_rec.get("mimeType")
                         rec["weburl"] = graph_rec.get("webUrl")
-                        rec["hide_weburl"] = graph_rec.get("hideWeburl", False)
+                        rec["hide_weburl"] = bool(graph_rec.get("hideWeburl"))
                         rec["source_created_at"] = graph_rec.get("sourceCreatedAtTimestamp")
                         rec["source_updated_at"] = graph_rec.get("sourceLastModifiedTimestamp")
                         _put_graph_dates(rec, graph_rec, copy_of_another=copy_of_another)
@@ -4094,7 +4144,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             else:
                 page_num = None
             data = block.get("data") if block else None
-            if data:
+            if block_type == BlockType.IMAGE.value and block:
+                # The words read off the image (a scan, a slide, a poster) are what its citation quotes.
+                block_text = image_block_text(block) or IMAGE_PLACEHOLDER_TEXT
+            elif data:
                 if block_type == GroupType.TABLE.value:
                     # Handle both dict and string data types
                     if isinstance(data, dict):
@@ -4110,8 +4163,6 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                         block_text = str(data)
                 elif block_type == BlockType.TEXT.value:
                     block_text = data
-                elif block_type == BlockType.IMAGE.value:
-                    block_text = "image"
                 elif block_type == BlockType.CODE.value:
                     # Code blocks store source text in data["text"]
                     if isinstance(data, dict):
@@ -4152,11 +4203,11 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             if preview_renderable is None:
                 preview_renderable = record.get("preview_renderable", True)
 
-            hide_weburl = meta.get("hideWeburl")
-            if hide_weburl is None:
-                hide_weburl = record.get("hide_weburl", False)
-
-
+            # Either flag hides the link: a hit cannot reopen a link its record hides.
+            hide_weburl = hides_web_url(
+                meta.get("hideWeburl") or record.get("hide_weburl"), meta.get("connector") or record.get("connector_name"),
+                meta.get("connectorId") or record.get("connector_id"),
+            )
 
             web_url = meta.get("webUrl") or record.get("weburl", "")
             origin = meta.get("origin") or record.get("origin", "")
@@ -4166,8 +4217,9 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             live = is_live_record_id(recordId)
             if live:
                 preview_renderable = False
-            if hide_weburl and recordId and not live:
-                web_url = f"/record/{recordId}"
+            if hide_weburl:
+                # Never the stored link: the record's own page, or none for a live record or one with no id.
+                web_url = f"/record/{recordId}" if recordId and not live else ""
             elif (
                 web_url
                 and origin != "UPLOAD"
@@ -4261,6 +4313,9 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
             # same bytes. They come from the record's own graph document below, or the record holds none.
             record.pop("edition_fields", None)
             graphDb_record = (virtual_to_record_map or {}).get(virtual_record_id)
+            if graphDb_record and graph_provider is not None:
+                # The link rule reads the record's app (``keeps_source_link``).
+                await learn_app_types(graph_provider, [graphDb_record.get("connectorId")])
             if graphDb_record:
                 record_type = graphDb_record.get("recordType")
                 record_key = graphDb_record.get("id") or graphDb_record.get("_key")

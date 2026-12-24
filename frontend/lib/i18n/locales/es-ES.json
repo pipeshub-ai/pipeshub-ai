@@ -2882,13 +2882,13 @@
           "included": "Incluido",
           "notIncluded": "No incluido",
           "communityHas": {
-            "permissionSync": "Limitado a quien creó cada conector tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias",
+            "permissionSync": "Limitado a quien creó cada conector",
             "samlSso": "Contraseña, código de un solo uso por correo, Google y Microsoft",
             "scim": "Gestión manual de usuarios",
             "collaborativeChat": "Compartir un chat para leer",
             "groups": "Equipos",
             "oidc": "Google y Microsoft",
-            "personalConnectors": "Hasta 5 personas por aplicación tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias"
+            "personalConnectors": "Hasta 5 personas por aplicación"
           }
         },
         "faq": {
@@ -3333,6 +3333,8 @@
         "indexingRoleDescription": "Modelo para resúmenes de documentos, clasificación y extracción de datos durante la indexación. Asigna un modelo más pequeño y económico para reducir costes.",
         "indexingRoleAssigned": "Usando {{model}} para indexación",
         "indexingRoleFallback": "No asignado — usa el modelo de consulta por defecto.",
+        "noImageReader": "Ningún modelo configurado lee imágenes, así que ningún modelo describe imágenes ni lee páginas escaneadas o archivos de imagen. Añade un modelo con Multimodal activado y elígelo como modelo de indexación.",
+        "imageReaderOther": "Las imágenes y las páginas escaneadas las lee {{model}}, porque el modelo de indexación no puede leer imágenes.",
         "requiredHint": "Elija cómo debe comportarse el modelo de indexación para continuar.",
         "useDefaultModel": "Igual que el modelo de consulta",
         "selectModel": "Seleccionar un modelo",
@@ -4492,6 +4494,8 @@
         "confirming": "Deshabilitando..."
       },
       "disabledSearchNotice": "Los registros de este conector siguen apareciendo en las búsquedas, con el acceso que tenían cuando lo deshabilitó. Los cambios de uso compartido en {{source}} no llegarán a PipesHub hasta que lo vuelva a habilitar. Para eliminar los registros, elimine el conector.",
+      "disabledHiddenNotice": "Los registros de este conector se ocultarán de la búsqueda, el chat, el Knowledge Hub y la API hasta que lo vuelvas a activar. No se elimina nada.",
+      "disabledForSaveHiddenNotice": "Los registros de este conector siguen siendo buscables durante 30 minutos mientras guardas. Si después sigue desactivado, se ocultan de la búsqueda, el chat, el Knowledge Hub y la API hasta que lo vuelvas a activar. No se elimina nada.",
       "fullSync": {
         "disabledTooltip": "Detenga la sincronización en curso antes de iniciar una sincronización completa"
       },
@@ -4745,7 +4749,22 @@
         "syncInterval": "Intervalo de sincronización",
         "syncIntervalHelper": "Define con qué frecuencia se actualizan los datos de {{name}}",
         "removeInstance": "Quitar la instancia del conector",
-        "removeInstanceDescription": "Quite permanentemente esta instancia del conector y detenga la sincronización de sus datos. Esto no se puede deshacer."
+        "removeInstanceDescription": "Quite permanentemente esta instancia del conector y detenga la sincronización de sus datos. Esto no se puede deshacer.",
+        "recordsWhenOff": {
+          "title": "Cuando este conector está desactivado",
+          "label": "Qué ocurre con los registros de este conector mientras está desactivado",
+          "intro": "Elige qué se puede seguir encontrando de este conector mientras está desactivado.",
+          "keep": {
+            "label": "Mantener los registros en la búsqueda",
+            "description": "Los registros siguen en la búsqueda, el chat y el Knowledge Hub con el acceso que tenían al desactivar el conector. Los cambios de uso compartido en {{source}} no llegan a PipesHub hasta que lo vuelvas a activar."
+          },
+          "hide": {
+            "label": "Ocultar los registros",
+            "description": "Al desactivar el conector, sus registros se ocultan al instante. Si {{source}} deja de aceptar el inicio de sesión del conector, sus registros siguen en la búsqueda durante 24 horas y luego se ocultan hasta que alguien vuelva a iniciar sesión. Desactivarlo solo para guardar cambios de configuración los oculta solo después de 30 minutos. No se elimina nada y, al activarlo, vuelven a mostrarse."
+          },
+          "adminOnly": "Solo un administrador puede cambiar esto en un conector de equipo.",
+          "saveError": "No se pudo guardar este ajuste. Inténtalo de nuevo."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Registros Seleccionados",
@@ -7142,7 +7161,6 @@
       },
       "on": "Activada",
       "off": "Desactivada",
-      "notEnforced": "Esta versión todavía no exige una clave de licencia, así que la sincronización de permisos sigue activa. El inicio de sesión con SAML necesita una clave que lo incluya.",
       "installTitle": "Instalar una clave de licencia",
       "installDescription": "Pega el contenido del archivo de tu clave de licencia o sube el archivo. El estado de esta página muestra qué clave se está usando.",
       "keyLabel": "Clave de licencia",
@@ -7211,7 +7229,9 @@
         "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
-        "seatsChanged": "Plazas cambiadas. La nueva clave está instalada.",
+        "seatsChanged": "Plazas cambiadas.",
+        "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
+        "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
@@ -10639,7 +10659,8 @@
         "notAttachment": "Estos archivos están en la carpeta del sandbox para que el código los use. No se adjuntan a tu próximo mensaje.",
         "tooLarge": "Demasiado grande: hasta 100 MiB por archivo, 512 MiB por subida y 2 GiB en el espacio de trabajo.",
         "refusedPath": "Estos archivos no pueden ir ahí: un nombre que algunos equipos no admiten (como CON o uno que termina en punto), la carpeta de ajustes de un motor o una ruta fuera del espacio de trabajo.",
-        "failed": "No se pudieron añadir los archivos al espacio de trabajo. Inténtalo de nuevo."
+        "failed": "No se pudieron añadir los archivos al espacio de trabajo. Inténtalo de nuevo.",
+        "ownerChanging": "Se está preparando el espacio de trabajo de este chat para ti como su nuevo propietario; los archivos del propietario anterior no estarán en él. Espera unos minutos y vuelve a intentarlo. Si sigue fallando después de una hora, pide a quien gestiona PipesHub en tu organización que lo revise."
       },
       "engine": {
         "heading": "Motor de código de este chat",
@@ -12044,8 +12065,8 @@
     "graceKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, quedarán limitados a las personas que los crearon, también cuando empiece la clave. No se elimina nada.",
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
-    "seatsOver": "Tu instalación tiene {{used}} usuarios activos; tu licencia cubre {{seats}}. Puedes añadir usuarios nuevos hasta el {{date}}.",
-    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos hasta que elimines usuarios o instales una clave con más usuarios.",
+    "seatsOver": "Tu instalación tiene {{used}} usuarios activos; tu licencia cubre {{seats}}. A partir del {{date}} no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar.",
+    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios o instales una clave con más usuarios.",
     "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "syncEndingKeyEnds": "Tu clave de licencia termina el {{ended}}. Con su periodo de gracia, los conectores de toda la empresa siguen copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada."
   },
