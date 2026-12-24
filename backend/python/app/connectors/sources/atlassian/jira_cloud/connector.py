@@ -72,6 +72,7 @@ from app.connectors.core.constants import (
     CONNECTOR_EMAIL_IDENTITY_INFO,
     IconPaths,
 )
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -98,6 +99,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.adf_markdown import adf_to_markdown
 from app.connectors.sources.atlassian.core.apps import JiraApp
@@ -107,30 +109,6 @@ from app.connectors.sources.atlassian.core.html_utils import (
     has_unknown_macro_placeholder,
     inline_images_as_base64,
     inline_images_as_markdown,
-)
-from app.ee.permission_sync.jira_cloud import (
-    ATLASSIAN_ADDONS_PROJECT_ROLE,
-    JiraCloudPermissionsMixin,
-)
-from app.ee.permission_sync.jira_issue_security import (
-    HOLDER_USER_FIELD,
-    LEVEL_MEMBERS_UNREAD,
-    ROLE_LIST_MAX_AGE_MS,
-    IssueSecurityContext,
-    SchemeKnowledge,
-    apply_issue_access,
-    apply_issue_access_settled,
-    close_kept_issues,
-    closed_level_groups,
-    custom_field_ids_from_members,
-    field_group_ids,
-    group_members_digest,
-    level_reads_alike,
-    levels_after_walk,
-    pre_walk_marker,
-    read_security_level,
-    shared_emails,
-    unreadable_reason,
 )
 from app.connectors.sources.atlassian.core.oauth import (
     OAUTH_JIRA_CONFIG_PATH,
@@ -153,6 +131,7 @@ from app.connectors.sources.atlassian.jira.custom_attributes import (
     fetched_definitions,
     issue_attributes,
 )
+from app.connectors.sources.atlassian.jira.declaration import jira_declaration
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
@@ -167,14 +146,38 @@ from app.connectors.sources.atlassian.jira.work_periods import (
     version_periods,
     versions_sync_point_key,
 )
+from app.connectors.utils.record_ids import new_record_id
+from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.ee.permission_sync.jira_cloud import (
+    ATLASSIAN_ADDONS_PROJECT_ROLE,
+    JiraCloudPermissionsMixin,
+)
 from app.ee.permission_sync.jira_comment_access import (
     COMMENT_RECORD_PREFIX,
     attachments_only_in_restricted_comments,
     is_restricted_comment,
     public_comments,
 )
-from app.connectors.utils.record_ids import new_record_id
-from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.ee.permission_sync.jira_issue_security import (
+    HOLDER_USER_FIELD,
+    LEVEL_MEMBERS_UNREAD,
+    ROLE_LIST_MAX_AGE_MS,
+    IssueSecurityContext,
+    SchemeKnowledge,
+    apply_issue_access,
+    apply_issue_access_settled,
+    close_kept_issues,
+    closed_level_groups,
+    custom_field_ids_from_members,
+    field_group_ids,
+    group_members_digest,
+    level_reads_alike,
+    levels_after_walk,
+    pre_walk_marker,
+    read_security_level,
+    shared_emails,
+    unreadable_reason,
+)
 from app.models import entities
 from app.models.blocks import (
     BlockGroup,
@@ -202,7 +205,9 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission
-from app.modules.record_index.stores import ConfigCatalogStore
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.coverage import CoverageStore
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
     NotificationOutcome,
@@ -215,6 +220,7 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
 )
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
@@ -707,6 +713,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # whether this sync read the site's field list at all.
         self._attribute_fields: dict[str, AttributeDefinition] = {}
         self._attribute_fields_read = False
+        # A chunk-1 claim write failed this sync: its keys are not indexed yet (``_record_attribute_coverage``).
+        self._claims_unwritten = False
         self._scheme_members: dict[str, tuple[bool, dict[str, list[dict[str, Any]]]]] = {}
         # Project key -> its Browse holders that name people per issue; absent when unread.
         self._browse_issue_holders: dict[str, list[dict[str, Any]]] = {}
@@ -1285,9 +1293,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             # 7. Sync issues (incremental via checkpoint), then deletions
             await self._load_attribute_fields()
+            # The field list just read names the story point fields the declaration cites.
+            await self.publish_declaration()
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
+            await self._record_attribute_coverage(projects, sync_stats)
             await self._update_issues_sync_checkpoint(sync_stats, len(projects))
             await self._handle_issue_deletions(
                 last_sync_time,
@@ -3774,7 +3785,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._parent_levels = {}
         self._parent_level_failures = set()
         self._sprints_seen.clear()
+        self._claims_unwritten = False
 
+        self.progress.set_units("project", 0, len(projects))
         for project, _ in projects:
             try:
                 project_stats = await self._sync_project_issues(
@@ -3795,6 +3808,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
                 log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
+            finally:
+                self.progress.advance_units("project")
             await self._sync_project_work_periods(project)
 
         await self._warn_unreadable_security()
@@ -4673,7 +4688,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 payload, connector_id=self.connector_id,
                 connector_name=self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
             )
-            await ConfigCatalogStore(self.config_service).save_scope(
+            await GenerationalCatalogStore(self.config_service).save_scope(
                 self.data_entities_processor.org_id, self.connector_id, definitions,
             )
         except Exception as exc:
@@ -4690,6 +4705,55 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._attribute_fields_read = True
         self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
                          len(definitions), len(fetched))
+
+    def _writes_claims(self) -> bool:
+        return entities.writes_claims(self.connector_name) and self._attribute_fields_read
+
+    def _claims_follow_upsert(self, issue_record: TicketRecord) -> bool:
+        """Whether this issue's values reach its claims only after its upsert (so the upsert must not store this read's
+        time as settled)."""
+        return self._writes_claims() and issue_record.source_attributes is not None
+
+    async def _write_values_chunk_one(self, records: list[Record]) -> None:
+        """Values chunk 1 of the issues just upserted: the fields the issue search asked for, merged into each issue's claims
+        after its upsert committed, stamped with the Jira ``updated`` they were read at. Each such issue was stored as
+        changed and takes this read's time only after this write (`_process_new_records`). A failed write leaves it
+        changed and on the retry list, so the next sync reads it again, and keeps chunk 1 out of ``indexed``."""
+        if not self._writes_claims():
+            return
+        tickets = [r for r in records if isinstance(r, TicketRecord) and r.source_attributes is not None]
+        if not tickets:
+            return
+        reads = [ChunkRead(r.id, r.source_attributes, int(r.updated_at or r.source_updated_at or 0)) for r in tickets]
+        keys = [d.key for d in self._attribute_fields.values()]
+        try:
+            await self.data_entities_processor.data_store_provider.write_claim_chunk(self.connector_id, 1, keys, reads)
+        except Exception as e:
+            error_class.log_failure(self.logger, "jira.claims.chunk_failed", e, include_error_text=False,
+                                    connector_id=self.connector_id, chunk=1, records=len(reads))
+            self._claims_unwritten = True
+            for r in tickets:
+                self._settle_after_dependents.pop(r.external_record_id, None)
+                self._issues_to_retry.add(r.external_record_id)
+
+    async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> None:
+        """Chunk 1's keys are indexed once one sync read every project's issues in full with the values asked for and wrote
+        every one of their chunk-1 claims; until then they are building. A coverage write that fails is logged: the next sync writes it again."""
+        if not self._writes_claims():
+            return
+        project_ids = {str(group.external_group_id) for group, _ in projects}
+        full = {str(p) for p in sync_stats.get("full_sync_project_ids") or ()}
+        # A pass with issue build failures or a partial search returns normally, and a new project's still counts
+        # as full: its project is incomplete, so its skipped issues' claims were never read.
+        done = {1} if (project_ids and project_ids <= full and not sync_stats.get("failed_project_keys")
+                       and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten) else set()
+        try:
+            await CoverageStore(self.config_service).record_pass(
+                self.data_entities_processor.org_id, self.connector_id, self._attribute_fields.values(), done,
+            )
+        except Exception as e:
+            error_class.log_failure(self.logger, "jira.claims.coverage_failed", e, include_error_text=False,
+                                    connector_id=self.connector_id)
 
     def _issue_search_fields(self, project_id: str) -> list[str]:
         """The fields an issue search asks for: the fixed ones, the sprint and story point fields, the ones issue
@@ -4721,15 +4785,25 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
             return
         fields_list = self._safe_json_parse(response, "GET /field")
-        if isinstance(fields_list, list):
-            self._note_work_field_ids(fields_list)
+        if isinstance(fields_list, list) and self._note_work_field_ids(fields_list):
+            # A reindex reads the ids too and can rewrite points from them: the stored declaration must name the same fields.
+            await self.publish_declaration()
 
-    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
-        self._work_field_ids = work_field_ids(fields_list)
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return jira_declaration(self._work_field_ids)
+
+    def _note_work_field_ids(self, fields_list: list[Any]) -> bool:
+        """Keep the ids this field list names; False, keeping the last ids read, when it is malformed."""
+        ids = work_field_ids(fields_list)
+        if ids is None:
+            self.logger.warning("Jira field list malformed; sprints and story points use the last ids read")
+            return False
+        self._work_field_ids = ids
         self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
+        return True
 
     def _work_custom_fields(self) -> list[str]:
         return self._work_field_ids.custom_fields() if self._work_field_ids else []
@@ -4813,6 +4887,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         record, record_permissions, content_changed=content_changed)
                 else:
                     await self.data_entities_processor.on_record_content_update(record, content_changed=content_changed)
+
+            await self._write_values_chunk_one([r for r, _, _ in batch])
 
             stats["new_count"] += new_count
             stats["updated_count"] += len(changed_records)
@@ -5406,6 +5482,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             weburl=f"{atlassian_domain}/browse/{issue_key}" if atlassian_domain else None,
             source_created_at=created_at,
             source_updated_at=updated_at,
+            # Chunk reads stamp the issue's `updated`; source_updated_at may be held back below (_leave_changed).
+            source_version=updated_at,
             created_at=created_at,
             updated_at=updated_at,
             inherit_permissions=True,
@@ -5544,11 +5622,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             log_skipped_part(self.logger, e, f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
             self._leave_changed(issue_record, existing_record, retry=True)
 
-        if len(records) > 1 and issue_record.source_updated_at == updated_at:
-            # Its comments and files are written after it: it is stored as changed and takes this read's
-            # time only once they are (`_process_new_records`), so a write that fails is read again.
+        if (len(records) > 1 or self._claims_follow_upsert(issue_record)) and issue_record.source_updated_at == updated_at:
+            # Its comments, files and chunk-1 claims are written after it: it is stored as changed and takes this
+            # read's time only once they are (`_process_new_records`), so a write that fails is read again.
             self._leave_changed(issue_record, existing_record)
             self._settle_after_dependents[issue_record.external_record_id] = updated_at
+        if entities.writes_claims(self.connector_name) and not self._attribute_fields_read:
+            # This sync asked Jira for no values, so no chunk-1 claims follow the upsert. Stored at this read's time the
+            # issue would be skipped as unchanged until it changes again; the retry list has the next sync read it first.
+            self._leave_changed(issue_record, existing_record, retry=True)
         return records, delete_ids, False
 
     def _leave_changed(self, issue_record: TicketRecord, existing_record: Record | None, *, retry: bool = False) -> None:
@@ -6576,6 +6658,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     "Jira answered %s (%s, attempt %s/%s): waiting %.1fs",
                     response.status, ctx, attempt + 1, max_attempts, delay,
                 )
+                if response.status == HttpStatusCode.TOO_MANY_REQUESTS.value:
+                    report_throttled(delay)
                 await asyncio.sleep(delay)
                 continue
 
@@ -7488,6 +7572,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 weburl=record.weburl if hasattr(record, 'weburl') else None,
                 source_created_at=issue_data["created_at"],
                 source_updated_at=current_updated_at,
+                source_version=current_updated_at,
                 created_at=issue_data["created_at"],
                 updated_at=current_updated_at,
                 preview_renderable=False,
@@ -7543,9 +7628,17 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if members_pending:
                 # Its `updated` and the level digests do not move, so only the project's retry list brings it back.
                 await self._retry_in_next_sync(project.get("key") or project_ref, str(issue_id))
-            if comments_wait or members_pending:
+            # A reindex writes no claims: storing this read's time would stamp the claims stale and let the next sync
+            # skip the issue, so it keeps the stored time and that sync reads it and writes them. Whatever the map holds:
+            # it is empty until the first claim write lands, and stays empty when that write fails.
+            claims_wait = entities.writes_claims(self.connector_name)
+            if claims_wait and not members_pending and current_updated_at != (getattr(record, "source_updated_at", None) or 0):
+                # The next sync's JQL keeps its date window, which this `updated` may fall outside; the retry list does not.
+                await self._retry_in_next_sync(project.get("key") or project_ref, str(issue_id))
+            if comments_wait or members_pending or claims_wait:
                 self.logger.debug(
-                    f"Issue {issue_id}: its access is written now and its restricted comments or level members by the next sync"
+                    f"Issue {issue_id}: its access is written now and its restricted comments, level members or "
+                    "values by the next sync"
                 )
                 issue_record.source_updated_at = getattr(record, "source_updated_at", None) or 0
             return (issue_record, permissions)

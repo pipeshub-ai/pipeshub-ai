@@ -81,14 +81,10 @@ export const licenseGrants = (
   feature: string,
 ): boolean => grantedFeatures(payload).includes(feature);
 
-/**
- * Whether an install with no license in force is held to the free edition.
- * Off until the release that turns the license check on: until then such an
- * install keeps every feature, as before licenses existed. Read in one place,
- * `publishPermissionSync`.
- */
-export const LICENSE_ENFORCED: boolean = false;
-
-/** Once enforcement is on, an install already using paid features keeps them this long from its first start on that version. */
+/** An install already using paid features when it first starts on a version that checks the license keeps them this long. */
 export const UPGRADE_GRACE_DAYS = 21;
 export const UPGRADE_GRACE_MS = UPGRADE_GRACE_DAYS * DAY_MS;
+
+/** Over the seats this long: new users are refused and the paid features stop. Admins are warned until then. */
+export const SEAT_WARNING_DAYS = 14;
+export const SEAT_WARNING_MS = SEAT_WARNING_DAYS * DAY_MS;

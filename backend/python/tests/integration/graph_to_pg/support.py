@@ -14,6 +14,7 @@ import pytest
 
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import for_org
+from app.harness.memory_graph import ChatNode, MemoryGraph, chat_node_key
 from app.migrations.graph_to_pg.__main__ import main
 from app.migrations.graph_to_pg.checkpoints import CheckpointStore, asyncpg_url
 from app.migrations.graph_to_pg.stage import Stores
@@ -74,6 +75,13 @@ async def add_external_org(source: Any, org: str) -> str:  # noqa: ANN401
     with for_org(org, job=TEST_JOB):
         await source.batch_upsert_nodes([external.to_arango_org()], "organizations")
     return external.id
+
+
+async def add_chat_node(source: Any, org: str) -> str:  # noqa: ANN401
+    """A chat record's node in memory's own collection, written as the application writes it: graph data the copy carries."""
+    with for_org(org, job=TEST_JOB):
+        await MemoryGraph(source).put_chat_nodes(org, [ChatNode("chat-1", created_at=1, last_activity_at=2)])
+    return chat_node_key(org, "chat-1")
 
 
 class Rig:
