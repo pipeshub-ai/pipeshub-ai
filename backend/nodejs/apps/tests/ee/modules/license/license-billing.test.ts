@@ -26,8 +26,12 @@ import {
   REGISTRATION_KEY,
   refreshSubscriptionIfDue,
   resetRefreshForTesting,
+  startCheckout,
 } from '../../../../src/ee/modules/license/license-billing';
-import { licenseSigningInput } from '../../../../src/ee/modules/license/license-codec';
+import {
+  installSigningInput,
+  licenseSigningInput,
+} from '../../../../src/ee/modules/license/license-codec';
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
   installedLicenses,
@@ -210,6 +214,22 @@ describe('licence: trial, development key, purchase and renewal through the bill
   const getRoute = (path: string) =>
     serve((url) => send('GET', `${url}/${path}`));
 
+  /** The billing service's answer to a registration: signed over the challenge this install sent. */
+  const registration =
+    (id = INSTALL, token = REGISTRATION_TOKEN, key = privateKey) =>
+    (request: Seen): Answer => ({
+      status: 201,
+      body: {
+        installId: id,
+        registrationToken: token,
+        signature: sign(
+          null,
+          installSigningInput(id, String(request.body.challenge)),
+          key,
+        ).toString('base64url'),
+      },
+    });
+
   /** The install as it is once registered. */
   const registered = async (): Promise<void> => {
     await store.write(REGISTRATION_KEY, {
@@ -234,6 +254,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       seats,
       currentPeriodEnd: '2027-11-28T10:00:00.000Z',
       cancelAtPeriodEnd: false,
+      renewalSeats: null,
       license,
       licenseExpiresAt: new Date(license.license.endDate).toISOString(),
     },
@@ -301,10 +322,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
 
   describe('registration', () => {
     it('registers on first use, binds the install ID, and never answers the token', async () => {
-      replies['POST /v1/installs/register'] = {
-        status: 201,
-        body: { installId: INSTALL, registrationToken: REGISTRATION_TOKEN },
-      };
+      replies['POST /v1/installs/register'] = registration();
       replies['POST /v1/installs/trial/start'] = {
         status: 202,
         body: { requestId: 'req_1', expiresAt: '2026-11-28T10:10:00.000Z' },
@@ -317,7 +335,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       });
       expect(first.text).to.not.include(REGISTRATION_TOKEN);
       expect(calls[0]).to.include({ path: '/v1/installs/register' });
-      expect(calls[0]?.body).to.deep.equal({});
+      expect(calls[0]?.body.challenge).to.match(/^[A-Za-z0-9_-]{43}$/);
       expect(calls[1]?.body).to.deep.equal({
         registrationToken: REGISTRATION_TOKEN,
         email: 'li@globex.com',
@@ -329,17 +347,50 @@ describe('licence: trial, development key, purchase and renewal through the bill
       ).to.have.length(1);
     });
 
-    it('keeps one registration when two first calls register at the same moment', async () => {
-      let registrations = 0;
-      replies['POST /v1/installs/register'] = () => {
-        registrations += 1;
-        return {
+    it('refuses an install ID the billing service did not sign for this install, and keeps nothing', async () => {
+      const elsewhere = generateKeyPairSync('ed25519').privateKey;
+      const replayed = registration()({
+        body: { challenge: 'the-challenge-another-install-sent' },
+      } as unknown as Seen);
+      const unsigned = registration()({ body: {} } as Seen).body as object;
+      const forged: Reply[] = [
+        // A stand-in for the billing service handing out an ID another install registered.
+        replayed,
+        registration(INSTALL, REGISTRATION_TOKEN, elsewhere),
+        // Signed for this install, then another install's ID put in.
+        (request) => ({
           status: 201,
           body: {
-            installId: registrations === 1 ? INSTALL : OTHER_INSTALL,
-            registrationToken: `token-${String(registrations)}`,
+            ...(registration(OTHER_INSTALL)(request).body as object),
+            installId: INSTALL,
           },
-        };
+        }),
+        { status: 201, body: { ...unsigned, signature: undefined } },
+      ];
+      for (const reply of forged) {
+        replies['POST /v1/installs/register'] = reply;
+        const answer = await route('email/start', { email: 'li@globex.com' });
+        expect(answer.status).to.equal(502);
+        expect(await store.read(REGISTRATION_KEY)).to.equal(null);
+        expect(await installId(store)).to.equal(null);
+      }
+    });
+
+    it('sends a fresh challenge each time', async () => {
+      await route('email/start', { email: 'li@globex.com' });
+      await route('email/start', { email: 'li@globex.com' });
+      const [first, second] = calls.map((c) => c.body.challenge);
+      expect(first).to.be.a('string').and.not.equal(second);
+    });
+
+    it('keeps one registration when two first calls register at the same moment', async () => {
+      let registrations = 0;
+      replies['POST /v1/installs/register'] = (request) => {
+        registrations += 1;
+        return registration(
+          registrations === 1 ? INSTALL : OTHER_INSTALL,
+          `token-${String(registrations)}`,
+        )(request);
       };
       replies['POST /v1/installs/email/start'] = {
         status: 202,
@@ -606,6 +657,24 @@ describe('licence: trial, development key, purchase and renewal through the bill
       });
     });
 
+    it('refuses a first purchase for fewer seats than the people already here', async () => {
+      replies['POST /v1/checkouts'] = started();
+      const buy = (seats: number) =>
+        startCheckout(
+          store,
+          store.updateStored,
+          { plan: 'business_annual', seats },
+          async () => 40,
+        );
+      let error: unknown;
+      await buy(39).catch((refused: unknown) => (error = refused));
+      expect((error as BaseError).metadata?.reasonCode).to.equal(
+        'seats_in_use',
+      );
+      expect(calls).to.deep.equal([]);
+      expect((await buy(40)).launchOffer).to.equal(true);
+    });
+
     it('refuses a link that is not the billing service redirect, and keeps nothing', async () => {
       for (const url of [
         `http://elsewhere.test/v1/checkouts/${CHECKOUT}/redirect`,
@@ -758,6 +827,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
         seats: 25,
         currentPeriodEnd: '2027-11-28T10:00:00.000Z',
         cancelAtPeriodEnd: false,
+        renewalSeats: null,
         licenseExpiresAt: new Date(fresh.license.endDate).toISOString(),
       });
       expect(answer.text).to.not.include(fresh.signature);
@@ -790,8 +860,43 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(answer.status).to.equal(200);
       expect(answer.json.subscription.seats).to.equal(30);
       expect(answer.json.status.license.seats).to.equal(30);
-      expect(calls[0]?.body).to.deep.equal({ seats: 30 });
+      expect(calls[0]?.body).to.deep.equal({
+        registrationToken: REGISTRATION_TOKEN,
+        seats: 30,
+      });
       expect(keyIn(calls[0]?.authorization)).to.deep.equal(current);
+    });
+
+    it('answers when fewer seats start; the key and its seats stay until then', async () => {
+      const current = signed();
+      await installed(current);
+      const later = subscriptionAnswer(current);
+      replies['POST /v1/subscription/seats'] = {
+        ...later,
+        body: { ...(later.body as object), renewalSeats: 10 },
+      };
+      replies['POST /v1/licenses/activate'] = { status: 200, body: {} };
+      const answer = await route('subscription/seats', { seats: 10 });
+      expect(answer.status).to.equal(200);
+      expect(answer.json.subscription).to.include({
+        seats: 25,
+        renewalSeats: 10,
+      });
+      expect(answer.json).to.include({ alreadyInstalled: true });
+      expect(answer.json.status.license.seats).to.equal(25);
+    });
+
+    it('never registers again to change seats or open the portal: a new ID would stop every key here', async () => {
+      await installed(signed());
+      await store.write(REGISTRATION_KEY, null);
+      replies['POST /v1/installs/register'] = registration(OTHER_INSTALL);
+      for (const path of ['subscription/seats', 'subscription/portal']) {
+        const answer = await route(path, { seats: 30 });
+        expect(answer.status, path).to.equal(409);
+        expect(answer.json.message).to.include('registration');
+      }
+      expect(calls).to.deep.equal([]);
+      expect(await installId(store)).to.equal(INSTALL);
     });
 
     it('refuses fewer seats than people already hold, without calling the billing service', async () => {
@@ -827,6 +932,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
         url: 'https://billing.stripe.com/p/session/abc',
       });
       expect(calls[0]?.body).to.deep.equal({
+        registrationToken: REGISTRATION_TOKEN,
         returnUrl: `${ADDRESS}/workspace/license`,
       });
       replies['POST /v1/subscription/portal'] = {

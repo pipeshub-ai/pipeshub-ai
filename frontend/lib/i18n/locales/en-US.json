@@ -7143,7 +7143,9 @@
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
         "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
-        "seatsChanged": "Seats changed. The new key is installed.",
+        "seatsChanged": "Seats changed.",
+        "seatsGoDown": "Goes down to {{seats}} users on {{date}}. Until then you keep the seats you paid for.",
+        "seatsHint": "More users: the difference for the rest of the period is charged now. Fewer users: starts at the next renewal, with no credit.",
         "manageSubscription": "Manage subscription",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {

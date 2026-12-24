@@ -1038,7 +1038,7 @@ components:
           $ref: '#/components/schemas/LicenseStatus'
     LicenseSubscription:
       type: object
-      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, licenseExpiresAt]
+      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, renewalSeats, licenseExpiresAt]
       additionalProperties: false
       description: The purchased subscription as the billing service has it. The key itself is never answered.
       properties:
@@ -1057,6 +1057,10 @@ components:
           description: When Stripe next charges; with `cancelAtPeriodEnd`, when the subscription ends.
         cancelAtPeriodEnd:
           type: boolean
+        renewalSeats:
+          type: integer
+          nullable: true
+          description: The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting.
         licenseExpiresAt:
           type: string
           format: date-time
@@ -46525,7 +46529,7 @@ paths:
         browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
         `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
         `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the license page
-        on it as where to return.
+        on it as where to return. Refused below the number of people already here.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: startLicenseCheckout
@@ -46758,9 +46762,10 @@ paths:
         - Organizations
       summary: Change the subscription's seats
       description: |
-        Refused below the number of people already holding a seat. Otherwise asks the billing service to change the
-        seats (Stripe charges or credits the pro-rata difference on the card on file) and installs the new key it
-        answers with. Sending the current count changes nothing.
+        Refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
+        on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
+        (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
+        waiting decrease back.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -46811,7 +46816,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active`: the subscription is past due or cancelled; settle it in the billing portal first."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first) or `license_wrong_instance` (the key belongs to another installation)."
           content:
             application/json:
               schema:
