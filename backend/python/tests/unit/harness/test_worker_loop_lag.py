@@ -78,6 +78,19 @@ def test_a_worker_whose_startup_fails_stops_watching(monkeypatch: pytest.MonkeyP
     assert _watching() is None
 
 
+def test_a_drain_that_fails_still_stops_watching(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FailingDrain(_Claimer):
+        async def stop(self) -> None:
+            await super().stop()
+            raise RuntimeError("drain failed")
+
+    monkeypatch.setattr(harness_main, "RunClaimer", _FailingDrain)
+    with pytest.raises(RuntimeError, match="drain failed"):
+        _run()
+    assert _Claimer.seen == ["harness", "harness"]
+    assert _watching() is None
+
+
 def test_the_setting_that_turns_the_monitors_off_holds_for_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(_WARN_SECONDS, "0")
     _run()

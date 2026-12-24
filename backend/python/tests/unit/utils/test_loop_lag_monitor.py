@@ -219,31 +219,50 @@ def test_watchdog_lateness_before_the_last_tick_is_not_counted(logger, caplog) -
     assert "has not run for 5.0s (watchdog thread late for 0.0s of that" in line
 
 
-class _SlowToFinalize:
-    """In a reference cycle, so only the garbage collector runs its finalizer."""
+class _StallReported(logging.Handler):
+    """Set once the watchdog has logged a stall."""
 
     def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.seen = threading.Event()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if "has not run for" in record.getMessage():
+            self.seen.set()
+
+
+class _SlowToFinalize:
+    """In a reference cycle, so only the garbage collector runs its finalizer, which holds the
+    thread until the watchdog has reported the stall (bounded)."""
+
+    def __init__(self, reported: threading.Event) -> None:
         self.me = self
+        self.reported = reported
 
     def __del__(self) -> None:
-        time.sleep(0.5)
+        self.reported.wait(10)
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("frozen_heap")
 async def test_a_stall_inside_a_garbage_collection_says_so(logger, caplog) -> None:
     monitor = LoopLagMonitor(logger, "worker", interval=0.02, warn_after=10, stack_after=0.1)
+    reported = _StallReported()
+    logger.addHandler(reported)
     with caplog.at_level(logging.WARNING, logger=logger.name):
         monitor.start()
         try:
             await asyncio.sleep(0.05)
-            garbage = _SlowToFinalize()
+            garbage = _SlowToFinalize(reported.seen)
             del garbage
             gc.collect()
             await asyncio.sleep(0.05)
         finally:
             monitor.stop()
+            logger.removeHandler(reported)
             await asyncio.sleep(0)
+
+    assert reported.seen.is_set()
 
     stall_lines = [w for w in _warnings(caplog) if "has not run for" in w]
     assert len(stall_lines) == 1

@@ -349,14 +349,17 @@ async def run_worker(
             _ = engines_joining.cancel()
             with suppress(asyncio.CancelledError):
                 await engines_joining
-        for fills in jobs:
-            await fills.stop()
-        await claimer.stop()
-        # After the claimer: the runs it drained have recorded their spend.
-        await usage.stop()
-        # Watched through the drain, when the last runs still share the loop.
-        if loop_lag_monitor is not None:
-            loop_lag_monitor.stop()
+        try:
+            for fills in jobs:
+                await fills.stop()
+            await claimer.stop()
+            # After the claimer: the runs it drained have recorded their spend.
+            await usage.stop()
+        finally:
+            # Watched through the drain, when the last runs still share the loop; stopped even when the drain
+            # raises or is cancelled, or the watchdog thread would outlive the loop.
+            if loop_lag_monitor is not None:
+                loop_lag_monitor.stop()
         try:
             _ = await process_mcp_hub.aclose()
         except Exception as exc:
