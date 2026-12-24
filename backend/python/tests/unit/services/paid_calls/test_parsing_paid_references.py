@@ -188,3 +188,32 @@ def test_a_site_modules_import_of_a_paid_name_stays_exempt(monkeypatch: pytest.M
     assert planted and all(ref.is_import for ref in planted)
     monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
     assert f"{module}:{MODULE_LEVEL}" not in outside_registry()
+
+
+SITE_MODULE = "app.utils.table_enrichment"
+_GATEWAY_IMPORT = "from app.services.llm_gateway.gateway import get_llm_gateway\n"
+
+
+@pytest.mark.parametrize("source", [
+    _GATEWAY_IMPORT + "def first_site(gateway=get_llm_gateway()):\n    return gateway\n",
+    _GATEWAY_IMPORT + "async def first_site(*, gateway=get_llm_gateway()):\n    return gateway\n",
+    _GATEWAY_IMPORT + "@get_llm_gateway\ndef first_site():\n    return None\n",
+    _GATEWAY_IMPORT + "def first_site(gateway: get_llm_gateway() = None):\n    return gateway\n",
+])
+def test_a_default_or_decorator_of_a_registered_site_runs_outside_it(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defaults, decorators and annotations run when the ``def`` runs, at import, not when the site is called: they are
+    the module's references, not the registered site's."""
+    planted = references(source, SITE_MODULE)
+    assert not any(ref.where == f"{SITE_MODULE}:first_site" for ref in planted), source
+    assert any(not ref.is_import and ref.scope == MODULE_LEVEL for ref in planted), source
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
+    assert f"{SITE_MODULE}:{MODULE_LEVEL}" in outside_registry(), source
+
+
+def test_a_call_in_the_body_of_a_registered_site_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control for the test above: the same call, moved into the body, is the site's."""
+    planted = references(_GATEWAY_IMPORT + "def first_site(gateway=None):\n    return get_llm_gateway()\n", SITE_MODULE)
+    assert Reference(SITE_MODULE, "first_site", "get_llm_gateway") in planted
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
+    assert f"{SITE_MODULE}:first_site" not in outside_registry()
+    assert f"{SITE_MODULE}:{MODULE_LEVEL}" not in outside_registry()

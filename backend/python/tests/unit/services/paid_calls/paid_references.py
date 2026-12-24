@@ -131,18 +131,28 @@ class _Scan(ast.NodeVisitor):
     def _note(self, name: str, *, is_import: bool = False) -> None:
         self.found.append(Reference(self.module, ".".join(self.stack) or MODULE_LEVEL, name, is_import))
 
-    def _scoped(self, node: ast.AST, name: str) -> None:
+    def _scoped(self, name: str, body: list[ast.stmt], *outside: ast.AST | None) -> None:
+        # Decorators, defaults, annotations and class bases run when the ``def`` or ``class`` statement does, in the
+        # enclosing scope: a paid call in a default runs at import, outside every site, though it sits on the site's line.
+        for node in outside:
+            if node is not None:
+                self.visit(node)
         self.stack.append(name)
-        self.generic_visit(node)
+        for statement in body:
+            self.visit(statement)
         self.stack.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scoped(node, node.name)
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scoped(
+            node.name, node.body, *node.decorator_list, node.args, node.returns, *getattr(node, "type_params", ()),
+        )
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._scoped(node, node.name)
+        self._scoped(
+            node.name, node.body, *node.decorator_list, *node.bases, *node.keywords, *getattr(node, "type_params", ()),
+        )
 
     def visit_Name(self, node: ast.Name) -> None:
         if node.id in self.names:
