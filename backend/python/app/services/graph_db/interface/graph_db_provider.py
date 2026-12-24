@@ -8397,7 +8397,8 @@ class IGraphDBProvider(ABC):
         holds any permission role on it.
 
         Returns a dict with keys: id, name, nodeType, subType, connector,
-        webUrl, recordType, indexingStatus, userRole.
+        connectorId (the node's app, which the link rule reads), webUrl,
+        recordType, indexingStatus, userRole.
         Returns None for missing nodes AND for permission-denied — callers
         must not distinguish between the two cases.
 
@@ -8425,7 +8426,7 @@ class IGraphDBProvider(ABC):
     ) -> list[dict[str, Any]]:
         """
         Return cross-reference edges (anything except PARENT_CHILD / ATTACHMENT)
-        enriched with recordName, recordType, connectorName, webUrl,
+        enriched with recordName, recordType, connectorName, connectorId (the record's app, which the link rule reads), webUrl,
         permission-filtered and bounded, in a single query.
 
         Args:
@@ -8440,7 +8441,7 @@ class IGraphDBProvider(ABC):
                 exactly the undated one.
 
         Returns:
-            List of dicts with id, name, recordType, connectorName, webUrl,
+            List of dicts with id, name, recordType, connectorName, connectorId, webUrl,
             relationshipType, hasChildren.
         """
         pass

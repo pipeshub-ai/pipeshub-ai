@@ -22755,6 +22755,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
             "webUrl": _aql_shown_weburl(node_var),
+            # A link the node hides is withheld from the row (``answered_link``), so the flag travels with it.
+            "hideWeburl": f"{node_var}.hideWeburl",
+            # The record's own source name: the link rule checks it against its app (``keeps_source_link``).
+            "connectorName": f"{node_var}.connectorName",
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"NOT_NULL({node_var}.isInternal, false)",
             "isPlaceholder": f"{node_var}.isPlaceholder == true",
@@ -28076,16 +28080,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result: is_record ? {{
                 id: n._key, name: n.recordName,
                 nodeType: n.mimeType IN @folder_mime_types ? "folder" : "record",
-                subType: n.recordType, connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
-                recordType: n.recordType, indexingStatus: n.indexingStatus
+                subType: n.recordType, connector: n.connectorName, connectorId: n.connectorId, webUrl: {_aql_shown_weburl("n")},
+                hideWeburl: n.hideWeburl, recordType: n.recordType, indexingStatus: n.indexingStatus
             }} : (is_group ? {{
                 id: n._key, name: n.groupName, nodeType: "recordGroup",
                 subType: n.connectorName == "KB" ? "COLLECTION" : NOT_NULL(n.groupType, n.connectorName),
-                connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
+                connector: n.connectorName, connectorId: n.connectorId, webUrl: {_aql_shown_weburl("n")}, hideWeburl: n.hideWeburl,
                 recordType: null, indexingStatus: null
             }} : {{
                 id: n._key, name: n.name, nodeType: "app", subType: n.type,
-                connector: n.type, webUrl: n.webUrl, recordType: null, indexingStatus: null
+                connector: n.type, connectorId: n._key, webUrl: n.webUrl, hideWeburl: null, recordType: null,
+                indexingStatus: null
             }}),
             kbId: kb_id
         }}
@@ -28168,6 +28173,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     name: doc.recordName,
                     recordType: doc.recordType,
                     connectorName: doc.connectorName,
+                    connectorId: doc.connectorId,
                     webUrl: {_aql_shown_weburl("doc")},
                     relationshipType: relationshipType,
                     indexingStatus: doc.indexingStatus,

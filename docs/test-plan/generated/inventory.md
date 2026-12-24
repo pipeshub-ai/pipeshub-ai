@@ -3277,6 +3277,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/code_graph/test_acl_per_hop.py` unit
 - `backend/python/tests/unit/agents/actions/code_graph/test_anchor_by_record_id.py` unit
 - `backend/python/tests/unit/agents/actions/code_graph/test_code_graph_query.py` unit
+- `backend/python/tests/unit/agents/actions/code_graph/test_code_links_follow_the_link_rule.py` unit
 - `backend/python/tests/unit/agents/actions/code_graph/test_connection_limit.py` unit
 - `backend/python/tests/unit/agents/actions/code_graph/test_diff_parse.py` unit
 - `backend/python/tests/unit/agents/actions/code_graph/test_entry_points_scope.py` unit
@@ -3346,6 +3347,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_surface.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_turn_dates.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_work_items.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_folder_spelling_links.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_identifiers.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_schema_snapshot.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_turn_dates.py` unit
@@ -3363,8 +3365,10 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_listing_scope.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_location.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_location_deleted_world.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_location_depth.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_exact_issue_key.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_kb_only.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_link_rule.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_record_id.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_render_cap.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_shared_weburl.py` unit
@@ -4043,6 +4047,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/test_grep_below_app_limit.py` unit
 - `backend/python/tests/unit/api/test_mcp_route_scopes.py` unit
 - `backend/python/tests/unit/api/test_record_internal_fields_in_responses.py` unit
+- `backend/python/tests/unit/api/test_record_parents.py` unit
 - `backend/python/tests/unit/api/test_request_body.py` unit
 - `backend/python/tests/unit/api/test_resolve_turn_filters_hook.py` unit
 - `backend/python/tests/unit/api/test_route_auth_policy.py` unit
