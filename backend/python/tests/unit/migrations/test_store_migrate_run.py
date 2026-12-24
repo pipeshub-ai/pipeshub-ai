@@ -28,28 +28,41 @@ def test_the_run_row_stays_under_4_kib_after_1000_transitions() -> None:
 
 
 class _PooledConnection:
-    """A connection whose statements land on another server session each time, as through a transaction pooler."""
+    """A connection through a pooler: the server session's PID is not the one in the startup key, though the same session (and its
+    PID) comes back for every statement, as an idle transaction pooler reuses its last server connection."""
 
     def __init__(self) -> None:
-        self.pid, self.terminated = 100, False
+        self.sql: list[str] = []
+        self.terminated = False
+
+    def get_server_pid(self) -> int:
+        return 7                                      # the pooler's own BackendKeyData
 
     async def fetchval(self, sql: str, *args: object) -> object:
-        if "store_migrate.backend" in sql:
-            self.pid += 1
-            return self.pid
-        return True                                   # the lock was granted, on whichever session that was
+        self.sql.append(sql)
+        return 100 if "store_migrate.backend" in sql else True
+
+    async def fetchrow(self, sql: str, *args: object) -> None:
+        self.sql.append(sql)
 
     def terminate(self) -> None:
         self.terminated = True
 
 
-async def test_a_pooled_migrate_url_is_refused_and_its_connection_dropped() -> None:
+async def test_a_pooled_migrate_url_is_refused_before_the_lock_and_its_connection_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.migrations.store_migrate import run as run_mod
+
+    con = _PooledConnection()
+
+    async def connect(_url: str) -> _PooledConnection:
+        return con
+
+    monkeypatch.setattr(run_mod.asyncpg, "connect", connect)
     store = JobsRunStore("postgresql://pooler/db")
-    con = store._con = _PooledConnection()
-    store.backend_pid = con.pid
-    with pytest.raises(PooledConnection):
+    with pytest.raises(PooledConnection, match="PG_MIGRATE_URL"):
         await store.attach("install", start={"mode": "online", "state": "planned"})
     assert con.terminated and store._con is None
+    assert not [s for s in con.sql if "store_migrate.backend" not in s], con.sql   # no lock taken, nothing read or written
 
 
 def test_the_jobs_store_implements_the_run_store_port() -> None:
