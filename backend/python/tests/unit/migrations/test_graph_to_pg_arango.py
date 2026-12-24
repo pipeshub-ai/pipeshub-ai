@@ -38,6 +38,16 @@ async def test_the_streams_are_every_known_collection_and_an_unknown_one_stops_t
         await arango.ArangoReader(client).streams()
 
 
+@pytest.mark.parametrize("coll", ["deletionLog", "recordValues"])
+async def test_a_collection_not_copied_is_left_out_while_empty_and_stops_the_copy_with_rows(coll: str) -> None:
+    client = AsyncMock()
+    client.execute_aql.side_effect = [["records", coll], [0]]
+    assert await arango.ArangoReader(client).streams() == [Stream(NODE, "records")]
+    client.execute_aql.side_effect = [["records", coll], [1]]
+    with pytest.raises(UnknownShape, match=coll):
+        await arango.ArangoReader(client).streams()
+
+
 async def test_count_is_the_collections_own_count() -> None:
     client = AsyncMock()
     client.execute_aql.return_value = [42]

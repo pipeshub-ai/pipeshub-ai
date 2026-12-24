@@ -33,11 +33,18 @@ from app.migrations.graph_to_pg.model import (
     edge_row,
     node_row,
 )
-from app.migrations.graph_to_pg.ports import Page, Problem, Stream, UnknownShape
+from app.migrations.graph_to_pg.ports import (
+    Page,
+    Problem,
+    Stream,
+    UnknownShape,
+    refuse_rows_not_copied,
+)
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
 )
+from app.services.graph_db.deletion_log import NEO4J_LABEL as DELETION_LOG_LABEL
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_client import TRANSACTION_TIMED_OUT
 from app.services.graph_db.neo4j.neo4j_provider import (
@@ -156,9 +163,11 @@ class Neo4jReader:
         labels = [r["label"] for r in await self._read("CALL db.labels() YIELD label RETURN label")]
         types = [r["t"] for r in await self._read("CALL db.relationshipTypes() YIELD relationshipType AS t RETURN t")]
         unknown = sorted({*(x for x in labels if x not in self._labels and x not in DERIVED_LABELS),
-                          *(t for t in types if t not in self._types)} - NOT_GRAPH.keys())
+                          *(t for t in types if t not in self._types)} - NOT_GRAPH.keys() - {DELETION_LOG_LABEL})
         if unknown:
             raise UnknownShape(f"labels or relationship types with no mapping to the PostgreSQL graph: {unknown}")
+        if DELETION_LOG_LABEL in labels:
+            refuse_rows_not_copied({DELETION_LOG_LABEL: await self._one(f"MATCH (n:`{DELETION_LOG_LABEL}`) RETURN count(n)")})
         return sorted([Stream(NODE, self._labels[x]) for x in labels if x in self._labels]
                       + [Stream(EDGE, self._types[t]) for t in types if t in self._types], key=lambda s: (s.kind, s.coll))
 

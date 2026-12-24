@@ -31,6 +31,7 @@ from redis.exceptions import RedisError
 
 from app import edition_services
 from app.config.constants.service import config_node_constants
+from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
@@ -269,7 +270,7 @@ async def _keep_claim(deps: EndpointDeps, run_id: str, digest: str, token: str) 
 @asynccontextmanager
 async def _holding(deps: EndpointDeps, run_id: str, digest: str, token: str) -> AsyncIterator[None]:
     """Keeps the claim alive while the call runs and its memo is written, then frees it."""
-    keeper = asyncio.create_task(_keep_claim(deps, run_id, digest, token))
+    keeper = spawn_in_request(_keep_claim(deps, run_id, digest, token))
     try:
         yield
     finally:

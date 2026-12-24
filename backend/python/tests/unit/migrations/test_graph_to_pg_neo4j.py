@@ -86,6 +86,20 @@ async def test_an_unknown_label_stops_the_copy_and_a_store_private_one_is_left_o
         await r.streams()
 
 
+async def test_an_empty_deletion_log_is_left_out_and_one_with_rows_stops_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    r, held = _reader(), {"n": 0}
+
+    async def read(query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if "db.labels" in query:
+            return [{"label": "Record"}, {"label": "DeletionLog"}]
+        return [{"count(n)": held["n"]}] if "`DeletionLog`" in query else []
+    monkeypatch.setattr(r, "_read", read)
+    assert await r.streams() == [Stream(NODE, "records")]
+    held["n"] = 1
+    with pytest.raises(UnknownShape, match="DeletionLog"):
+        await r.streams()
+
+
 # Start nodes and their PERMISSION relationships: 'b' holds more than a page.
 GRAPH = {"Organization": {"o": 1}, "User": {"a": 2, "b": 10, "c": 1, "d": 3}}
 
