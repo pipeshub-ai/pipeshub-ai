@@ -244,8 +244,9 @@ function plan(a: Args): {
   const sample = numFlag(a, 'sample', { min: 0.000001, max: 1 });
   const wait = numFlag(a, 'wait', { min: 0 });
   const secs: Record<string, number | undefined> = {};
+  // past 2^31-1 ms a Node timer fires at once, so a longer wait or budget would be none
   for (const k of ['drain-wait', 'max-freeze', 'grace', 'max-lag'])
-    secs[k] = numFlag(a, k, { min: 0 });
+    secs[k] = numFlag(a, k, { min: 0, max: 2_147_483 });
   const failAt = strFlag(a, 'fail-at');
   const runJob = numFlag(a, 'run-job', { min: 1, int: true });
   return {
@@ -277,7 +278,10 @@ export const HELP = `commands: preflight, schema, bulk, follow, post_load, verif
   again instead). The carriers given up are recorded in the cancelled job.
 --hold-before-flip --run-job ID (cutover): after the final verify, wait frozen for one line on standard input. Only
   \`flip ID GEN\` goes on, and the flip commits only while run job ID is running at generation GEN; any other line, the end of the input,
-  SIGINT, SIGTERM or the freeze budget unfreezes MongoDB (exit 75 for the end of the input or a signal).
+  SIGINT, SIGTERM or the freeze budget unfreezes MongoDB (exit 75 for the end of the input, a signal or a lost hold connection).
+  A line counts only once its newline is read. PG_MIGRATE_URL must reach PostgreSQL directly, not through a transaction pooler.
+  A process killed outright (SIGKILL) while held leaves MongoDB read-only until its caller thaws it or \`unfreeze\` runs
+  (which refuses while a cut is held).
 --allow-clients (migrate --offline, preflight): go on although an application is still connected to MongoDB. WRITES THAT APPLICATION
   MAKES AFTER THE COPY BEGINS CAN BE LOST (they are fenced off or land after the copy read the data). Stop the application instead.`;
 
@@ -494,7 +498,10 @@ export async function runCli(
         return r.ok ? 0 : r.resumable ? EX_TEMPFAIL : 1;
       }
       case 'unfreeze': {
-        const r = await unlessHeld(rt, () => unfreeze(rt));
+        // a held cut needs PostgreSQL, so without PG_MIGRATE_URL there is none to wait for
+        const r = rt.cfg.pgMigrateUrl
+          ? await unlessHeld(rt, () => unfreeze(rt))
+          : { held: false as const, value: await unfreeze(rt) };
         if (r.held) {
           out({
             ok: false,

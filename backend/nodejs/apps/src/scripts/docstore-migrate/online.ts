@@ -38,7 +38,13 @@ import { PreflightReport, preflight } from './preflight';
 import type { MigrationRuntime } from './runtime';
 import { postLoad } from './schema';
 import { JobState } from './state';
-import { flipWhileRunAt, takeDocsHold, waitForWord } from './hold';
+import {
+  Stop,
+  flipWhileRunAt,
+  takeDocsHold,
+  trapSignals,
+  waitForWord,
+} from './hold';
 import { VerifyReport, verifyAll } from './verify';
 import { ACTIVE_FENCE_TRUST_MS } from '../../libs/repositories/fence';
 
@@ -659,13 +665,24 @@ export async function cutover(
       precheck: pc,
       message: 'dry run: all pre-checks passed; nothing was changed',
     };
+  // a held cut holds K_DOCS_HOLD from before the freeze to its end, so a frozen MongoDB with the lock free always means the cut is gone
+  const stop = new Stop();
+  const held = o.hold ? await takeDocsHold(rt, stop) : null;
+  if (o.hold && !held)
+    return {
+      ok: false,
+      stage: 'hold',
+      steps,
+      precheck: pc,
+      message: 'another cut-over is held on this store; nothing was changed',
+    };
+  let untrap = (): void => undefined;
 
   let frozenAt = 0;
   // how far the flip got decides what an abort may do: `stuck` is PostgreSQL live with MongoDB frozen and PostgreSQL not closable again,
   // `complete` is PostgreSQL live with MongoDB retired
   let flip: 'none' | 'stuck' | 'unknown' | 'complete' = 'none';
   let epoch = 0;
-  let held: Awaited<ReturnType<typeof takeDocsHold>> = null;
   let gen: string | undefined;
   const abort = async (
     stage: string,
@@ -717,6 +734,9 @@ export async function cutover(
       ...(resumable ? { resumable } : {}),
     };
   };
+  // a stop from outside (a signal, the hold lost) ends a held cut at its next step; nothing has flipped, so it can start again
+  const stopped = (stage: string): Promise<CutoverReport> =>
+    abort(stage, stop.now()?.why ?? 'the cut was stopped', true);
   const overBudget = (): boolean =>
     frozenAt > 0 && Date.now() - frozenAt > o.maxFreezeMs;
 
@@ -748,8 +768,10 @@ export async function cutover(
         'paused by the application while the fence is not active; writes in flight are waited out before F4',
     });
 
-    // F4: read-only
+    if (stop.now()) return await stopped('F2');
+    // F4: read-only. From here until the flip commits a held cut ends on a signal by giving MongoDB back at its next step
     if (o.failAt === 'F4') throw new Error('injected failure at F4');
+    if (o.hold) untrap = trapSignals(stop);
     frozenAt = Date.now();
     await mark('F4 read-only', async () => {
       await setMongoFence(rt, 'readonly');
@@ -778,6 +800,7 @@ export async function cutover(
         'the final catch-up did not complete in its budget',
       );
     if (overBudget()) return await abort('F5', 'the freeze budget was used up');
+    if (stop.now()) return await stopped('F5');
 
     // F6: the counters behind user and group slugs: the stream brings the users and groups, not the counter changes
     await mark(
@@ -790,6 +813,7 @@ export async function cutover(
       (o.failAt === 'over-after-F6' && process.env.MIGRATE_TEST_HOOKS === '1')
     )
       return await abort('F6', 'the freeze budget was used up');
+    if (stop.now()) return await stopped('F6');
 
     // F6: the outbox rows travel with their state through the same stream (published rows are not copied, publishing becomes pending)
     steps.push({
@@ -825,15 +849,14 @@ export async function cutover(
         `the final verify found ${String(failed)} differing documents${other.length ? ` and ${other.join('; ')}` : ''}`,
       );
     if (overBudget()) return await abort('F7', 'the freeze budget was used up');
+    if (stop.now()) return await stopped('F7');
 
     if (o.hold) {
-      held = await takeDocsHold(rt);
-      if (!held)
-        return await abort('hold', 'another cut-over is held on this store');
       o.log('held', { job: js.id, runJob: o.hold.runJob });
       const word = await waitForWord(
         o.hold.input,
         o.maxFreezeMs - (Date.now() - frozenAt),
+        stop,
       );
       if (word.kind === 'abort')
         return await abort('hold', word.why, word.resumable);
@@ -877,6 +900,12 @@ export async function cutover(
         'F8',
         `${String(leaked)} application writes reached MongoDB after the freeze check began (F5 or later): the fence leaked`,
       );
+    if (
+      o.failAt === 'pause-before-flip' &&
+      process.env.MIGRATE_TEST_HOOKS === '1'
+    )
+      await new Promise((r) => setTimeout(r, 3000));
+    if (stop.now()) return await stopped('F8');
     const pgBefore = (
       await rt.migratePool.query<{ epoch: number }>(
         'SELECT epoch FROM platform.store_epoch',
@@ -967,6 +996,11 @@ export async function cutover(
       }
     });
     const freezeMs = Date.now() - frozenAt;
+    if (
+      o.failAt === 'pause-after-flip' &&
+      process.env.MIGRATE_TEST_HOOKS === '1'
+    )
+      await new Promise((r) => setTimeout(r, 3000));
     // after the flip, not at F4: an abort then never has roles to give back, and F5 and F8 already count any write that got through
     const writes = await mark('F8 revoke app writes', () =>
       revokeAppWrites(rt),
@@ -993,6 +1027,8 @@ export async function cutover(
       `the cut failed: ${e instanceof Error ? e.message : String(e)}`,
     );
   } finally {
+    // a signal after the flip committed is not an abort: the cut finishes first
+    untrap();
     // let go only after the abort unfroze MongoDB: a caller reads a free lock with a frozen store as a cut that is gone
     await held?.end().catch(() => undefined);
   }
