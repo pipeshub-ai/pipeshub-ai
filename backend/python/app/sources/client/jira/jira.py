@@ -21,6 +21,7 @@ from app.sources.external.common.atlassian import (
     resolve_preferred_site_with_fallback,
 )
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import error_text
 from app.utils.oauth_config import fetch_toolset_oauth_config_by_id
 
 
@@ -401,7 +402,7 @@ class JiraClient(IClient):
                 f"/services/connectors/{connector_instance_id}/config", raise_on_error=True
             )
         except Exception as e:
-            logger.error(f"Failed to get Jira connector config: {e}")
+            logger.error(f"Failed to get Jira connector config: {error_text(e)}")
             raise JiraConfigUnavailableError(
                 f"Failed to get Jira connector configuration for instance {connector_instance_id}"
             ) from e
@@ -570,5 +571,5 @@ class JiraClient(IClient):
         except ClientConfigError:
             raise
         except Exception as e:
-            logger.error(f"Failed to build Jira client from toolset: {e}")
+            logger.error(f"Failed to build Jira client from toolset: {error_text(e)}")
             raise ValueError(f"Failed to create Jira client: {str(e)}") from e

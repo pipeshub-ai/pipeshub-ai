@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
-import { installBrowserShims, renderInTheme } from './agent-builder-harness';
+import { installBrowserShims, openPaletteSections, renderInTheme } from './agent-builder-harness';
 import { useUserStore } from '@/lib/store/user-store';
 import type { ConfiguredWebSearchProvider } from '../../../workspace/web-search/types';
 import type { UseWebSearchConfigResult } from '../hooks/use-web-search-config';
@@ -22,6 +22,7 @@ function renderSection(config: Partial<UseWebSearchConfigResult>) {
       config={{ configuredProviders: [], loading: false, error: null, reload: async () => {}, ...config }}
     />
   );
+  openPaletteSections();
 }
 
 beforeEach(() => {

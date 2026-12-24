@@ -42,6 +42,7 @@ from app.connectors.sources.github_teams.timestamps import (
 from app.models.entities import CodeFileRecord
 from app.modules.parsers.code_parser.path_policy import PathPolicy
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from tests.support.log_capture import warnings_of
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_compare_file,
@@ -1847,7 +1848,7 @@ class TestPruneDeletedPaths:
         c.data_entities_processor.on_records_deleted_cascade.assert_not_awaited()
         assert any(
             "Could not list code records for pruning" in str(call)
-            for call in sync.logger.error.call_args_list
+            for call in warnings_of(sync.logger)
         )
 
     async def test_stale_folders_are_pruned_deepest_first(self) -> None:
@@ -1923,7 +1924,7 @@ class TestPruneDeletedPaths:
             "include_trashed_roots": True
         }
         assert any("Could not prune" in str(call) and "rec-old" in str(call)
-                   for call in sync.logger.error.call_args_list)
+                   for call in warnings_of(sync.logger))
 
     async def test_with_the_trash_on_a_record_already_in_it_is_not_reported(self) -> None:
         c = make_mock_connector()
@@ -1937,7 +1938,7 @@ class TestPruneDeletedPaths:
 
         await sync._prune_deleted_paths(repo, {"a.py"})
 
-        assert not any("Could not prune" in str(call) for call in sync.logger.error.call_args_list)
+        assert not any("Could not prune" in str(call) for call in warnings_of(sync.logger))
 
     async def test_a_trashed_record_on_a_live_records_path_does_not_hide_it(self) -> None:
         c = make_mock_connector()
@@ -2241,7 +2242,8 @@ class TestTimestampLifecycle:
         c.projects._resolve_repos_with_filters = AsyncMock(side_effect=RuntimeError("no orgs"))
         sync = ReposSync(c)
         await sync.timestamps._run()
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
         assert sync.timestamps._task is None
 
     async def test_apply_patches_failure_is_logged(self) -> None:

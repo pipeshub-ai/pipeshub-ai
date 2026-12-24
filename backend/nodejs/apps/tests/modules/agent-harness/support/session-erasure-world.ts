@@ -25,6 +25,12 @@ import { MongoMemoryStore } from '../../../../src/libs/repositories/agent-harnes
 import { AgentMemoryModel } from '../../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
 import { AgentMemoryTombstoneModel } from '../../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
 import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
+import { registrationOf } from '../../../../src/modules/agent-harness/domain/memory-parts';
+import { MongoPartRegistry } from '../../../../src/libs/repositories/agent-harness/memory-parts/mongo';
+import {
+  AgentMemoryPartHolderModel,
+  AgentMemoryPartModel,
+} from '../../../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
 import { AgentSessionForkModel } from '../../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
 import { NextRunEraser } from '../../../../src/modules/agent-harness/domain/next-runs';
 import { memoryFixture } from './memory-store-contract';
@@ -84,7 +90,7 @@ import { redisConnectionConfigFromHostPort } from '../../../../src/libs/services
 
 export const SENTINEL = 'SENTINEL-session-content';
 
-registerHarnessModels([AgentMemoryModel, AgentMemoryTombstoneModel, AgentSessionForkModel, AgentJournalRecordRefModel] as unknown as Array<Model<never>>);
+registerHarnessModels([AgentMemoryModel, AgentMemoryTombstoneModel, AgentMemoryPartModel, AgentMemoryPartHolderModel, AgentSessionForkModel, AgentJournalRecordRefModel] as unknown as Array<Model<never>>);
 export const INLINE_MAX = 2_000;
 
 /** The artifact registry as erasure sees it, in memory (Python's side has its own tests). */
@@ -307,6 +313,14 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
   // ADR-MEM-03 D4: a conversation memory the person deleted, so the next proposal of it waits for review.
   const deleted = tombstoneFor({ orgId, sessionId, scope: 'session', ownerId: tenant.actorId, content: `deleted ${canary}` }, Date.now());
   if (deleted !== null) await memories.bury(deleted);
+  // MEM-V2 V1.1: the session's words in the parts registry (a holder, and the content it registered).
+  const part = registrationOf(
+    sessionId,
+    tenant.actorId,
+    { messageId: randomUUID(), messageType: 'user_query', content: canary, createdAt: Date.now() },
+    { contentRev: 0, suspended: false, projectId: null, agentKey: null },
+  );
+  if (part !== null) await new MongoPartRegistry().putHolders(orgId, [part]);
   // SS2: a collaborator's message waiting for the running task; SS3: a fork request naming the session.
   await AgentNextRunModel.create({
     _id: randomUUID(),

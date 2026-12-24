@@ -17,6 +17,8 @@ from fastapi import HTTPException
 from app.api.routes import records as route
 from app.models.blocks import BlockType
 from app.modules.demo_data import access as demo_access
+from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
+from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -265,6 +267,29 @@ class TestRecordMode:
 
         assert "preparing" not in body
 
+    async def test_a_store_that_failed_with_no_records_is_the_503_with_the_outage_sentence(self) -> None:
+        """The reader answers a failed graph or blob read with a reason, not an exception: it is still an outage."""
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": STORAGE_ERROR},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+
+        assert (err.value.status_code, err.value.detail) == (503, DATABASE_UNREACHABLE)
+
+    async def test_a_record_that_is_not_there_still_reads_no_record_found(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": UNAVAILABLE},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+
+        assert body["content"] == "No record found"
+
     async def test_the_first_page_may_start_a_parse_and_a_later_page_never_does(self) -> None:
         request, _, _ = _request()
         fetch = AsyncMock(return_value={"ok": False, "not_indexed_records": {}})
@@ -461,3 +486,24 @@ class TestOverHttp:
         user = {**USER, "isOAuth": True, "oauthScopes": ["semantic:write"]}
         client = self._client(user, request.app.container)
         assert client.get("/api/v1/records/r-1/read").status_code == 403
+
+
+def test_the_spec_documents_both_answers_of_a_record_without_content() -> None:
+    """The spec names the retryable 503 of a failed store read on both record routes (Node keeps an upstream 503 and its
+    Retry-After), and keeps the 200 `No record found` of an indexed record with no stored content: clients, the MCP
+    tool among them, key on that literal."""
+    from pathlib import Path
+
+    import yaml
+
+    spec = yaml.safe_load(
+        (Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text()
+    )
+    content = spec["paths"]["/connectors/record/{recordId}/content"]["get"]["responses"]
+    assert "No record found" in content["200"]["description"]
+    assert "failed in a store" in content["503"]["description"] and "Retry-After" in content["503"]["headers"]
+    assert "502" not in content
+    schema = spec["components"]["schemas"]["GetRecordContentResponseSchema"]["description"]
+    assert "No record found" in schema and "`503`" in schema
+    blocks = spec["paths"]["/connectors/record/{recordId}/blocks/{blockIndex}"]["get"]["responses"]
+    assert "a store failed" in blocks["503"]["description"] and "502" not in blocks

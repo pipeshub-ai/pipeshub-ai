@@ -238,22 +238,20 @@ export class OIDCProviderController {
         'client_secret_post',
       ],
       subject_types_supported: ['public'],
+      // No ID token is issued, but clients refuse a document without this field (the MCP SDK's schema requires it).
       id_token_signing_alg_values_supported: [
         this.oauthTokenService.getAlgorithm(),
       ],
+      // The claims of the userinfo endpoint.
       claims_supported: [
         'sub',
         'user_id',
-        'iss',
-        'aud',
-        'exp',
-        'iat',
         'name',
         'given_name',
         'family_name',
+        'updated_at',
         'email',
         'email_verified',
-        'picture',
       ],
       code_challenge_methods_supported: ['S256'],
     };

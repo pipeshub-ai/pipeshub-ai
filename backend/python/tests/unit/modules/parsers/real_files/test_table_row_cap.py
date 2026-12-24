@@ -176,17 +176,17 @@ async def test_a_private_mode_s_model_path_says_the_sheet_was_cut() -> None:
     assert row_cap_note(container.block_groups).startswith("Indexed the first 10 of 30 rows in sheet Ledger.")
 
 
-async def test_the_cloud_model_path_cuts_the_sheet_as_before_and_says_nothing() -> None:
+async def test_the_cloud_model_path_notes_the_cut_and_leaves_the_summary_alone() -> None:
     container = await _model_path_blocks(private_mode=False)
 
     table = _table(container)
     assert len([b for b in container.blocks if b.type == BlockType.TABLE_ROW]) == CAP
     assert table.data["table_summary"] == "Ledger entries."
-    assert "row_cap" not in table.data
+    assert row_cap_note(container.block_groups).startswith("Indexed the first 10 of 30 rows in sheet Ledger.")
 
 
 @pytest.mark.parametrize(("mode", "noted"), [("gpu_small", True), ("cloud", False)])
-async def test_the_indexer_asks_the_model_path_for_the_note_only_in_a_private_mode(mode: str, noted: bool) -> None:
+async def test_the_indexer_asks_the_model_path_for_the_note_in_the_summary_only_in_a_private_mode(mode: str, noted: bool) -> None:
     from app.events.processor import Processor
     from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
 

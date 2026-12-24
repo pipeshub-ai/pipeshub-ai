@@ -1,6 +1,8 @@
 import { apiClient } from '@/lib/api';
+import type { ProcessedError } from '@/lib/api/api-error';
 import { useChatStore } from './store';
 import { revalidateSwrKey, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
+import { noteDetailWrite } from './project-detail-writes';
 import type {
   CreateProjectInput,
   ListProjectsParams,
@@ -15,6 +17,10 @@ import { recordStep } from '@/app/(main)/components/getting-started/store';
 
 const PROJECTS_BASE_URL = '/api/v1/projects';
 
+/** When the read that returned a project answer started: the server checked its sources' access no earlier. */
+const readStartedAt = new WeakMap<ProjectDetail, number>();
+export const checkedSince = (project: ProjectDetail): number | undefined => readStartedAt.get(project);
+
 /** SWR key of one project's detail (`GET /projects/:projectId`). */
 export const projectDetailKey = (projectId: string) => [SWR_NS.projectDetails, projectId] as const;
 
@@ -23,6 +29,7 @@ export const projectDetailKey = (projectId: string) => [SWR_NS.projectDetails, p
  * that would only bring back a 404. Readers treat `null` like that 404.
  */
 function forgetProject(projectId: string): void {
+  noteDetailWrite(projectId);
   writeSwrKey<ProjectDetail | null>(projectDetailKey(projectId), null);
 }
 
@@ -55,6 +62,12 @@ export interface ProjectConversationRow {
   updatedAt: string;
 }
 
+/**
+ * One section of the project's chat list. `shared`: every chat someone besides the caller can read, too: someone else's,
+ * and their own with people added or readable by the project. `own`: their own that nobody else can read.
+ */
+export type ProjectConversationSection = 'shared' | 'own';
+
 export interface ProjectConversationsResult {
   conversations: ProjectConversationRow[];
   pagination: {
@@ -64,6 +77,9 @@ export interface ProjectConversationsResult {
     totalPages: number;
   };
 }
+
+/** `suppressErrorToast` as the API client takes it: always, or for the failures the caller shows itself. */
+type QuietWhen = boolean | ((error: ProcessedError) => boolean);
 
 export const ProjectApi = {
   async list(params: ListProjectsParams = {}, options: { suppressErrorToast?: boolean } = {}): Promise<ProjectsListResult> {
@@ -85,11 +101,13 @@ export const ProjectApi = {
     return data;
   },
 
-  async get(projectId: string, options: { suppressErrorToast?: boolean } = {}): Promise<ProjectDetail> {
+  async get(projectId: string, options: { suppressErrorToast?: QuietWhen } = {}): Promise<ProjectDetail> {
     const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}`;
+    const startedAt = Date.now();
     const { data } = options.suppressErrorToast
-      ? await apiClient.get<{ project: ProjectDetail }>(url, { suppressErrorToast: true })
+      ? await apiClient.get<{ project: ProjectDetail }>(url, { suppressErrorToast: options.suppressErrorToast })
       : await apiClient.get<{ project: ProjectDetail }>(url);
+    if (data.project) readStartedAt.set(data.project, startedAt);
     return data.project;
   },
 
@@ -126,14 +144,18 @@ export const ProjectApi = {
 
   async listConversations(
     projectId: string,
-    params: { page?: number; limit?: number } = {},
-    options: { suppressErrorToast?: boolean } = {},
+    params: { page?: number; limit?: number; section?: ProjectConversationSection } = {},
+    options: { suppressErrorToast?: QuietWhen } = {},
   ): Promise<ProjectConversationsResult> {
     const { data } = await apiClient.get<ProjectConversationsResult>(
       `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/conversations`,
       {
-        params: { page: params.page ?? 1, limit: params.limit ?? 20 },
-        ...(options.suppressErrorToast ? { suppressErrorToast: true } : {}),
+        params: {
+          page: params.page ?? 1,
+          limit: params.limit ?? 20,
+          ...(params.section && { section: params.section }),
+        },
+        ...(options.suppressErrorToast ? { suppressErrorToast: options.suppressErrorToast } : {}),
       },
     );
     return data;
