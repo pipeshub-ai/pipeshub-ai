@@ -99,6 +99,8 @@ FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh
 
 Re-running the bootstrap script **reuses existing secrets** when the release is already installed, so MongoDB/Neo4j PVC passwords stay in sync. Use `FORCE_FRESH=1` only when you want a clean slate.
 
+If an earlier run or `helm` command was interrupted and left the release in a `pending-*` or `uninstalling` state, the script does not delete anything: it prints the command that recovers the release, and you run the script again. Usually that is a `helm rollback` to the interrupted revision itself: it deletes nothing, and puts back what is missing, the Secret with the encryption key included. The command first checks that this is still the latest revision, because rolling back over a newer one can delete what that one added. If the interrupted run was given other credentials than the ones in use, the script prints a command that removes only Helm's record of that run. If the release uses a Secret of your own and it is gone, the script says to create it again with the original key. It cleans up by itself only after an interrupted first install that left no app Secret and no bound volume claim.
+
 **Local access (port-forward from your laptop):**
 
 ```bash
