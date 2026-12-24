@@ -8267,6 +8267,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-citing-limit.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
      "level": "unit",
      "markers": []
@@ -27498,9 +27503,16 @@
    "id": "ART",
    "name": "Artifacts and citations",
    "status": "built",
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/stores/contract/citation-verification.contract.ts"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
+    {
+     "path": "backend/nodejs/apps/tests/libs/repositories/citation-verification-writers.test.ts",
+     "level": "unit",
+     "markers": []
+    },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/citation-source.test.ts",
      "level": "unit",
