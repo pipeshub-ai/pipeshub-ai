@@ -8707,6 +8707,7 @@
     },
     "team": "Team",
     "teamsNoRoles": "I team non hanno ruoli",
+    "teamRolesNote": "I membri del team ricevono il ruolo che hanno nel team. Chi può modificare lì può modificare anche questa raccolta.",
     "invite": "Invita su Pipeshub",
     "searchPlaceholderTeams": "Email, team o nomi (separati da virgole)",
     "searchPlaceholderUsers": "Email o nomi (separati da virgole)",

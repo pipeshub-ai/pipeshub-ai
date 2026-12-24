@@ -25,6 +25,9 @@ export function createKBShareAdapter(kbId: string): ShareAdapter {
     },
     supportsRoles: true,
     supportsTeams: true,
+    get teamNotice() {
+      return i18n.t('shareSidebar.teamRolesNote');
+    },
 
     async getSharedMembers(): Promise<SharedMember[]> {
       // The creator's access can't be changed or removed by anyone, and another owner's only by the creator, so those

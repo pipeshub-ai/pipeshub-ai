@@ -8482,6 +8482,7 @@
     },
     "team": "團隊",
     "teamsNoRoles": "團隊沒有角色",
+    "teamRolesNote": "團隊成員沿用其在團隊中的角色。在團隊中可以編輯的人也可以編輯此集合。",
     "invite": "邀請加入 Pipeshub",
     "searchPlaceholderTeams": "電子郵件、團隊或名稱（以逗號分隔）",
     "searchPlaceholderUsers": "電子郵件或名稱（以逗號分隔）",

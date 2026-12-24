@@ -10,6 +10,7 @@ vi.mock('@/app/components/team', () => ({ CreateTeamForm: () => null }));
 vi.mock('@/lib/store/toast-store', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/config', async () => ({ useAuthStore: (sel: (s: unknown) => unknown) => sel({ user: { id: 'me' } }) }));
 
+import { ShareCommonApi } from '../api';
 import { ShareSidebar } from '../share-sidebar';
 import type { ShareAdapter } from '../types';
 
@@ -73,6 +74,23 @@ describe('share sidebar pre-share check', () => {
     expect(await screen.findByText("Can't be shared")).toBeTruthy();
     expect(screen.getByText('Can be shared; check before sharing')).toBeTruthy();
     expect(screen.queryByText('Can be shared')).toBeNull();
+  });
+
+  it("says what a team's members get while a team is picked, and only then", async () => {
+    vi.spyOn(ShareCommonApi, 'listUserTeams').mockResolvedValue([{ id: 't1', name: 'Sales', memberCount: 3 }] as never);
+    renderInTheme(
+      <ShareSidebar
+        open
+        onOpenChange={() => undefined}
+        adapter={adapter({ supportsTeams: true, teamNotice: 'Team members keep their role.' })}
+      />
+    );
+    fireEvent.click(await screen.findByText('Walter Writer'));
+    expect(screen.queryByText('Team members keep their role.')).toBeNull();
+    fireEvent.click(await screen.findByText('Sales'));
+    expect(screen.getByText('Team members keep their role.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Sales' }));
+    expect(screen.queryByText('Team members keep their role.')).toBeNull();
   });
 
   it('shares as picked when the adapter has no check', async () => {

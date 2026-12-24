@@ -8741,6 +8741,7 @@
     },
     "team": "Tým",
     "teamsNoRoles": "Týmy nemají role",
+    "teamRolesNote": "Členové týmu mají roli, kterou mají v týmu. Kdo může upravovat tam, může upravovat i tuto kolekci.",
     "invite": "Pozvat do Pipeshub",
     "searchPlaceholderTeams": "E-maily, týmy nebo jména (oddělené čárkami)",
     "searchPlaceholderUsers": "E-maily nebo jména (oddělené čárkami)",

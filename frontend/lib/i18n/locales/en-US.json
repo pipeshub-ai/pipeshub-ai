@@ -8605,6 +8605,7 @@
     },
     "team": "Team",
     "teamsNoRoles": "Teams do not have roles",
+    "teamRolesNote": "Team members get the role they have in the team. Anyone who can edit there can edit this collection too.",
     "invite": "Invite to Pipeshub",
     "searchPlaceholderTeams": "Emails, teams or names (separated by commas)",
     "searchPlaceholderUsers": "Emails or names (separated by commas)",

@@ -8541,6 +8541,7 @@
     },
     "team": "Team",
     "teamsNoRoles": "Teams haben keine Rollen",
+    "teamRolesNote": "Teammitglieder erhalten die Rolle, die sie im Team haben. Wer dort bearbeiten kann, kann auch diese Sammlung bearbeiten.",
     "invite": "Zu PipesHub einladen",
     "searchPlaceholderTeams": "E-Mails, Teams oder Namen (durch Kommas getrennt)",
     "searchPlaceholderUsers": "E-Mails oder Namen (durch Kommas getrennt)",

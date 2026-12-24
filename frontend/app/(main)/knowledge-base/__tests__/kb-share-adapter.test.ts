@@ -69,3 +69,7 @@ describe('KB share adapter: locked rows', () => {
     expect(await locked()).toMatchObject({ 'Vic Viewer': true, 'Otto Other': false, 'Cora Creator': false });
   });
 });
+
+it('KB share adapter: says that team members get their role in the team', () => {
+  expect(createKBShareAdapter('kb1').teamNotice).toMatch(/role they have in the team/);
+});
