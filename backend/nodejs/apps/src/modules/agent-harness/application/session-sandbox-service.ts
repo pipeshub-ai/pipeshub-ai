@@ -98,6 +98,7 @@ export class SessionSandboxService {
       this.options.workspaces.sessionFiles({
         orgId: scope.orgId,
         sessionId: scope.sessionId,
+        actorId: scope.actorId,
         ...(takenOver === true ? { own: scope.actorId } : {}),
       }),
       this.codeRuns(scope),

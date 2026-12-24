@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.service import TokenScopes
+from app.modules.authz import shared_chat_files
+from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.modules.authz.shared_chat_files import READABLE_FILES_PATH
 
 if TYPE_CHECKING:
@@ -13,13 +15,15 @@ if TYPE_CHECKING:
 
 class SharedChats:
     """Stands in for Node's route: ``opens`` holds the (org, reader's user id, record id) a live chat opens now,
-    ``undecided`` the record ids that are in more chats than it looks through."""
+    ``undecided`` the record ids that are in more chats than it looks through. The check asks Node only where a chat's
+    grant counts, so that access is set here and not taken from what the build installs."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.opens: set[tuple[str, str, str]] = set()
         self.undecided: set[str] = set()
         self.asked: list[dict[str, Any]] = []
         self.failure: BaseException | None = None
+        monkeypatch.setattr(shared_chat_files, "get_chat_content_access", NoChatContentAccess)
         monkeypatch.setattr("app.services.janitor.node_call.post_to_node", self._answer)
 
     async def _answer(

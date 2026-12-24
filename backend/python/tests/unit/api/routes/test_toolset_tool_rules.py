@@ -199,6 +199,14 @@ class TestTheToolsetsSchema:
         }
 
 
+@pytest.mark.parametrize("body", [{}, {"tools": None}])
+def test_a_save_must_name_its_tools(toolsets: ModuleType, body: dict[str, Any]) -> None:
+    """A save replaces every rule, so a body without them must not read as "clear them all"."""
+    with pytest.raises(ValidationError):
+        toolsets.ToolsetToolRulesBody.model_validate(body)
+    assert toolsets.ToolsetToolRulesBody.model_validate({"tools": {}}).tools == {}
+
+
 class TestWithoutOrganizationRules:
     """The default build has no organization rules: both routes answer 404, and nothing is saved."""
 
