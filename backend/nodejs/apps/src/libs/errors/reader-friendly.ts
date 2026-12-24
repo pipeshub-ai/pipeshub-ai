@@ -75,6 +75,10 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // (EMBEDDING_TIMED_OUT_MESSAGE) — the 503 when the embedding model does not
   // answer a search query in time.
   'The embedding model took too long to respond, so no results are shown. Please try again in a minute.',
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (SEARCH_STORAGE_OUTAGE_MESSAGE) — the 503 when storage could not read any
+  // of a search's matches.
+  "The matching documents couldn't be read from storage just now, so no results are shown. Please try again in a minute.",
   // backend/python/app/api/routes/search.py (SEARCH_TIMED_OUT_MESSAGE) — the
   // 503 when a search runs past SEARCH_DEADLINE_SECONDS and is stopped.
   'This search took too long, so it was stopped and no results are shown. Try again, or narrow it with filters or a shorter date range.',

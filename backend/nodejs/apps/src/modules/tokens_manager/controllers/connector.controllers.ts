@@ -988,6 +988,48 @@ export const updateConnectorInstanceName =
     }
   };
 
+/**
+ * Set what a connector's records do while it is off ('keep' or 'hide').
+ */
+export const updateConnectorRecordsWhenOff =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { connectorId } = req.params;
+      const { recordsWhenOff } = req.body as { recordsWhenOff: string };
+      if (!connectorId) {
+        throw new BadRequestError('Connector ID is required');
+      }
+      if (recordsWhenOff !== 'keep' && recordsWhenOff !== 'hide') {
+        throw new BadRequestError("recordsWhenOff must be 'keep' or 'hide'");
+      }
+
+      const connectorResponse = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(connectorId)}/records-when-off`,
+        HttpMethod.PUT,
+        buildProxyHeaders(req),
+        { recordsWhenOff },
+      );
+
+      handleConnectorResponse(
+        connectorResponse,
+        res,
+        'Updating what connector records do while it is off',
+        'Connector instance not found',
+      );
+      auditSettingsChange('connector', 'update', {
+        target: connectorId,
+        reason: 'records_when_off',
+      });
+    } catch (error) {
+      next(handleBackendError(error, 'update connector records when off'));
+    }
+  };
+
 // ============================================================================
 // OAuth Controllers
 // ============================================================================
@@ -1322,7 +1364,8 @@ export const toggleConnectorInstance =
   ): Promise<void> => {
     try {
       const { connectorId } = req.params;
-      const { type, enabled, fullSync, deviceId, deviceName } = req.body;
+      const { type, enabled, fullSync, forConfigSave, deviceId, deviceName } =
+        req.body;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -1371,6 +1414,7 @@ export const toggleConnectorInstance =
         type: string;
         enabled?: boolean;
         fullSync?: boolean;
+        forConfigSave?: boolean;
         deviceId?: string;
         deviceName?: string;
       } = { type };
@@ -1378,6 +1422,7 @@ export const toggleConnectorInstance =
       if (typeof fullSync === 'boolean') {
         body.fullSync = fullSync;
       }
+      if (forConfigSave === true) body.forConfigSave = true;
       if (typeof deviceId === 'string') body.deviceId = deviceId;
       if (typeof deviceName === 'string') body.deviceName = deviceName;
       const connectorResponse = await executeConnectorCommand(
@@ -1954,6 +1999,53 @@ export const budgetedReadParams = (
   }
   return params.toString() !== '' ? params : null;
 };
+
+export const getConnectorProgress =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { userId, orgId } = req.user || {};
+      if (!userId || !orgId) {
+        throw new UnauthorizedError(
+          'User not authenticated or missing organization ID',
+        );
+      }
+      if (!req.params.connectorId) {
+        throw new BadRequestError('Connector ID is required');
+      }
+
+      const queryParams = new URLSearchParams();
+      queryParams.append('connector_id', req.params.connectorId);
+      queryParams.append(
+        'detail',
+        req.query.detail === 'full' ? 'full' : 'summary',
+      );
+
+      const response = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/progress?${queryParams.toString()}`,
+        HttpMethod.GET,
+        buildProxyHeaders(req),
+      );
+
+      handleConnectorResponse(
+        response,
+        res,
+        'Getting connector progress',
+        'Connector not found',
+      );
+    } catch (error: unknown) {
+      logger.error('Error getting connector progress', {
+        connectorId: req.params.connectorId,
+        error,
+      });
+      next(handleBackendError(error, 'get connector progress'));
+      return;
+    }
+  };
 
 export const getRecordContent =
   (appConfig: AppConfig) =>

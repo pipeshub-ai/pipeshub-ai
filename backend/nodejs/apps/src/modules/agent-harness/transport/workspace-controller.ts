@@ -1,9 +1,6 @@
 import { NextFunction, Response } from 'express';
 import { ZodError } from 'zod';
-import {
-  BadRequestError,
-  ExpectedRefusalError,
-} from '../../../libs/errors/http.errors';
+import { BadRequestError } from '../../../libs/errors/http.errors';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import { HarnessAuthority } from '../application/harness-authority';
 import {
@@ -13,10 +10,10 @@ import {
 } from '../application/harness-log';
 import { WorkspaceService } from '../application/workspace-service';
 import { AttemptClaims } from '../domain/authority';
-import { ERROR_CODES } from '../contracts/generated/ext/pipeshub/errors';
-import { HarnessUnauthorizedError, harnessWireCode } from '../domain/errors';
+import { HarnessUnauthorizedError } from '../domain/errors';
 import { MAX_WORKSPACE_FILES, WorkspaceError } from '../domain/workspace';
 import { HarnessAttemptRequest, logAuthorityRefusal } from './internal-auth';
+import { workspaceRefusal } from './errors';
 import { attemptClaims, transportError } from './internal-controller';
 import {
   workspaceCommitSchema,
@@ -29,14 +26,6 @@ import {
   workspaceWriterReleaseSchema,
   workspaceWriterSchema,
 } from './schemas';
-
-/** A workspace refusal as the HTTP error a client reads (`AGENT_HARNESS_<code>`). */
-export const workspaceRefusal = (error: WorkspaceError): ExpectedRefusalError =>
-  new ExpectedRefusalError(
-    harnessWireCode(error.code),
-    error.message,
-    ERROR_CODES[error.code].status,
-  );
 
 /**
  * A commit listing more files than a workspace holds is the store's size refusal, not a malformed request (WP-82):

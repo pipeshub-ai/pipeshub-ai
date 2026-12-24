@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
 from app.modules.retrieval.context.renderer import render_knowledge
@@ -73,6 +74,8 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.VECTOR_DB_NOT_READY.value,
     # A record filter that ran out of time: what it found so far is not the answer.
     Status.SEARCH_TIMED_OUT.value,
+    # Storage could not read any of the matches.
+    Status.STORAGE_UNAVAILABLE.value,
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
@@ -257,6 +260,9 @@ async def prefetch_retrieval(
         evidence=result.get("evidencePlan"),
     )
     virtual_record_id_to_result = knowledge.virtual_record_id_to_result
+    if knowledge.storage_incomplete and not incomplete_notice:
+        # A record of the page could not be read for the answer: the model is told, as for a partial page.
+        incomplete_notice = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
     if not knowledge.ranked:
         return PrefetchResult(
             formatted_context="",

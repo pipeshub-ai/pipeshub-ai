@@ -215,6 +215,14 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     coverage: { step: 'conversation' },
   },
   { store: 'citations', kind: 'mongo', coverage: { step: 'conversation' } },
+  // A citation's verification (CIT-2): a status, the source's revision token and which checks passed, by citation id.
+  {
+    store: 'citationVerifications',
+    kind: 'mongo',
+    coverage: {
+      kept: 'per-citation verification status, source revision and check names: no text of the session or its sources; goes with the org',
+    },
+  },
   // Frozen pre-chatSessions copies, migrated under the same _id.
   { store: 'conversations', kind: 'mongo', coverage: { step: 'conversation' } },
   {
@@ -227,7 +235,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     kind: 'mongo',
     coverage: { step: 'journal' },
     residue:
-      'the run as a terminal tombstone: ids, status and counters; input, definition, label and follow-up suggestions removed',
+      'the run as a terminal tombstone: ids, status, counters, limits, tool grants and the model route; input, definition, label, follow-up suggestions, and the names and paths in its pin and trigger removed',
   },
   // Dropped before the runs are cancelled, so none is admitted during erasure (SS2).
   { store: 'agentNextRuns', kind: 'mongo', coverage: { step: 'cancel_runs' } },
@@ -470,6 +478,19 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // MEM-V2 V1.1: the conversation's holders in the parts registry; a content another conversation still holds stays.
+  {
+    store: 'agentMemoryPartHolders',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
+  {
+    store: 'agentMemoryParts',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+    residue:
+      'a content row stays while another conversation (a fork) holds the same words; it has no conversation id',
+  },
   // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
   {
     store: 'agentMemoryTombstones',

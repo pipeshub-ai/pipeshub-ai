@@ -14,6 +14,11 @@ class Status(Enum):
     PERMISSION_CHECK_UNAVAILABLE = "permission_check_unavailable"
     # A filter the search cannot run as given: malformed, or matching too many records.
     INVALID_FILTER = "invalid_filter"
+    # The record-scoped search's filter lists every record in its scope (what the user can open, narrowed by the sources
+    # or filters it names), and the vector store takes fewer values in one search (OpenSearch: 200,000). No results are
+    # returned (another collection may already have been searched); narrow the search, or an admin can set
+    # SEARCH_CONTAINER_FILTER=on.
+    RECORD_SCOPE_TOO_LARGE = "record_scope_too_large"
     # The vector store timed out or could not be reached, after a retry. Not
     # EMPTY_RESPONSE: nothing was searched, so nothing is known to be missing.
     SEARCH_INDEX_UNAVAILABLE = "search_index_unavailable"
@@ -39,3 +44,6 @@ class Status(Enum):
     SELECTION_EMPTY = "selection_empty"
     # ``codeVectorScope: summary`` before the code files already indexed are marked for it (symbol_unit_kind): nothing was searched.
     CODE_VECTOR_SCOPE_NOT_READY = "code_vector_scope_not_ready"
+    # Every match was left out because storage could not say whether its stored text exists: nothing could be read. Not
+    # EMPTY_RESPONSE: nothing is known to be missing.
+    STORAGE_UNAVAILABLE = "storage_unavailable"

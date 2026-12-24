@@ -95,8 +95,8 @@ class TestDrupalWikiSimDeletion:
             "STALE": gap("#5799", records=["page:402", "page:202"], spaces=["91"])})
         w.mutate(("page_restore", {"id": 202}))
         assert succeeded(await w.sync())
-        # Hidden: the full sync had unlinked the page, and nothing lists it again. In the trash space: it stays filed there.
-        restored = ({"DENIED:open-space": gap("#5799", records=["page:202"])} if visibility == "hidden" else
+        # Hidden: the full sync removed the page, and nothing lists it again. In the trash space: it stays filed there.
+        restored = ({"MISSING": gap("#5799", records=["page:202"])} if visibility == "hidden" else
                     {"DENIED:open-space": gap("#5799", records=["page:202"]),
                      "PARENT": gap("#5799", records=["page:202"]),
                      "STALE": gap("#5799", records=["page:402"], spaces=["91"])})
