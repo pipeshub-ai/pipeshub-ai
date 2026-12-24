@@ -427,8 +427,13 @@ class TestLifespan:
                     assert mock_app.container is mock_container
                     # Chat attachment PDFs parse in killable worker processes.
                     assert parse_pool.parse_pool_workers() > 0
-                    # CLEANUP-2: the sandbox temp-folder sweeper runs while the service does.
-                    start_cleanup.assert_called_once_with()
+                    # CLEANUP-2: the sandbox temp-folder sweeper runs while the service does, with what the repair of
+                    # artifacts left PENDING_RECONCILE needs: the graph and blob storage.
+                    start_cleanup.assert_called_once()
+                    graph, blob_store = start_cleanup.call_args.args
+                    assert graph is gp
+                    from app.modules.transformers.blob_storage import BlobStorage
+                    assert isinstance(blob_store, BlobStorage)
                     stop_cleanup.assert_not_called()
                 stop_cleanup.assert_called_once_with()
 
@@ -536,9 +541,9 @@ class TestLifespan:
                 assert org_context.peek() is None
 
         assert all(ctx is not None and ctx.kind == "system" for ctx in seen)
-        # The view sweep lists the orgs too, in the background, and the record rows warm-up before serving.
+        # The view sweep and the artifact repair list the orgs too, in the background, and the record rows warm-up before serving.
         assert {"system:query_startup"} <= {ctx.source for ctx in seen} <= {
-            "system:query_startup", "system:orphan_view_sweep", "system:rows_warmup"}
+            "system:query_startup", "system:orphan_view_sweep", "system:artifact_reconcile", "system:rows_warmup"}
 
     async def test_startup_seed_task_starts_with_no_org_context(self) -> None:
         """With orgs present the seeding task is started after the list; it must not inherit the list's cross-org scope."""

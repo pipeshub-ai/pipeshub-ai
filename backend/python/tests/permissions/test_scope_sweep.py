@@ -45,7 +45,7 @@ DEAD = OPEN_WRITE_SECONDS + OPEN_WRITE_GRACE_SECONDS + 1
 
 @pytest.fixture(autouse=True)
 def _writers_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 async def swept(extra: tuple[str, ...] = ()) -> tuple[Env, ScopeSweep, Clock]:
@@ -118,14 +118,15 @@ async def test_a_change_of_the_whole_connector_gets_a_full_pass_that_brings_the_
     assert row(await sweep.run_once(ORG)).action == "idle"
 
 
-async def test_a_connector_nobody_back_filled_is_reported_for_a_first_pass_and_not_started() -> None:
+async def test_a_connector_nobody_back_filled_gets_its_first_pass_from_the_sweep() -> None:
     env, sweep, _ = await swept()
     await env.change((MOVE,), whole=True)
     env.graph.app_docs[APP][PENDING_KEY] = '{"w:page:Handbook":1}'           # something pending, and the change reached more than subtrees
     for key in BACKFILL_KEYS.values():
         env.graph.app_docs[APP].pop(key, None)
     r = row(await sweep.run_once(ORG))
-    assert r.action == "needs_full_pass" and BACKFILL_KEYS["state"] not in env.graph.app_docs[APP]
+    assert r.action == "full_pass" and env.graph.app_docs[APP][BACKFILL_KEYS["state"]] == "done"
+    assert not await env.problems()
 
 
 async def test_counters_that_do_not_read_are_named_and_not_taken_for_a_full_pass() -> None:
@@ -213,12 +214,13 @@ async def test_writes_with_no_lease_are_reported_for_the_operator_and_not_waited
     assert r.action == "open_write_unleased" and "--close-open-mark" in r.detail
 
 
-async def test_a_connector_nobody_back_filled_is_left_alone() -> None:
+async def test_a_connector_nobody_back_filled_is_back_filled_without_an_operator() -> None:
     env, sweep, _ = await swept()
     await env.change((MOVE,), whole=True)
     for key in BACKFILL_KEYS.values():
         env.graph.app_docs[APP].pop(key, None)
-    assert row(await sweep.run_once(ORG)).action == "idle"      # (not once current, so nothing to keep current)
+    assert row(await sweep.run_once(ORG)).action == "full_pass"
+    assert not await env.problems()
 
 
 async def test_a_connector_nobody_back_filled_does_not_walk_its_pending_roots_every_pass() -> None:
@@ -234,7 +236,8 @@ async def test_a_connector_nobody_back_filled_does_not_walk_its_pending_roots_ev
         return await real(org, connector)
 
     sweep._job.run_connector = spy      # type: ignore[method-assign]
-    assert row(await sweep.run_once(ORG)).action == "needs_full_pass" and not ran
+    assert row(await sweep.run_once(ORG)).action == "full_pass" and not ran      # (the pass covers the roots it read: they come off)
+    assert not env.pending() and not await env.problems()
 
 
 async def test_a_connector_being_deleted_is_not_recovered_rewritten_or_marked() -> None:
@@ -274,7 +277,8 @@ async def test_a_connector_that_works_again_loses_its_failure_record() -> None:
     env, sweep, clock = await swept(extra=("ghost",))
     env.graph.app_docs["ghost"].update({PENDING_KEY: '{"x":1}', BACKFILL_KEYS["state"]: "done"})
     assert row(await sweep.run_once(ORG), "ghost").action == "failed" and env.graph.app_docs["ghost"].get(SWEEP_KEY)
-    env.graph.app_docs["ghost"].update({PENDING_KEY: None, BACKFILL_KEYS["state"]: None})      # whatever was wrong is gone
+    current = {k: v for k, v in env.graph.app_docs[APP].items() if k not in ("_key", SWEEP_KEY)}
+    env.graph.app_docs["ghost"].update({PENDING_KEY: None, **current})      # whatever was wrong is gone: it reads as current
     clock.now += BACKOFF_FIRST_SECONDS + 1
     assert row(await sweep.run_once(ORG), "ghost").action == "idle" and not env.graph.app_docs["ghost"].get(SWEEP_KEY)
 
@@ -298,3 +302,72 @@ async def test_an_unparseable_failure_record_is_no_history() -> None:
 
 async def _no(_: str) -> None:
     return None
+
+
+class _CountingPacer:
+    """A LoopShare that records each yield instead of measuring the loop."""
+
+    def __init__(self) -> None:
+        self.pauses = 0
+
+    async def pause(self) -> float:
+        self.pauses += 1
+        return 0.0
+
+
+async def test_the_sweep_yields_between_back_fill_pages_and_between_connectors() -> None:
+    from app.services.vector_db.scope_backfill import ScopeBackfill
+
+    env, _, clock = await swept(extra=("other",))
+    await env.change((MOVE,), whole=True)
+    for key in BACKFILL_KEYS.values():
+        env.graph.app_docs[APP].pop(key, None)
+    pacer = _CountingPacer()
+    sweep = ScopeSweep(env.graph, env.vdb, env.loaded.locator, clock=clock, pacer=pacer)      # type: ignore[arg-type]
+    pages: list[int] = []
+    real = ScopeBackfill.run_connector
+
+    async def counted(self: ScopeBackfill, *a: Any, **k: Any) -> Any:
+        before = pacer.pauses
+        result = await real(self, *a, **k)
+        pages.append(pacer.pauses - before)
+        return result
+
+    sweep._backfill.run_connector = counted.__get__(sweep._backfill)      # type: ignore[method-assign]
+    sweep._backfill._page_size = 1      # one record a page, so the pass has many pages
+    assert row(await sweep.run_once(ORG)).action == "full_pass"
+    assert sum(pages) >= 2      # between pages
+    assert pacer.pauses >= sum(pages) + 2      # and after each of the two connectors
+    assert not await env.problems()
+
+
+async def test_the_indexing_service_builds_its_sweep_with_a_loop_share() -> None:
+    import inspect
+
+    from app.modules.indexing import scope_sweep_loop
+
+    assert "pacer=LoopShare(" in inspect.getsource(scope_sweep_loop.run_scope_sweep_loop)
+
+
+async def test_a_current_connector_whose_record_index_stamping_fails_backs_off_too() -> None:
+    """Nothing is pending and the connector is current; only its record index documents are left, and stamping them fails. The wait holds for
+    that step like any other: no second attempt inside it."""
+    from tests.support.in_memory_record_index import InMemoryRecordIndex
+
+    env, sweep, clock = await swept()
+    sweep._index = InMemoryRecordIndex()
+    assert row(await sweep.run_once(ORG)).action == "idle" and not env.graph.app_docs[APP].get(SWEEP_KEY)
+    calls = []
+
+    async def unstamped_ids(*args: Any, **kwargs: Any) -> list[str]:
+        calls.append(args)
+        raise ConnectionError("index down")
+
+    sweep._index.unstamped_ids = unstamped_ids      # type: ignore[method-assign]
+    assert row(await sweep.run_once(ORG)).action == "failed"
+    state = read_state(env.graph.app_docs[APP][SWEEP_KEY])
+    assert state.failures == 1 and state.retry_at == int(clock.now) + BACKOFF_FIRST_SECONDS
+    assert row(await sweep.run_once(ORG)).action == "waiting" and len(calls) == 1      # inside the wait: not tried again
+    clock.now += BACKOFF_FIRST_SECONDS + 1
+    assert row(await sweep.run_once(ORG)).action == "failed" and len(calls) == 2
+    assert read_state(env.graph.app_docs[APP][SWEEP_KEY]).failures == 2

@@ -37,7 +37,7 @@ const settled = (over: Partial<Readable> = {}): Readable => ({
   ...over,
 })
 const published = (): Readable => settled({ published: new Set(['rec-1']) })
-const cite = (recordId: string) => ({ citationId: `c-${recordId}`, citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId } } })
+const cite = (recordId: string) => ({ citationId: `c-${recordId}`, citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId, connector: 'CONFLUENCE' } } })
 const ask = (seq: number, over: Record<string, unknown> = {}): Row => ({ _id: `q${seq}`, sessionId: ROOM, seq, messageType: 'user_query', content: 'q', authorUserId: DANA, ...over })
 const answer = (seq: number, over: Record<string, unknown> = {}): Row => ({
   _id: `a${seq}`, sessionId: ROOM, seq, messageType: 'bot_response', content: `answer ${seq}`, requestedBy: DANA, citations: [], ...over,

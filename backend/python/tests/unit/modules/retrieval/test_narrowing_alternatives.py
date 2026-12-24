@@ -76,6 +76,7 @@ def test_a_narrowing_has_no_alternatives_by_default() -> None:
     assert VectorNarrowing(key="k", values=["a"], chunks=[["a"]]).alternatives == []
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.asyncio
 async def test_each_alternative_is_one_search_under_the_same_filter_with_its_own_condition(service) -> None:
     with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=_either(APPS, RECORDS))) as hook:
@@ -119,6 +120,7 @@ async def test_the_records_the_alternatives_found_are_ranked_together_by_one_fin
     assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["pf3", "pf1"], "the final search's own order"
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.asyncio
 async def test_a_narrowing_flagged_as_a_whole_flags_the_answer_even_when_its_alternatives_are_not(service) -> None:
     plan = dataclasses.replace(_either(APPS, RECORDS), incomplete=True)
@@ -161,6 +163,7 @@ async def test_alternatives_that_find_nothing_give_the_answer_of_a_search_that_f
     assert out["status"] == Status.EMPTY_RESPONSE.value and out["searchResults"] == []
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.asyncio
 async def test_a_flagged_narrowing_whose_first_alternative_names_nothing_never_searches_without_a_condition(service) -> None:
     plan = dataclasses.replace(_either(VectorNarrowing(key="connectorIds", values=[]), RECORDS), incomplete=True)
@@ -191,3 +194,35 @@ async def test_merged_chunks_keep_the_evidence_plans_first_stage_not_the_callers
     service._search_with_filters_once = once
     out = await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", limit=20)
     assert len(out["searchResults"]) == kept
+
+
+@pytest.mark.usefixtures("container_filter_off")
+@pytest.mark.asyncio
+async def test_on_the_record_id_route_a_narrowing_that_shares_no_readable_record_is_an_empty_answer(service, mock_graph_provider) -> None:
+    """The user reads records, the narrowing (a tag, a collection) names others: a search that matched nothing, as on the container
+    route. Not "no documents are available to you", which tells them to upload files."""
+    mock_graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"v9": "r9"})
+    with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=RECORDS)):
+        result = await _search(service)
+    assert (result["status"], result["status_code"]) == (Status.EMPTY_RESPONSE.value, 200)
+    assert result["message"] == mod.NO_RELEVANT_DOCUMENTS_MESSAGE
+    assert result["searchResults"] == []
+
+
+@pytest.mark.usefixtures("container_filter_off")
+@pytest.mark.asyncio
+async def test_on_the_record_id_route_a_user_who_reads_nothing_still_hears_so(service, mock_graph_provider) -> None:
+    mock_graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={})
+    with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=RECORDS)):
+        result = await _search(service)
+    assert result["status"] == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value
+
+
+@pytest.mark.usefixtures("container_filter_on")
+@pytest.mark.asyncio
+async def test_on_the_container_route_the_same_narrowing_is_an_empty_answer(service, mock_graph_provider) -> None:
+    mock_graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"v9": "r9"})
+    with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=RECORDS)):
+        result = await _search(service)
+    mock_graph_provider.get_accessible_containers.assert_awaited()
+    assert (result["status"], result["status_code"]) == (Status.EMPTY_RESPONSE.value, 200)
