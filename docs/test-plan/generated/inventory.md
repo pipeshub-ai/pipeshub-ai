@@ -1434,6 +1434,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/mcp/controller/mcp.controller.test.ts` unit
 - `backend/nodejs/apps/tests/modules/mcp/entity.tools.test.ts` unit
 - `backend/nodejs/apps/tests/modules/mcp/instructions-budget.test.ts` unit
+- `backend/nodejs/apps/tests/modules/mcp/instructions.test.ts` unit
 - `backend/nodejs/apps/tests/modules/mcp/middlewares/mcp-body.middleware.test.ts` unit
 - `backend/nodejs/apps/tests/modules/mcp/public-links.test.ts` unit
 - `backend/nodejs/apps/tests/modules/mcp/routes/mcp-access.routes.test.ts` unit

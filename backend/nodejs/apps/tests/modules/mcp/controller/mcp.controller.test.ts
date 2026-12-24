@@ -534,6 +534,16 @@ describe('MCP Controller — handleMCPRequest', () => {
       expect(sdkServer._instructions).to.not.include('by_value').and.not.include('pipeshub_entities')
     })
 
+    it('leaves the entity section out whole, tools still mounted, when it would pass what a client keeps', async () => {
+      // As long as @pipeshub-ai/mcp 5.0.0's text with chat and actions on: the section would end past 4,096 characters.
+      const packageText = 'D'.repeat(3492)
+      sdkServer._instructions = packageText
+      answer(ALL)
+      await serve('et-long', list)
+      expect(entityNames()).to.deep.equal(['pipeshub_entities', 'pipeshub_find_records'])
+      expect(sdkServer._instructions).to.equal(packageText)
+    })
+
     it('mounts nothing, and adds no instructions, when the capabilities cannot be read', async () => {
       answer({ detail: 'down' }, 503)
       await serve('et-down', list)

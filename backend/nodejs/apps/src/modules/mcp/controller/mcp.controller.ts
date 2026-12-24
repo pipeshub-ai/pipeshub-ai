@@ -70,10 +70,28 @@ import {
 import { McpToolCatalog, registeredTools } from '../tool-catalog';
 import { extendMcpServer } from '../../../edition';
 import { mcpLinkRouting } from '../public-links';
+import { withSection } from '../instructions';
 
 const logger = Logger.getInstance({
   service: 'MCPController',
 });
+
+/** `withSection`, with a debug line when the section did not fit. */
+function servedWith(
+  instructions: string,
+  section: string,
+  name: string,
+): string {
+  const served = withSection(instructions, section);
+  if (section !== '' && served === instructions) {
+    logger.debug('mcp.instructions.section_left_out', {
+      section: name,
+      instructions_length: instructions.length,
+      section_length: section.length,
+    });
+  }
+  return served;
+}
 
 // ESM-only modules — imported eagerly at module load, Node caches the result
 const mcpServerModule = import('@pipeshub-ai/mcp/esm/mcp-server/server.js');
@@ -448,7 +466,11 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         };
         server._instructions = codeOnly
           ? CODE_GRAPH_INSTRUCTIONS.trimStart()
-          : (server._instructions ?? '') + CODE_GRAPH_INSTRUCTIONS;
+          : servedWith(
+              server._instructions ?? '',
+              CODE_GRAPH_INSTRUCTIONS,
+              'code',
+            );
       }
 
       if (
@@ -478,8 +500,11 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
           const server = mcpServer.server as unknown as {
             _instructions?: string;
           };
-          server._instructions =
-            (server._instructions ?? '') + entityInstructions(capabilities);
+          server._instructions = servedWith(
+            server._instructions ?? '',
+            entityInstructions(capabilities),
+            'entities',
+          );
         }
       }
 

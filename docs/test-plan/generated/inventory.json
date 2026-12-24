@@ -6758,6 +6758,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/mcp/instructions.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/mcp/middlewares/mcp-body.middleware.test.ts",
      "level": "unit",
      "markers": []

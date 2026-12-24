@@ -12,6 +12,9 @@ import {
 // (mcp.controller.ts), so the two share one budget: these sections stay within
 // APPENDED_MAX, and the package holds its own text to 4,096 - 300 - APPENDED_MAX
 // (mcp-server __tests__/toolDescriptions.test.ts). Change both numbers together.
+// While the package's text is longer than that, `withSection` leaves out a
+// section that would pass 4,096 rather than let the client cut it
+// (instructions.test.ts).
 const APPENDED_MAX = 1225
 
 /** Every set of entity actions a deployment and an org can switch on. */
