@@ -1,6 +1,7 @@
 import mongoose, { Document, Schema, Model } from 'mongoose';
 import {
   assertNotCitationUpsert,
+  CHAT_CITATION_TEXT_FIELDS,
   CITATION_VERIFICATION_FIELDS,
   cleanCitation,
   cleanCitationUpdate,
@@ -218,11 +219,13 @@ const citationSchema = new Schema<ICitation, ICitationModel>(
  * bulkWrite and every update or replacement. A raw driver call bypasses them; the repositories make none for citation
  * metadata except the record redaction, which writes a whitelist (record-redaction.ts).
  */
+// Built from the rule lists, not restated: a field added to the chat text list is cleared from documents too.
 const GUARDED = [
-  ...CITATION_VERIFICATION_FIELDS,
-  'blockText',
-  'recordName',
-  'sourceKind',
+  ...new Set([
+    ...CITATION_VERIFICATION_FIELDS,
+    ...CHAT_CITATION_TEXT_FIELDS,
+    'sourceKind',
+  ]),
 ];
 
 /** A citation document, cleaned in place. */

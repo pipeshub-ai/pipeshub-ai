@@ -149,7 +149,12 @@ export const isChatCitation = (metadata: unknown): boolean =>
  * What a chat citation never holds in its metadata (its `content` is empty too). `webUrl` is a text-fragment link
  * (`#:~:text=` holds the words) on the answer path; a chat's message link is resolved for the viewer, not stored.
  */
-const CHAT_TEXT = ['quote', 'blockText', 'recordName', 'webUrl'];
+export const CHAT_CITATION_TEXT_FIELDS: readonly string[] = [
+  'quote',
+  'blockText',
+  'recordName',
+  'webUrl',
+];
 
 export interface CleanedCitation {
   content: unknown;
@@ -178,7 +183,7 @@ export function cleanCitation(
     return { content, metadata: kept, dropped };
   return {
     content: '',
-    metadata: without(kept, CHAT_TEXT),
+    metadata: without(kept, CHAT_CITATION_TEXT_FIELDS),
     dropped,
   };
 }
@@ -215,7 +220,7 @@ export function logDroppedCitationFields(
 
 const META = 'metadata.';
 const KIND = `${META}sourceKind`;
-const TEXT_PATHS = CHAT_TEXT.map((k) => `${META}${k}`);
+const TEXT_PATHS = CHAT_CITATION_TEXT_FIELDS.map((k) => `${META}${k}`);
 /** Operators an update of citation text or metadata may use; any other one on those paths is refused. */
 const CLEANED_OPERATORS = ['$set', '$setOnInsert', '$unset'];
 

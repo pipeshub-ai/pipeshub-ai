@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
+import { CHAT_CITATION_TEXT_FIELDS } from '../../../../src/libs/repositories/conversation/citation-fields'
 
 describe('enterprise_search/schema/citation.schema', () => {
   afterEach(() => {
@@ -273,16 +274,16 @@ describe('enterprise_search/schema/citation.schema', () => {
         expect(plain.metadata.sourceKind).to.equal(fields.sourceKind)
       })
 
-      it('a chat citation keeps its references and hashes and no text: no quote, block text, content or name (R4-1)', async () => {
+      it('a chat citation keeps its references and hashes and no text: no quote, block text, content, name or link (R4-1)', async () => {
         const saved = new Citation({
-          ...doc({ ...base, ...fields, sourceKind: 'chat', recordName: '', blockText: 'SECRET' }),
+          ...doc({ ...base, ...fields, sourceKind: 'chat', recordName: '', blockText: 'SECRET', webUrl: 'https://x/#:~:text=SECRET' }),
           content: 'SECRET',
         })
         // validate() is what save() and insertMany() run before writing.
         await saved.validate()
         expect(saved.content).to.equal('')
         const meta = saved.toObject().metadata as Record<string, unknown>
-        expect(meta).to.not.have.any.keys('quote', 'blockText', 'recordName')
+        expect(meta).to.not.have.any.keys(...CHAT_CITATION_TEXT_FIELDS)
         expect(meta).to.include({ sourceKind: 'chat', blockId: fields.blockId, quoteHash: fields.quoteHash })
         expect(meta.span).to.deep.equal(fields.span)
       })
