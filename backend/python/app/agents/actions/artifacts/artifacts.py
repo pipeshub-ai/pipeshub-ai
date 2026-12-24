@@ -23,7 +23,7 @@ import json
 import logging
 from typing import Any
 
-from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
+from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolOutput, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agent_loop_lib.tools.tags import TAG_SINK_NONE
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER, LEGACY_FORMATTER, ArtifactSSEPayload
@@ -33,7 +33,9 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.models.entities import RecordType
+from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
+from app.config.constants.service import config_node_constants
+from app.models.entities import RecordType, answered_link, keeps_source_link, learn_app_types, link_source_of, resolve_weburl
 from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
@@ -45,8 +47,9 @@ from app.services.artifact_registry import (
     artifact_owner,
 )
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
+from app.services.graph_db.common.app_visibility import is_app_served
 from app.utils.conversation_tasks import register_task
-from app.utils.error_class import log_failure
+from app.utils.error_class import classify_error, log_failure
 from app.web.own_files import remember_download_link
 
 logger = logging.getLogger(__name__)
@@ -54,6 +57,109 @@ logger = logging.getLogger(__name__)
 
 def _result(success: bool, payload: dict[str, Any]) -> tuple[bool, str]:
     return success, json.dumps(payload, default=str)
+
+
+def _answered(payload: dict[str, Any]) -> ToolOutput:
+    return ToolOutput(success=True, data=json.dumps(payload, default=str))
+
+
+def _refused(error: str, code: str, reason: str, error_class: str, **extra: Any) -> ToolOutput:  # noqa: ANN401
+    """A refusal the model reads in full, the stored card shows by its code, and ``tool_call.end`` logs by its class."""
+    return ToolOutput(
+        success=False, error=json.dumps({"success": False, "error": error, **extra}, default=str), error_code=code,
+        end_fields={"reason": reason, "error_class": error_class},
+    )
+
+
+def _refused_with_source(error: str, code: str, reason: str, error_class: str, source_url: str | None) -> ToolOutput:
+    """``_refused`` that still gives the record's source link: it needs neither the connector nor a PipesHub download."""
+    if not source_url:
+        return _refused(error, code, reason, error_class)
+    return _refused(
+        f"{error} source_url opens it in its source system, for people with access there.",
+        code, reason, error_class, source_url=source_url,
+    )
+
+
+async def _checked_download(
+    record: Any, graph_provider: Any, source_url: str | None,  # noqa: ANN401
+) -> tuple[ToolOutput | None, str | None]:
+    """The one decision on a connector record's links: the refusal of its download (None when the signed-in link
+    would download it) and the source link every later answer gives, a refusal, a failed page link or the link itself.
+    The app is read fresh before either is decided: this read overrides the app type the link rule cached, so an app
+    that is missing, unreadable or no longer served (its records hidden) gives no source link, whatever the answer."""
+    failure: Exception | None = None
+    try:
+        app = await graph_provider.get_document(record.connector_id, CollectionNames.APPS.value, raise_on_error=True)
+    except Exception as exc:
+        log_failure(logger, "artifact.download_url.failed", exc, record_id=getattr(record, "id", None), step="connector", include_error_text=False)
+        app, failure = None, exc
+    if not app or not app.get("type") or not is_app_served(app):
+        source_url = None
+    return _not_downloadable(record, app, failure, source_url), source_url
+
+
+def _not_downloadable(
+    record: Any, app: dict[str, Any] | None, failure: Exception | None, source_url: str | None,  # noqa: ANN401
+) -> ToolOutput | None:
+    """Why the signed-in link would not download a connector record's file, as the stream route would refuse it; None
+    when it would. Only a file of a present, enabled connector streams. The record's own refusals come first."""
+    if getattr(record, "is_placeholder", False):
+        return _refused_with_source(
+            "This item is a placeholder and has no content to download.", "not_found", "placeholder", "not_found", source_url,
+        )
+    # A folder is a FILE record too, and the stream route refuses it.
+    folder = getattr(record, "is_file", True) is False or getattr(record, "mime_type", None) in FOLDER_MIME_TYPES
+    if folder or getattr(record, "record_type", None) != RecordType.FILE:
+        kind = "folder" if folder else getattr(getattr(record, "record_type", None), "value", None) or "record"
+        return _refused_with_source(
+            f"This record is a {kind}, not a file, so there is no file to download.",
+            "invalid_call", "not_a_file", "bad_request", source_url,
+        )
+    # The record page offers a download only for a record it can preview; a web crawl's placeholder page is not one.
+    if getattr(record, "preview_renderable", True) is False:
+        return _refused_with_source(
+            "This item has no file PipesHub can open or download.", "invalid_call", "not_a_file", "bad_request", source_url,
+        )
+    if failure is not None:
+        return _refused_with_source(
+            "Failed to check this record's connector.", "unavailable", "connector_check_failed", classify_error(failure), None,
+        )
+    if not app or not app.get("type"):
+        return _refused_with_source(
+            "This record's connector was removed, so its file can no longer be downloaded.",
+            "not_found", "connector_missing", "not_found", None,
+        )
+    if not app.get("isActive", False):
+        return _refused_with_source(
+            "This record's connector is disabled, so its file cannot be downloaded until an admin enables it again.",
+            "unavailable", "connector_disabled", "conflict", source_url,
+        )
+    return None
+
+
+async def _source_link(record: Any, graph_provider: Any, blob_store: Any) -> str | None:  # noqa: ANN401
+    """The record's link in its source system, made absolute as the model's record context makes it; None when the
+    record hides it, when its source's links may spell folders above the file (its reader may not know them), or when a
+    relative link cannot be made absolute."""
+    connector_id, source = getattr(record, "connector_id", None), link_source_of(record)
+    await learn_app_types(graph_provider, [connector_id])
+    if not keeps_source_link(source, connector_id):
+        return None  # not the record's page in its place: ``download_url`` is that page
+    weburl = answered_link(
+        getattr(record, "weburl", None), getattr(record, "hide_weburl", False), source, getattr(record, "id", None),
+        connector_id=connector_id,
+    )
+    if not weburl or weburl.startswith("http"):
+        return weburl
+    try:
+        endpoints = await blob_store.config_service.get_config(config_node_constants.ENDPOINTS.value, default={})
+    except Exception as exc:
+        # The signed-in link still answers; only the optional source link is left out.
+        log_failure(logger, "artifact.download_url.source_link_failed", exc, record_id=getattr(record, "id", None), include_error_text=False)
+        return None
+    frontend = endpoints.get("frontend", {}).get("publicEndpoint") if isinstance(endpoints, dict) else None
+    return resolve_weburl(weburl, frontend)
 
 
 def _is_artifact(record: Any) -> bool:  # noqa: ANN401
@@ -563,8 +669,13 @@ class ArtifactManager:
         description=(
             "Get a download URL for any PipesHub record by its record ID. "
             "For uploaded files (chat attachments, KB uploads), returns a short-lived signed "
-            "download URL you can embed directly in artifacts. For connector records (Google "
-            "Drive, Slack, etc.), returns the external source URL. Do NOT use this for "
+            "download URL you can embed directly in artifacts. For a file synced by a connector "
+            "(Google Drive, S3, etc.), returns a link to the file's page in PipesHub, where "
+            "signed-in users with access to it can download it (not for an image or iframe src), plus "
+            "`source_url`, the file's link in its source system, when the record shows one. "
+            "Other connector records (tickets, messages, pages) have no file to download: the "
+            "answer says so and gives `source_url` when the record shows one. "
+            "Do NOT use this for "
             "artifacts you created — use get_artifact_download_url for those. Do NOT use it to "
             "read a file's content: read the record with the knowledge base tools, so the answer "
             "cites the file itself."
@@ -577,21 +688,21 @@ class ArtifactManager:
         ],
         tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="read")],
     )
-    async def get_record_download_url(self, record_id: str) -> tuple[bool, str]:
+    async def get_record_download_url(self, record_id: str) -> ToolOutput:
         graph_provider = self.chat_state.get("graph_provider")
         blob_store = self.chat_state.get("blob_store")
         org_id = self.chat_state.get("org_id", "")
         if graph_provider is None or blob_store is None:
-            return _result(False, {"success": False, "error": "Storage is unavailable in this context"})
+            return _refused("Storage is unavailable in this context", "unavailable", "unavailable", "misconfigured")
         try:
             record = await graph_provider.get_record_by_id(record_id, raise_on_error=True)
         except Exception as exc:
             # No text: a client's own error (reconnect failed) is not hidden, but its driver cause names the server.
             log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, include_error_text=False)
-            return _result(False, {"success": False, "error": "Failed to look up record"})
+            return _refused("Failed to look up record", "unavailable", "lookup_failed", classify_error(exc))
         # Missing, another org's and denied read the same: the id comes from the
         # model, and the answer must not say which ids exist.
-        not_found = _result(False, {"success": False, "error": f"No record found with id {record_id!r}"})
+        not_found = _refused(f"No record found with id {record_id!r}", "not_found", "not_found", "not_found")
         if record is None:
             return not_found
 
@@ -611,20 +722,20 @@ class ArtifactManager:
                 conversation_id=(self.chat_state or {}).get("conversation_id"),
             )
         except RecordNotFoundError:
-            return _result(False, {"success": False, "error": f"Record {record_id!r} was deleted, so it can no longer be downloaded"})
+            return _refused(f"Record {record_id!r} was deleted, so it can no longer be downloaded", "not_found", "deleted", "not_found")
         except RecordAccessDeniedError:
             return not_found
-        except Exception:
-            logger.exception("[get_record_download_url] access check failed for %s", record_id)
-            return _result(False, {"success": False, "error": "Failed to check access to this record"})
+        except Exception as exc:
+            log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="access", include_error_text=False)
+            return _refused("Failed to check access to this record", "unavailable", "access_check_failed", classify_error(exc))
         try:
             outside = await ids_outside_scope(
                 self.chat_state, graph_provider, self.chat_state.get("user_id", ""), org_id, [record_id],
                 with_dates=True,
             )
-        except Exception:
-            logger.exception("[get_record_download_url] scope check failed for %s", record_id)
-            return _result(False, {"success": False, "error": "Failed to check access to this record"})
+        except Exception as exc:
+            log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="scope", include_error_text=False)
+            return _refused("Failed to check access to this record", "unavailable", "access_check_failed", classify_error(exc))
         if outside:
             return not_found
         from app.modules.agents.privacy.ledger import note_shown
@@ -634,7 +745,7 @@ class ArtifactManager:
 
         if record.origin == OriginTypes.UPLOAD:
             if not record.external_record_id:
-                return _result(False, {"success": False, "error": "This record has no downloadable content"})
+                return _refused("This record has no downloadable content", "not_found", "no_content", "not_found")
             # A signed URL serves the current object to whoever holds it, and that object takes every later version
             # of a chat file. Someone else's file gets the signed-in link instead, which serves each viewer a version
             # they may open when it is opened.
@@ -643,12 +754,12 @@ class ArtifactManager:
                     served is None and await _opens_every_version(graph_provider, self._record_actor(), record)
                 )
                 url = await blob_store.get_download_url(org_id, record.external_record_id) if signed else None
-            except Exception:
-                logger.exception("[get_record_download_url] signed URL failed for %s", record_id)
-                return _result(False, {"success": False, "error": "Failed to generate a download URL"})
+            except Exception as exc:
+                log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="signed_url", include_error_text=False)
+                return _refused("Failed to generate a download URL", "unavailable", "signed_url_failed", classify_error(exc))
             if url:
                 remember_download_link(self.chat_state, url, record_id=record_id, file_name=record.record_name)
-                return _result(True, {
+                return _answered({
                     "success": True,
                     "record_id": record_id,
                     "download_url": url,
@@ -657,34 +768,35 @@ class ArtifactManager:
                     "url_type": "direct_download",
                     "note": "Short-lived signed URL for an uploaded file. Can be embedded directly in artifacts.",
                 })
-            stream_url = await blob_store.get_record_stream_url(record_id)
-            remember_download_link(self.chat_state, stream_url, record_id=record_id, file_name=record.record_name)
-            return _result(True, {
-                "success": True,
-                "record_id": record_id,
-                "download_url": stream_url,
-                "file_name": record.record_name,
-                "mime_type": record.mime_type,
-                "url_type": "authenticated_link",
-                "note": (
-                    "Link opens only for signed-in users with access to this record. "
-                    "Do not use it as an image or iframe src inside an artifact; it will not render."
-                ),
-            })
-
-        return _result(False, {
-            "success": False,
-            "error": (
-                "This record is from an external connector — no embeddable download URL "
-                "is available. To use this content in an artifact, use the text already "
-                "provided in search results rather than trying to link to the source file."
-            ),
-            "source_url": None if record.hide_weburl else (record.weburl or None),
+        # Someone else's chat file, or a connector record: the record's page in the app, which reads it with the
+        # viewer's own sign-in when opened. A connector record also carries its source link, unless the record hides it.
+        source_url = None
+        if record.origin != OriginTypes.UPLOAD:
+            refusal, source_url = await _checked_download(record, graph_provider, await _source_link(record, graph_provider, blob_store))
+            if refusal:
+                return refusal
+        try:
+            page_url = await blob_store.get_record_page_url(record_id)
+        except Exception as exc:
+            log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="page_url", include_error_text=False)
+            return _refused_with_source(
+                "Failed to generate a download URL.", "unavailable", "page_url_failed", classify_error(exc), source_url,
+            )
+        remember_download_link(self.chat_state, page_url, record_id=record_id, file_name=record.record_name)
+        return _answered({
+            "success": True,
+            "record_id": record_id,
+            "download_url": page_url,
             "file_name": record.record_name,
-            "hint": (
-                "source_url is a link to the file in its source system (e.g. Google Drive). "
-                "You may include it as a clickable reference link in an artifact, but do NOT "
-                "use it as an image src or iframe src — it will not render."
+            "mime_type": record.mime_type,
+            "url_type": "record_page",
+            **({"source_url": source_url} if source_url else {}),
+            "note": (
+                "Link to the file's page in PipesHub: it opens for signed-in users with access to this record, "
+                "who download the file from there. Fine as a clickable link; do not use it as an image or iframe "
+                "src inside an artifact, it will not render."
+                + (" source_url opens the file in its source system, for people with access there; "
+                   "it is fine as a clickable reference link." if source_url else "")
             ),
         })
 

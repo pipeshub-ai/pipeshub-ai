@@ -64,11 +64,15 @@ def _counted(n: int, *, exact: bool = True, prefix: str = "x") -> RecordCount:
 
 
 def _row(key: str, **extra: object) -> dict:
-    return {"_key": key, "recordName": f"doc {key}", "recordType": "FILE", "connectorId": "conf-1", **extra}
+    return {"_key": key, "recordName": f"doc {key}", "recordType": "FILE", "connectorId": "conf-1", "connectorName": "CONFLUENCE", **extra}
 
 
 @pytest.fixture
 def patched(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock, AsyncMock]:
+    from app.models.entities import remember_app_types
+
+    # What loading the real context leaves: the apps' types as the store holds them (the link rule reads them).
+    remember_app_types({"kb-1": "KB", "conf-1": "Confluence"})
     access = AsyncMock(return_value=CONTEXT)
     listing = AsyncMock(return_value=EntityRecordPage(records=[], next_cursor=None))
     count = AsyncMock(return_value=_counted(303, exact=True))

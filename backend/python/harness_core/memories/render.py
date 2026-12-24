@@ -1,8 +1,10 @@
 """The one renderer of recalled memory (P7.3): bounded, labelled, quoted as data.
 
 The loop and every engine get the same text. Entries are whole or absent: a
-memory is never cut mid-sentence, so the bound drops the oldest entries
-(the pin is newest first) and says so.
+memory is never cut mid-sentence, so the bound keeps the front of the pin's
+order (ranked for the request: standing preferences, then what it matches,
+then the newest) and drops the rest. ``truncated`` records the cut for the
+journaled slot; the rendered text does not say so.
 """
 
 from __future__ import annotations
@@ -48,7 +50,8 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _entry(memory: RecalledMemory) -> str:
+def render_entry(memory: RecalledMemory) -> str:
+    """One memory as the model reads it: its id, scope and kind, and its content quoted as data."""
     return (
         f'<memory id="{_escape(memory.memory_id)}" scope="{memory.scope}" kind="{memory.kind}">'
         f"{_escape(memory.content)}</memory>"
@@ -67,7 +70,7 @@ def render_memories(
     for memory in memories:
         if len(shown) >= bound.max_entries:
             break
-        line = _entry(memory)
+        line = render_entry(memory)
         if used + len(line) + 1 > bound.max_chars:
             break
         shown.append(memory)
@@ -85,5 +88,6 @@ __all__ = [
     "MAX_RENDERED_MEMORIES",
     "MemoryRenderLimits",
     "RenderedMemories",
+    "render_entry",
     "render_memories",
 ]

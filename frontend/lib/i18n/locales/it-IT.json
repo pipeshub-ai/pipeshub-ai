@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "Gli agenti che crei o che puoi usare compaiono qui. Per crearne uno, seleziona Nuovo agente.",
       "searchPlaceholder": "Cerca agenti…",
       "searchLabel": "Cerca agenti",
+      "awaitingConfirmation": "Agenti con account di servizio i cui strumenti devono essere confermati da un amministratore:",
       "closeSearch": "Chiudi ricerca",
       "noSearchMatchesTitle": "Nessun agente corrisponde alla ricerca",
       "noSearchMatchesDescription": "Prova una ricerca diversa."
@@ -1014,6 +1015,7 @@
       "collectionExists": "Hai già una raccolta denominata \"{{name}}\". Scegli un nome diverso."
     },
     "sourcesNotReady": "Alcune origini sono ancora in preparazione e non sono ancora elencate ({{count}}). Riprova tra un momento.",
+    "fewerThanOverview": "Questo elenco è più corto del conteggio del connettore perché alcuni record si trovano in posizioni che il tuo account non può aprire.",
     "sourcePreparing": "Preparazione di questa origine… I suoi elementi compariranno qui tra un momento.",
     "selectionActionsNotice": "Indicizza per primi",
     "selectionActionsNoticeEnterprise": "La scelta degli elementi selezionati da indicizzare per primi fa parte dell'Enterprise Edition.",
@@ -2070,6 +2072,7 @@
       "downloadFile": "Scarica {{name}}"
     },
     "deleteChatArtifactsNote": "Verranno eliminati anche i file creati dall'assistente in questa chat.",
+    "sourcesSettingUp": "Ancora in configurazione: {{sources}}. Le risposte potrebbero non includere ancora tutto il contenuto di queste fonti.",
     "noResultsFor": "Nessun risultato per “{{query}}”",
     "matchedByName": "Corrispondenza per nome",
     "contentNotIndexedYet": "Contenuto non ancora indicizzato",
@@ -2114,6 +2117,8 @@
       "keysHintTick": "↑ ↓ per spostarti · Invio per scegliere · Alt+Invio per spuntare · → per aprire una fonte · Esc per chiudere",
       "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo.",
       "projectFiles": "File del progetto",
+      "internalSearchOff": "La ricerca interna è disattivata, quindi le fonti scelte non verranno consultate.",
+      "internalSearchTurnOn": "Attiva la ricerca interna",
       "notInProject": "Non in questo progetto, quindi non inviato: {{names}}",
       "projectSourcesFailed": "Non è stato possibile caricare alcune fonti del progetto.",
       "someSourcesNotSearched": "Alcune fonti non sono state cercate. Apri una fonte per cercare al suo interno."
@@ -2153,6 +2158,8 @@
       "description": "Controlla il link o chiedi alla persona che lo ha condiviso con te.",
       "back": "Torna alle chat"
     },
+    "loadOlderMessages": "Carica messaggi precedenti",
+    "loadOlderMessagesFailed": "Impossibile caricare i messaggi precedenti. Riprova.",
     "latestMessages": "Messaggi più recenti",
     "questionRail": "Domande in questa chat",
     "sendFeedback": "Invia feedback",
@@ -2648,6 +2655,8 @@
         "alreadyMembersSkipped_one": "{{count}} indirizzo appartiene già a un membro, quindi non gli è stato inviato alcun invito.",
         "alreadyMembersSkipped_other": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
         "alreadyMembersSkipped_many": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
+        "noSeatsTitle": "Non tutti sono stati invitati",
+        "noSeatsDescription": "Non c'erano postazioni libere per gli indirizzi ancora in elenco. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
         "alreadyMembersTitle": "Già membri — nessun invito inviato",
         "alreadyMembersDescription_one": "Questo indirizzo appartiene già a un membro attivo.",
         "alreadyMembersDescription_other": "Tutti gli indirizzi appartengono già a membri attivi.",
@@ -2903,13 +2912,13 @@
           "included": "Incluso",
           "notIncluded": "Non incluso",
           "communityHas": {
-            "permissionSync": "Limitato al creatore di ogni connettore dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie",
+            "permissionSync": "Limitato al creatore di ogni connettore",
             "samlSso": "Password, codice monouso via email, Google e Microsoft",
             "scim": "Gestione manuale degli utenti",
             "collaborativeChat": "Condivisione di una chat in sola lettura",
             "groups": "Team",
             "oidc": "Google e Microsoft",
-            "personalConnectors": "Fino a 5 persone per app dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie"
+            "personalConnectors": "Fino a 5 persone per app"
           }
         },
         "faq": {
@@ -3448,6 +3457,8 @@
         "indexingRoleDescription": "Modello usato per riepilogo, classificazione ed estrazione dei dati dei documenti durante l'indicizzazione. Assegna un modello più piccolo ed economico per ridurre i costi.",
         "indexingRoleAssigned": "Uso di {{model}} per l'indicizzazione",
         "indexingRoleFallback": "Non impostato — viene usato il modello di query.",
+        "noImageReader": "Nessun modello configurato legge le immagini, quindi nessun modello descrive le immagini né legge pagine scansionate o file immagine. Aggiungi un modello con Multimodale attivo e sceglilo come modello di indicizzazione.",
+        "imageReaderOther": "Le immagini e le pagine scansionate sono lette da {{model}}, perché il modello di indicizzazione non può leggere immagini.",
         "requiredHint": "Scegli come deve comportarsi il modello di indicizzazione per continuare.",
         "useDefaultModel": "Uguale al modello di query",
         "selectModel": "Seleziona un modello",
@@ -4617,6 +4628,8 @@
         "confirming": "Disattivazione..."
       },
       "disabledSearchNotice": "I record di questo connettore restano ricercabili, con gli accessi che avevano quando l'hai disattivato. Le modifiche alla condivisione in {{source}} non raggiungeranno PipesHub finché non lo riattivi. Per rimuovere i record, elimina il connettore.",
+      "disabledHiddenNotice": "I record di questo connettore saranno nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
+      "disabledForSaveHiddenNotice": "I record di questo connettore restano ricercabili per 30 minuti mentre salvi. Se dopo è ancora disattivato, vengono nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
       "fullSync": {
         "disabledTooltip": "Interrompi la sincronizzazione in corso prima di avviare una sincronizzazione completa"
       },
@@ -4847,6 +4860,8 @@
           "pruned": "{{count}} rimosse, non più presenti sul sito",
           "sitemapUrls": "{{count}} trovate nelle sitemap",
           "resumed": "Ripresa da una sincronizzazione non terminata",
+          "versionTimesPending": "Date versione: {{count, number}} in attesa",
+          "versionTimesEta": "Date versione: {{count, number}} in attesa, mancano circa {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4868,7 +4883,22 @@
         "syncInterval": "Intervallo di sincronizzazione",
         "syncIntervalHelper": "Imposta la frequenza di aggiornamento dei dati di {{name}}",
         "removeInstance": "Rimuovi istanza del connettore",
-        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata."
+        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata.",
+        "recordsWhenOff": {
+          "title": "Quando questo connettore è disattivato",
+          "label": "Cosa succede ai record di questo connettore mentre è disattivato",
+          "intro": "Scegli cosa si può ancora trovare da questo connettore mentre è disattivato.",
+          "keep": {
+            "label": "Mantieni i record ricercabili",
+            "description": "I record restano in ricerca, chat e Knowledge Hub con l'accesso che avevano quando il connettore è stato disattivato. Le modifiche alla condivisione in {{source}} non raggiungono PipesHub finché non lo riattivi."
+          },
+          "hide": {
+            "label": "Nascondi i record",
+            "description": "Disattivando il connettore, i suoi record vengono nascosti subito. Se {{source}} smette di accettare l'accesso del connettore, i record restano ricercabili per 24 ore, poi vengono nascosti finché qualcuno non accede di nuovo. Disattivarlo solo per salvare modifiche alla configurazione li nasconde solo dopo 30 minuti. Non viene eliminato nulla e, riattivandolo, tornano visibili."
+          },
+          "adminOnly": "Solo un amministratore può modificarlo per un connettore del team.",
+          "saveError": "Impossibile salvare questa impostazione. Riprova."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Record selezionati",
@@ -5203,6 +5233,177 @@
             "message_exclude": "Nessuna cartella sincronizzata da questo connettore corrisponde a {{values}}, quindi non esclude nulla. Controlla l'ortografia nel filtro Cartelle.",
             "title_several_exclude": "{{count}} pattern di cartella non corrispondono a nulla",
             "message_several_exclude": "Nessuna cartella sincronizzata da questo connettore corrisponde a {{values}}, quindi non escludono nulla. Controlla l'ortografia nel filtro Cartelle."
+          }
+        }
+      },
+      "progress": {
+        "label": "Stato",
+        "removing": "Rimozione del connettore in corso…",
+        "off": "Disattivato. Non viene sincronizzato nulla.",
+        "queued": "In attesa di uno slot di sincronizzazione libero",
+        "notSyncedYet": "Non ancora sincronizzato",
+        "noSyncRecorded": "Ricercabile · la cronologia inizia con la prossima sincronizzazione",
+        "upToDate": "Aggiornato",
+        "upToDateAgo": "Aggiornato · sincronizzato {{time}}",
+        "withFailures": "{{base}} · {{n, number}} non indicizzabili",
+        "lastFailed": "Ultima sincronizzazione non riuscita: {{reason}}",
+        "skipped": "Ultima sincronizzazione saltata: l'app desktop non era connessa",
+        "stopped": "Ultima sincronizzazione interrotta prima del termine",
+        "partial": "Ultima sincronizzazione terminata, ma non ha coperto tutto",
+        "stoppedAfterFailure": "Ultima sincronizzazione interrotta. Quella precedente non è riuscita: {{reason}}",
+        "approximate": "Questa sincronizzazione è troppo grande per contare con esattezza ogni elemento, quindi i conteggi non vengono mostrati.",
+        "viewRecords": "Visualizza record",
+        "run": {
+          "starting": "Avvio della lettura da {{source}}",
+          "people": "Lettura di persone e gruppi da {{source}}",
+          "containers": "Ricerca di cosa leggere in {{source}} · posizioni finora: {{containers, number}}",
+          "content": "Lettura da {{source}} · {{found, number}} trovati · {{changed, number}} nuovi o modificati",
+          "finishing": "Completamento: rimozione di ciò che {{source}} non contiene più",
+          "units": "Lettura da {{source}} · {{unitName}}: {{done, number}} di {{total, number}} · {{found, number}} trovati",
+          "ofTotal": "Lettura da {{source}} · {{found, number}} di {{total, number}}",
+          "throttled": "In pausa: {{source}} ha chiesto di rallentare · riprende circa {{time}}",
+          "stalled": "Nessun avanzamento da {{n, number}} min. La fonte potrebbe essere lenta o irraggiungibile."
+        },
+        "indexing": {
+          "left": "Indicizzazione in corso · {{n, number}} rimanenti",
+          "leftWithEta": "Indicizzazione in corso · {{n, number}} rimanenti · {{eta}}",
+          "inLine": "{{n, number}} in attesa di essere resi ricercabili. Al momento nessuno è in fase di indicizzazione.",
+          "inLineHelp": "L'indicizzazione è condivisa con altri connettori, quindi questi elementi potrebbero essere in attesa che termini altro lavoro."
+        },
+        "eta": {
+          "underMinute": "meno di un minuto",
+          "minutes": "circa {{n, number}} min",
+          "hours": "circa {{n, number}} h",
+          "longer": "diverse ore",
+          "unknown": "Nessuna stima per ora"
+        },
+        "duration": {
+          "underMinute": "meno di un minuto",
+          "minutes": "{{n, number}} min"
+        },
+        "stage": {
+          "reading": "Lettura da {{source}}"
+        },
+        "count": {
+          "found": "Trovati",
+          "changed": "Nuovi o modificati",
+          "unchanged": "Invariati",
+          "removed": "Rimossi",
+          "filtered": "Esclusi dai filtri",
+          "failed": "Non indicizzabili"
+        },
+        "units": {
+          "user": "Persone",
+          "mailbox": "Caselle di posta",
+          "drive": "Unità",
+          "site": "Siti",
+          "bucket": "Bucket",
+          "share": "Condivisioni",
+          "channel": "Canali",
+          "space": "Spazi",
+          "project": "Progetti",
+          "repository": "Repository",
+          "table": "Tabelle",
+          "feed": "Feed",
+          "page": "Pagine",
+          "container": "Contenitori",
+          "folder": "Cartelle",
+          "item": "Elementi"
+        },
+        "attention": {
+          "title": "Richiede attenzione"
+        },
+        "records": {
+          "title": "Record",
+          "viewAll": "Visualizza tutti i record",
+          "searchable": "Ricercabili",
+          "ofTotal": "su {{total, number}} record",
+          "indexing": "In indicizzazione",
+          "notIndexed": "Non indicizzati",
+          "byType": "Per tipo",
+          "showDetails": "Mostra dettagli",
+          "hideDetails": "Nascondi dettagli"
+        },
+        "actions": {
+          "syncNow": "Sincronizza ora",
+          "reindexFailed": "Reindicizza non riusciti ({{n, number}})",
+          "manualIndex": "Indicizzazione manuale ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Mostra tutti ({{n, number}})",
+          "showFewer": "Mostra meno"
+        },
+        "notIndexed": {
+          "title": "Non indicizzati, per impostazione o per natura"
+        },
+        "status": {
+          "FAILED": "Non indicizzabili",
+          "ENABLE_MULTIMODAL_MODELS": "Serve un modello AI che legga le immagini",
+          "AUTO_INDEX_OFF": "Solo indicizzazione manuale",
+          "FILE_TYPE_NOT_SUPPORTED": "Tipo di file non supportato",
+          "EMPTY": "Vuoto",
+          "SKIPPED": "Saltato",
+          "PAUSED": "In pausa",
+          "PASSWORD_PROTECTED": "Protetto da password"
+        },
+        "history": {
+          "title": "Sincronizzazioni recenti",
+          "full": "Sincronizzazione completa",
+          "quick": "Sincronizzazione",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "{{found, number}} trovati · {{changed, number}} nuovi o modificati",
+          "removed": "{{removed, number}} rimossi"
+        },
+        "trigger": {
+          "manual": "avviata manualmente",
+          "schedule": "pianificata",
+          "enable": "connettore attivato",
+          "startup": "dopo un riavvio",
+          "resume": "ripresa dopo un riavvio",
+          "follow_up": "richiesta mentre era in corso un'altra sincronizzazione",
+          "unknown": "avviata"
+        },
+        "error": {
+          "detail": "Dettagli: {{detail}}",
+          "auth": {
+            "title": "{{source}} ha rifiutato l'accesso",
+            "action": "Ricollega l'account nelle impostazioni di questo connettore. Se continua a non funzionare, un amministratore potrebbe dover approvare l'app o le sue autorizzazioni."
+          },
+          "permission": {
+            "title": "PipesHub non può accedere a una parte di {{source}}",
+            "action": "Concedi all'account collegato l'accesso a ciò che questo connettore deve leggere, poi sincronizza di nuovo."
+          },
+          "rate_limit": {
+            "title": "{{source}} ha limitato la velocità di lettura",
+            "action": "Non serve fare nulla: la prossima sincronizzazione riprende da qui. Se succede spesso, sincronizza meno di frequente."
+          },
+          "network": {
+            "title": "Impossibile raggiungere {{source}}",
+            "action": "Verifica che {{source}} sia raggiungibile da dove è in esecuzione PipesHub, poi sincronizza di nuovo."
+          },
+          "source_unavailable": {
+            "title": "{{source}} ha avuto un problema dal suo lato",
+            "action": "Di solito è temporaneo. Sincronizza di nuovo tra qualche minuto."
+          },
+          "not_found": {
+            "title": "Qualcosa che questo connettore legge non esiste più in {{source}}",
+            "action": "Controlla le impostazioni del connettore: una cartella, un sito o un progetto selezionato potrebbe essere stato rimosso o rinominato."
+          },
+          "config": {
+            "title": "Le impostazioni del connettore richiedono attenzione",
+            "action": "Apri le impostazioni del connettore, controlla l'indirizzo e le opzioni, poi sincronizza di nuovo."
+          },
+          "incomplete": {
+            "title": "Non è stato possibile leggere una parte di {{source}}",
+            "action": "Tutto il resto è stato sincronizzato. La prossima sincronizzazione riprova la parte mancante."
+          },
+          "interrupted": {
+            "title": "PipesHub si è riavviato durante la sincronizzazione",
+            "action": "La sincronizzazione riparte da sola: alla prossima pianificazione, o subito se era una sincronizzazione completa."
+          },
+          "unknown": {
+            "title": "Si è verificato un problema",
+            "action": "Sincronizza di nuovo. Se continua a non funzionare, controlla le impostazioni del connettore o chiedi al tuo amministratore."
           }
         }
       },
@@ -5596,6 +5797,7 @@
           "personal": "Ognuno usa le proprie",
           "personalHint": "Le persone accedono con le proprie credenziali e ottengono solo l'accesso che queste consentono.",
           "shared": "Una credenziale condivisa per tutti",
+          "sharedPeopleNotice": "Chiunque usi questo server, tramite qualsiasi agente, vede ciò che può vedere l'account di questa credenziale, inclusi i suoi elenchi di persone e gruppi.",
           "sharedHint": "La aggiungi una volta, qui sotto. Tutti agiscono con il suo accesso."
         },
         "advanced": "Avanzate",
@@ -6640,7 +6842,9 @@
         "title": "L'indice di ricerca non entra nella memoria del database vettoriale",
         "message": "L'indice di ricerca richiede circa {{needed}} GB di memoria per restare veloce; il database vettoriale ne ha circa {{available}} GB, quindi le ricerche leggono dal disco e rallentano ulteriormente quando ne vengono eseguite diverse insieme.",
         "messageHost": "L'indice di ricerca richiede circa {{needed}} GB di memoria per restare veloce; il server che esegue il database vettoriale ha in totale solo circa {{available}} GB, quindi le ricerche leggono dal disco e rallentano ulteriormente quando ne vengono eseguite diverse insieme.",
-        "guide": "Guida al dimensionamento del database vettoriale"
+        "guide": "Guida al dimensionamento del database vettoriale",
+        "layoutColdTitle": "Una parte dell'indice di ricerca viene letta dal disco",
+        "layoutColdMessage": "Una parte di ciò che ogni ricerca legge è tenuta su disco, quindi le ricerche sono più lente del necessario. La guida al dimensionamento spiega come mantenerla in memoria."
       }
     },
     "tenants": {
@@ -7149,6 +7353,7 @@
       },
       "notForProduction": "Non per la produzione",
       "unlimitedSeats": "Illimitati",
+      "seatsInUse": "{{used}} di {{seats}} in uso",
       "fields": {
         "type": "Piano",
         "licensee": "Concessa a",
@@ -7160,7 +7365,6 @@
       },
       "on": "Attiva",
       "off": "Disattivata",
-      "notEnforced": "Questa versione non richiede ancora una chiave di licenza, quindi la sincronizzazione dei permessi resta attiva. L'accesso SAML richiede una chiave che lo includa.",
       "installTitle": "Installa una chiave di licenza",
       "installDescription": "Incolla il contenuto del file della chiave di licenza oppure carica il file. Lo stato in questa pagina mostra quale chiave è in uso.",
       "keyLabel": "Chiave di licenza",
@@ -7229,7 +7433,12 @@
         "pastDue": "L'ultimo pagamento non è riuscito. Aggiorna la carta in Gestisci abbonamento per mantenere la licenza.",
         "revoked": "Questo abbonamento è stato revocato. La chiave qui continua a funzionare fino alla scadenza, poi per il suo periodo di tolleranza.",
         "changeSeats": "Modifica postazioni",
-        "seatsChanged": "Postazioni modificate. La nuova chiave è installata.",
+        "seatsChanged": "Postazioni modificate.",
+        "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
+        "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
+        "seatsHintCancelled": "Questo abbonamento termina il {{date}}, quindi non c'è un rinnovo da cui far valere un numero più basso. Più utenti: la differenza per il resto del periodo viene addebitata subito.",
+        "seatsRenewalShort": "Ora {{used}} persone occupano una postazione, ma dal {{date}} ne sono coperte solo {{seats}}. Rimuovi degli utenti o scegli un numero più alto prima di allora. In caso contrario non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare 14 giorni dopo.",
+        "seatsTooMany": "Per più di {{max}} utenti, scrivi a {{email}}.",
         "manageSubscription": "Gestisci abbonamento",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {
@@ -7252,6 +7461,7 @@
           "seats_in_use": "Ci sono già più persone con una postazione. Scegli un numero maggiore o rimuovi prima alcune persone.",
           "payment_failed": "La carta è stata rifiutata, quindi non è cambiato nulla. Aggiornala in Gestisci abbonamento.",
           "subscription_not_active": "L'abbonamento non è attivo. Prima regolarizzalo in Gestisci abbonamento.",
+          "subscription_cancelled": "Questo abbonamento è stato annullato, quindi non c'è un rinnovo da cui far valere un numero più basso.",
           "license_expired": "La chiave qui è scaduta. Verrà sostituita al prossimo aggiornamento giornaliero, oppure apri Gestisci abbonamento.",
           "license_revoked": "Questo abbonamento è stato revocato.",
           "rate_limited": "Troppe richieste. Attendi un minuto e riprova.",
@@ -7587,6 +7797,13 @@
     "reconnectOAuth": "Riconnetti",
     "reauthenticateCta": "Autentica di nuovo",
     "agentCredentialScopeCallout": "Queste credenziali sono memorizzate per l'agente, non per i singoli utenti. Chiunque usi questo agente le condivide quando viene eseguito questo set di strumenti.",
+    "agentCredentialPersonalSignInWarning": "Se accedi con l'account personale di una persona, chiunque usi questo agente potrà leggere ciò che quell'account può leggere, inclusi canali privati e messaggi diretti. Usa una credenziale di app o bot quando il servizio la offre.",
+    "agentPeopleListsNotice": "Gli strumenti che elencano persone, membri, gruppi o richieste di accesso non vengono aggiunti con un'azione. Chiunque usi questo agente vede quegli elenchi come l'account collegato; aggiungili uno alla volta solo se è voluto.",
+    "agentToolsConfirmWaitingAdmin": "Nessun amministratore ha ancora confermato gli strumenti di questo agente, quindi i suoi strumenti che elencano persone sono sospesi. Controlla strumenti e credenziali, poi conferma.",
+    "agentToolsConfirmWaitingMember": "Nessun amministratore ha ancora confermato gli strumenti di questo agente, quindi i suoi strumenti che elencano persone sono sospesi finché un amministratore non lo fa.",
+    "agentToolsConfirmButton": "Conferma strumenti",
+    "agentToolsConfirmed": "Strumenti confermati",
+    "agentToolsConfirmFailed": "Impossibile confermare gli strumenti",
     "agentCredentialsFieldsHeading": "Credenziali dell'agente",
     "credentialUpdateHint": "L'agente è autenticato. Inserisci nuovi valori e salva per aggiornare le credenziali memorizzate.",
     "availableToolsHeading": "Strumenti disponibili ({{count}})",
@@ -7939,6 +8156,10 @@
       "version": "Versione",
       "createdAt": "Creato il",
       "updatedAt": "Aggiornato il",
+      "versionDate": "Data versione",
+      "documentDate": "Data documento",
+      "statedByUser": "indicata da un utente",
+      "statedByApp": "indicata da un'app",
       "collection": "Raccolta",
       "permissions": "Permessi",
       "noPermissions": "Nessun permesso assegnato",
@@ -9472,7 +9693,7 @@
         "unknown": "Impossibile verificare al momento. Ricontrolla per riprovare.",
         "reason": {
           "code_execution_off": "L'esecuzione del codice è disattivata su questo server, quindi i motori di programmazione non hanno una sandbox. Segui la correzione qui sotto per attivarla o chiedi a chi gestisce il tuo server.",
-          "no_sandbox_broker": "Questo server esegue il codice senza il sandbox broker, che è necessario ai motori di programmazione.",
+          "no_sandbox_broker": "Il sandbox broker non è configurato su questo server, ed è necessario ai motori di programmazione.",
           "needs_engine_sandbox": "Richiede prima la sandbox del motore.",
           "broker_unreachable": "Impossibile raggiungere il sandbox broker. Ricontrolla per riprovare. Se i motori di programmazione non sono mai stati configurati su questo server, chi lo gestisce li attiva con ./install.sh --enable-engines.",
           "broker_unreachable_short": "Impossibile raggiungere il sandbox broker. Ricontrolla per riprovare."
@@ -9610,6 +9831,9 @@
     "editedByYou": "Modificata da te",
     "unknownOrigin": "Proviene da contenuti di origine sconosciuta. Solo tu puoi vederla e non viene usata finché non la accetti.",
     "followedOutsideContent": "È stata suggerita dopo che l'assistente ha letto contenuti esterni alla tua organizzazione, come una pagina web o un'email esterna. Verifica che sia qualcosa che vuoi prima di accettarla.",
+    "targetChanged": "Il ricordo che questo corregge è stato modificato dopo il suggerimento. Se lo accetti, sostituirà la versione attuale.",
+    "targetChangedTo": "Il ricordo che questo corregge è stato modificato dopo il suggerimento. Se lo accetti, sostituirà la versione attuale: «{{content}}».",
+    "targetDeleted": "Il ricordo che questo corregge è stato eliminato dopo il suggerimento. Se lo accetti, verrà salvato come nuovo ricordo.",
     "status": {
       "pending": "Non ancora revisionata",
       "proposed": "In attesa di revisione",
@@ -9646,7 +9870,8 @@
       "notReviewable": "Questa memoria è già stata revisionata.",
       "policyInvalid": "Controlla le impostazioni della memoria.",
       "replaceUnknown": "Quella memoria non può essere sostituita qui.",
-      "forgetNotApproved": "Questa memoria non è stata dimenticata: non è stato possibile confermare la tua approvazione della richiesta. Puoi eliminarla qui."
+      "forgetNotApproved": "Questa memoria non è stata dimenticata: non è stato possibile confermare la tua approvazione della richiesta. Puoi eliminarla qui.",
+      "changed": "Questo ricordo è cambiato nel frattempo. Ricarica per vedere la versione attuale."
     },
     "notSaving": "L'agente non salva nuove memorie mentre la chat con agenti durevoli è disattivata. Puoi comunque rivedere, modificare ed eliminare ciò che è salvato qui."
   },
@@ -10690,7 +10915,8 @@
         "notAttachment": "Questi file sono nella cartella della sandbox per l'uso da parte del codice. Non sono allegati al prossimo messaggio.",
         "tooLarge": "Troppo grande: fino a 100 MiB per file, 512 MiB per caricamento e 2 GiB nell'area di lavoro.",
         "refusedPath": "Questi file non possono andare lì: un nome che alcuni computer non possono usare (come CON o uno che termina con un punto), la cartella delle impostazioni di un motore o un percorso che esce dall'area di lavoro.",
-        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova."
+        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova.",
+        "ownerChanging": "L'area di lavoro di questa chat è in preparazione per te come nuovo proprietario; i file del proprietario precedente non saranno presenti. Attendi qualche minuto, poi riprova. Se dopo un'ora non funziona ancora, chiedi a chi gestisce PipesHub per la tua organizzazione di controllare."
       },
       "engine": {
         "heading": "Motore di programmazione per questa chat",
@@ -12029,8 +12255,9 @@
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
-    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. È possibile aggiungere nuovi utenti fino al {{date}}.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti finché non ne rimuovi alcuni o installi una chiave con più utenti.",
+    "seatsFull": "Tutte le {{seats}} postazioni della licenza sono occupate, contando gli utenti invitati e disattivati. Per aggiungere altre persone, aggiungi postazioni o rimuovi degli utenti.",
+    "seatsOver": "La tua installazione ha {{used}} utenti, contando quelli invitati e disattivati; la licenza ne copre {{seats}}. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare il {{date}}.",
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti (disattivarli non libera una postazione) o installi una chiave con più utenti.",
     "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },
