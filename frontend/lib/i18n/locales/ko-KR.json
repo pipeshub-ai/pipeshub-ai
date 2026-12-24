@@ -95,6 +95,7 @@
   },
   "chatStream": {
     "thinkingFallback": "생각하는 중…",
+    "takingLonger": "평소보다 오래 걸리고 있습니다. 계속 기다리거나 중지할 수 있습니다.",
     "refiningResponse": "응답을 다듬는 중…",
     "reconnecting": "다시 연결하는 중…",
     "durableStreamLost": "연결이 끊겼지만 답변은 계속 작성되고 있습니다. 페이지를 새로 고쳐 확인하세요.",
@@ -1374,6 +1375,8 @@
     },
     "loadFailedTitle": "이 채팅을 불러오지 못했습니다",
     "loadFailedDescription": "연결을 확인한 후 다시 시도하세요.",
+    "loadRefusedTitle": "이 채팅을 사용할 수 없습니다",
+    "loadRefusedDescription": "삭제되었거나 접근 권한이 없을 수 있습니다.",
     "toasts": {
       "stopStreamTitle": "중지 중…",
       "stopStreamDescription": "응답이 곧 중지됩니다. 지금까지 생성된 답변은 유지됩니다.",

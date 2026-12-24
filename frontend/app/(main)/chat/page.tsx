@@ -84,7 +84,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SharedReadOnlyNote, sharerName } from './components/shared-read-only-note';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
-import { isGoneError, isProcessedError, isTransientError } from '@/lib/api/api-error';
+import { isGoneError, isProcessedError, isRequestCancelledError, isTransientError } from '@/lib/api/api-error';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useBrand } from '@/lib/branding';
@@ -336,6 +336,11 @@ function ChatContent() {
   const activeSlotLoadFailed = useChatStore((s) => {
     const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
     return Boolean(slot?.failedLoad && slot.isInitialized && !slot.hasLoaded && slot.messages.length === 0 && !slot.isStreaming);
+  });
+  /** The server has no such chat for this person: there is nothing to draw and nothing to try again. */
+  const activeSlotLoadRefused = useChatStore((s) => {
+    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return Boolean(slot?.loadRefused && slot.isInitialized && !slot.hasLoaded && slot.messages.length === 0 && !slot.isStreaming);
   });
   const activeSlotLoadBusy = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.failedLoad?.busy === true : false));
   const activeSlotIsStreaming = useChatStore((s) =>
@@ -759,6 +764,8 @@ function ChatContent() {
         });
         if (store.activeSlotId !== existing.slotId) {
           debugLog.flush('chat-switch', { from: store.activeSlotId, to: existing.slotId, convId: conversationId });
+          // Access may have come back since the server refused it: opening it again asks again.
+          if (store.slots[existing.slotId]?.loadRefused) store.updateSlot(existing.slotId, { isInitialized: false });
           store.setActiveSlot(existing.slotId);
         }
 
@@ -995,6 +1002,7 @@ function ChatContent() {
           isInitialized: true,
           hasLoaded: true,
           failedLoad: null,
+          loadRefused: false,
           remoteRunInProgress: detail.conversation.status === 'Inprogress',
           remoteRunId,
           // A reload while the Stop already sent is pending keeps it pending, so the same run is not cancelled twice.
@@ -1055,6 +1063,7 @@ function ChatContent() {
               !failureFields && isTransientError(error)
                 ? { count: (failedBefore?.count ?? 0) + 1, at: Date.now(), ...(isProcessedError(error) && error.statusCode === 429 ? { busy: true } : {}) }
                 : null,
+            loadRefused: !failureFields && !isTransientError(error) && isProcessedError(error) && !isRequestCancelledError(error),
             ...failureFields,
           });
           // The API client already explains HTTP failures in its own toast.
@@ -1525,11 +1534,13 @@ function ChatContent() {
   // it until the chat arrives. Otherwise (a new chat, or a chat whose ownership could not be read)
   // it stays visible.
   const sharedByName = useChatStore((s) => (activeSlotId ? s.slots[activeSlotId]?.sharedByName ?? null : null));
+  const showLoadRefused = activeSlotLoadRefused && !showInitialLoading && !showLoading && !showSearchView && !showNewChatView;
   const showChatInput =
     conversationAccess.showComposer &&
+    !showLoadRefused &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
   // Its empty box holds the place meanwhile, so nothing moves when the composer arrives.
-  const showComposerSkeleton = conversationAccess.showComposer && !showChatInput;
+  const showComposerSkeleton = conversationAccess.showComposer && !showChatInput && !showLoadRefused;
 
   // ── Split-pane layout: chat left | drag handle | preview right ────────────
   // Desktop only: on phones and tablets the two columns leave the document too narrow.
@@ -1659,8 +1670,8 @@ function ChatContent() {
   const showLoadFailed = activeSlotLoadFailed && !showInitialLoading && !showLoading && !showSearchView && !showNewChatView;
   // A chat drawn by an extension's own list keeps that list, the composer docked in it, while it loads again: the
   // list shows its own loader, and the composer stays as it is, with what is typed in it.
-  const keepOwnList = conversationAccess.ownMessageList === true && hasActiveSlot && !projectViewWaiting && !showSearchView && !showNewChatView && !showLoadFailed;
-  const showMessageList = keepOwnList || (!(showInitialLoading || showLoading || showLoadFailed) && !showSearchView && !showNewChatView);
+  const keepOwnList = conversationAccess.ownMessageList === true && hasActiveSlot && !projectViewWaiting && !showSearchView && !showNewChatView && !showLoadFailed && !showLoadRefused;
+  const showMessageList = keepOwnList || (!(showInitialLoading || showLoading || showLoadFailed || showLoadRefused) && !showSearchView && !showNewChatView);
   // The list docks the composer at its foot, its own or an extension's; an extension's empty state stands in for the
   // list, so the composer keeps its own row then.
   const dockComposer = showMessageList && emptyState == null;
@@ -1893,6 +1904,19 @@ function ChatContent() {
                 >
                   {t('action.tryAgain')}
                 </LoadingButton>
+              }
+            />
+          </Flex>
+        ) : showLoadRefused ? (
+          <Flex role="alert" style={{ flex: 1, minHeight: 0, width: '100%' }}>
+            <EmptyState
+              icon={<MaterialIcon name="speaker_notes_off" size={40} color="var(--slate-11)" />}
+              title={t('chat.loadRefusedTitle')}
+              description={t('chat.loadRefusedDescription')}
+              action={
+                <Button variant="soft" color="gray" onClick={() => useCommandStore.getState().dispatch('newChat')}>
+                  {t('chat.newChat')}
+                </Button>
               }
             />
           </Flex>

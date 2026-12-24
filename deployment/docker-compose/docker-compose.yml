@@ -981,7 +981,8 @@ services:
     # The key turns authentication on, so it is passed only with a root password: an .env from a release whose
     # MONGO_PASSWORD was empty has no root user and runs without authentication as it did (compatibility,
     # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2). On the hardened
-    # profile an empty password stops the container instead, unless STORE_AUTH_CHECK=warn.
+    # profile an empty password stops the container instead, unless STORE_AUTH_CHECK=warn. So does a new install (no
+    # data yet) that chose no profile: only an existing store keeps running open, and PIPESHUB_HARDENED=false allows it.
     entrypoint:
       - bash
       - -ec
@@ -1006,6 +1007,13 @@ services:
             1|true|yes|on)
               if [ "$$s" != warn ]; then
                 echo "ERROR: MONGO_PASSWORD is empty and PIPESHUB_HARDENED is on: MongoDB will not start without authentication. Set MONGO_PASSWORD (./install.sh --upgrade creates it), or set STORE_AUTH_CHECK=warn to start anyway." >&2
+                exit 1
+              fi
+              ;;
+            "")
+              # No profile chosen and no data yet: a new install, so nothing older depends on an open store.
+              if [ "$$s" != warn ] && [ -z "$$(ls -A /data/db 2>/dev/null | grep -vx lost+found)" ]; then
+                echo "ERROR: MONGO_PASSWORD is empty on a new install: MongoDB will not start without authentication. Set MONGO_PASSWORD (./install.sh creates it), set PIPESHUB_HARDENED=false to keep the compatibility profile, or set STORE_AUTH_CHECK=warn to start anyway." >&2
                 exit 1
               fi
               ;;
@@ -1098,8 +1106,9 @@ services:
   # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
   # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
   # stays the installer's and the document-store migration's. An existing user keeps its roles: a move to PostgreSQL takes its
-  # readWrite away, and a restart must not give it back. It only gains the collMod role, which writes no document (a login made
-  # by hand for the opt-in file of an earlier release has readWrite alone). Without MONGO_APP_PASSWORD (an .env from before it;
+  # readWrite and collMod away, and a restart must not give them back. It only gains the collMod role (a login made by hand for
+  # the opt-in file of an earlier release has readWrite alone), and not while the fence in docstore_fence reads retired: changing a
+  # TTL index's expiry makes MongoDB delete documents. Without MONGO_APP_PASSWORD (an .env from before it;
   # ./install.sh --upgrade --store-users adds it) it changes nothing and the app signs in as the administrator.
   # MONGO_APP_USERNAME defaults to pipeshub_app.
   mongodb-users:
@@ -1151,7 +1160,9 @@ services:
         }
         if (existing) {
           admin.updateUser(user, { pwd: pwd });
-          admin.grantRolesToUser(user, [{ role: "pipeshub_app_ttl", db: dbName }]);
+          // While the store fence reads retired, the move to PostgreSQL has taken this role away; going back to MongoDB gives it back.
+          if (app.getCollection("docstore_fence").findOne({ _id: "fence" })?.mode !== "retired")
+            admin.grantRolesToUser(user, [{ role: "pipeshub_app_ttl", db: dbName }]);
         } else admin.createUser({ user: user, pwd: pwd, roles: [{ role: "readWrite", db: dbName }, { role: "pipeshub_app_ttl", db: dbName }] });
         print("mongodb-users: " + (existing ? "password of " : "created ") + user + " (" + dbName + ")");
     networks:
@@ -1178,7 +1189,8 @@ services:
     restart: always
     # Redis requires its password (SEC-D-06), which install.sh generates. Without one (an .env from before it) it
     # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07). On the hardened profile it exits 1
-    # instead (and so does MongoDB without its password), unless STORE_AUTH_CHECK=warn.
+    # instead (and so does MongoDB without its password), unless STORE_AUTH_CHECK=warn. With no profile chosen, a new
+    # install (an empty /data) exits 1 as well; PIPESHUB_HARDENED=false keeps it open.
     # REDISCLI_AUTH signs in the healthcheck and an operator's `compose exec redis redis-cli`. The sandbox plane's
     # own ACL users (ADR-KEY-02) are applied by Node over this default login.
     environment:
@@ -1191,7 +1203,9 @@ services:
       else t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
       h=$$(t "$$PIPESHUB_HARDENED"); s=$$(t "$$STORE_AUTH_CHECK");
       case "$$h" in 1|true|yes|on) if [ "$$s" != warn ]; then
-      echo "ERROR: REDIS_PASSWORD is empty and PIPESHUB_HARDENED is on: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh --upgrade generates one), or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;; esac;
+      echo "ERROR: REDIS_PASSWORD is empty and PIPESHUB_HARDENED is on: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh --upgrade generates one), or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;;
+      "") if [ "$$s" != warn ] && [ -z "$$(ls -A /data 2>/dev/null | grep -vx lost+found)" ]; then
+      echo "ERROR: REDIS_PASSWORD is empty on a new install: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh generates one), set PIPESHUB_HARDENED=false to keep the compatibility profile, or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;; esac;
       echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
       exec docker-entrypoint.sh redis-server
       --appendonly yes
@@ -1221,7 +1235,7 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-9}
     # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
     # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
     init: true
@@ -1289,7 +1303,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-9}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -2222,6 +2236,9 @@ services:
         if (!app !== !pw) throw new Error("set both ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD in .env, or neither");
         if (app === "root" || app === "pipeshub_fencer") throw new Error("ARANGO_APP_USERNAME must not be root or pipeshub_fencer");
         if (app) {
+          // An existing account that reaches another database is not the app's own: refused before its password changes.
+          const elsewhere = users.exists(app) ? db._databases().filter((d) => d !== dbName && users.permission(app, d) !== "none") : [];
+          if (elsewhere.length) throw new Error(app + " already reaches " + elsewhere.join(", ") + ": it is not the app's own login; choose another ARANGO_APP_USERNAME");
           if (!db._databases().includes(dbName)) db._createDatabase(dbName);
           put(app, pw);
           users.grantDatabase(app, dbName, "rw");

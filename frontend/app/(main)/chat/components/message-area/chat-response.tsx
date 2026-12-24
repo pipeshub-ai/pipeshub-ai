@@ -22,6 +22,7 @@ import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sou
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
+import { SlowAnswerNote } from './slow-answer-note';
 import { MessageActions } from './message-actions';
 import { SourcesTab } from './response-tabs/citations/sources-tab';
 import { CitationsTab } from './response-tabs/citations/citations-tab';
@@ -320,6 +321,8 @@ export interface ChatResponseProps {
   layout?: ChatResponseLayout;
 }
 
+const notARetry = (step: ReturnType<typeof oneClickStep>): boolean => step === 'new_conversation' || step === 'reload';
+
 type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
 
 /** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
@@ -401,7 +404,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   // A failed answer whose typed step is New chat or Reload (the conversation is gone, the page is out of date): sending the same turn again
   // (Regenerate, Edit) would be refused again, so those actions are not offered, and the card's retry gives way to that step.
   const failedStep = answerFailed && streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
-  const stepIsNotARetry = failedStep === 'new_conversation' || failedStep === 'reload';
+  const stepIsNotARetry = notARetry(failedStep);
   const isMobile = useIsMobile();
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
@@ -453,6 +456,10 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   const scopedSlotId = useScopedSlotId();
   const answerSlotId = useAnswerSlotId();
+  const regenFailure = useChatStore((s) => {
+    const failure = answerSlotId && !isStreaming ? s.slots[answerSlotId]?.regenerateFailure : null;
+    return failure && (failure.messageId === messageId || failure.messageId === rowId) ? failure : null;
+  });
   // The slot this row renders in (an answer's scope, else the render slot, else the active slot): its approvals,
   // run and card state. Without a provider that is the active slot, as on the chat page.
   const rowSlotId = answerSlotId;
@@ -614,6 +621,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
   const paused = isStreaming && interactionWaiting?.paused === true;
+  const stopping = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.stopping === true : false));
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
   // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
@@ -1120,6 +1128,11 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // Sending again cannot lift a refusal only an admin can: the card's text says who to ask.
   const canRetry = isLastMessage && onRetry !== undefined && ext.allowRegenerate && !ranApprovedCall && !cannotRun(streamError);
+  // A failed regenerate's own New chat or Reload takes the place of its Try again, as for a failed answer.
+  const regenError = regenFailure?.streamError;
+  const regenStep = regenError?.source ? notARetry(oneClickStep(regenError.source, regenError.code)) : false;
+  const regenRetry =
+    isLastMessage && !columnMode && ext.allowRegenerate && !regenStep && !cannotRun(regenError) ? regenFailure?.retry : undefined;
   // While its question card is open again, Submit is what sends the answer: no Try again beside it.
   const questionWaits =
     questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
@@ -1320,12 +1333,14 @@ export const ChatResponse = React.memo(function ChatResponse({
             <Box style={spacing}>
               {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
-                message={cutOffNotice ?? answer}
-                onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
+                message={regenFailure?.text ?? cutOffNotice ?? answer}
+                onRetry={regenFailure ? regenRetry : stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
                 retryDisabled={checkingSources}
               />
-              {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
+              {(regenFailure ? regenStep : stepIsNotARetry) && isLastMessage && !blockedTools && (
+                <ErrorNextStep error={regenFailure ? regenError : streamError} question={question} />
+              )}
             </Box>
           );
         }
@@ -1586,8 +1601,15 @@ export const ChatResponse = React.memo(function ChatResponse({
                         : undefined
                   }
                   retryLabel={t('chat.answerFailedRetry')}
-                  onRetry={canRetry && !questionWaits ? retry : undefined}
+                  onRetry={canRetry && !questionWaits && !regenFailure ? retry : undefined}
                 />
+              </Box>
+            )}
+
+            {regenFailure && (
+              <Box mt="3">
+                <AnswerFailed message={regenFailure.text} onRetry={regenRetry} />
+                {regenStep && <ErrorNextStep error={regenError} question={question} />}
               </Box>
             )}
 
@@ -1598,6 +1620,10 @@ export const ChatResponse = React.memo(function ChatResponse({
                 message" reason this one is placed last here. */}
             {isStreaming && streamingStatusToShow && !multiStep && (
               <StatusMessageComponent status={streamingStatusToShow} />
+            )}
+            {/* Only for who can stop it, and not while the run waits on a person. */}
+            {isStreaming && streamingStatusToShow && !paused && !stopping && waitingCount === 0 && runIsViewers && (
+              <SlowAnswerNote content={streamingContent} parts={streamingParts} status={streamingStatusToShow} />
             )}
 
             {/* Legacy download buttons */}
