@@ -57,7 +57,9 @@ describe('checkSources', () => {
   });
 
   it('lifts the mark of a source that opens again, and takes the nodes of a stored question', async () => {
-    useChatStore.setState({ collectionMetaCache: { back: closed } });
+    hub.getNodeChildren.mockRejectedValueOnce(refusal(404));
+    await checkSources({ apps: ['back'] });
+    expect(meta().back?.unavailable).toBe(true);
     await checkSources({ apps: [node('back')] });
     expect(meta().back?.unavailable).toBe(false);
     // No place in the answer: the lookup of places is left to ask for it.
@@ -165,6 +167,11 @@ describe('the scope a plain chat asks in', () => {
 
     pick(['lost', 'other']);
     expect(openTurnScope({ apps: [node('lost')], kb: [] })?.apps).toEqual([{ id: 'other', name: 'Other', nodeType: 'app', connector: 'KB' }]);
+
+    // Deleted since, as the stored question says: no lookup has to know it.
+    const gone = { ...node('gone'), deleted: true };
+    expect(openTurnScope({ apps: [gone, node('open')], kb: [] })?.apps).toEqual([node('open')]);
+    expect(openTurnScope({ apps: [gone], kb: [] })?.apps.map(({ id }) => id)).toEqual(['other']);
 
     for (const apps of [['lost'], []]) {
       useToastStore.setState({ toasts: [] });

@@ -32,9 +32,15 @@ export const openChatNow = (): string => {
   return [getCurrentUserId(), activeSlotId, activeProjectId, agentInAddress()].join('|');
 };
 
-/** A selection without the sources a lookup said the person can't open. The same object when all can be. */
+/**
+ * A selection without the sources a lookup said the person can't open, nor those a stored question marks as deleted.
+ * The same object when all can be opened.
+ */
 export const withoutClosedSources = <T extends Lists>(filters: T, meta: MetaCache): T =>
-  openSources(filters, (id) => isHiddenSource(id) || meta[id]?.unavailable === true);
+  openSources(
+    filters,
+    (id, item) => isHiddenSource(id) || meta[id]?.unavailable === true || (item as Partial<AppliedFilterNode>).deleted === true
+  );
 
 /** Whether something is picked and none of it can be opened: a request without it would search everything. */
 export const nothingOpenIn = (filters: Lists, meta: MetaCache): boolean =>

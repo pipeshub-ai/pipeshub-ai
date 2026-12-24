@@ -58,15 +58,15 @@ export function hasAnyFilter(
  * A selection as it can be searched: without the stand-ins of the project sources the person can't open. The composer
  * keeps those, so they can be seen and taken off; a request, a search and a stored question never carry one. Takes
  * chat filters and the stored `appliedFilters` of a message; the same object when there is nothing to leave out.
- * `isClosed` says which ids to leave out, when it is more than the stand-ins.
+ * `isClosed` says which ones to leave out, by the id and the item itself, when it is more than the stand-ins.
  */
 export function openSources<T extends Partial<Record<(typeof BUCKETS)[number], readonly unknown[]>>>(
   filters: T,
-  isClosed: (id: string) => boolean = isHiddenSource
+  isClosed: (id: string, item: unknown) => boolean = isHiddenSource
 ): T {
   const hidden = (item: unknown): boolean => {
     const id = typeof item === 'string' ? item : (item as { id?: unknown } | null)?.id;
-    return typeof id === 'string' && isClosed(id);
+    return typeof id === 'string' && isClosed(id, item);
   };
   if (!BUCKETS.some((bucket) => filters[bucket]?.some(hidden))) return filters;
   const next: Partial<Record<(typeof BUCKETS)[number], readonly unknown[]>> = { ...filters };
