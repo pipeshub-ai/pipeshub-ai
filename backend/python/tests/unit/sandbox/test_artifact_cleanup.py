@@ -488,7 +488,7 @@ class TestReconcilePendingArtifacts:
         gp.update_node.assert_awaited_once()
         call_args = gp.update_node.call_args
         assert call_args[0][0] == "art-1"
-        assert call_args[0][2] == {"reason": None, "pendingVersionRunId": None}
+        assert call_args[0][2] == {"reason": None}
 
     @pytest.mark.asyncio
     async def test_no_version_history_skips(self):
@@ -720,6 +720,7 @@ class TestTheRepairCompletesTheBumpThatFailed:
         from app.services.artifact_registry.access import AccessPolicy
         from app.services.artifact_registry.models import Actor
         from app.services.artifact_registry.versioning import (
+            PENDING_VERSION_RUN_KEY,
             VersionManager,
             VersionSyncError,
         )
@@ -742,6 +743,8 @@ class TestTheRepairCompletesTheBumpThatFailed:
                 with pytest.raises(VersionSyncError):
                     await manager.add_version(actor=actor("run-bump"), artifact_id=created.artifact_id, content=b"bumped",
                                               mime_type="text/markdown")
+            # As the next release's marker writes it (this one only reads it: test_record_rollback_safety).
+            graph.nodes["records"][created.artifact_id][PENDING_VERSION_RUN_KEY] = "run-bump"
 
         async def fetch(*, org_id: str, config_service: object, storage_document_id: str) -> bytes:
             return blob.documents[storage_document_id]["content"]
