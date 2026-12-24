@@ -625,7 +625,7 @@ class CitationJournal:
         self._records: dict[str, str] = {}
         self._marks: dict[str, tuple[Any, ...] | None] = {}
         self._blocks = 0
-        self._tool_records = 0
+        self._tool_records: list[Any] = []  # the entries journaled, as held: the list is not only appended to
         self._known: set[str] = set()
         self._named: set[str] = set()
         self._unnamed = False
@@ -765,10 +765,17 @@ class CitationJournal:
             ("web_records", "webRecords", "_web"),
         ):
             items = state.get(key)
+            if key == "tool_records":  # not only appended to: a record shown again moves to the end
+                if isinstance(items, list):
+                    if shown := self._tool_records_shown(items):
+                        added = [_recorded(item, _plain_record) for item in shown]
+                        unnamed = unnamed or not all(whole for _, whole in added)
+                        data[field] = [plain for plain, _ in added if plain is not None]
+                    self._tool_records = list(items)
+                continue
             seen = getattr(self, attr)
             if isinstance(items, list) and len(items) > seen:
-                plain_item = _plain_record if key == "tool_records" else _plain
-                added = [_recorded(item, plain_item) for item in items[seen:]]
+                added = [_recorded(item, _plain) for item in items[seen:]]
                 unnamed = unnamed or not all(whole for _, whole in added)
                 data[field] = [plain for plain, _ in added if plain is not None]
                 setattr(self, attr, len(items))
@@ -807,6 +814,37 @@ class CitationJournal:
             data["knownRecordIds"] = ["", *cast("list[str]", data.get("knownRecordIds") or [])]
             self._unnamed = self._unnamed or bool(state.get(UNNAMED_STATE_KEY))
         self._request_state_delta(state, data)
+
+    def _tool_records_shown(self, current: list[Any]) -> list[Any]:
+        """What ``current`` holds that the journal has not: the entries a restore merges onto what it has, as the tools
+        merge what they show (``dedupe_append_tool_records``), to rebuild ``current``.
+
+        A record shown again moves to the end, so this is the shortest tail of ``current`` that rebuilds it: the new and
+        re-shown entries, not the whole list. A change the merge cannot rebuild (an entry dropped and never shown again;
+        no tool does that) is journaled whole, and the restore keeps the dropped entry too, in front.
+        """
+        from app.agents.actions.knowledge_graph.ops.results import (
+            dedupe_append_tool_records,
+            tool_record_slot,
+        )
+
+        journaled = self._tool_records
+        last = {slot: i for i, entry in enumerate(current) if (slot := tool_record_slot(entry)) is not None}
+        held = start = 0
+        for i, entry in enumerate(current):
+            # An entry shown again at or after i: the restore's merge drops its earlier copy.
+            while held < len(journaled) and journaled[held] is not entry and last.get(tool_record_slot(journaled[held]), -1) >= i:
+                held += 1
+            if held >= len(journaled) or journaled[held] is not entry:
+                break
+            held += 1
+            start = i + 1
+        tail = current[start:]
+        rebuilt = dedupe_append_tool_records(journaled, tail)
+        if len(rebuilt) == len(current) and all(a is b for a, b in zip(rebuilt, current, strict=True)):
+            return tail
+        self._log.warning("citations.tool_records_whole", held=len(journaled), now=len(current))
+        return list(current)
 
     def _request_state_delta(self, state: dict[str, Any], data: dict[str, Any]) -> None:
         """Per-request state the tools read back and the model sees: the id-recovery list (re-ordered as
@@ -858,6 +896,7 @@ class CitationJournal:
         )
         from app.agents.actions.knowledge_graph.ops.results import (
             dedupe_append_final_results,
+            dedupe_append_tool_records,
         )
         from app.agents.agent_loop.hooks.citations import (
             ensure_fetch_full_record_available,
@@ -907,11 +946,8 @@ class CitationJournal:
                 )
                 counts["blocks"] += len(data["finalResults"])
             if data.get("toolRecords"):
-                existing_records = state.get("tool_records")
-                state["tool_records"] = [
-                    *(existing_records if isinstance(existing_records, list) else []),
-                    *data["toolRecords"],
-                ]
+                # Merged as the tools merge what they show: a record shown again replaces its earlier copy, at the end.
+                state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(data["toolRecords"]))
                 counts["toolRecords"] += len(data["toolRecords"])
             if data.get("knownRecordIds"):
                 restore_known(state, data["knownRecordIds"])
