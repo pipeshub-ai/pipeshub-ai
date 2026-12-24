@@ -1114,14 +1114,91 @@ class TestIncrementalSync:
         owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
         assert {("/Handover", first.file_id), ("/Handover", second.file_id)} <= owed
 
-        lookup.end()
+        # The second one's contents now save while the first still can't be looked up: only
+        # the first stays owed, so the second is not listed again on every retry.
         db.fail_write_for.clear()
         await sync(connector)
+        assert db.path_of("other.txt") == "Handover/other.txt"
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert owed == {("/Handover", first.file_id)}
+
+        lookup.end()
         await sync(connector)
 
         assert db.path_of("plan.txt") == "Archive/plan.txt"
         assert db.path_of("other.txt") == "Handover/other.txt"
         assert not store.checkpoint().get("pending_subtrees")
+
+    async def test_a_followed_folder_that_moves_again_is_still_owed_where_it_went(self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        handover = server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        for _ in range(MAX_HELD_ATTEMPTS):
+            await sync(connector)
+        db.fail_write_for.clear()
+        server.move("Handover", "Archive")
+        find = connector._find_in_nextcloud_by_id
+
+        async def moved_again_once_found(file_id: str) -> Any:  # noqa: ANN401
+            answer = await find(file_id)
+            if "Archive" in server.nodes:
+                server.move("Archive", "Final")
+            return answer
+
+        connector._find_in_nextcloud_by_id = moved_again_once_found
+        # The parked retry alone: the feed would name /Final too and hide what the retry keeps.
+        await connector._retry_pending_changes("activity_cursor", store.checkpoint(), connector.current_user_id)
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert ("/Final", handover.file_id) in owed
+
+        connector._find_in_nextcloud_by_id = find
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Final/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
+    async def test_a_folder_owed_its_contents_is_retried_even_when_no_change_is_parked(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        handover = server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+        db.fail_write_for.clear()
+        # As left when a folder was followed to a path no activity names and the page moved on.
+        await connector.activity_sync_point.update_sync_point("activity_cursor", {
+            "cursor": str(server.latest_activity_id), "held_attempts": 0, "pending_changes": [],
+            "pending_subtrees": ["/Handover"], "pending_subtree_ids": [handover.file_id]})
+
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
+    async def test_contents_are_not_saved_from_a_listing_with_two_folders_at_one_path(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        cursor = store.cursor()
+        server.move_in("Handover", {"plan.txt": b"plan", "Old/minutes.txt": b"minutes"})
+        list_tree = connector._list_tree
+        doubled = []
+
+        async def two_folders_at_one_path(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            entries, unread = await list_tree(*args, **kwargs)
+            if not doubled:
+                doubled.append(True)
+                folder = next(e for e in entries[1:] if e.get("is_collection"))
+                entries = [*entries, {**folder, "file_id": "999999"}]
+            return entries, unread
+
+        connector._list_tree = two_folders_at_one_path
+
+        await sync(connector)
+        assert store.cursor() == cursor
+        assert "minutes.txt" not in db.names()
+
+        await sync(connector)
+        assert db.path_of("minutes.txt") == "Handover/Old/minutes.txt"
+        assert store.cursor() == str(server.latest_activity_id)
 
     async def test_a_subfolder_replaced_while_the_tree_is_read_keeps_its_own_contents(
             self, server, db, store) -> None:
