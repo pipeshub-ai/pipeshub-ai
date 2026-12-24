@@ -10977,7 +10977,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
                 hops = clamp_hops(ACCESS_WALK_MAX_DEPTH)
 
-                def reached(hint: str, inherits: str) -> str:
+                # Named apart from the other `reached` calls in the application: the vocabulary scan matches a parameter's callers by name.
+                def pinned_rows(hint: str, inherits: str) -> str:
                     return f"""
                     UNWIND $vrids AS v
                     MATCH (r:Record {{virtualRecordId: v}})
@@ -10996,7 +10997,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     arms.append("AND EXISTS { (r)-[:BELONGS_TO]->(kh_dg:RecordGroup) WHERE kh_dg.id IN $declaredScope }")
                 rows = []
                 for inherits in arms:
-                    rows += await self._execute_hinted(reached(_VRID_COPIES_HINT, inherits), reached("", inherits), pinned, None,
+                    rows += await self._execute_hinted(pinned_rows(_VRID_COPIES_HINT, inherits), pinned_rows("", inherits), pinned, None,
                                                        index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING) or []
                 if decide is None:
                     return smallest_per_virtual_id((r["virtualId"], r["recordId"]) for r in rows or [])
