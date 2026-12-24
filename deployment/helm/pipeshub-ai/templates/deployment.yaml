@@ -135,6 +135,7 @@ spec:
               protocol: TCP
             {{- end }}
           env:{{ include "pipeshub-ai.appEnv" . }}
+            {{- include "pipeshub-ai.rerankerKeyEnv" . }}
             - name: NODE_LOG_FILES
               value: {{ .Values.logging.nodeFiles.enabled | quote }}
             {{- if .Values.metrics.enabled }}
