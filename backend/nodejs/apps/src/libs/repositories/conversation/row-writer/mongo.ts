@@ -508,7 +508,8 @@ export async function rewriteQuestion(
   content: string,
   files: QuestionFiles | undefined,
   tx?: Tx,
-  onRewritten?: (textChanged: boolean) => void,
+  /** Told whether its words, or whose question it is, changed. */
+  onRewritten?: (changed: boolean) => void,
   writer?: QuestionWriter,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
@@ -601,7 +602,7 @@ export async function rewriteQuestion(
       ));
     // In a transaction both tries read one snapshot: a miss there is a question that is not there.
     if (updated) {
-      onRewritten?.(rewritten !== null);
+      onRewritten?.(rewritten !== null || becomes);
       return messageOf(updated);
     }
     if (session) return null;

@@ -3443,7 +3443,8 @@ export class PgConversationRepository
         ],
       );
       if (!rows[0]) return null;
-      if (rows[0].content_rev_after !== before.content_rev)
+      // A question that is somebody else's now is told as new words are: its readers keep whose it is.
+      if (rows[0].content_rev_after !== before.content_rev || asks !== null)
         await this.rewritten(k, [{ sessionId: sid, messageId: mid }]);
       return messageDto(rows[0], k.orgId).dto;
     });
