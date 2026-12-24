@@ -23,6 +23,7 @@ from app.services.paid_calls.interface import (
     PaidCeilingExceeded,
     TableCeilingReached,
     TablePurpose,
+    TableTooLarge,
 )
 
 if TYPE_CHECKING:
@@ -290,6 +291,21 @@ def _max_rows() -> int:
     return int(MAX_KEYED_ROWS)
 
 
+#: Core's refusal reason for variables over ``MAX_VARIABLE_CHARS``.
+TOO_LARGE = "variables_too_large"
+
+
+def variable_chars(value: object) -> int:
+    """The characters ``check_variables`` counts toward ``MAX_VARIABLE_CHARS``: every string, nested lists included."""
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(variable_chars(v) for v in value.values())
+    if isinstance(value, list):
+        return sum(variable_chars(v) for v in value)
+    return 0
+
+
 def check_variables(purpose: TablePurpose, variables: object) -> Site:
     """The site, when ``variables`` is exactly what it takes: no other field, the right types, every string and list within
     its size, and for keyed purposes row keys of the shape ``row_keys()`` gives. ``PaidCallRefused`` otherwise."""
@@ -301,27 +317,24 @@ def check_variables(purpose: TablePurpose, variables: object) -> Site:
     allowed = set(site.variables)
     if set(variables) - allowed or (allowed - site.optional) - set(variables):
         raise PaidCallRefused("bad_variables")
-    total = 0
     for name, value in variables.items():
         kinds = site.variables[name]
         if isinstance(value, bool) or not isinstance(value, kinds):
             raise PaidCallRefused("bad_variables")
         if isinstance(value, str):
-            total += len(value)
-        elif name == "prior":
+            continue
+        if name == "prior":
             # The header lists of the earlier attempts, at most two, each a list of strings.
             if len(value) > MAX_PRIOR_ATTEMPTS or not all(
                 isinstance(h, list) and all(isinstance(c, str) for c in h) and len(h) <= MAX_HEADERS for h in value
             ):
                 raise PaidCallRefused("bad_variables")
-            total += sum(len(c) for h in value for c in h)
         elif isinstance(value, list):
             limit = MAX_HEADERS if name in _HEADER_LISTS else _max_rows() * 4
             if not all(isinstance(item, str) for item in value) or len(value) > limit:
                 raise PaidCallRefused("bad_variables")
-            total += sum(len(item) for item in value)
-    if total > MAX_VARIABLE_CHARS:
-        raise PaidCallRefused("variables_too_large")
+    if variable_chars(variables) > MAX_VARIABLE_CHARS:
+        raise PaidCallRefused(TOO_LARGE)
     if "keys" in variables:
         keys = variables["keys"]
         if len(keys) != variables["row_count"] or len(keys) > _max_rows() or len(set(keys)) != len(keys) or not all(
@@ -337,13 +350,23 @@ async def table_call(
     """The one way a table call is made. A real model: the site runs here. A remote record's handle: core runs it."""
     if isinstance(llm, TableModelHandle):
         record = llm.record
+        if variable_chars(variables) > MAX_VARIABLE_CHARS:
+            raise TableTooLarge
         try:
             raw = await record.paid.table_purpose(record.run, purpose, variables)
         except PaidCeilingExceeded as exc:
             # Table enrichment is best-effort: this table gets plain text and the record completes.
             raise TableCeilingReached(exc.scope) from exc
+        except PaidCallRefused as exc:
+            # Core counts the same way; its refusal covers a core with a lower limit than this pod's.
+            if exc.reason == TOO_LARGE:
+                raise TableTooLarge from exc
+            raise
         return None if raw is None else sites()[purpose].decode(raw)
     return await sites()[purpose].run(llm, variables, config_service)
 
 
-__all__ = ["SITE_SUPPORT", "Site", "TableModelHandle", "check_variables", "site_scopes", "sites", "table_call"]
+__all__ = [
+    "SITE_SUPPORT", "TOO_LARGE", "Site", "TableModelHandle", "check_variables", "site_scopes", "sites", "table_call",
+    "variable_chars",
+]

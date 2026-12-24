@@ -112,6 +112,15 @@ class TableCeilingReached(PaidCallFailed):
         self.scope = scope
 
 
+class TableTooLarge(TableCeilingReached):
+    """A table call whose variables exceed what core accepts for one call. Parsers sample without an overall bound (a
+    few rows of very wide or very long cells), so this is a property of the table, not a fault of the record: the
+    table gets plain text, as at the ceiling, and the record completes."""
+
+    def __init__(self) -> None:
+        super().__init__("variables_too_large")
+
+
 class PaidCallsLeaves(PaidCallsError, NonRetryableError):
     """An error of the interface that must leave the code that made the call. That code is written to survive a failing
     model (a page is retried and given up, a table falls back to plain text); an error of the interface is not a failing

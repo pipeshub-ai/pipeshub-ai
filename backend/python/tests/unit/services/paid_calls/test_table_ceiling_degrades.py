@@ -115,6 +115,63 @@ async def test_a_refusal_is_a_failure_of_that_call_not_a_failed_model_that_retri
             await table_call(handle, TablePurpose.EXCEL_SUMMARY, other)
 
 
+async def test_a_csv_whose_sample_is_over_the_size_limit_gets_plain_text_and_the_record_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Header detection samples ten rows without an overall bound: wide, long cells pass core's size limit. That table
+    gets plain text and the record completes; before, core's refusal was final and failed the record."""
+    provider = install_provider(monkeypatch, Provider())
+    remote = await open_remote()
+    cell = "x" * 100_000
+    content = ("a,b,c,d,e\n" + "".join(",".join([cell] * 5) + "\n" for _ in range(10))).encode()
+    with paid_cache(monkeypatch), remote.record():
+        await parse_csv(content, "wide.csv")
+    assert "CSVHeaderDetection" not in provider.calls, "the oversized sample was not sent"
+
+
+async def test_a_too_large_table_call_is_not_sent_and_degrades_like_the_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.paid_calls.interface import (
+        PaidCallRefused,
+        TableCeilingReached,
+        TableTooLarge,
+    )
+    from app.services.paid_calls.table_sites import MAX_VARIABLE_CHARS, table_call
+
+    provider = install_provider(monkeypatch, Provider())
+    remote = await open_remote()
+    sent: list[str] = []
+    real = remote.paid.table_purpose
+
+    async def spy(run: Any, purpose: TablePurpose, given: dict) -> Any:  # noqa: ANN401
+        sent.append(purpose.value)
+        return await real(run, purpose, given)
+
+    monkeypatch.setattr(remote.paid, "table_purpose", spy)
+    with paid_cache(monkeypatch), remote.record():
+        from app.services.paid_calls.accessors import indexing_table_model
+
+        handle = await indexing_table_model(object())
+        big = {"rows_text": "x" * (MAX_VARIABLE_CHARS + 1)}
+        with pytest.raises(TableTooLarge) as caught:
+            await table_call(handle, TablePurpose.CSV_HEADER_DETECTION, big)
+        assert isinstance(caught.value, TableCeilingReached), "the parsers' and the all-failed rule's plain-text path"
+        assert sent == [] and provider.total == 0
+
+        async def refuses(reason: str) -> Any:  # noqa: ANN401
+            async def answer(*_a: Any, **_k: Any) -> Any:  # noqa: ANN401
+                raise PaidCallRefused(reason)
+            return answer
+
+        small = dict(variables()[TablePurpose.CSV_SUMMARY])
+        monkeypatch.setattr(remote.paid, "table_purpose", await refuses("variables_too_large"))
+        with pytest.raises(TableTooLarge):
+            await table_call(handle, TablePurpose.CSV_SUMMARY, small)
+        monkeypatch.setattr(remote.paid, "table_purpose", await refuses("bad_variables"))
+        with pytest.raises(PaidCallRefused) as refused:
+            await table_call(handle, TablePurpose.CSV_SUMMARY, small)
+        assert not isinstance(refused.value, TableTooLarge), "any other refusal stays final"
+
+
 def test_tables_that_all_reached_the_ceiling_are_not_a_failed_model() -> None:
     """With a ceiling of one call, a one-table record can spend it on an unusable answer and have its follow-up refused:
     every table then "failed", and the all-failed escalation must not make that an error of the record. A model that
