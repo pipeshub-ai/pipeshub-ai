@@ -65,7 +65,9 @@ logger = logging.getLogger(__name__)
 #: 1.1 adds: the definition's keyword-only fields and types, ``pack_attribute(namespaced=True)`` keys
 #: ``*/<pack>.<field_id>``, and the core's consumer of ``resolvers()`` (``relations.resolve_relation``).
 DOMAIN_PACK_CONTRACT_VERSION = "1.1"
-#: The ontology registry's own keys are origin ``pack:core``; no pack may take that name.
+#: Names a pack targeting 1.1 or later may not take, each also counted as owning its ``*/<name>.`` namespace. The
+#: ontology registry's keys carry origin ``pack:core``, but that origin is a label, never proof: a 1.0 pack may still be
+#: named ``core``. Whether a definition is canonical is decided by its key (``is_core_key``).
 RESERVED_PACK_NAMES = frozenset({"core"})
 #: The majors this release loads. A deprecated major still loads, with one warning per pack; a major leaves the table
 #: only in a release made 12 months or more after the next major shipped (docs/domain-packs.md, "Stability").
@@ -364,10 +366,11 @@ class PackRegistry:
         return out
 
     def _namespace_owner(self, key: str) -> str | None:
-        """The registered pack whose ``*/<pack>.`` namespace ``key`` is in, if any."""
+        """The registered or reserved pack name whose ``*/<pack>.`` namespace ``key`` is in, if any."""
         scope, _, field_id = key.partition(keys.KEY_SEPARATOR)
         name, dot, _ = field_id.partition(keys.PACK_SEPARATOR)
-        return name if scope == ANY_SOURCE and dot and name in self._packs else None
+        owned = name in self._packs or name in RESERVED_PACK_NAMES
+        return name if scope == ANY_SOURCE and dot and owned else None
 
     def kinds(self, org_id: str, connector_name: str, connector_id: str) -> list[KindRule]:
         return [k for k in self._each("kinds", lambda p: p.kinds(org_id, connector_name, connector_id))

@@ -230,6 +230,60 @@ def test_an_unchanged_save_between_a_narrowing_and_its_swap_cannot_leave_v1_open
     assert "closing" not in config.values[f"{V2_ROOT}/org/j-1/pointer"]
 
 
+def _many(n: int, **kw: Any) -> list[AttributeDefinition]:  # noqa: ANN401
+    return [_d(f"customfield_{i:05d}_" + "w" * 40, **kw) for i in range(n)]
+
+
+def test_a_closing_list_past_its_budget_is_written_as_every_key() -> None:
+    from app.modules.attributes.catalog_store import CATALOG_CLOSING_MAX_STORED_BYTES
+
+    config = _DiesAfterSwap()
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    asyncio.run(store.save_scope("org", "j-1", [*_many(800), _d("plain")]))
+    marks: list[list[str]] = []
+    real = config.compare_and_set_config
+
+    async def record(key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
+        if expected is not None and value.get("gen") == expected.get("gen"):
+            marks.append(value["closing"])
+            assert stored_page_bytes(value["closing"]) <= CATALOG_CLOSING_MAX_STORED_BYTES
+        return await real(key, expected, value)
+
+    config.compare_and_set_config = record  # type: ignore[method-assign]
+    asyncio.run(store.save_scope("org", "j-1", [*_many(800, row_only=True), _d("plain")]))
+    assert marks == [["*"]]
+    assert _v1_keys(config) == {"j-1/plain": False}
+    assert "closing" not in config.values[f"{V2_ROOT}/org/j-1/pointer"]
+
+
+def test_a_closing_list_within_its_budget_names_the_keys() -> None:
+    config = _DiesAfterSwap()
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
+
+    async def look() -> None:
+        assert config.values[f"{V2_ROOT}/org/j-1/pointer"]["closing"] == ["j-1/x"]
+
+    config.on_page_write = look
+    asyncio.run(store.save_scope("org", "j-1", [_d("x", row_only=True), _d("y")]))
+    assert config.on_page_write is None
+
+
+def test_every_v1_write_leaves_out_every_key_while_closing_stands_for_all_of_them() -> None:
+    config = _DiesAfterSwap()
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [*_many(800), _d("plain")]))  # type: ignore[arg-type]
+    during: dict[str, bool] = {}
+
+    async def unchanged_save() -> None:
+        await GenerationalCatalogStore(config).save_scope("org", "j-1", [*_many(800), _d("plain")])  # type: ignore[arg-type]
+        during.update(_v1_keys(config))
+
+    config.on_page_write = unchanged_save
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [*_many(800, row_only=True), _d("plain")]))  # type: ignore[arg-type]
+    assert config.on_page_write is None and during == {}
+    assert _v1_keys(config) == {"j-1/plain": False}
+
+
 class _Clock:
     def __init__(self) -> None:
         self.now = 1_800_000_000.0
@@ -385,6 +439,22 @@ def test_a_dotted_bare_key_still_loads_when_the_pack_names_the_current_contract(
     registry = packs.PackRegistry()
     registry.register(pack)  # type: ignore[arg-type]
     assert [a.key for a in registry.attributes("org")] == ["*/custom.phase"]
+
+
+def test_a_key_in_the_reserved_core_namespace_is_dropped_unless_its_origin_is_core(
+        caplog: pytest.LogCaptureFixture) -> None:
+    current = _Pack("support_desk", "1.1", [pack_attribute("support_desk", "core.x", "X", PackType.KEYWORD)])
+    legacy = _Pack("legacy", "1.0", [pack_attribute("legacy", "core.x", "X", PackType.KEYWORD)])
+    named_core = _Pack("core", "1.0", [pack_attribute("core", "core.y", "Y", PackType.KEYWORD)])
+    registry = packs.PackRegistry()
+    for p in (current, legacy, named_core):
+        assert check_pack(p) == []
+        registry.register(p)  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING):
+        got = [(a.key, a.origin) for a in registry.attributes("org")]
+    assert got == [("*/core.y", "pack:core")]
+    for origin in ("pack:support_desk", "pack:legacy"):
+        logged_line(caplog.records, logging.WARNING, "*/core.x", origin, "namespace")
 
 
 def test_a_1_0_key_in_a_registered_packs_namespace_is_refused_whatever_the_order(

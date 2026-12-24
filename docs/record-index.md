@@ -61,7 +61,8 @@ created. Pages are created, never overwritten (`create_config_if_absent`). A sav
 `CATALOG_PUBLISH_WITHIN_S` after creating its generation starts over, `collect` reads the pointer again before it deletes a
 generation, and a swap that itself outlasted the grace puts back any page that was deleted under it. A save that changes a projection-shaping field bumps that key's epoch in the generation the swap publishes: each
 row carries its epoch, and the pointer holds only a scope-wide `epoch_floor` (the highest epoch of any removed key), so
-it stays a few kilobytes whatever the key count or churn. A key new to the scope starts above the floor, so one that
+it stays a few kilobytes whatever the key count or churn; while a save that closes keys is in flight it also holds their
+`closing` list, at most `CATALOG_CLOSING_MAX_STORED_BYTES` (64 KB) as stored. A key new to the scope starts above the floor, so one that
 comes back is always bumped; the first v2 save compares with the v1 pages. A key over `MAX_KEY_CHARS` is left out of
 the save and counted (`attribute_catalog.keys_refused`); the rest of the scope is saved. A scope with no v2 pointer is
 read from v1, and a v2 save also rewrites the v1 pages while a v1-only release may be rolled back to, leaving out every
@@ -72,7 +73,8 @@ not moved before and after its write; when another save moved it, that save's cl
 so v1 is rewritten from the newest generation and the save starts over. A save that closes a key the current generation
 has plain first lists it in the pointer's `closing`; every v1 write leaves those keys out until a swap publishes a
 generation (and drops the list), so another save writing v1 from the older generation cannot reopen a key after the
-narrowing. v1 pages are bounded by stored bytes as well as rows. Parsed generations
+narrowing. A list past its 64 KB budget is written as `["*"]`, and every v1 write then leaves out every key until the
+swap. v1 pages are bounded by stored bytes as well as rows. Parsed generations
 are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, with the claim writers.
 
 Values are compared in one form on every path: `app/modules/attributes/canonical.py` (NFC, trimmed, case by field kind),

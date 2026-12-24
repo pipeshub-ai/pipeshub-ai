@@ -36,7 +36,7 @@ class StoreWriteFailed(RuntimeError):
     """The config store did not save a value; the caller must not act as if it had."""
 
 
-def stored_page_bytes(page: list[dict[str, Any]]) -> int:
+def stored_page_bytes(page: list[Any]) -> int:
     """What the encrypted store writes for ``page``: its default ``json.dumps``, hex-encrypted."""
     return 2 * len(json.dumps(page)) + _CIPHER_OVERHEAD
 

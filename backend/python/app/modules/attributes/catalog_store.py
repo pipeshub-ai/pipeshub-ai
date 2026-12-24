@@ -5,8 +5,8 @@ Layout, under ``/services/attributeCatalog/v2/<org>/<scope>/`` (scope ``*`` is s
 - ``g/<generation>/<page>``: pages of definition rows (``rows.py``), each with its key's epoch, written once and never
   rewritten;
 - ``pointer``: ``{"gen", "pages", "count", "digest", "retired", "epoch_floor"}``, swapped with ``compare_and_set_config``.
-  It holds nothing per key, so its size does not grow with the scope or its history, except ``closing`` while a save
-  that closes keys is in flight (below).
+  It holds nothing per key, so its size does not grow with the scope or its history. While a save that closes keys is
+  in flight it also holds ``closing`` (below), bounded by ``CATALOG_CLOSING_MAX_STORED_BYTES``.
 
 A reader reads the pointer, then that generation's pages, so it sees one whole save or the one before it, never a
 mix of two (the v1 layout rewrote pages in place, so a reader between two page writes could miss a definition).
@@ -27,7 +27,8 @@ narrowed to definitions plain in both the old and the new generation, and only a
 save made plain. Before it narrows, a save that closes a key v2 still has plain lists it in the pointer's ``closing``,
 and every v1 write leaves those keys out until the swap drops the list: otherwise another save writing v1 from the
 older generation could reopen the key after the narrowing. A crash or a failed write anywhere leaves v1 at most as open
-as v2; a ``closing`` a crashed save left behind keeps v1 narrower than v2 until the next save that changes the scope.
+as v2. A ``closing`` list past ``CATALOG_CLOSING_MAX_STORED_BYTES`` is written as ``["*"]``, which every v1 write
+reads as "leave out every key" until the swap; a ``closing`` a crashed save left behind keeps v1 narrower than v2 until the next save that changes the scope.
 
 A save that stalls for ``CATALOG_PUBLISH_WITHIN_S`` between creating its generation and swapping starts over, so it
 never publishes a generation old enough for ``collect`` to take for abandoned; ``collect`` reads the pointer again
@@ -95,6 +96,11 @@ _GENERATIONS = "g"
 _EPOCH = "_epoch"
 #: Pointer field: keys a save in flight is closing in v1, which no other v1 write may list until that save publishes.
 _CLOSING = "closing"
+#: ``closing`` value that stands for every key of the scope; no key can be ``*`` (a key has a scope and a field id).
+_CLOSING_ALL = "*"
+#: Bytes ``closing`` may take as stored. Past it the list is written as ``[_CLOSING_ALL]``: a pointer near etcd's 1.5 MiB
+#: request limit would stop the save that closes the keys from ever publishing.
+CATALOG_CLOSING_MAX_STORED_BYTES = 65_536
 
 
 class CatalogUnreadable(RuntimeError):
@@ -119,6 +125,14 @@ def _json_bytes(value: object) -> int:
 
 def _digest(rows: list[dict[str, Any]]) -> str:
     return canonical_digest(rows)
+
+
+def _closing(pointer: dict[str, Any] | None) -> frozenset[str]:
+    return frozenset((pointer or {}).get(_CLOSING) or ())
+
+
+def _open_in_v1(key: str, closing: frozenset[str]) -> bool:
+    return _CLOSING_ALL not in closing and key not in closing
 
 
 def generation_created_ms(gen: str) -> int | None:
@@ -369,9 +383,12 @@ class GenerationalCatalogStore:
             return True, pointer
         held = set(pointer.get(_CLOSING) or [])
         closing = {d.key for d in kept if d.fails_closed} - {d.key for d in old if d.fails_closed} - held
-        if not closing:
+        if not closing or _CLOSING_ALL in held:
             return True, pointer
-        marked = {**copy.deepcopy(pointer), _CLOSING: sorted(held | closing)}
+        listed = sorted(held | closing)
+        if stored_page_bytes(listed) > CATALOG_CLOSING_MAX_STORED_BYTES:
+            listed = [_CLOSING_ALL]
+        marked = {**copy.deepcopy(pointer), _CLOSING: listed}
         if not await self._config.compare_and_set_config(self._scope_dir(org_id, scope) + _POINTER,
                                                          copy.deepcopy(pointer), marked):
             return False, pointer
@@ -388,8 +405,9 @@ class GenerationalCatalogStore:
             return True
         if await self._pointer(org_id, scope) != pointer:
             return False
-        closed = {d.key for d in (*old, *kept) if d.fails_closed} | set((pointer or {}).get(_CLOSING) or [])
-        await v1.save_scope(org_id, scope, [d for d in kept if d.key not in closed])
+        closing = _closing(pointer)
+        closed = {d.key for d in (*old, *kept) if d.fails_closed}
+        await v1.save_scope(org_id, scope, [d for d in kept if d.key not in closed and _open_in_v1(d.key, closing)])
         if await self._pointer(org_id, scope) == pointer:
             return True
         await self._widen_v1(org_id, scope)
@@ -409,8 +427,9 @@ class GenerationalCatalogStore:
                 return
             current = await self._read_generation(org_id, scope, pointer)
             if current is not None:
-                closing = set(pointer.get(_CLOSING) or [])
-                await v1.save_scope(org_id, scope, [d for d in current if not d.fails_closed and d.key not in closing])
+                closing = _closing(pointer)
+                await v1.save_scope(org_id, scope, [d for d in current
+                                                    if not d.fails_closed and _open_in_v1(d.key, closing)])
                 if await self._pointer(org_id, scope) == pointer:
                     return
             await asyncio.sleep(0)
