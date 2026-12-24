@@ -127,6 +127,14 @@ image:
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
+# An upgrade that would change the resource name prefix (fullnameOverride, nameOverride) is refused, because the stores'
+# StatefulSets and PVCs would be recreated empty under the new names. Set true for one upgrade to rename on purpose,
+# after the data is migrated or backed up. Helm template and client dry-run renders cannot see the cluster and are not
+# checked (`--dry-run=server` is). The value is stored with the release, so `helm upgrade --reuse-values` keeps it true:
+# set it back with `--set allowRename=false` on the next upgrade, or the guard stays off.
+# Only fullnameOverride and nameOverride are guarded. mongodb.fullnameOverride is not supported: the application addresses
+# MongoDB as <release>-mongodb, so renaming that subchart's resources breaks it (and orphans its data).
+allowRename: false
 
 serviceAccount:
   # Specifies whether a service account should be created
