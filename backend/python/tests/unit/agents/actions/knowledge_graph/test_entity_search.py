@@ -23,6 +23,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.agent_loop.protocol.run_usage import ENTITY_LINKING_SOURCE, UsageLedger
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
@@ -195,6 +196,25 @@ async def test_every_record_a_name_is_counted_in_is_read_whatever_the_passages_s
 
     assert "mentioned in 2 readable records" in result
     assert sources_read_of_state(state) == {"recordIds": ["r1", "r2"], "complete": True}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_search_still_says_the_counts_so_their_records_are_read(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result of a search that failed opens with the names and how many records each is in."""
+    wired["linking"] = _linking(_result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme")]))
+    wired["scope"] = RecordScope(
+        per_name=[NameRecords("Acme", ["r1", "r2"], True)], record_ids=["r1", "r2"], virtual_record_ids=["v1", "v2"],
+    )
+    monkeypatch.setattr(entity_search, "execute_search", execute_search)
+    state = _state(retrieval_service=None)
+
+    result = json.loads(await entity_search.execute_search_by_entities(state, mentions=["Acme"]))
+
+    assert result["status"] == "error"
+    assert "mentioned in 2 readable records" in result["entities"]
+    assert (sources_read_of_state(state) or {})["recordIds"] == ["r1", "r2"]
 
 
 @pytest.mark.asyncio

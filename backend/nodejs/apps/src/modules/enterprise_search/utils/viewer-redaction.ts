@@ -3044,6 +3044,12 @@ export const broughtByAsker = (
 const namesPlace = (e: RefEntry | null): boolean =>
   (e?.recordId ?? (e && refMeta(e)) ?? '') !== '' || (e?.webUrl ?? '') !== '';
 
+/** Those of them an earlier turn had read, which a memory or a skill the run was given was learned in (`SourcesRead.told`). */
+const recordsTold = (m: object): ReadonlySet<string> =>
+  new Set(
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.told ?? [],
+  );
+
 /** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
 const readsAsAgent = (m: ViewerMessage): boolean =>
   readAsAgentBy(m, new Set()) !== undefined;
@@ -3057,8 +3063,9 @@ const readsAsAgent = (m: ViewerMessage): boolean =>
  *
  * - An incomplete list counts for the records it names and for nothing more: that something could not be named is no
  *   sign that anything was lost, and such an answer would else be hidden from the person it was given to for good.
- * - What a service agent read as itself is not the asker's to have lost: only what they brought to the chat counts. In
- *   an agent's chat (`agentChat`) a row from before a run said whom it read as is left as it is.
+ * - What a service agent read as itself is not the asker's to have lost: only what they brought to the chat counts, and
+ *   what an earlier turn told the run (`recordsTold`). In an agent's chat (`agentChat`) a row from before a run said
+ *   whom it read as is left as it is.
  * - A bare error is the product's own words.
  */
 const readUnshown = (
@@ -3081,7 +3088,9 @@ const readUnshown = (
   const ids = (parseSourcesRead(row.sourcesRead)?.recordIds ?? []).filter(
     (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
   );
-  if (readsAsAgent(m)) return ids.filter((id) => brought.has(id));
+  const told = recordsTold(m);
+  if (readsAsAgent(m))
+    return ids.filter((id) => brought.has(id) || told.has(id));
   const agents = row.provenance?.direct?.agents;
   const saysWhoRead =
     (row.sourcesGiven ?? null) !== null ||
@@ -3105,10 +3114,8 @@ export const readAsAgentBy = (
 ): ReadonlySet<string> | undefined => {
   const byLabel = readAsServiceAgent(m);
   if (byLabel !== undefined) return byLabel;
-  const stored = (m as { sourcesRead?: { asAgent?: unknown } | null })
-    .sourcesRead;
-  const read = stored?.asAgent === true ? parseSourcesRead(stored) : undefined;
-  return read && new Set(read.recordIds.filter((id) => !brought.has(id)));
+  const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+  return read && new Set([...read].filter((id) => !brought.has(id)));
 };
 
 /**

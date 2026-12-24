@@ -14,6 +14,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -145,6 +146,35 @@ describe("the per-record view of a service agent's answer, read by its asker", (
 
       expect(hiddenOf(await asker([plain, read()]))).to.equal(undefined)
       expect(hiddenOf(await asker([plain, read()], knownFor(), OTHER))).to.deep.equal(LOST)
+    })
+
+    describe('beside a record an earlier turn told it', () => {
+      afterEach(() => setConversationRepository())
+
+      const both = { recordIds: [AGENT_READ, NOT_LABELLED], complete: true, asAgent: true, told: [NOT_LABELLED] }
+      const plain = question({ appliedFilters: undefined })
+
+      it('counts that record as any other of the asker’s, whether the answer shows no source or cites it', async () => {
+        for (const citations of [[], citing(NOT_LABELLED)]) {
+          const rows = [plain, read({ citations, sourcesRead: both })]
+          expect(hiddenOf(await asker(rows))).to.deep.equal(LOST)
+          // What the agent read stays the agent's.
+          expect(hiddenOf(await asker(rows, knownFor([NOT_LABELLED])))).to.equal(undefined)
+        }
+      })
+
+      it('leaves the answer out of a model’s history once the asker cannot open that record', async () => {
+        setConversationRepository({ listRedactedRecordIds: async () => [], sourcesReadOf: async () => new Map() } as never)
+        const told = async (citations: unknown[], opens: string[]) => {
+          const known = knownFor(opens)
+          const rows = [plain, read({ citations, sourcesRead: both })]
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known)).at(-1)?.content
+        }
+        for (const citations of [[], citing(NOT_LABELLED)]) {
+          expect(await told(citations, [])).to.equal('')
+          expect(await told(citations, [NOT_LABELLED])).to.equal(answer().content)
+        }
+      })
     })
 
     it('hides it when the asker attached that file or named it with @, or it cites a record the run did not read so', async () => {

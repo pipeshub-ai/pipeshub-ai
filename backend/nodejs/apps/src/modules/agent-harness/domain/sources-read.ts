@@ -26,6 +26,11 @@ export interface SourcesRead {
    * found, so the asker's own answer is judged without them (`readAsAgent`). Another person's is judged by them all.
    */
   asAgent?: boolean;
+  /**
+   * Those of `recordIds` that the run itself never read: an earlier turn had, which a memory or a skill it was given was
+   * learned in. They say nothing of whom the run read as, so `asAgent` is not said of them (`readAsAgent`).
+   */
+  told?: string[];
   /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
   within?: KnowledgeScope;
 }
@@ -126,7 +131,11 @@ class Collector {
   merge(other: SourcesRead | undefined): void {
     if (other === undefined) return;
     this.readBy(other.asAgent === true);
-    for (const id of other.recordIds) this.add(id);
+    const told = new Set(other.told ?? []);
+    for (const id of other.recordIds) {
+      if (told.has(id)) this.told.add(id);
+      else this.add(id);
+    }
     if (!other.complete) this.complete = false;
   }
 
@@ -134,10 +143,13 @@ class Collector {
     const sorted = [...new Set([...this.ids, ...this.told])].sort();
     if (sorted.length === 0 && this.complete) return undefined;
     const asAgent = this.asAgent && this.ids.size > 0;
+    const recordIds = sorted.slice(0, MAX_SOURCES_READ);
+    const told = recordIds.filter((id) => !this.ids.has(id));
     return {
-      recordIds: sorted.slice(0, MAX_SOURCES_READ),
+      recordIds,
       complete: this.complete && sorted.length <= MAX_SOURCES_READ,
       ...(asAgent && { asAgent }),
+      ...(told.length > 0 && { told }),
     };
   }
 }
@@ -237,17 +249,23 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     value.complete === true &&
     recordIds.length === value.recordIds.length &&
     recordIds.length <= MAX_SOURCES_READ;
+  const told = Array.isArray(value.told)
+    ? value.told.filter((id): id is string => typeof id === 'string')
+    : [];
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
     ...(value.asAgent === true && { asAgent: true }),
+    ...(told.length > 0 && { told }),
   };
 }
 
 /** What a stored `sourcesRead` says its run read as a service agent (`SourcesRead.asAgent`); undefined when none. */
 export function readAsAgent(value: unknown): ReadonlySet<string> | undefined {
   const read = parseSourcesRead(value);
-  return read?.asAgent === true ? new Set(read.recordIds) : undefined;
+  if (read?.asAgent !== true) return undefined;
+  const told = new Set(read.told ?? []);
+  return new Set(read.recordIds.filter((id) => !told.has(id)));
 }
 
 /** `value` as another person's copy keeps it: their run read as the agent for them, not for the copy's owner. */
