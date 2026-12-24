@@ -9,7 +9,7 @@ already returned; no issue costs an extra call.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -67,18 +67,36 @@ class WorkFieldIds:
 
     sprint: tuple[str, ...] = ()
     story_points: tuple[str, ...] = ()
+    # (field id, the site's name for it), for the fields above that the list names; what answers call a field.
+    names: tuple[tuple[str, str], ...] = field(default=(), compare=False)
 
     def custom_fields(self) -> list[str]:
         return [*self.sprint, *self.story_points]
 
+    def name_of(self, field_id: str) -> str | None:
+        return next((name for fid, name in self.names if fid == field_id), None)
 
-def work_field_ids(fields_list: object) -> WorkFieldIds:
-    """Read from the answer of GET /field (Cloud v3 or Data Center v2)."""
-    rows = [f for f in fields_list if isinstance(f, dict)] if isinstance(fields_list, list) else []
+
+def work_field_ids(fields_list: object) -> WorkFieldIds | None:
+    """Read from the answer of GET /field (Cloud v3 or Data Center v2); None when that answer is not a list of objects.
+
+    A row that is not an object may be the site's story point field, so a list holding one says nothing about which
+    fields the site has: reading it as "none" would publish a declaration without ``points``.
+    """
+    if not isinstance(fields_list, list) or not all(isinstance(f, dict) for f in fields_list):
+        return None
+    rows = fields_list
     found = custom_field_ids_by_key(rows, (SPRINT_KEY, STORY_POINTS_KEY))
+    wanted = {*found.get(SPRINT_KEY, ()), *found.get(STORY_POINTS_KEY, ())}
+    names = {
+        str(row.get("id") or row.get("key")): row["name"].strip()
+        for row in rows
+        if str(row.get("id") or row.get("key")) in wanted and isinstance(row.get("name"), str) and row["name"].strip()
+    }
     return WorkFieldIds(
         sprint=tuple(found.get(SPRINT_KEY, ())),
         story_points=tuple(found.get(STORY_POINTS_KEY, ())),
+        names=tuple(sorted(names.items())),
     )
 
 
