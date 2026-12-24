@@ -803,6 +803,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/domain/sources-read.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/sources-given.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/agent-access.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/question-sources.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/admission-http.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/agent-definition.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/actor-authority/mongo.ts",
