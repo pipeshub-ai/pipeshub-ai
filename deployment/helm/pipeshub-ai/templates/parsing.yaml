@@ -224,6 +224,7 @@ spec:
               mountPath: /root/.local
             {{- /* appEnv names the etcd client certificate and the root-key file; both live here as on the app pods. */}}
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
             {{- with .Values.volumeMounts }}
@@ -287,6 +288,7 @@ spec:
       {{- end }}
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         - name: app-logs

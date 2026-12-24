@@ -110,12 +110,11 @@ check_startup_limits() {
 }
 check_startup_limits
 
-# CPU ticks (user + system, including reaped children) used by a process and all its live descendants; empty
-# when it is gone. Descendants count because a service may sit in a wrapper while a child does the work.
-cpu_ticks() {
+# process_tree <pid>: "<pid> <cpu ticks> <start time>" for the process, then each of its descendants; nothing once it is gone.
+process_tree() {
     # The command name may contain spaces and parentheses, so cut up to the last ") " before splitting fields.
     cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^\([0-9]*\) (.*) \(.*\)/\1 \2/' | awk -v root="$1" '
-        { ppid[$1] = $3; t[$1] = $13 + $14 + $15 + $16 }
+        { ppid[$1] = $3; t[$1] = $13 + $14 + $15 + $16; st[$1] = $21 }
         END {
             if (!(root in t)) exit
             mark[root] = 1
@@ -123,9 +122,20 @@ cpu_ticks() {
                 grew = 0
                 for (p in ppid) if (!(p in mark) && (ppid[p] in mark)) { mark[p] = 1; grew = 1 }
             } while (grew)
-            for (p in mark) sum += t[p]
-            print sum
+            print root, t[root], st[root]
+            for (p in mark) if (p != root) print p, t[p], st[p]
         }'
+}
+
+# start_time <pid>: when the process started (/proc/<pid>/stat field 22); a new process given a reused PID has another.
+start_time() {
+    awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$1/stat" 2>/dev/null || true
+}
+
+# CPU ticks (user + system, including reaped children) used by a process and all its live descendants; empty
+# when it is gone. Descendants count because a service may sit in a wrapper while a child does the work.
+cpu_ticks() {
+    process_tree "$1" | awk '{ sum += $2 } END { if (NR) print sum }'
 }
 
 # wait_ready <name> <pid> <health url>: 0 once the URL answers, 1 if the process died, hung or took too long.
@@ -422,15 +432,66 @@ start_extraction() {
     wait_ready "Extraction service" "$EXTRACTION_PID" "http://localhost:${EXTRACTION_PORT}/health"
 }
 
-check_process() {
-    local pid=$1
-    local name=$2
-    
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        log "WARNING: $name (PID: $pid) is not running!"
-        return 1
+# Restarts back off as a container runtime's do: the first comes at the next check, then each waits twice as long as the
+# one before, up to RESTART_MAX_S; a service that stayed up RESTART_RESET_S since its last start starts over.
+RESTART_BASE_S=20
+RESTART_MAX_S=300
+RESTART_RESET_S=600
+declare -A RESTART_TRIES=() RESTART_NOT_BEFORE=() RESTART_STARTED=()
+
+# signal_tree <signal> <"pid start time" lines>: sends the signal to each listed process that still has its start time
+# (once a process exits, its PID can go to another one); fails when none of them is left.
+signal_tree() {
+    local sig=$1 p start left=1
+    while read -r p start; do
+        if [ -n "$start" ] && [ "$(start_time "$p")" = "$start" ]; then
+            kill "-$sig" "$p" 2>/dev/null || true
+            left=0
+        fi
+    done <<<"$2"
+    return "$left"
+}
+
+# stop_child <pid>: SIGTERM to the process and its tree, parent first, then SIGKILL to whatever of it is left once
+# DRAIN_WAIT_S has passed. The tree is read before the SIGTERM: a worker that outlives its parent is no longer its
+# descendant, and could keep the port. Each process gets SIGTERM itself, as a child whose parent does not pass it on
+# would otherwise hold the stop for the whole drain wait.
+stop_child() {
+    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S)) tree
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+    tree=$(process_tree "$pid" | cut -d' ' -f1,3)
+    signal_tree TERM "$tree" || return 0
+    while [ "$SECONDS" -lt "$until" ]; do
+        signal_tree 0 "$tree" || return 0
+        sleep 0.5
+    done
+    signal_tree KILL "$tree
+$(process_tree "$pid" | cut -d' ' -f1,3)" || true
+}
+
+# keep_running <name> <pid variable> <start function>: restart the service if it is not running and its backoff is over.
+# A restart that does not come back healthy never ends the monitor (errexit does not apply inside an `if` condition), and
+# a process it left running is stopped first, so the next try does not meet it on its port.
+keep_running() {
+    local name=$1 pid_var=$2 start=$3 pid tries delay
+    pid=${!pid_var}
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+    tries=${RESTART_TRIES[$pid_var]:-0}
+    if [ "$tries" -gt 0 ] && [ $((SECONDS - ${RESTART_STARTED[$pid_var]:-$SECONDS})) -ge "$RESTART_RESET_S" ]; then tries=0; fi
+    if [ "$SECONDS" -lt "${RESTART_NOT_BEFORE[$pid_var]:-0}" ]; then return 0; fi
+    log "WARNING: $name (PID: $pid) is not running!"
+    delay=$RESTART_MAX_S
+    if [ "$tries" -lt 16 ] && [ $((RESTART_BASE_S << tries)) -lt "$delay" ]; then delay=$((RESTART_BASE_S << tries)); fi
+    RESTART_TRIES[$pid_var]=$((tries + 1))
+    if "$start"; then
+        RESTART_STARTED[$pid_var]=$SECONDS
+    else
+        # Not "up since a good start" any more: only a start that comes up again may reset the backoff.
+        unset 'RESTART_STARTED[$pid_var]'
+        stop_child "${!pid_var}"
+        log "ERROR: $name did not come back healthy; next try in ${delay}s"
     fi
-    return 0
+    RESTART_NOT_BEFORE[$pid_var]=$((SECONDS + delay))
 }
 
 # Durable agent runs drain on SIGTERM (finish the boundary, commit, yield) and
@@ -547,12 +608,8 @@ run_parsing_role() {
         sleep "$CHECK_INTERVAL" &
         TICK_PID=$!
         wait "$TICK_PID" || true
-        if ! check_process "$DOCLING_PID" "Docling"; then
-            start_docling
-        fi
-        if ! check_process "$PARSING_PID" "Parsing"; then
-            start_parsing
-        fi
+        keep_running "Docling" DOCLING_PID start_docling
+        keep_running "Parsing" PARSING_PID start_parsing
     done
 }
 
@@ -679,56 +736,31 @@ while true; do
     wait "$IDLE_PID" || true
     IDLE_PID=""
     
-    if ! check_process "$NODEJS_PID" "Node.js"; then
-        start_nodejs
+    keep_running "Node.js" NODEJS_PID start_nodejs
+    if [ -n "$SLACKBOT_PID" ]; then
+        keep_running "Slack Bot" SLACKBOT_PID start_slackbot
     fi
-    
-    if [ -n "$SLACKBOT_PID" ] && ! check_process "$SLACKBOT_PID" "Slack Bot"; then
-        start_slackbot
+    keep_running "Embedding" EMBEDDING_PID start_embedding
+    keep_running "Docling" DOCLING_PID start_docling
+    keep_running "Indexing" INDEXING_PID start_indexing
+    keep_running "Connector" CONNECTOR_PID start_connector
+    keep_running "Query" QUERY_PID start_query
+    if [ "$KH_READ_COUNT" -gt 0 ]; then
+        keep_running "Knowledge Hub read service" KH_READ_PID spawn_kh_read
     fi
-
-    if ! check_process "$EMBEDDING_PID" "Embedding"; then
-        start_embedding
+    if harness_worker_enabled; then
+        keep_running "Agent harness worker" AGENT_HARNESS_WORKER_PID start_agent_harness_worker
     fi
-    
-    if ! check_process "$DOCLING_PID" "Docling"; then
-        start_docling
+    if model_gateway_enabled; then
+        keep_running "Model gateway" MODEL_GATEWAY_PID start_model_gateway
     fi
-    
-    if ! check_process "$INDEXING_PID" "Indexing"; then
-        start_indexing
+    if paid_calls_enabled; then
+        keep_running "Paid-call endpoint" PAID_CALLS_PID spawn_paid_calls
     fi
-    
-    if ! check_process "$CONNECTOR_PID" "Connector"; then
-        start_connector
-    fi
-    
-    if ! check_process "$QUERY_PID" "Query"; then
-        start_query
-    fi
-
-    if [ "$KH_READ_COUNT" -gt 0 ] && ! check_process "$KH_READ_PID" "Knowledge Hub read service"; then
-        spawn_kh_read
-    fi
-
-    if harness_worker_enabled && ! check_process "$AGENT_HARNESS_WORKER_PID" "Agent harness worker"; then
-        start_agent_harness_worker
-    fi
-
-    if model_gateway_enabled && ! check_process "$MODEL_GATEWAY_PID" "Model gateway"; then
-        start_model_gateway
-    fi
-
-    if paid_calls_enabled && ! check_process "$PAID_CALLS_PID" "Paid-call endpoint"; then
-        spawn_paid_calls
-    fi
-
     if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
-        if [ "$RUN_LOCAL_PARSING" = "true" ] && ! check_process "$PARSING_PID" "Parsing"; then
-            start_parsing
+        if [ "$RUN_LOCAL_PARSING" = "true" ]; then
+            keep_running "Parsing" PARSING_PID start_parsing
         fi
-        if ! check_process "$EXTRACTION_PID" "Extraction"; then
-            start_extraction
-        fi
+        keep_running "Extraction" EXTRACTION_PID start_extraction
     fi
 done

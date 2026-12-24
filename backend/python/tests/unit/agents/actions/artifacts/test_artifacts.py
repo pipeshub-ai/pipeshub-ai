@@ -16,7 +16,7 @@ from neo4j.exceptions import ServiceUnavailable
 from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
 from app.agent_loop_lib.tools.base import ToolOutput
 from app.agents.actions.artifacts.artifacts import ArtifactManager
-from app.config.constants.arangodb import OriginTypes
+from app.config.constants.arangodb import Connectors, OriginTypes
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
@@ -321,7 +321,9 @@ def _record_graph(
     graph.get_record_by_id = AsyncMock(return_value=record)
     graph.get_user_by_user_id = AsyncMock(return_value={"_key": "ukey-1"})
     graph.get_edge = AsyncMock(return_value={"role": "READER"} if has_edge else None)
-    graph.get_document = AsyncMock(return_value={"_key": "conn-1", "name": "Bucket", "type": "S3", "isActive": True})
+    # The record's connector ("conn-1"), of the type its source name names: the link rule reads the app.
+    own = getattr(getattr(record, "connector_name", None), "value", getattr(record, "connector_name", None))
+    graph.get_document = AsyncMock(return_value={"_key": "conn-1", "name": "Files", "type": own or "S3", "isActive": True})
     access = (access or InMemoryRecordAccess()).user("user-1", "org-1")
     if record is not None:
         access.record(record.id, record.org_id, isDeleted=getattr(record, "is_deleted", False))
@@ -337,6 +339,7 @@ def _upload_record(**overrides) -> SimpleNamespace:
         "external_record_id": "doc-1", "record_name": "salaries.xlsx",
         "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x", "hide_weburl": False,
         "record_type": RecordType.FILE, "is_placeholder": False, "connector_id": "conn-1",
+        "connector_name": Connectors.GOOGLE_DRIVE,
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -598,6 +601,53 @@ class TestRecordDownloadLinksAreRemembered:
         assert body["file_name"] == "salaries.xlsx"
         blob.get_record_page_url.assert_awaited_once_with("rec-1")
         blob.get_download_url.assert_not_awaited()
+
+    @pytest.mark.parametrize(("connector", "link"), [
+        ("ONEDRIVE", "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only%20-%20Layoffs/plan.docx"),
+        ("SHAREPOINT ONLINE", "https://contoso.sharepoint.com/sites/hr/Shared%20Documents/Board%20Only%20-%20Layoffs/p.docx"),
+        ("DROPBOX", "https://www.dropbox.com/home/Board%20Only%20-%20Layoffs/plan.docx"),
+        (None, "https://drive.example/Board%20Only%20-%20Layoffs/x"),
+    ])
+    @pytest.mark.parametrize("shape", [{}, {"record_type": RecordType.TICKET}, {"preview_renderable": False}])
+    async def test_a_source_link_that_may_spell_folders_is_never_given(
+        self, connector: str | None, link: str, shape: dict,
+    ) -> None:
+        """A reader granted the file only must not learn the folders above it: not from the link, nor from a refusal's."""
+        record = _upload_record(origin=OriginTypes.CONNECTOR, weburl=link, connector_name=connector, **shape)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True), blob_store=_connector_blob())
+
+        success, payload = _unpack(await manager.get_record_download_url(record_id="rec-1"))
+
+        assert "Board%20Only" not in payload
+        body = json.loads(payload)
+        assert "source_url" not in body and "source_url" not in str(body)
+        assert success is (not shape)
+        if success:
+            assert body["download_url"] == "https://app.example/record/rec-1"
+
+    @pytest.mark.parametrize("connector", [None, "NEW_CONNECTOR"])
+    async def test_a_parsed_record_with_no_known_source_gives_no_source_link(self, connector: str | None) -> None:
+        """The graph's parser reads a missing or unknown connectorName as the knowledge base, which keeps its link;
+        the stored name decides the link, so a folder-spelling link is still left out."""
+        from app.models.entities import FileRecord
+
+        link = "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only%20-%20Layoffs/plan.docx"
+        base = {
+            "_key": "rec-1", "orgId": "org-1", "recordName": "plan.docx", "recordType": "FILE",
+            "externalRecordId": "doc-1", "version": 1, "origin": "CONNECTOR", "connectorId": "conn-1",
+            "mimeType": "application/pdf", "webUrl": link, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }
+        if connector is not None:
+            base["connectorName"] = connector
+        record = FileRecord.from_arango_record({"_key": "rec-1", "orgId": "org-1", "name": "plan.docx", "isFile": True}, base)
+        graph = _record_graph(record=record, acl_access=True)
+        graph.get_document = AsyncMock(return_value={"_key": "conn-1", "type": "OneDrive", "isActive": True})
+        manager, _ = _make_manager(graph_provider=graph, blob_store=_connector_blob())
+
+        success, payload = _unpack(await manager.get_record_download_url(record_id="rec-1"))
+
+        assert success is True
+        assert "Board%20Only" not in payload and "source_url" not in json.loads(payload)
 
     async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
         """A link the record hides (an object-store console link) never reaches the model."""

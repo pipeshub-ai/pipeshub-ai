@@ -2,9 +2,11 @@
 {{- include "pipeshub-ai.validateRequiredSecrets" . }}
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
+{{- include "pipeshub-ai.validateStoreTls" . }}
 {{- include "pipeshub-ai.validateMessageBroker" . }}
 {{- include "pipeshub-ai.validateRedisBroker" . }}
 {{- include "pipeshub-ai.brokerUpgradeCheck" . }}
+{{- include "pipeshub-ai.renameCheck" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -289,6 +291,7 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
             {{- if .Values.parsing.enabled }}
             {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
             {{- end }}
@@ -453,6 +456,7 @@ spec:
       {{- end }}
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
         {{- if .Values.parsing.enabled }}
         {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
         {{- end }}

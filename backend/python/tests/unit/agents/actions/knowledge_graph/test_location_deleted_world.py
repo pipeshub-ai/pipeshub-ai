@@ -1,5 +1,6 @@
-"""The unreadable-records property for the folder trail: a record's trail is the trail it has in the world where every node the reader cannot
-read is deleted. A hidden parent neither shortens it nor changes it (review S3 R1-1).
+"""The unreadable-records property for the folder trail: a record's trail is the trail it has in the world where no node the reader
+cannot read ever existed, each such node's children hanging from its parents. A hidden parent neither shortens it nor changes it
+(review S3 R1-1), and a hidden folder between two readable ones is as if it were not there (the record-fields hidden-existence twins).
 
 The provider is an in-memory graph at its interface (``get_record_parent_adjacency``, ``check_access``), building the
 adjacency as the store providers do: the seeds, their record parents, the groups and apps their BELONGS_TO chains
@@ -42,12 +43,38 @@ class Graph:
             self.group_types[nid] = group_type
 
     def without_unreadable(self, keep: set[str]) -> Graph:
-        """The same graph with every non-app node the reader cannot read deleted (``keep`` stays: the seeds)."""
+        """The same graph with every non-app node the reader cannot read deleted, and its edges with it (``keep`` stays:
+        the seeds). Kept for the cases where that world and the spliced one agree."""
         alive = {n for n, k in self.kinds.items() if k == "app" or n in self.readable or n in keep}
         return Graph(
             kinds={n: k for n, k in self.kinds.items() if n in alive},
             names={n: v for n, v in self.names.items() if n in alive},
             parents={n: [(via, p) for via, p in ps if p in alive] for n, ps in self.parents.items() if n in alive},
+            readable=set(alive), group_types={n: t for n, t in self.group_types.items() if n in alive},
+            apps=dict(self.apps),
+        )
+
+    def spliced(self, keep: set[str]) -> Graph:
+        """The same graph as if every non-app node the reader cannot read had never existed (``keep`` stays: the
+        seeds): each such node's children hang from its parents instead, by the edge a node of that kind is reached by."""
+        alive = {n for n, k in self.kinds.items() if k == "app" or n in self.readable or n in keep}
+        via_of = {"record": "nodeRelations", "recordGroup": "belongsTo", "app": "belongsTo"}
+
+        def parents_of(n: str, seen: frozenset[str]) -> list[tuple[str, str]]:
+            out: list[tuple[str, str]] = []
+            for via, p in self.parents.get(n, ()):
+                if p in seen or p not in self.kinds:
+                    continue
+                if p in alive:
+                    out.append((via, p))
+                else:
+                    out.extend((via_of[self.kinds[q]], q) for _, q in parents_of(p, seen | {p}))
+            return list(dict.fromkeys(out))
+
+        return Graph(
+            kinds={n: k for n, k in self.kinds.items() if n in alive},
+            names={n: v for n, v in self.names.items() if n in alive},
+            parents={n: parents_of(n, frozenset({n})) for n in alive},
             readable=set(alive), group_types={n: t for n, t in self.group_types.items() if n in alive},
             apps=dict(self.apps),
         )
@@ -82,7 +109,7 @@ async def _shown(g: Graph, rid: str) -> list[str] | None:
 
 
 async def _same_as_deleted_world(g: Graph, rid: str) -> tuple[list[str] | None, list[str] | None]:
-    return await _shown(g, rid), await _shown(g.without_unreadable({rid}), rid)
+    return await _shown(g, rid), await _shown(g.spliced({rid}), rid)
 
 
 async def test_an_unreadable_record_parent_does_not_hide_a_readable_group() -> None:
@@ -111,6 +138,26 @@ async def test_a_shared_folder_under_an_unshared_one_is_its_own_top() -> None:
     assert shown == deleted
     assert "My stuff" not in (shown or [])
     assert shown == ["Drive", "Shared folder"]
+
+
+async def test_a_folder_under_a_hidden_one_keeps_the_readable_folders_above_it() -> None:
+    """App -> R (readable) -> H (hidden) -> Q (readable) -> S. The trail is R, then Q: H is as if it were not there,
+    the same trail as in the world with no H at all."""
+    g = Graph()
+    g.node("A", "app", "Drive")
+    g.node("R", "record", "Team", ("belongsTo", "A"))
+    g.node("H", "record", "Private", ("nodeRelations", "R"))
+    g.node("Q", "record", "Shared folder", ("nodeRelations", "H"))
+    g.node("S", "record", "s.pdf", ("nodeRelations", "Q"))
+    g.readable = {"R", "Q", "S"}
+    without = Graph()
+    without.node("A", "app", "Drive")
+    without.node("R", "record", "Team", ("belongsTo", "A"))
+    without.node("Q", "record", "Shared folder", ("nodeRelations", "R"))
+    without.node("S", "record", "s.pdf", ("nodeRelations", "Q"))
+    without.readable = {"R", "Q", "S"}
+    shown, spliced = await _same_as_deleted_world(g, "S")
+    assert shown == spliced == await _shown(without, "S") == ["Drive", "Team", "Shared folder"]
 
 
 async def test_a_trail_cut_off_from_its_app_still_starts_at_the_app() -> None:

@@ -5556,6 +5556,33 @@ describe('Enterprise Search Controller', () => {
       expect(body.searchResponse.records[0].linkedRecords).to.deep.equal(linked)
     })
 
+    it('saves a record and its hits without the searcher\'s provenance (their own folder trail among it)', async () => {
+      // Provenance is worked out per reader when a saved search is read; the copy that is saved never holds it.
+      const handler = search(createMockAppConfig())
+      const trail = 'Box / Ops Drive / Board Restructuring'
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [{ content: 't', chunkIndex: 0, metadata: { recordId: 'rec1', location: trail, author: { name: 'x' } } }],
+          records: [{ _key: 'rec1', recordName: 'Thread', location: trail, author: { name: 'x' }, sourceCreatedAtTimestamp: 1 }],
+        },
+      } as any)
+      const insertMany = sinon.stub(Citation, 'insertMany').resolves([{ _id: new mongoose.Types.ObjectId() }] as any)
+      const save = sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
+        return this
+      })
+      const req = createMockRequest({ body: { query: 'test search', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const savedSearch: any = save.firstCall.thisValue
+      expect(JSON.parse(savedSearch.records.get('rec1'))).to.deep.equal({ _key: 'rec1', recordName: 'Thread' })
+      for (const call of insertMany.getCalls()) expect(JSON.stringify(call.args[0])).to.not.contain('Board Restructuring')
+      expect(JSON.stringify(savedSearch)).to.not.contain('Board Restructuring')
+    })
+
     it('should handle search with records array in response', async () => {
       const handler = search(createMockAppConfig())
 
