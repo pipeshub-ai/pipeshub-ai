@@ -182,6 +182,8 @@ def test_install_sh_keeps_the_old_key_readable_and_writes_the_component_keys() -
 
 _PROXY_TOKENS = ("DOCKER_PROXY_TOKEN", "DOCKER_PROXY_BROKER_TOKEN")
 _BASE_COMPOSE = REPO / "deployment" / "docker-compose" / "docker-compose.yml"
+# Overlays read over the base file (``docker compose -f docker-compose.yml -f <overlay>``).
+_OVERLAYS = ("docker-compose.sandbox-legacy.yml", "docker-compose.podman.yml")
 
 
 def _services_of(path: Path) -> dict[str, Any]:
@@ -199,7 +201,7 @@ def test_the_socket_proxy_and_each_caller_share_a_generated_token(path: Path) ->
                if isinstance(svc, dict) and "tcp://docker-socket-proxy" in " ".join(map(str, svc.get("environment") or []))]
     if not isinstance(proxy, dict) and not callers:
         return
-    overlay = (path.parent.name == "e2e" or path.name == "docker-compose.sandbox-legacy.yml"
+    overlay = (path.parent.name == "e2e" or path.name in _OVERLAYS
                or str(path.relative_to(REPO)) in edition_defaults.compose_overlays_extra())
     base = _services_of(_BASE_COMPOSE) if overlay else {}
     proxy_env = _env(proxy or {}) | _env(base.get("docker-socket-proxy") or {})

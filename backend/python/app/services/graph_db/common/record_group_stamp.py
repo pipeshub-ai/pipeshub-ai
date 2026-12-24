@@ -15,7 +15,7 @@ from app.utils.wrap_coroutines import wrap_coroutines
 
 GENERIC_RECORD_WRITERS = (
     "ensure_nodes", "create_node_if_absent", "update_node_if_match", "update_node_if_unchanged", "update_node_fields_if",
-    "update_node_fields_if_match", "update_nodes_fields_if_match", "compare_and_set_record_fields",
+    "update_node_fields_if_match", "update_nodes_fields_if_match", "compare_and_set_record_fields", "compare_and_set_nodes",
 )
 _RECORDS = "records"
 

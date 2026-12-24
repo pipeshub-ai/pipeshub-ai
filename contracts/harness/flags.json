@@ -156,7 +156,9 @@
           "value": "",
           "renders": "docker",
           "presets": {
-            "values-local.yaml": "local"
+            "values-k3s.yaml": "off",
+            "values-local.yaml": "local",
+            "values-openshift.yaml": "off"
           }
         },
         "composeVariants": {
@@ -2623,6 +2625,11 @@
       "name": "DOCKER_PROXY_LOG_LEVEL",
       "kind": "env",
       "reason": "tuning from main (#3782): the Docker policy proxy's log level"
+    },
+    {
+      "name": "DOCKER_PROXY_LOG_DRIVER",
+      "kind": "env",
+      "reason": "tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list"
     },
     {
       "name": "DOCKER_PROXY_TOKEN",

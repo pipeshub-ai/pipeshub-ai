@@ -259,7 +259,8 @@ def test_every_indexing_role_call_site_passes_sdk_retries() -> None:
             ok = isinstance(value, ast.Name) and value.id in {"INDEXING_SDK_RETRIES", "sdk_retries"}
             if not ok:
                 offenders.append(f"{relative}:{node.lineno}")
-    assert seen >= 12, f"the scan found only {seen} indexing call sites; it has stopped seeing them"
+    # 11: the CSV and Excel parsers' table calls resolve their model in one place (app/services/paid_calls/table_sites.py).
+    assert seen >= 11, f"the scan found only {seen} indexing call sites; it has stopped seeing them"
     assert not offenders, "pass sdk_retries=INDEXING_SDK_RETRIES at these indexing call sites:\n" + "\n".join(offenders)
 
 

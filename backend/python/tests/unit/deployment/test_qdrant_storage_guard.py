@@ -600,7 +600,10 @@ def _compose_copy() -> str:
 
 
 def _compose_files() -> list[Path]:
-    return sorted(p for p in (REPO / "deployment").rglob("docker-compose*.yml") if "qdrant/qdrant" in p.read_text())
+    # The one-click platform templates (deployment/platforms/generate.py) are Compose files under other names.
+    platforms = [REPO / "deployment/platforms/compose.yaml", *(REPO / "deployment/platforms").rglob("*/*.yaml")]
+    files = {*(REPO / "deployment").rglob("docker-compose*.yml"), *platforms}
+    return sorted(p for p in files if "qdrant/qdrant" in p.read_text())
 
 
 def _qdrant_with_a_volume(path: Path) -> dict | None:
@@ -649,11 +652,17 @@ def test_every_compose_qdrant_on_a_named_volume_runs_the_guard() -> None:
         assert isinstance(command, list) and command[:2] == ["bash", "-c"], f"{rel}: qdrant does not run the guard"
         assert command[2] == _compose_copy(), f"{rel}: the guard differs from {GUARD.relative_to(REPO)}"
         assert command[3] == "qdrant-storage-guard" and command[4:] in (["./qdrant"], ["./entrypoint.sh"]), rel
-        env = [e for e in svc["environment"] if str(e).startswith("PIPESHUB_QDRANT_STORAGE_VERSION=")]
+        environment = svc["environment"]
+        if isinstance(environment, dict):  # Compose takes the mapping and the list syntax alike
+            environment = [f"{k}={v}" for k, v in environment.items()]
+        env = [e for e in environment if str(e).startswith("PIPESHUB_QDRANT_STORAGE_VERSION=")]
         assert env == ["PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}"], rel
         covered.append(rel)
     assert "deployment/docker-compose/docker-compose.yml" in covered
     assert "deployment/docker-compose/docker-compose.prod-legacy.yml" in covered
+    assert "deployment/platforms/dokploy/docker-compose.yml" in covered
+    assert "deployment/platforms/coolify/pipeshub.yaml" in covered
+    assert "deployment/platforms/compose.yaml" in covered
 
 
 def test_the_base_file_keeps_qdrant_under_the_init() -> None:

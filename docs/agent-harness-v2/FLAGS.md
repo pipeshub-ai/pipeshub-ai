@@ -713,6 +713,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `DOCKER_PROXY_PORT` | env | address from main (#3782): the Docker policy proxy's listen port (docker mode only) |
 | `DOCKER_PROXY_UPSTREAM` | env | address from main (#3782): the Docker daemon the policy proxy forwards to (docker mode only) |
 | `DOCKER_PROXY_LOG_LEVEL` | env | tuning from main (#3782): the Docker policy proxy's log level |
+| `DOCKER_PROXY_LOG_DRIVER` | env | tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list |
 | `DOCKER_PROXY_TOKEN` | env | credential (SEC-A-04): the app's legacy executor's credential at the Docker policy proxy; unset on the compatibility profile (R51-COMPAT, ADR-OPS-07), the executor calls without one, as main did |
 | `AGENT_HARNESS_INTERNAL_PORT` | env | address (H6): the port on which Node alone serves /api/v1/agent-harness/internal/* (default 3002); never published; AGENT_HARNESS_STATE_URL points at it |
 | `AGENT_HARNESS_INTERNAL_HOST` | env | address (H6): the host Node's internal listener binds (default 0.0.0.0, for Compose's sandbox plane; Helm binds 127.0.0.1) |
