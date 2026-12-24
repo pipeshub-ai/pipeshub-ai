@@ -1467,7 +1467,8 @@ etcd:
   # which `helm template` and GitOps tools render anew each time. The server certificate needs the names
   # <release fullname>-etcd and localhost, and the address 127.0.0.1. Use a CA that issues nothing else: etcd lets in
   # any client certificate it signed. Each role takes its own Secret.
-  # - server: extended key usage serverAuth and clientAuth (etcd's own probes present it as a client certificate).
+  # - server: extended key usage serverAuth and clientAuth, or none listed (etcd's own probes present it as a
+  #   client certificate).
   # - app: CN pipeshub-ai, clientAuth. sandboxBroker: CN sandbox-broker, clientAuth. etcd's role-based auth, which the
   #   app turns on, takes the user name from the CN.
   tls:

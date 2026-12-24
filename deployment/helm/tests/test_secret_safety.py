@@ -316,6 +316,16 @@ class SameInputsSameOutput(unittest.TestCase):
                  if "secret" in v]
         self.assertIn("123", names)
 
+    def test_secret_names_yaml_reads_as_other_types_stay_strings(self) -> None:
+        rendered = docs(*BASE, "--set", "etcd.enabled=true", "--set", "config.kvStoreType=etcd",
+                        "--set", "etcd.tls.existingSecrets.server=true", "--set", "etcd.tls.existingSecrets.app=123",
+                        "--set", "etcd.tls.existingSecrets.sandboxBroker=null-broker")
+        mounted = [v["secret"]["secretName"] for spec in pods(rendered).values()
+                   for v in spec.get("volumes", []) if "secret" in v and v["name"] == "etcd-tls"]
+        self.assertIn("true", mounted)
+        self.assertIn("123", mounted)
+        self.assertTrue(all(isinstance(name, str) for name in mounted), mounted)
+
     def test_part_of_the_etcd_set_is_refused(self) -> None:
         done = helm(*BASE, "--set", "etcd.enabled=true", "--set", "etcd.tls.existingSecrets.server=a")
         self.assertIn("needs all of server, app and sandboxBroker", done.stderr)
@@ -471,6 +481,17 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
         app = {"mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}
         self.assertEqual(helm(*given).returncode, 0, helm(*given).stderr)
         self.assertEqual(self.live(app, *given).returncode, 0)
+        self.assertNotEqual(self.live({**app, "mysec.mongodb-password": "other"}, *given).returncode, 0)
+
+    def test_a_single_application_user_keeps_its_password_key_and_counts_in_the_check(self) -> None:
+        user = ["--set", "mongodb.auth.username=app", "--set", "mongodb.auth.database=es"]
+        shared = docs(*NO_PASSWORDS, *EXISTING, *store_refs("mysec"), *user)
+        self.assertEqual(ref(env_of(shared)["MONGO_PASSWORD"]), ("mysec", "mongodb-password"))
+        given = [*NO_PASSWORDS, *EXISTING, *user, "--set", "redis.auth.password=r",
+                 "--set", "mongodb.auth.rootPassword=root-pw", "--set", "mongodb.auth.password=app-pw"]
+        app = {"mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}
+        done = self.live(app, *given)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotEqual(self.live({**app, "mysec.mongodb-password": "other"}, *given).returncode, 0)
 
 

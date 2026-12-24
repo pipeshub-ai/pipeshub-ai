@@ -510,7 +510,7 @@ password is given to the subchart and no live Secret contradicts it, or when the
 {{- end -}}
 {{- $given := and (not .existingSecret) .password -}}
 {{- $agree := and $appValue (eq $appValue $storeValue) -}}
-{{- /* With mongodb.auth.usernames the app may log in as one of those users: their passwords count too. */ -}}
+{{- /* With MongoDB custom users the app may log in as one of them: their passwords count too. */ -}}
 {{- if .usernames -}}
 {{- if .password -}}{{- $given = not .existingSecret -}}{{- end -}}
 {{- $users := list -}}

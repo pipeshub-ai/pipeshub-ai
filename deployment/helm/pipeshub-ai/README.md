@@ -844,15 +844,17 @@ Argo CD does not stop this change, and would delete the Secret when it prunes th
 run the two commands, and only then sync the change.
 
 When you go back to inline values, pass the `secretKey` the app runs now. Left empty, the chart takes whatever its
-`<release fullname>-secrets` holds, which after `existingSecrets` can be an older key.
-
-If that Secret was kept and holds an older key, the upgrade refuses the running one. Once the app no longer reads it:
+`<release fullname>-secrets` holds, which after `existingSecrets` can be an older key. If that Secret still holds a
+different key, the upgrade is refused. Once the app no longer reads it:
 
 1. Save a copy: `kubectl get secret <release fullname>-secrets --namespace <namespace> -o yaml > old-secret.yaml`
 2. Make sure nothing stored is still encrypted with its key.
 3. Delete that Secret only, not the PersistentVolumeClaims:
    `kubectl delete secret <release fullname>-secrets --namespace <namespace>`
 4. Upgrade with the running `secretKey` and store passwords.
+
+Do not pass the old key as `secretKeyPrevious` to get past the check: images up to 1.3 do not read
+`SECRET_KEY_PREVIOUS`, and newer ones would keep trying a key nothing needs.
 
 ## Uninstall and reinstall
 

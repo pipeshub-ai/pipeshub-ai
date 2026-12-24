@@ -51,7 +51,8 @@ class RenameDecision(unittest.TestCase):
         (chart / "templates" / "probe.yaml").write_text(
             '{{- if not .Values.allowRename }}\n'
             '{{- $olds := include "pipeshub-ai.renameCheck.olds" (dict "found" .Values.found "fullname" .Values.fullname) }}\n'
-            '{{- include "pipeshub-ai.renameCheck.fail" (dict "olds" $olds "fullname" .Values.fullname "release" "rel") }}\n'
+            '{{- $app := include "pipeshub-ai.renameCheck.appOld" (dict "found" .Values.found "fullname" .Values.fullname) }}\n'
+            '{{- include "pipeshub-ai.renameCheck.fail" (dict "olds" $olds "app" $app "fullname" .Values.fullname "release" "rel") }}\n'
             '{{- end }}\n'
             "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe\n",
             encoding="utf-8")
@@ -86,6 +87,20 @@ class RenameDecision(unittest.TestCase):
         out = self.render(found)
         self.assertIn("secretKey", out.stderr)
         self.assertNotIn("older-app-secrets", out.stderr)
+
+    def test_rr_1_the_key_is_copied_from_the_app_secret_not_a_list_of_prefixes(self) -> None:
+        found = [{"name": "old-app", "role": "app"}, {"name": "older-app-qdrant", "role": "qdrant"}]
+        out = self.render(found)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("Secret old-app-secrets", out.stderr)
+        self.assertNotIn(",older-app-secrets", out.stderr)
+
+    def test_rr_1_a_store_rename_names_no_secret_from_its_prefix(self) -> None:
+        found = [{"name": FULLNAME, "role": "app"}, {"name": "old-app-zookeeper", "role": "zookeeper"}]
+        out = self.render(found)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("old-app-secrets", out.stderr)
+        self.assertIn("reads SECRET_KEY from", out.stderr)
 
     def test_rr_1_one_renamed_store_alone_fails(self) -> None:
         found = [{"name": FULLNAME, "role": "app"}, {"name": "old-app-zookeeper", "role": "zookeeper"}]
