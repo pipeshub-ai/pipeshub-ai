@@ -8,8 +8,6 @@ connectors read no access from their source, so they stay open to the whole comp
 either way, and personal connectors are owner-only in both editions.
 """
 
-import time
-import weakref
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -22,9 +20,6 @@ from app.connectors.core.registry.connector_builder import ConnectorScope
 # Written by the Node backend once it has checked the licence key: {"allowed": bool, "until": ISO time or null, ...}.
 PERMISSION_SYNC_LICENCE_KEY = "/services/licence/permissionSync"
 LICENCE_MAX_AGE_SECONDS = 300
-# The answer per config service, with when it was read. The config cache keeps no entry for a missing key, so without
-# this every permission write (several per record) would read the store while no licence is configured.
-_licence_answers: "weakref.WeakKeyDictionary[ConfigurationService, tuple[float, bool]]" = weakref.WeakKeyDictionary()
 
 OPEN_CONNECTOR_TYPES = frozenset(c.value for c in (
     Connectors.S3, Connectors.MINIO, Connectors.CLOUDFLARE_R2, Connectors.GCS, Connectors.AZURE_BLOB, Connectors.AZURE_FILES,
@@ -61,25 +56,22 @@ class AccessLimitOwed(RuntimeError):
     the limit is set before the next transaction or at the end of the run."""
 
 
+class LicenceNotCheckedError(RuntimeError):
+    """The Node backend has not checked the licence yet (it does at its start). Neither answer is safe: "licensed" would
+    copy access without a key, "not licensed" would limit a licensed install's connectors."""
+
+
 async def permission_sync_licensed(config_service: ConfigurationService) -> bool:
-    """Whether the install is licensed, read at most once per ``LICENCE_MAX_AGE_SECONDS`` (a missing key included).
-    Licensed means no key at all, or ``{"allowed": true}``; any other stored value (not a dict, or ``allowed`` not
-    exactly ``true``) is not licensed. A failed read raises and is not remembered: answered as "no key", it would
-    count as licensed and copy source access again. An ``until`` already behind the clock is not licensed either."""
-    now = time.monotonic()
-    answer = _licence_answers.get(config_service)
-    if answer is not None and now - answer[0] <= LICENCE_MAX_AGE_SECONDS:
-        return answer[1]
+    """Whether the install is licensed, from the config cache, at most ``LICENCE_MAX_AGE_SECONDS`` old (a change by the
+    Node backend drops the cached value at once). Only ``{"allowed": true}`` with an ``until`` still ahead is licensed;
+    any other stored value is not. A failed read raises, and so does a missing answer (``LicenceNotCheckedError``):
+    callers retry, as they do while the store is down."""
     value = await config_service.get_config(
         PERMISSION_SYNC_LICENCE_KEY, use_cache=True, raise_on_error=True, max_age_seconds=LICENCE_MAX_AGE_SECONDS
     )
-    # shortcut: only a missing key means licensed, so nothing changes before licence keys exist; the major release
-    # that turns the check on makes a missing key mean "not licensed". A value that is there but malformed is not.
-    licensed = value is None or (
-        isinstance(value, dict) and value.get("allowed") is True and not _until_passed(value.get("until"))
-    )
-    _licence_answers[config_service] = (now, licensed)
-    return licensed
+    if value is None:
+        raise LicenceNotCheckedError("The licence has not been checked yet; the backend does so when it starts")
+    return isinstance(value, dict) and value.get("allowed") is True and not _until_passed(value.get("until"))
 
 
 def _until_passed(until: object) -> bool:
@@ -148,7 +140,7 @@ def personal_cap_reached(created_by: str, apps_of_type: list[dict]) -> bool:
 
 
 # Written at connectors start-up for the Node licence check (N1): whether this install uses what a licence key pays
-# for. Once licence enforcement is on, Node keeps the first answer and gives the install its upgrade grace when it is.
+# for. Node keeps the first answer and gives the install its upgrade grace when it is.
 INSTALL_AFFECTED_KEY = "/services/licence/affected"
 
 

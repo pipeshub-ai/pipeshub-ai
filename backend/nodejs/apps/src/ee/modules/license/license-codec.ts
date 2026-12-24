@@ -48,6 +48,8 @@ const MESSAGES: Record<LicenseErrorReason, string> = {
     "This license is for a different web address than this server's",
   WRONG_INSTALL:
     'This license is bound to an installation, and this installation has no install ID yet or a different one. Use the license PipesHub issued for this installation.',
+  CLOCK_AHEAD:
+    'This license has not ended, but this installation last checked its license at a later time than the server clock shows now, so the clock was probably wrong then. Check the server clock, stop PipesHub, delete the stored value /services/licence/clock, and start it again.',
 };
 
 /** A 400 whose code (`HTTP_LICENSE_<REASON>`) names the reason, so a client can word it in its own language. */

@@ -150,7 +150,7 @@ export const daysLeftUntil = (iso: string, now: Date): number =>
 
 /**
  * When permission sync stops because the key in force runs out, once that is close; else null. Only when that key
- * turns permission sync on and its own grace is the stop: with enforcement on, the upgrade grace can outlast it, and
+ * turns permission sync on and its own grace is the stop: the upgrade grace can outlast it, and
  * then the upgrade grace's notice speaks once the key is out of force. Says nothing about other keys installed;
  * `syncEndingFor` checks those.
  */

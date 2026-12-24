@@ -3,16 +3,18 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
-import { licenseNow, seatsInForce, type LicenseStore } from './license.service';
+import { SEAT_WARNING_MS } from './license-policy';
+import {
+  licenseNow,
+  publishPermissionSync,
+  SEAT_LIMIT_KEY,
+  seatsInForce,
+  storedOverSince,
+  type LicenseStore,
+} from './license.service';
 import { isUnlimitedSeats, type LicenseSeats } from './license.types';
 
-/** When the install first went over its seats: `{ overSince: string | null }`. */
-export const SEAT_LIMIT_KEY = '/services/licence/seats';
-
-/** Admins are warned this long after the install goes over; then new users are refused. */
-export const SEAT_WARNING_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const SEAT_WARNING_MS = SEAT_WARNING_DAYS * DAY_MS;
 
 /**
  * Service accounts are identities for agents, not people, so they hold no
@@ -30,11 +32,11 @@ export interface SeatLimit {
   over: number;
   /** When it first went over; null when within. */
   overSince: string | null;
-  /** When new users start being refused: `overSince` plus SEAT_WARNING_DAYS. */
+  /** When new users start being refused and the paid features stop: `overSince` plus SEAT_WARNING_DAYS. */
   refuseFrom: string | null;
   /** Whole days, rounded up, until `refuseFrom`; 0 once refusing, null when within. */
   daysLeft: number | null;
-  /** New users are refused now; those already here keep working. */
+  /** New users are refused and the paid features are off now; those already here keep working. */
   refusing: boolean;
 }
 
@@ -42,12 +44,12 @@ export interface SeatLimit {
 export function seatLimitState(
   seats: LicenseSeats | null,
   used: number,
-  storedOverSince: Date | null,
+  since: Date | null,
   now: Date,
 ): SeatLimit | null {
   if (seats === null || isUnlimitedSeats(seats)) return null;
   const over = Math.max(0, used - seats);
-  const overSince = over > 0 ? (storedOverSince ?? now) : null;
+  const overSince = over > 0 ? (since ?? now) : null;
   const refuseFrom = overSince
     ? new Date(overSince.getTime() + SEAT_WARNING_MS)
     : null;
@@ -63,16 +65,10 @@ export function seatLimitState(
   };
 }
 
-const storedOverSince = (stored: unknown): Date | null => {
-  const value = (stored as { overSince?: unknown } | null)?.overSince;
-  const at = typeof value === 'string' ? new Date(value) : null;
-  return at && !Number.isNaN(at.getTime()) ? at : null;
-};
-
 /**
  * Works out the seat state and stores when the install first went over,
  * clearing it once back within (or once nothing limits seats), so going over
- * again starts a new warning. People are counted only when seats are capped.
+ * again starts a new warning and paid features that stopped come back. People are counted only when seats are capped.
  */
 export async function checkSeats(
   store: LicenseStore,
@@ -88,6 +84,8 @@ export async function checkSeats(
   const overSince = state?.overSince ?? null;
   if (overSince !== (storedOverSince(stored)?.toISOString() ?? null)) {
     await store.write(SEAT_LIMIT_KEY, { overSince });
+    // Back within: the connectors get their answer now, not at the next periodic check.
+    if (overSince === null) await publishPermissionSync(store, () => clock);
   }
   return state;
 }

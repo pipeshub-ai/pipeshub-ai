@@ -10,9 +10,9 @@ import { checkLicense, LicenseError } from './license-codec';
 import {
   CLOCK_ROLLBACK_TOLERANCE_MS,
   grantedFeatures,
-  LICENSE_ENFORCED,
   licenseGrants,
   PERMISSION_SYNC_FEATURE,
+  SEAT_WARNING_MS,
   UPGRADE_GRACE_MS,
 } from './license-policy';
 import {
@@ -23,6 +23,7 @@ import {
 } from './license-state';
 import {
   INSTALL_ID,
+  isUnlimitedSeats,
   type LicenseEvaluation,
   type LicensePayload,
   type LicenseStatus,
@@ -34,7 +35,7 @@ import {
 export const LICENSE_FILES_KEY = '/services/licence/files';
 /** Read by the Python connectors (`permission_sync_gate.py`); they act on `allowed` and a passed `until`. */
 export const PERMISSION_SYNC_LICENCE_KEY = '/services/licence/permissionSync';
-/** When enforcement first ran here, and whether the install was using paid features then: an `UpgradeRecord`. */
+/** When the license check first ran here, and whether the install was using paid features then: an `UpgradeRecord`. */
 export const UPGRADE_KEY = '/services/licence/upgrade';
 /** Written by the Python connectors at start-up (`permission_sync_gate.install_affected`): `{ affected: boolean, ... }`. */
 export const INSTALL_AFFECTED_KEY = '/services/licence/affected';
@@ -47,9 +48,11 @@ export const INSTALL_ID_KEY = '/services/licence/installId';
  * all, remove it, then start them: a replica still running keeps the time it already gave out.
  */
 export const CLOCK_KEY = '/services/licence/clock';
+/** When the install first went over its seats (`checkSeats`): `{ overSince: string | null }`. */
+export const SEAT_LIMIT_KEY = '/services/licence/seats';
 
 /**
- * Saved at the first start with enforcement on. `affected` is the first
+ * Saved at the first license check. `affected` is the first
  * answer the connectors give after that, kept from then on: an install that
  * was not using paid features at the upgrade gets no grace by adding them later.
  */
@@ -105,7 +108,7 @@ export interface LicenseStatusView {
   /** The license in force, or for an expired install the one that ended last. */
   license: LicenseView | null;
   upcoming: LicenseView | null;
-  /** Null while no license has ever started here: the connectors then behave as before licenses existed. */
+  /** Null only until the first check, moments after the first start: the connectors wait for it. */
   permissionSync: PermissionSyncAnswer | null;
   /** Installed files that do not count here: the signature, the trusted key, the install or the web address does not match. */
   ignored: number;
@@ -113,7 +116,7 @@ export interface LicenseStatusView {
   hadDevelopmentKey: boolean;
   /** Whether any installed key that runs here, ended included, was bought: a paid install gets no development key. */
   hadPurchasedKey: boolean;
-  /** Set once enforcement is on: when the upgrade grace ends (null when none is given), and whether the install needed it. */
+  /** Null until the first check. When the upgrade grace ends (null when none is given), and whether the install needed it. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
 }
 
@@ -254,6 +257,39 @@ async function saveMark(
   return outcome.wrote;
 }
 
+/**
+ * How far license time runs ahead of the server clock: 0 unless by more than CLOCK_ROLLBACK_TOLERANCE_MS, as after a
+ * check made while the clock was wrong. What license time decides then comes this much earlier by the server clock.
+ */
+export async function licenseClockLead(
+  store: LicenseStore,
+  clock: Date = new Date(),
+): Promise<number> {
+  const lead = (await licenseNow(store, clock)).getTime() - clock.getTime();
+  return lead > CLOCK_ROLLBACK_TOLERANCE_MS ? lead : 0;
+}
+
+const DATE_FIELDS = new Set([
+  'startDate',
+  'endDate',
+  'graceEndsAt',
+  'until',
+  'endsAt',
+  'keyDate',
+  'overSince',
+  'refuseFrom',
+]);
+
+/** An answer for people, its dates moved to when they come by the server clock. For answers only: never stored, never decided from. */
+export const byServerClock = <T>(answer: T, leadMs: number): T =>
+  leadMs === 0
+    ? answer
+    : (JSON.parse(JSON.stringify(answer), (field, value: unknown) =>
+        DATE_FIELDS.has(field) && typeof value === 'string'
+          ? new Date(Date.parse(value) - leadMs).toISOString()
+          : value,
+      ) as T);
+
 /** `store.update`, or for a store without one, a read and a write in two steps. */
 export async function updateLicenseKey(
   store: LicenseStore,
@@ -314,10 +350,32 @@ export async function seatsInForce(
   return evaluate(valid, now).effective?.payload.seats ?? null;
 }
 
+/** When the install went over its seats, as stored; null when within. */
+export function storedOverSince(stored: unknown): Date | null {
+  const value = (stored as { overSince?: unknown } | null)?.overSince;
+  const at = typeof value === 'string' ? new Date(value) : null;
+  return at && !Number.isNaN(at.getTime()) ? at : null;
+}
+
+/** The license in force, or null once the install has been over its seats for SEAT_WARNING_DAYS: its paid features then stop. */
+async function featureLicense(
+  store: LicenseStore,
+  evaluation: LicenseEvaluation,
+  now: Date,
+): Promise<VerifiedLicense | null> {
+  const license = evaluation.effective;
+  if (!license || isUnlimitedSeats(license.payload.seats)) return license;
+  const over = storedOverSince(await store.read(SEAT_LIMIT_KEY));
+  return over && now.getTime() - over.getTime() >= SEAT_WARNING_MS
+    ? null
+    : license;
+}
+
 /**
  * Whether the license in force here (active, expiring or in grace) turns on
  * `feature`. False with none: no license, one past its grace, or only one dated
- * ahead. Unlike permission sync, no upgrade grace applies.
+ * ahead; and once the install has been over its seats too long. Unlike
+ * permission sync, no upgrade grace applies.
  */
 export async function featureLicensed(
   store: LicenseStore,
@@ -326,7 +384,7 @@ export async function featureLicensed(
 ): Promise<boolean> {
   const now = await licenseNow(store, clock);
   const { valid } = await loadLicenses(store, now);
-  const license = evaluate(valid, now).effective;
+  const license = await featureLicense(store, evaluate(valid, now), now);
   return license !== null && licenseGrants(license.payload, feature);
 }
 
@@ -352,65 +410,30 @@ export function upgradeGraceEnd(upgrade: UpgradeRecord): Date | null {
 }
 
 /**
- * What the licenses alone decide, or null while none has ever started here
- * (none installed, or only valid ones dated ahead, with nothing stored). A
- * pending evaluation after a license stopped counting (an installed file no
- * longer verifies, or an answer is already stored, as when the file that
- * stopped verifying was replaced under its id) denies sync rather than leaving
- * that license's answer in place while its renewal waits.
- */
-function licenseAnswer(
-  evaluation: LicenseEvaluation,
-  installed: number,
-  valid: number,
-  answerStored: boolean,
-): PermissionSyncAnswer | null {
-  if (installed === 0) return null;
-  if (evaluation.status === 'pending' && valid === installed && !answerStored)
-    return null;
-  const license = evaluation.effective;
-  if (!license || !licenseGrants(license.payload, PERMISSION_SYNC_FEATURE)) {
-    return { allowed: false, until: null, status: evaluation.status };
-  }
-  return {
-    allowed: true,
-    until: license.graceEndsAt.toISOString(),
-    status: evaluation.status,
-  };
-}
-
-/**
- * The answer for the connectors, or null to write nothing.
- * - Enforcement off (`upgrade` null): the licenses decide once one has
- *   started; before that the key stays missing, which the connectors read as
- *   licensed, as before licenses existed.
- * - Enforcement on: through the upgrade grace, allowed whatever the licenses
- *   say, until the later of the grace end and the licenses' own `until`: a
- *   license (a trial, say) only ever extends access, never shortens the grace.
- *   After the grace, the licenses decide, and no license means not allowed.
+ * The answer for the connectors: allowed while the license (null when none is
+ * in force, or its paid features stopped) turns permission sync on, or while
+ * the upgrade grace runs, until the later of the two ends. So a license (a
+ * trial, say) only ever extends the grace, never shortens it.
  */
 export function permissionSyncAnswer(
-  evaluation: LicenseEvaluation,
-  installed: number,
-  valid: number,
-  answerStored: boolean,
-  upgrade: UpgradeRecord | null = null,
-  now: Date = new Date(),
-): PermissionSyncAnswer | null {
-  const byLicense = licenseAnswer(evaluation, installed, valid, answerStored);
-  if (!upgrade) return byLicense;
-  const graceEnd = upgradeGraceEnd(upgrade);
-  if (!graceEnd || now.getTime() >= graceEnd.getTime()) {
-    return (
-      byLicense ?? { allowed: false, until: null, status: evaluation.status }
-    );
-  }
-  const licenseUntil = byLicense?.allowed ? byLicense.until : null;
-  const until =
-    licenseUntil !== null && Date.parse(licenseUntil) > graceEnd.getTime()
-      ? licenseUntil
-      : graceEnd.toISOString();
-  return { allowed: true, until, status: evaluation.status };
+  status: LicenseStatus,
+  license: VerifiedLicense | null,
+  upgrade: UpgradeRecord,
+  now: Date,
+): PermissionSyncAnswer {
+  const ends = [
+    license && licenseGrants(license.payload, PERMISSION_SYNC_FEATURE)
+      ? license.graceEndsAt
+      : null,
+    upgradeGraceEnd(upgrade),
+  ].flatMap((end) => (end && end > now ? [end.getTime()] : []));
+  return ends.length === 0
+    ? { allowed: false, until: null, status }
+    : {
+        allowed: true,
+        until: new Date(Math.max(...ends)).toISOString(),
+        status,
+      };
 }
 
 const viewOf = (license: VerifiedLicense | null): LicenseView | null =>
@@ -443,7 +466,7 @@ const readUpgrade = async (
 export const AFFECTED_REPORT_SKEW_MS = 5 * 60 * 1000;
 
 /**
- * The upgrade record, made at the first check with enforcement on. Its
+ * The upgrade record, made at the first license check. Its
  * `affected` is filled in once, from the first answer the connectors give for
  * this boot. `true` (the grace stands) is taken from any report; `false` only
  * from one checked at or after the upgrade, so a report left from an earlier
@@ -510,20 +533,19 @@ export async function licenseStatus(
   const now = await licenseNow(store, clock);
   const { files, valid } = await loadLicenses(store, now);
   const evaluation = evaluate(valid, now);
-  // Only enforcement writes the record, so with it off this is null.
   const upgrade = await readUpgrade(store);
   return {
     status: evaluation.status,
     license: viewOf(evaluation.effective ?? evaluation.latest),
     upcoming: viewOf(evaluation.upcoming),
-    permissionSync: permissionSyncAnswer(
-      evaluation,
-      files.length,
-      valid.length,
-      isStored(await store.read(PERMISSION_SYNC_LICENCE_KEY)),
-      upgrade,
-      now,
-    ),
+    permissionSync:
+      upgrade &&
+      permissionSyncAnswer(
+        evaluation.status,
+        await featureLicense(store, evaluation, now),
+        upgrade,
+        now,
+      ),
     ignored: files.length - valid.length,
     hadDevelopmentKey: valid.some((l) => l.payload.type === 'development'),
     hadPurchasedKey: valid.some((l) => l.payload.type === 'pro'),
@@ -537,9 +559,6 @@ export async function licenseStatus(
 const sameAnswer = (stored: unknown, answer: PermissionSyncAnswer): boolean =>
   JSON.stringify(stored) === JSON.stringify(answer);
 
-const isStored = (stored: unknown): boolean =>
-  stored !== null && stored !== undefined;
-
 let publishing: Promise<unknown> = Promise.resolve();
 
 /**
@@ -550,30 +569,27 @@ let publishing: Promise<unknown> = Promise.resolve();
 export function publishPermissionSync(
   store: LicenseStore,
   now: () => Date = () => new Date(),
-  enforced: boolean = LICENSE_ENFORCED,
-): Promise<PermissionSyncAnswer | null> {
+): Promise<PermissionSyncAnswer> {
   const pass = publishing.then(async () => {
     const clock = now();
-    const { files, valid } = await loadLicenses(store, clock);
+    const { valid } = await loadLicenses(store, clock);
     let at = await licenseNow(store, clock);
-    // Only once a key is installed or the licence is enforced: until then an install that never had a key writes
-    // nothing. Enforced, the upgrade grace is counted in licence time too, so it needs the mark: without one, a
+    // With no key installed too: the upgrade grace is counted in licence time, so it needs the mark. Without one, a
     // first start with the clock read far ahead would date the grace there, and a clock set back would bring an
     // ended grace back. When another replica saved a later mark first, this check decides from that mark, never
     // from its own older time.
-    if ((files.length > 0 || enforced) && !(await saveMark(store, at, clock)))
+    if (!(await saveMark(store, at, clock)))
       at = await licenseNow(store, clock);
-    const upgrade = enforced ? await upgradeRecord(store, at) : null;
+    const upgrade = await upgradeRecord(store, at);
     const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
+    const evaluation = evaluate(valid, at);
     const answer = permissionSyncAnswer(
-      evaluate(valid, at),
-      files.length,
-      valid.length,
-      isStored(stored),
+      evaluation.status,
+      await featureLicense(store, evaluation, at),
       upgrade,
       at,
     );
-    if (answer && !sameAnswer(stored, answer)) {
+    if (!sameAnswer(stored, answer)) {
       // Only over the answer this pass read: one another replica wrote since is newer than this pass's decision.
       await updateLicenseKey(store, PERMISSION_SYNC_LICENCE_KEY, (current) =>
         JSON.stringify(current) === JSON.stringify(stored) ? answer : undefined,
@@ -646,7 +662,19 @@ async function installOne(
     }
     // The install-only rules (issued ahead of the clock, already ended) at license time, not the candidate's own dates.
     const at = licenseTime(now, null, others);
-    checkLicense(input, at);
+    try {
+      checkLicense(input, at);
+    } catch (error) {
+      // Ended by license time only: say that the time is wrong, not the key.
+      if (
+        error instanceof LicenseError &&
+        error.reason === 'EXPIRED' &&
+        candidate.endDate > clock &&
+        at.getTime() - clock.getTime() > CLOCK_ROLLBACK_TOLERANCE_MS
+      )
+        throw new LicenseError('CLOCK_AHEAD');
+      throw error;
+    }
     if (neverInForce(candidate, others, at))
       throw new LicenseError('NEVER_IN_FORCE');
     // shortcut: serialized in this process only, so two processes installing at the same moment can still lose
