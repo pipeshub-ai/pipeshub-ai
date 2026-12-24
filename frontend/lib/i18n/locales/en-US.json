@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "Agents you create or can use show up here. To create one, select New agent.",
       "searchPlaceholder": "Search agents…",
       "searchLabel": "Search agents",
+      "awaitingConfirmation": "Service account agents waiting for an admin to confirm their tools:",
       "closeSearch": "Close search",
       "noSearchMatchesTitle": "No agents match your search",
       "noSearchMatchesDescription": "Try a different search."
@@ -4551,6 +4552,8 @@
         "confirming": "Disabling..."
       },
       "disabledSearchNotice": "Records from this connector stay searchable, with the access they had when you disabled it. Changes to sharing in {{source}} won't reach PipesHub until you enable it again. To remove the records, delete the connector.",
+      "disabledHiddenNotice": "Records from this connector will be hidden from search, chat, the Knowledge Hub and the API until you enable it again. Nothing is deleted.",
+      "disabledForSaveHiddenNotice": "Records from this connector stay searchable for 30 minutes while you save. If it is still off after that, they are hidden from search, chat, the Knowledge Hub and the API until you enable it again. Nothing is deleted.",
       "fullSync": {
         "disabledTooltip": "Stop the running sync before starting a full sync"
       },
@@ -4803,7 +4806,22 @@
         "syncInterval": "Sync interval",
         "syncIntervalHelper": "Set how often {{name}} data is refreshed",
         "removeInstance": "Remove connector instance",
-        "removeInstanceDescription": "Permanently remove this connector instance and stop syncing its data. This cannot be undone."
+        "removeInstanceDescription": "Permanently remove this connector instance and stop syncing its data. This cannot be undone.",
+        "recordsWhenOff": {
+          "title": "When this connector is off",
+          "label": "What happens to this connector's records while it is off",
+          "intro": "Choose what people can still find from this connector while it is turned off.",
+          "keep": {
+            "label": "Keep records searchable",
+            "description": "Records stay in search, chat and the Knowledge Hub with the access they had when the connector was turned off. Sharing changes in {{source}} don't reach PipesHub until you turn it on again."
+          },
+          "hide": {
+            "label": "Hide records",
+            "description": "Turning the connector off hides its records at once. If {{source}} stops accepting the connector's sign-in, its records stay searchable for 24 hours, then are hidden until someone signs in again. Turning it off only to save configuration changes hides them only after 30 minutes. Nothing is deleted, and turning it on shows them again."
+          },
+          "adminOnly": "Only an admin can change this for a team connector.",
+          "saveError": "Couldn't save this setting. Try again."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Records selected",
@@ -5525,6 +5543,7 @@
           "personal": "Each person uses their own",
           "personalHint": "People sign in with their own credentials and get only the access those have.",
           "shared": "One shared credential for everyone",
+          "sharedPeopleNotice": "Everyone who uses this server, through any agent, sees what this credential's account can see, including its lists of people and groups.",
           "sharedHint": "You add it once, below. Everyone acts with its access."
         },
         "advanced": "Advanced",
@@ -7142,7 +7161,9 @@
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
         "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
-        "seatsChanged": "Seats changed. The new key is installed.",
+        "seatsChanged": "Seats changed.",
+        "seatsGoDown": "The number of users goes down to {{seats}} on {{date}}. Until then you keep the seats you paid for.",
+        "seatsHint": "More users: the difference for the rest of the period is charged now. Fewer users: starts at the next renewal, with no credit.",
         "manageSubscription": "Manage subscription",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {
@@ -7500,6 +7521,13 @@
     "reconnectOAuth": "Reconnect",
     "reauthenticateCta": "Re-authenticate",
     "agentCredentialScopeCallout": "These credentials are stored for the agent, not for individual users. Anyone who uses this agent shares them when this toolset runs.",
+    "agentCredentialPersonalSignInWarning": "If you sign in with a person's own account, everyone who uses this agent can read what that account can, including private channels and direct messages. Use an app or bot credential where the service offers one.",
+    "agentPeopleListsNotice": "Tools that list people, members, groups or access requests are not added with an action. Everyone who uses this agent sees those lists as the connected account, so add them one at a time only if that is intended.",
+    "agentToolsConfirmWaitingAdmin": "No admin has confirmed this agent's tools yet, so its tools that list people are held. Review its tools and credentials, then confirm.",
+    "agentToolsConfirmWaitingMember": "No admin has confirmed this agent's tools yet, so its tools that list people are held until an admin does.",
+    "agentToolsConfirmButton": "Confirm tools",
+    "agentToolsConfirmed": "Tools confirmed",
+    "agentToolsConfirmFailed": "Couldn't confirm the tools",
     "agentCredentialsFieldsHeading": "Agent credentials",
     "credentialUpdateHint": "The agent is authenticated. Enter new values and save to update stored credentials.",
     "availableToolsHeading": "Available tools ({{count}})",
@@ -9370,7 +9398,7 @@
         "unknown": "Couldn't be checked right now. Re-check to try again.",
         "reason": {
           "code_execution_off": "Code execution is off on this server, so coding engines have no sandbox. Follow the fix below to turn it on, or ask whoever runs your server.",
-          "no_sandbox_broker": "This server runs code without the sandbox broker, and coding engines need it.",
+          "no_sandbox_broker": "The sandbox broker isn't set up on this server, and coding engines need it.",
           "needs_engine_sandbox": "Needs the engine sandbox first.",
           "broker_unreachable": "Couldn't reach the sandbox broker. Re-check to try again. If coding engines were never set up on this server, whoever runs it turns them on with ./install.sh --enable-engines.",
           "broker_unreachable_short": "Couldn't reach the sandbox broker. Re-check to try again."
@@ -10558,7 +10586,8 @@
         "notAttachment": "These files are in the sandbox's folder for code to use. They are not attached to your next message.",
         "tooLarge": "Too large: up to 100 MiB a file, 512 MiB an upload and 2 GiB in the workspace.",
         "refusedPath": "These files can't go there: a name some computers can't use (such as CON, or one that ends in a dot), an engine's settings folder, or a path that leaves the workspace.",
-        "failed": "Could not add the files to the workspace. Try again."
+        "failed": "Could not add the files to the workspace. Try again.",
+        "ownerChanging": "This chat's workspace is being set up for you as its new owner; the previous owner's files will not be in it. Wait a few minutes, then try again. If it still fails after an hour, ask whoever runs PipesHub for your organization to check it."
       },
       "engine": {
         "heading": "Coding engine for this chat",

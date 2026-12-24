@@ -1968,14 +1968,17 @@ export interface ConversationRepository {
     orgId: string,
     userId: string,
   ): Promise<Array<{ sessionId: string; shared: boolean }>>;
-  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. */
+  /**
+   * The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer
+   * holds a share of them; the ids moved. In a transaction, a session another transfer moved first is not among them.
+   */
   transferOwners(
     orgId: string,
     ids: readonly string[],
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number>;
+  ): Promise<string[]>;
   /** Marks the sessions deleted with their erasure asked for at `at` (an earlier request's time stands); how many there were. */
   markDeletedForErasure(
     orgId: string,

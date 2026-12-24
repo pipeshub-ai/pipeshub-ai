@@ -201,7 +201,10 @@ from app.schema.node_schema_registry import (
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.featureflag.platform_settings import is_kh_scope_listing_enabled
 from app.services.graph_db import edge_effects
-from app.services.graph_db.common.app_visibility import cypher_app_not_deleting
+from app.services.graph_db.common.app_visibility import (
+    cypher_app_not_deleting,
+    cypher_app_served,
+)
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
@@ -389,6 +392,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     refuse_key_field,
     requested_scope_ids,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j import kh_scope
 from app.services.graph_db.neo4j.explorer import Neo4jExplorerMixin
 from app.services.graph_db.neo4j.index_retirement import (
@@ -2041,7 +2045,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         # dict.fromkeys preserves order while de-duplicating the sources.
         collections = dict.fromkeys(
-            [*NODE_SCHEMA_REGISTRY, *RECORD_TYPE_COLLECTION_MAPPING.values(), *extra_node_collections()]
+            [*NODE_SCHEMA_REGISTRY, *RECORD_TYPE_COLLECTION_MAPPING.values(), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS]
         )
 
         for collection in collections:
@@ -2111,7 +2115,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # Collections a build adds (app.edition.extra_node_collections), with the indexes it declares. A node keeps its
         # key as `id` here (`_arango_to_neo4j_node`), so a declared `_key` is indexed as `id`. The name carries a digest of
         # the exact field list: `IF NOT EXISTS` also matches by name, and joined names alone can collide.
-        for collection, declared in extra_node_collections().items():
+        for collection, declared in {**extra_node_collections(), **MEMORY_NODE_COLLECTIONS}.items():
             label = collection_to_label(collection)
             for fields in declared:
                 props = ["id" if f == "_key" else f for f in fields]
@@ -11451,6 +11455,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE ((size($source_ids) = 0 AND coalesce(app.isHidden, false) = false)
                    OR app.id IN $source_ids)
               AND NOT app.id IN $exclude_app_ids
+              // Only a connector the gate serves (not deleting, not hidden while off), so hidden ones take no search slots
+              AND {cypher_app_served("app")}
               // The request org's apps only (cypher_app_in_org: for an unstamped app, linked to that org alone),
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__
@@ -23817,6 +23823,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
             "webUrl": _cypher_shown_weburl(node_var),
+            # A link the node hides is withheld from the row (``answered_link``), so the flag travels with it.
+            "hideWeburl": f"{node_var}.hideWeburl",
+            # The record's own source name: the link rule checks it against its app (``keeps_source_link``).
+            "connectorName": f"{node_var}.connectorName",
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"coalesce({node_var}.isInternal, false)",
             "isPlaceholder": f"coalesce({node_var}.isPlaceholder, false)",
@@ -24026,7 +24036,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         question goes through it.
         """
         keep = f"u, {carry}" if carry else "u"
-        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_not_deleting('gatedApp')}"
+        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_served('gatedApp')}"
                 f" AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})")
         scan_max = GATE_GRANTEE_SCAN_MAX
         return f"""
@@ -24067,13 +24077,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
         WHERE {cypher_app_in_org('kh_linkedApp', org)} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
-          AND {cypher_app_not_deleting("kh_linkedApp")}
+          AND {cypher_app_served("kh_linkedApp")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
         WHERE kh_limitedApp.accessLimit IS NOT NULL AND {cypher_user_in_org('u', org)}
           AND {cypher_app_in_org("kh_limitedApp", org)}
-          AND {cypher_app_not_deleting("kh_limitedApp")}
+          AND {cypher_app_served("kh_limitedApp")}
           AND {_cypher_limit_admits("kh_limitedApp", "u")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps
@@ -26682,6 +26692,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                    lambda: self._kh_v3_name_matches(org_id, search, state=state, transaction=None))
                 if transaction is None else self._kh_v3_name_matches(org_id, search, state=state, transaction=transaction)
             )
+        elif not start_is_app and flatten and filters.get("search_query"):
+            name_matches = await self._kh_v3_names_below(
+                start_id, app_id, org_id, filters["search_query"], max_depth, state=state, transaction=transaction)
 
         def stub_way(v: str, reached: str) -> str:
             """Whether a readable node lies below the stub ``v`` by the browse rule: a path of hierarchy hops, each of which passes it, ending at a
@@ -26867,7 +26880,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (kh_x:Record|RecordGroup {id: kh_pid})
             RETURN collect(kh_x) AS kh_placed
         }"""
-        if name_matches is not None:
+        if name_matches is not None and start_is_app:
             scope = self._kh_v3_name_first_scope(state=state)
         elif start_is_app and flatten:
             # A RECORD_GROUP_LEVEL group wins inside its scope. The walk still
@@ -27367,6 +27380,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if split:
                 walk_below = f"""{LISTED.format(name="rawNodes")}
             WITH app, start, rawNodes"""
+            elif name_matches is not None:
+                # A name search: the walk below, read from each match up to the start instead of from the start down to
+                # every node, each step under the same rule, so it lists the same nodes. It stops at the start. The end
+                # is compared after: bound in the pattern, the planner may walk down from it.
+                walk_below = f"""CALL (app, start, appOpensEverything, fromApp) {{
+                UNWIND $kh_candidates AS kh_cid
+                {_cypher_by_id("kh_n", "Record|RecordGroup", "kh_cid")}
+                WITH app, start, appOpensEverything, fromApp, kh_n
+                WHERE EXISTS {{ MATCH (kh_n)
+                  ((ca)<-[kh_rd:NODE_RELATION]-(pa)
+                   WHERE kh_rd.relationshipType {hierarchy} AND ca <> start
+                     AND ({child_rule("ca", "pa")})
+                  ){depth} (kh_top) WHERE kh_top = start }}
+                RETURN collect(DISTINCT kh_n) AS rawNodes
+            }}
+            WITH app, start, fromApp, appOpensEverything, rawNodes"""
             else:
                 walk_below = f"""OPTIONAL MATCH (start)
                   ((pa)-[kh_rd:NODE_RELATION]->(ca)
@@ -27772,26 +27801,60 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return page
 
     async def _kh_v3_name_matches(
-        self, org_id: str, search: str, *, state: bool, transaction: str | None,
+        self, org_id: str, search: str, *, state: bool, transaction: str | None, app_id: str | None = None,
     ) -> list[str] | None:
         """The org's live records and groups whose name holds ``search``, read as
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
-        Any connector may list them: the walks, not the connectorId, place a node."""
+        Any connector may list them: the walks, not the connectorId, place a node.
+        ``app_id`` keeps to that connector's, for a walk that passes no other's."""
         name = "kh_c.khSortName" if state else "coalesce(kh_c.name, kh_c.recordName, kh_c.groupName)"
         binds = name_query_params(search)
         file = f" OR {cypher_file_name(name, 'kh_c.id')}" if "kh_ext" in binds else ""
         rows = await self._kh_query(f"""
         MATCH (kh_c:Record|RecordGroup)
-        WHERE kh_c.orgId = $org_id
+        WHERE kh_c.orgId = $org_id{"" if app_id is None else " AND kh_c.connectorId = $app_id"}
           AND NOT {self._kh_deleted("kh_c", state=state)}
           AND ({cypher_name_key(name)} CONTAINS $kh_search{file})
         WITH kh_c.id AS kh_name_matches LIMIT $kh_cap
         RETURN collect(kh_name_matches) AS ids
         """, parameters={
             "org_id": org_id, **binds, "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            **({} if app_id is None else {"app_id": app_id}),
         }, txn_id=transaction)
         ids = (rows or [{}])[0].get("ids") or []
         return None if len(ids) > self._KH_NAME_FIRST_MAX else ids
+
+    async def _kh_v3_names_below(
+        self, start_id: str, app_id: str, org_id: str, search: str, max_depth: int, *, state: bool, transaction: str | None,
+    ) -> list[str] | None:
+        """The name matches a name search inside a group or folder walks up from, or None when the walk down is the cheaper
+        one: few nodes below the start, or few for each match. Everything the walk below a start passes is of its App
+        (`_cypher_read_by_app`), so only that App's names are read. The walk up from a match is the walk down reversed,
+        bound and all, so it serves any depth."""
+        if not await self._kh_v3_many_below(start_id, self._KH_NAME_FIRST_MIN_BELOW, max_depth, transaction):
+            return None
+        matches = await (
+            self._kh_v3_shared(("name-matches", org_id, search.lower(), state, app_id),
+                               lambda: self._kh_v3_name_matches(org_id, search, state=state, transaction=None, app_id=app_id))
+            if transaction is None else self._kh_v3_name_matches(
+                org_id, search, state=state, transaction=transaction, app_id=app_id)
+        )
+        enough = len(matches or ()) * self._KH_NAME_FIRST_BELOW_PER_MATCH
+        if enough > self._KH_NAME_FIRST_MIN_BELOW and not await self._kh_v3_many_below(start_id, enough, max_depth, transaction):
+            return None
+        return matches
+
+    async def _kh_v3_many_below(self, start_id: str, many: int, max_depth: int, transaction: str | None) -> bool:
+        """Whether ``many`` nodes or more hang at most ``max_depth`` hops below a group or folder. No access rule is read,
+        and the walk ends at that many. A node with several ways down to it counts once per way: the count only picks
+        which of two walks answers."""
+        rows = await self._kh_query(f"""
+        MATCH (kh_s:Record|RecordGroup {{id: $start_id}})
+              ((kh_bp)-[kh_br:NODE_RELATION]->(kh_bc) WHERE kh_br.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']){{1,{clamp_hops(max_depth, floor=1)}}} (kh_b)
+        WITH kh_b LIMIT $kh_cap
+        RETURN count(*) AS below
+        """, parameters={"start_id": start_id, "kh_cap": many}, txn_id=transaction)
+        return int((rows or [{}])[0].get("below") or 0) >= many
 
     def _kh_v3_name_first_scope(self, *, state: bool) -> str:
         """``allNodes`` for a name search over the whole connector: the arms of the
@@ -30059,7 +30122,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(
                 f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket) WHERE t.{prop} IS NOT NULL "
-                f"AND none(v IN t.{prop} WHERE toUpper(toString(v)) IN $lists_{i}) }}"
+                f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
+                f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )
 
         seed = record_query_seed(pushed)
@@ -31150,17 +31214,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WHEN n:Record THEN {
                 id: n.id, name: n.recordName,
                 nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END,
-                subType: n.recordType, connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
-                recordType: n.recordType, indexingStatus: n.indexingStatus}
+                subType: n.recordType, connector: n.connectorName, connectorId: n.connectorId, webUrl: """ + _cypher_shown_weburl("n") + """,
+                hideWeburl: n.hideWeburl, recordType: n.recordType, indexingStatus: n.indexingStatus}
               WHEN n:RecordGroup THEN {
                 id: n.id, name: n.groupName, nodeType: 'recordGroup',
                 subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION'
                               ELSE coalesce(n.groupType, n.connectorName) END,
-                connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
+                connector: n.connectorName, connectorId: n.connectorId, webUrl: """ + _cypher_shown_weburl("n") + """, hideWeburl: n.hideWeburl,
                 recordType: null, indexingStatus: null}
               ELSE {
                 id: n.id, name: n.name, nodeType: 'app', subType: n.type,
-                connector: n.type, webUrl: n.webUrl, recordType: null, indexingStatus: null}
+                connector: n.type, connectorId: n.id, webUrl: n.webUrl, hideWeburl: null, recordType: null,
+                indexingStatus: null}
             END AS result, kb.id AS kbId
             LIMIT 1
         """
@@ -31241,6 +31306,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
+                connectorId: v.connectorId,
                 webUrl: """ + _cypher_shown_weburl("v") + """,
                 relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,

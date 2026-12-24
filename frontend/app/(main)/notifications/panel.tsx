@@ -721,7 +721,7 @@ export function NotificationsPanel() {
               >
                 <IconButton
                   variant="ghost"
-                  className="touch-hit"
+                  className="touch-size"
                   size="1"
                   color="gray"
                   disabled={unreadCount === 0 || markingAllRead}
@@ -729,8 +729,7 @@ export function NotificationsPanel() {
                   onClick={() => void onMarkAllRead()}
                   style={{
                     // Radix trims a ghost button with negative margins; without them the
-                    // three buttons sit 4px apart (28px pitch), so their touch areas never
-                    // reach a neighbour's centre.
+                    // three buttons sit 4px apart.
                     margin: 0,
                     cursor: unreadCount === 0 || markingAllRead ? 'not-allowed' : 'pointer',
                     pointerEvents: unreadCount === 0 || markingAllRead ? 'auto' : undefined,
@@ -747,7 +746,7 @@ export function NotificationsPanel() {
             <NotificationFilterMenu value={listFilter} onChange={handleFilterChange} />
             <IconButton
               variant="ghost"
-              className="touch-hit"
+              className="touch-size"
               size="1"
               color="gray"
               aria-label={t('notifications.close')}

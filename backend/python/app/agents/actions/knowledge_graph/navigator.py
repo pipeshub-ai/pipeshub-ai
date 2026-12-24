@@ -17,7 +17,12 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import resolve_weburl
+from app.models.entities import (
+    answered_link,
+    learn_app_types,
+    link_source_of,
+    shown_web_url,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import error_text
 
@@ -181,7 +186,8 @@ def _linked_dict_to_row(d: dict[str, Any]) -> NodeRow:
         is_record=True,
         has_children=d.get("hasChildren", False),
         detail=d.get("relationshipType"),
-        web_url=d.get("webUrl"),
+        web_url=answered_link(d.get("webUrl"), d.get("hideWeburl"), d.get("connectorName"), d.get("id"),
+                              connector_id=d.get("connectorId")),
         indexing_status=d.get("indexingStatus"),
     )
 
@@ -289,8 +295,10 @@ class GraphNavigator:
             if not row.is_record or row.id not in typed_records:
                 continue
             record = typed_records[row.id]
-            if not row.web_url and getattr(record, "weburl", None) and not getattr(record, "hide_weburl", False):
-                row.web_url = resolve_weburl(record.weburl, self._frontend_url)
+            if not row.web_url and getattr(record, "weburl", None):
+                row.web_url = shown_web_url(record.weburl, getattr(record, "hide_weburl", False),
+                                            link_source_of(record), row.id, self._frontend_url,
+                                            connector_id=getattr(record, "connector_id", None))
             if not row.source_modified_at and getattr(record, "source_updated_at", None):
                 row.source_modified_at = record.source_updated_at
             try:
@@ -414,7 +422,10 @@ class GraphNavigator:
                     node_info["nodeType"],
                     node_info.get("subType"),
                 )
-                web_url = node_info.get("webUrl")
+                web_url = answered_link(
+                    node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
+                    connector_id=node_info.get("connectorId"), is_record=node_info["nodeType"] in ("record", "folder"),
+                )
                 indexing_status = node_info.get("indexingStatus")
                 connector = node_info.get("connector")
 
@@ -516,6 +527,8 @@ class GraphNavigator:
                     limit=_MAX_RELATED,
                     **({"created_at": related_dates[0], "updated_at": related_dates[1]} if related_dates else {}),
                 )
+                # The link rule reads each record's app.
+                await learn_app_types(self._graph, [d.get("connectorId") for d in linked])
                 related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
             except PermissionVerificationUnavailableError:
                 # Fail closed like the listing itself: an unanswerable access

@@ -2434,6 +2434,12 @@ class _EngineAttemptRun:
     async def _commit_rejected(self, refused: CommitRejected) -> Disposition:
         """A commit the journal refuses for good: the run fails once, with nothing more journaled than its end.
         Released, the next attempt would run the engine's whole turn again to be refused the same way."""
+        # A Stop that reached Node just before the commit explains the refusal: a run being cancelled only ends.
+        with contextlib.suppress(Exception):
+            await self.sync()
+            if self.state.cancel_requested:
+                self.log.info("engine.kernel.cancelled", during="commit")
+                return await self.terminate(Cancelled(), "cancelled")
         self.log.error("engine.kernel.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
         try:
             return await self.terminate(Fail(COMMIT_REJECTED, str(refused)[:500] or None), "failed")

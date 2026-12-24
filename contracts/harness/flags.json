@@ -1321,7 +1321,7 @@
       "default": false,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's and the durable worker's environment)",
-      "gates": "learning-loop skill candidates approved without review when PIPESHUB_SKILLS_WRITE_APPROVAL is off; with write approval on (the default) every candidate waits for an org admin",
+      "gates": "nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value; set to true it logs skills.auto_approve_ignored once",
       "readers": {
         "python": [
           "backend/python/app/agents/agent_loop/skills/manager_factory.py"
@@ -1345,7 +1345,7 @@
       "default": true,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's and the durable worker's environment)",
-      "gates": "learning-loop skill candidates wait for review (approve or reject: org admins only since CPS); off, PIPESHUB_SKILLS_AUTO_APPROVE decides",
+      "gates": "nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value",
       "readers": {
         "python": [
           "backend/python/app/agents/agent_loop/skills/manager_factory.py"
@@ -2412,7 +2412,7 @@
     {
       "name": "SANDBOX_MAX_TOTAL",
       "kind": "env",
-      "reason": "tuning: governor cap"
+      "reason": "tuning: the sandbox ceiling on the daemon that runs them, one meaning for the governor and the broker (ADR-CAP-02)"
     },
     {
       "name": "SANDBOX_SLOT_WAIT_S",
