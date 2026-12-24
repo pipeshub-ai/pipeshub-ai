@@ -12,6 +12,7 @@ import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
+import { PART_AUTHOR_FIELD } from './memory-parts';
 
 /** The messages a turn keeps: its question and its final answer. */
 export type ForkMessageType = 'user_query' | 'bot_response';
@@ -46,6 +47,8 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
+  createdAt?: number;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
@@ -107,6 +110,31 @@ function withPeopleOfSenderOnly(
 }
 
 /**
+ * Another member's turn copied because it passed for the forker keeps who said it for the parts registry only
+ * (`metadata.partAuthorId`): the copy is the same part as the original, the fork owner's memory never takes it as
+ * theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
+ * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ */
+const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
+  const value = fields.metadata?.[PART_AUTHOR_FIELD];
+  return typeof value === 'string' && value !== '' ? value : undefined;
+};
+
+function withPartAuthor(
+  fields: ForkedMessageFields,
+  authorId: string,
+): ForkedMessageFields {
+  return {
+    ...fields,
+    metadata: {
+      ...fields.metadata,
+      // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
+      [PART_AUTHOR_FIELD]: recordedAuthor(fields) ?? authorId,
+    },
+  };
+}
+
+/**
  * The fork's transcript before its citations and artifacts are checked: the
  * forker's own questions and answers with only the fields a copy keeps, and
  * one stub pair for each run of someone else's messages.
@@ -134,7 +162,12 @@ export function forkTranscript(
           ? message.content
           : splitQuotedSelection(message.content).question,
       citations: message.citations,
-      fields: withPeopleOfSenderOnly(message, forkerId, ownerId),
+      fields: own(message)
+        ? withPeopleOfSenderOnly(message, forkerId, ownerId)
+        : withPartAuthor(
+            withPeopleOfSenderOnly(message, forkerId, ownerId),
+            message.senderId ?? ownerId,
+          ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
     }),
