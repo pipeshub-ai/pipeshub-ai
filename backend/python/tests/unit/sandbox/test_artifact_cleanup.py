@@ -793,14 +793,14 @@ class TestTheRepairCompletesTheBumpThatFailed:
 
     @staticmethod
     @contextlib.contextmanager
-    def _failing(graph, collection: str) -> Iterator[None]:
-        """The first write to ``collection``, plain or conditional, raises; every other write goes through."""
+    def _failing(graph, *collections: str) -> Iterator[None]:
+        """The next write to each of ``collections`` in turn, plain or conditional, raises; every other write goes through."""
         real, real_if = graph.update_node, graph.update_node_fields_if_match
-        failed: list[str] = []
+        failing = list(collections)
 
         def fail(coll: str) -> None:
-            if coll == collection and not failed:
-                failed.append(coll)
+            if failing and coll == failing[0]:
+                failing.pop(0)
                 raise RuntimeError("graph write failed")
 
         async def update_node(doc_id: str, coll: str, updates: dict) -> bool:
@@ -1028,7 +1028,7 @@ class TestTheRepairCompletesTheBumpThatFailed:
         record = graph.nodes["records"][artifact_id]
         assert (record["version"], record.get("reason")) == (4, None)
 
-    async def test_a_marker_the_artifact_has_moved_past_is_cleared_and_the_artifact_untouched(self, monkeypatch) -> None:
+    async def test_a_marker_the_artifact_has_moved_past_is_cleared_and_the_artifact_untouched(self, monkeypatch, caplog) -> None:
         """The record still says v2 is pending, but the artifact already holds v2..v4 (two bumps whose writes interleaved):
         the repair maps nothing and clears the marker, which only held writes back."""
         from app.services.artifact_registry.versioning import complete_pending_version
@@ -1039,9 +1039,12 @@ class TestTheRepairCompletesTheBumpThatFailed:
                                                          content=f"v{n}".encode())
         graph.nodes["records"][artifact_id].update(version=2, reason=PENDING_RECONCILE_REASON)
         artifact = dict(graph.nodes["artifacts"][artifact_id])
+        caplog.set_level(logging.ERROR)
+        caplog.clear()
 
         assert await complete_pending_version(graph_provider=graph, blob_store=blob, org_id=self.ORG,
                                               record=dict(graph.nodes["records"][artifact_id])) is False
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == ["artifact_version.marker_cleared"]
         assert graph.nodes["artifacts"][artifact_id] == artifact
         record = graph.nodes["records"][artifact_id]
         assert (record["version"], record.get("reason")) == (2, None)
@@ -1091,3 +1094,73 @@ class TestTheRepairCompletesTheBumpThatFailed:
         assert all(e.get("contentHash") != compute_content_hash(b"v3") for e in self._versions(graph, artifact_id))
         assert graph.nodes["artifacts"][artifact_id].get("contentHash") != compute_content_hash(b"v3")
         assert graph.nodes["records"][artifact_id]["reason"] == PENDING_RECONCILE_REASON
+
+    async def test_a_marker_written_after_a_later_bump_leaves_the_newer_version(self, monkeypatch, caplog) -> None:
+        """A bump's artifact write fails, and another bump completes before the first one marks its record: the late marker
+        must not move the record back to the first bump's version."""
+        from app.services.artifact_registry.versioning import VersionSyncError
+
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1)
+        real, raced = graph.update_node, []
+
+        async def update_node(doc_id: str, coll: str, updates: dict) -> bool:
+            if coll == "artifacts" and not raced:
+                raced.append(True)
+                await self._manager(graph, blob).add_version(actor=self._actor("run-v4"), artifact_id=artifact_id,
+                                                             content=b"v4")
+                raise RuntimeError("graph write failed")
+            return await real(doc_id, coll, updates)
+        graph.update_node = update_node
+        caplog.set_level(logging.ERROR)
+
+        with pytest.raises(VersionSyncError):
+            await self._manager(graph, blob).add_version(actor=self._actor("run-bump"), artifact_id=artifact_id,
+                                                         content=b"bumped")
+        record = graph.nodes["records"][artifact_id]
+        assert (record["version"], record.get("reason")) == (4, None)
+        assert "artifact_version.marker_refused" in [r.getMessage() for r in caplog.records]
+
+    async def _a_bump_lost_then_another_marked(self, monkeypatch, *, uncounted_upload: bool = False) -> tuple:
+        """v3's record write lands but its artifact write and its marker are lost; then v4's artifact write fails and v4
+        is marked. ``uncounted_upload``: the storage history also holds one upload no version counts."""
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1)
+        document_id = graph.nodes["records"][artifact_id]["externalRecordId"]
+        if uncounted_upload:
+            blob.documents[document_id]["version_history"].append(b"uncounted")
+        with self._failing(graph, "artifacts", "records"):
+            with pytest.raises(Exception, match="bookkeeping failed"):
+                await self._manager(graph, blob).add_version(actor=self._actor("run-v3"), artifact_id=artifact_id, content=b"v3")
+        assert graph.nodes["records"][artifact_id].get("reason") is None      # the marker was lost too
+        with self._failing(graph, "artifacts"):
+            with pytest.raises(Exception, match="bookkeeping failed"):
+                await self._manager(graph, blob).add_version(actor=self._actor("run-v4"), artifact_id=artifact_id, content=b"v4")
+        assert graph.nodes["records"][artifact_id]["reason"] == PENDING_RECONCILE_REASON
+        return graph, blob, artifact_id, document_id
+
+    async def test_a_marker_two_versions_ahead_of_the_artifact_completes_both(self, monkeypatch) -> None:
+        """The storage history's length proves where v3 lives, so the repair records it as well as the pending v4."""
+        from app.services.artifact_registry.versioning import compute_content_hash
+
+        graph, blob, artifact_id, document_id = await self._a_bump_lost_then_another_marked(monkeypatch)
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
+        stored = {e["registryVersion"]: e["storageVersion"] for e in self._versions(graph, artifact_id)}
+        assert stored == {1: 0, 2: 1, 3: 2, 4: 3}
+        history = blob.documents[document_id]["version_history"]
+        assert [history[stored[v]] for v in (2, 3, 4)] == [b"v2", b"v3", b"v4"]
+        record = graph.nodes["records"][artifact_id]
+        assert (record["version"], record.get("reason")) == (4, None)
+        assert graph.nodes["artifacts"][artifact_id]["contentHash"] == compute_content_hash(b"v4")
+
+    async def test_a_marker_ahead_of_an_unproven_history_completes_only_its_own_version(self, monkeypatch) -> None:
+        """An upload no version counts breaks the one-entry-per-version layout: v3's index cannot be proven, so only the
+        pending v4 is recorded, at the latest index, and v3 is left to the read path."""
+        graph, blob, artifact_id, document_id = await self._a_bump_lost_then_another_marked(monkeypatch, uncounted_upload=True)
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
+        stored = {e["registryVersion"]: e["storageVersion"] for e in self._versions(graph, artifact_id)}
+        history = blob.documents[document_id]["version_history"]
+        assert stored == {1: 0, 2: 1, 4: len(history) - 1}
+        assert history[stored[4]] == b"v4"
+        record = graph.nodes["records"][artifact_id]
+        assert (record["version"], record.get("reason")) == (4, None)
