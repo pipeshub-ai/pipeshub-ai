@@ -549,6 +549,19 @@ record_schema = {
             # Set by the store on every write (computed values, app/services/graph_db/attr_rev.py).
             "attrRev": {"type": ["number", "null"]},
             "changedAt": {"type": ["number", "null"]},
+            # Resolved values (attr_rev.RESOLVED_VALUE_PROPERTIES): Neo4j keeps them on the record node, so a record read
+            # and written back carries them; ArangoDB and PostgreSQL keep them outside the record document.
+            "rv_kw": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_nk": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_nv": {"type": ["array", "null"], "items": {"type": "number"}},
+            "rv_dk": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_dv": {"type": ["array", "null"], "items": {"type": "number"}},
+            "rv_unknown": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_draft": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_extracted": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_corrected": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rvFence": {"type": ["number", "null"]},
+            "rvHash": {"type": ["string", "null"]},
             "isShared": {"type": ["boolean", "null"], "default": False},
             "isDependentNode": {"type": "boolean", "default": False},
             "parentNodeId": {"type": ["string", "null"], "default": None},
@@ -643,7 +656,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 20
+RECORD_SCHEMA_GENERATION = 21
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.services.graph_db.attr_rev import ATTR_REV, STORE_SET_FIELDS
+from app.services.graph_db.attr_rev import ATTR_REV, RESOLVED_VALUE_PROPERTIES, STORE_SET_FIELDS
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -39,8 +39,9 @@ EXTRACTED_ATTRIBUTES = "extractedAttributes"
 
 #: Fields only claim writers write.
 CLAIM_MAPS = (SOURCE_ATTRIBUTES, EXTRACTED_ATTRIBUTES, VALUES_AS_OF)
-#: What ``strip_claims`` removes: values that may be gated per field, and the write machinery.
-STRIPPED = (*CLAIM_MAPS, SOURCE_VERSION, *STORE_SET_FIELDS)
+#: What ``strip_claims`` removes: values that may be gated per field (the claim maps, and the resolved values Neo4j keeps on
+#: the record node, which hold restricted values too), and the write machinery.
+STRIPPED = (*CLAIM_MAPS, SOURCE_VERSION, *STORE_SET_FIELDS, *RESOLVED_VALUE_PROPERTIES)
 
 #: Rounds of read-and-write per call before the write gives up.
 MAX_CAS_RETRIES = 5

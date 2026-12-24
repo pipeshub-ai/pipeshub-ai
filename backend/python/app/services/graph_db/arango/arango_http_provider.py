@@ -598,7 +598,19 @@ def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> 
     return f"""
         LET removalLogged{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
             INSERT {{ orgId: gone.orgId, scope: 'node', coll: '{collection}', connectorId: {connector}, nodeId: gone._key,
-                      deletedAt: DATE_NOW() }} INTO {DELETION_LOG})"""
+                      deletedAt: DATE_NOW() }} INTO {DELETION_LOG})""" + _aql_remove_record_values(collection, old, suffix=suffix)
+
+
+def _aql_remove_record_values(collection: str, old: str = "OLD", *, suffix: str = "") -> str:
+    """AQL that removes the resolved values (``attr_rev.RECORD_VALUES``) of the record ``old`` names, for a statement that just
+    removed it, so they commit or roll back with it. Part of ``_aql_log_removed``; on its own where a purge logs one row for the
+    whole connector instead of a row per node. Empty for any other collection, and while the release switch is off: nothing writes
+    resolved values before the change feed that switch starts."""
+    if not attr_rev.ATTR_REV_WRITE or collection != CollectionNames.RECORDS.value:
+        return ""
+    return f"""
+        LET valuesRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
+            FOR rv IN {attr_rev.RECORD_VALUES} FILTER rv._key == gone._key REMOVE rv IN {attr_rev.RECORD_VALUES})"""
 
 
 def _aql_bump_typed_record(collection: str, new: str = "NEW") -> str:
@@ -1995,6 +2007,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                         op="ensure_schema", step="deletion_log")
                 required_schemas_applied = False
 
+            try:
+                await self._ensure_record_values()
+            except Exception as error:
+                error_class.log_failure(self.logger, "graph.provider.step_failed", error, include_error_text=False,
+                                        op="ensure_schema", step="record_values")
+                required_schemas_applied = False
+
             if attr_rev.ATTR_REV_WRITE:
                 # attrRev and changedAt are set by the store on every write of a record, whichever process writes it
                 try:
@@ -2764,7 +2783,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if any(c in LOGGED_COLLECTIONS for c in write):
                 # a delete in the transaction writes its deletion log row in the same transaction
                 await self._ensure_deletion_log()
-                write = [*write, DELETION_LOG] if DELETION_LOG not in write else write
+                write = [*write, *(c for c in (DELETION_LOG, attr_rev.RECORD_VALUES) if c not in write)]
             declared = await self._with_added(read, write)
             try:
                 return await self.http_client.begin_transaction(*declared)
@@ -2790,7 +2809,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not await self.http_client.collection_exists(DELETION_LOG, raise_on_error=True):
                 raise RuntimeError("the deletion log collection could not be created")
         await self.http_client.ensure_persistent_index(DELETION_LOG, ["orgId", "deletedAt"], name="deletion_log_org_at")
+        # the resolved values of a record go with it in the same statements, so they are named wherever the log is
+        await self._ensure_record_values()
         self.__dict__["_deletion_log_ready"] = True
+
+    async def _ensure_record_values(self) -> None:
+        """The records' resolved values collection (``attr_rev.RECORD_VALUES``), created once per process when missing. The schema
+        step creates it; this also runs before anything names it (a delete of a record, ``list_node_collections``), so a process that
+        reaches a store whose schema step has not run yet finds it."""
+        if self.__dict__.get("_record_values_ready"):
+            return
+        if not await self.http_client.collection_exists(attr_rev.RECORD_VALUES, raise_on_error=True):
+            await self.http_client.create_collection(attr_rev.RECORD_VALUES)
+            # another process may have created it first
+            if not await self.http_client.collection_exists(attr_rev.RECORD_VALUES, raise_on_error=True):
+                raise RuntimeError("the record values collection could not be created")
+        await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"], name="record_values_org_connector")
+        self.__dict__["_record_values_ready"] = True
 
     async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
         """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all)."""
@@ -9250,7 +9285,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def list_node_collections(self) -> list[str]:
         """See :meth:`IGraphDBProvider.list_node_collections`: every collection the schema creates, but the edge ones."""
         edges = {name for name, _ in EDGE_COLLECTIONS} | set(await self._node_edge_collections())
-        names = dict.fromkeys([*(member.value for member in CollectionNames), *extra_node_collections()])
+        # the records' resolved values carry orgId and connectorId, so the org erase removes any a record's delete left behind; the
+        # collection is made first, as a process that has not run the schema step may be the first to name it
+        await self._ensure_record_values()
+        names = dict.fromkeys([*(member.value for member in CollectionNames), *extra_node_collections(), attr_rev.RECORD_VALUES])
         return [name for name in names if name not in edges]
 
     async def set_record_properties(
@@ -15724,12 +15762,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR doc IN @@collection
                 FILTER doc._key IN @keys
                 REMOVE doc IN @@collection
-                {_aql_log_removed(collection) if logged else ""}
+                {_aql_log_removed(collection) if logged else _aql_remove_record_values(collection)}
                 RETURN 1
             """
 
             try:
-                if logged:
+                if collection in LOGGED_COLLECTIONS:
                     await self._ensure_deletion_log()
                 results = await self.http_client.execute_aql(
                     query=query,
@@ -16282,6 +16320,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             deleted_roles = removed
                         else:
                             deleted_groups = removed
+
+                    if attr_rev.ATTR_REV_WRITE:
+                        # resolved values a record's own delete left behind (written while the switch was off for a time)
+                        await self.http_client.execute_aql(
+                            f"""FOR rv IN {attr_rev.RECORD_VALUES} FILTER rv.orgId == @org AND rv.connectorId == @connector_id
+                                REMOVE rv IN {attr_rev.RECORD_VALUES}""",
+                            bind_vars={"org": org_id, "connector_id": connector_id}, txn_id=transaction,
+                        )
 
                     # Step 12: Delete syncPoints and blocks (CRITICAL - must succeed)
                     deleted_sync, sync_success = await self._delete_nodes_by_connector_id(
@@ -20952,7 +20998,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def _begin_purge_transaction(self, *, read: list[str], write: list[str], exclusive: list[str]) -> str:
         if any(c in LOGGED_COLLECTIONS for c in write):
             await self._ensure_deletion_log()
-            write = [*write, DELETION_LOG]
+            write = [*write, DELETION_LOG, attr_rev.RECORD_VALUES]
         try:
             return await self.http_client.begin_transaction(
                 read, write, exclusive=exclusive, lock_timeout_seconds=_PURGE_LOCK_TIMEOUT_SECONDS

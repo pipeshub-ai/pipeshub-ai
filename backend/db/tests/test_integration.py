@@ -15,7 +15,7 @@ from db import epoch_lint, locations, surface
 from db.lib import ddl
 from db.locations import version_locations
 
-from .conftest import BACKEND, _free_port, run_migrate, start_migrate
+from .conftest import BACKEND, MIGRATE_TIMEOUT_S, _free_port, run_migrate, start_migrate
 
 MIGRATE = "pipeshub_migrate"
 
@@ -199,7 +199,7 @@ def test_concurrent_runners_serialise(db):
             assert c.execute("SELECT to_regclass('kernel.schema_epoch')").fetchone()[0] is None
     finally:
         holder.close()
-    out, _ = p.communicate(timeout=120)
+    out, _ = p.communicate(timeout=MIGRATE_TIMEOUT_S)
     assert p.returncode == 0, out
     assert epochs(cluster, name) == BUILT_HEADS
 
@@ -208,7 +208,7 @@ def test_two_runners_at_once_apply_once(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
     procs = [start_migrate(url), start_migrate(url)]
-    outs = [p.communicate(timeout=120)[0] for p in procs]
+    outs = [p.communicate(timeout=MIGRATE_TIMEOUT_S)[0] for p in procs]
     assert [p.returncode for p in procs] == [0, 0], outs
     assert epochs(cluster, name) == BUILT_HEADS
     with connect(cluster, name) as c:

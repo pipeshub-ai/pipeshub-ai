@@ -22,9 +22,32 @@ STORE_SET_FIELDS = (ATTR_REV, CHANGED_AT)
 #: The claim fields of a record: written only by the claim writers (``app/modules/attributes/claims.py``) through
 #: ``compare_and_set_nodes``, never by a whole-record replacement.
 CLAIM_FIELDS = ("sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion")
-#: What a whole-record replacement (``update_node_if_match``) keeps from the stored record on every store: the counter counts on
-#: and the claims stay. A replacement payload that carries a claim field is refused, since the stored one would win silently.
-RECORD_FIELDS_A_REPLACE_KEEPS = (*STORE_SET_FIELDS, *CLAIM_FIELDS)
+#: A record's resolved values: the typed values the record index holds for it, kept beside the record so the graph can
+#: filter and aggregate on them. They are an output of the index projection, never an input, so writing them must not move
+#: ``attrRev`` or ``changedAt`` (the change feed would hand the record back and the projection would loop). Each store keeps
+#: them where its bump does not reach:
+#:   - PostgreSQL: the column ``RESOLVED_VALUES_COLUMN`` of the record's ``graph.nodes`` row, outside ``doc`` (the bump
+#:     trigger fires on ``UPDATE OF doc``);
+#:   - ArangoDB: a document of ``RECORD_VALUES`` keyed by the record's key, carrying ``orgId`` and ``connectorId`` (a computed
+#:     value fires on every write of the ``records`` document); a delete of the record removes it in the same statement;
+#:   - Neo4j: the properties ``RESOLVED_VALUE_PROPERTIES`` of the record node, written by a statement without the bump.
+#: The Neo4j names are fixed: a property key name is database-wide, so one per attribute key would grow without bound.
+RESOLVED_VALUES_COLUMN = "rv"
+RECORD_VALUES = "recordValues"
+RESOLVED_VALUE_PROPERTIES = (
+    "rv_kw",                     # keywords, "key=canonical"
+    "rv_nk", "rv_nv",            # numbers: keys and values, index-aligned
+    "rv_dk", "rv_dv",            # dates (epoch ms): keys and values, index-aligned
+    "rv_unknown", "rv_draft", "rv_extracted", "rv_corrected",
+    "rvFence",                   # (projection epoch << 32) | attrRev of the projection that wrote them
+    "rvHash",
+)
+
+#: What a whole-record replacement (``update_node_if_match``) keeps from the stored record on every store: the counter counts on,
+#: the claims stay, and so do the resolved values (only Neo4j keeps them on the record itself; the other stores hold them
+#: outside the replaced document). A replacement payload that carries a claim field is refused, since the stored one would win
+#: silently.
+RECORD_FIELDS_A_REPLACE_KEEPS = (*STORE_SET_FIELDS, *CLAIM_FIELDS, *RESOLVED_VALUE_PROPERTIES)
 
 
 def refuse_claims_in_replacement(collection: str, node: dict) -> None:

@@ -62,6 +62,7 @@ PINNED = {
     18: "39144a9eaf9e40a7a75552f04e2e87b6e6c14b43d883a41f04d96c51c2103892",  # + indexedRevisionId
     19: "a6c87411d3dff446d9242e08ded83bd9a901b2630f886a0f1ff5f3cc470c92f7",  # + BOX PERSONAL connectorName
     20: "3152206e5c47bdecfc71661e14784d3deb8e68c26aaf621378000c5c3b664dd1",  # + extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt (claims)
+    21: "b4a9df948af02c3e07e9d06ac46ba320090acfc9280f76793b3d9e536f703923",  # + the resolved values Neo4j keeps on the record node (rv_*, rvFence, rvHash)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

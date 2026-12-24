@@ -264,6 +264,7 @@ column graph.nodes.coll type=text notnull=true identity= generated= default=-
 column graph.nodes.doc type=jsonb notnull=true identity= generated= default=-
 column graph.nodes.id type=text notnull=true identity= generated= default=-
 column graph.nodes.org_id type=text notnull=true identity= generated= default=-
+column graph.nodes.rv type=jsonb notnull=false identity= generated= default=-
 column graph.stats_apps.app_id type=text notnull=true identity= generated= default=-
 column graph.stats_apps.org_id type=text notnull=true identity= generated= default=-
 column graph.stats_changes.id type=bigint notnull=true identity=a generated= default=-
