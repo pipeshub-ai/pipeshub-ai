@@ -215,6 +215,47 @@ async def test_a_token_account_that_gave_up_the_token_and_left_loses_its_own_iss
     assert "bot@example.com" not in grants(db, issue_key(7)), grants(db, issue_key(7))
 
 
+async def test_the_token_accounts_former_address_loses_its_issue(harness, gitlab, db) -> None:
+    """The issue is not edited, so only the re-check of the stored grants can take the old address's."""
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    key = issue_key(7)
+    db.record_permissions[key].append(OWNER_STUB)
+    gitlab.users[BOT].public_email = "bot.new@example.com"
+    await runs(harness, 2)
+    assert grants(db, key) == {"bot.new@example.com", "owner@example.com"}, grants(db, key)
+
+
+# ---- an address another GitLab account had before: a grant to it reaches nobody unless it names the account
+async def test_the_token_account_at_a_reused_address_reads_its_own_issue(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    db.reused_addresses["bot@example.com"] = str(BOT)
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    key = issue_key(7)
+    assert "bot@example.com" in grants(db, key), "as the issue was listed"
+    db.record_permissions[key] = []
+    await runs(harness, 1)
+    assert "bot@example.com" in grants(db, key), "given back to a stored issue"
+    gitlab.fail("GET", MEMBERS, 503)
+    await runs(harness, 1)
+    assert "bot@example.com" not in grants(db, key), "withheld while the members are unread"
+
+
+async def test_a_leaver_at_a_reused_address_loses_the_token_ticket(harness, gitlab, db) -> None:
+    key = await token_ticket(harness, gitlab, db, [BOB], scoped=False)
+    assert "bob@example.com" in grants(db, key)
+    db.reused_addresses["bob@example.com"] = str(BOB)
+    del gitlab.projects[WEB].members[BOB]
+    await runs(harness, 2)
+    assert "bob@example.com" not in grants(db, key), grants(db, key)
+
+
 # ---- token rotation between runs
 async def test_a_rotated_token_neither_strips_current_members_nor_keeps_the_leaver(harness, gitlab, db) -> None:
     key = await token_ticket(harness, gitlab, db, [BOB, CAROL], scoped=False)

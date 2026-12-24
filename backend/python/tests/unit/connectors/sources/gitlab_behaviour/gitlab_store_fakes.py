@@ -82,6 +82,9 @@ class FakeRecordsDb:
         self.resolve_calls: list[dict[str, Any]] = []
         # Addresses a lookup that creates nothing does not reach: a user node that names no org.
         self.unreachable_addresses: set[str] = set()
+        # An address another GitLab account had before -> the id that holds it now: the processor takes a grant to it only
+        # when the grant names that id (``SourceAccounts.holds``).
+        self.reused_addresses: dict[str, str] = {}
         self.unlicensed = False
         self.fail_identity_reads = False
         # PARENT_CHILD edges (parent record id, child record id), drawn as the processor draws them.
@@ -143,7 +146,15 @@ class FakeRecordsDb:
         self.resolve_calls.append({"email": email, "create_if_missing": create_if_missing, "account": account})
         if not create_if_missing and email.lower() in self.unreachable_addresses:
             return None
+        if account and not self._holds(email, account[1]):
+            return None
         return user_key(email), "users"
+
+    def _holds(self, email: str, gitlab_id: str | None) -> bool:
+        return self.reused_addresses.get(email.lower(), gitlab_id) == gitlab_id
+
+    def _written(self, permissions: list[Permission]) -> list[Permission]:
+        return [p for p in permissions if p.entity_type != EntityType.USER or self._holds(str(p.email), p.external_id)]
 
     async def add_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
         if await self.skips_permission_writes(record.connector_id):
@@ -151,7 +162,7 @@ class FakeRecordsDb:
         self.permission_adds.append(record.external_record_id)
         stored = self.record_permissions.setdefault(record.external_record_id, [])
         held = {principal(p) for p in stored}
-        stored.extend(p for p in permissions if principal(p) not in held)
+        stored.extend(p for p in self._written(permissions) if principal(p) not in held)
 
     async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
         if await self.skips_permission_writes(record.connector_id):
@@ -171,7 +182,7 @@ class FakeRecordsDb:
         if await self.skips_permission_writes(record.connector_id):
             return
         self.permission_rewrites.append(record.external_record_id)
-        self.record_permissions[record.external_record_id] = list(permissions)
+        self.record_permissions[record.external_record_id] = self._written(permissions)
 
     async def link_authenticator_to_source_user(
         self, connector_id: str, created_by: str | None, email: str | None, source_user_id: str | None,
@@ -328,11 +339,12 @@ class FakeRecordsDb:
         """A record that only adds keeps its stored grants (the processor's ``adds_permissions``); any other write
         replaces them."""
         key = record.external_record_id
+        permissions = self._written(permissions)
         if existing and getattr(record, "adds_permissions", False) and not getattr(record, "rewrite_permissions", False):
             stored = list(self.record_permissions.get(key, []))
             self.record_permissions[key] = stored + [p for p in permissions if p not in stored]
         else:
-            self.record_permissions[key] = list(permissions)
+            self.record_permissions[key] = permissions
 
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync or self.full_sync_seen is not None

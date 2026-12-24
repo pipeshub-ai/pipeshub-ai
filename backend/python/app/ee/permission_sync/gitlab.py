@@ -148,6 +148,12 @@ def _edge_principal(edge: dict) -> str | None:
     return f"{collection}/{key}" if collection in _PRINCIPAL_COLLECTIONS and key and "/" not in key else None
 
 
+def _account_grant(address: str, gitlab_id: str) -> Permission:
+    """A confidential issue's grant to one GitLab account, by its address. It names the account, or a grant to an address
+    that belonged to another account before would reach nobody."""
+    return Permission(email=address, external_id=gitlab_id, type=PermissionType.OWNER, entity_type=EntityType.USER)
+
+
 class GitLabProjectsPermissionsMixin:
     """The permission-reading half of ``ProjectsSync`` (``self.c`` is the connector)."""
 
@@ -410,7 +416,7 @@ class GitLabProjectsPermissionsMixin:
             # The address is remembered before it is granted, so that it is still named once she has left.
             if not await c.remember_row_address(user_id, email):
                 raise PrincipalLookupError(f"user {user_id}: its address could not be remembered")
-            return Permission(email=email, type=PermissionType.OWNER, entity_type=EntityType.USER)
+            return _account_grant(email, user_id)
         return await self._create_permission_from_principal(
             EntityType.USER.value, user_id, PermissionType.OWNER.value, create_pseudo_group_if_missing=True,
         )
@@ -425,14 +431,13 @@ class GitLabProjectsPermissionsMixin:
             # account's addresses count only while it is still the token's: after a re-authorisation they are hers.
             startup = c._gitlab_user_addresses if str(c._gitlab_user_id) in c.current_token_ids() else set()
             taken = startup | c._token_account_addresses
-            return [Permission(email=address, type=PermissionType.OWNER, entity_type=EntityType.USER)
-                    for address in sorted(c.retired_token_addresses(user_id) - taken)]
+            return [_account_grant(address, user_id) for address in sorted(c.retired_token_addresses(user_id) - taken)]
         processor = c.data_entities_processor
         user = await processor.get_user_by_source_id(
             source_user_id=user_id, connector_id=c.connector_id, raise_on_error=True,
         )
         if user and getattr(user, "email", None):
-            return [Permission(email=user.email, type=PermissionType.OWNER, entity_type=EntityType.USER)]
+            return [_account_grant(user.email, user_id)]
         group = await processor.get_user_group_by_external_id(
             connector_id=c.connector_id, external_id=user_id, raise_on_error=True,
         )
@@ -498,14 +503,13 @@ class GitLabProjectsPermissionsMixin:
                     ticket.add_only = True
                 elif found is not None:
                     ticket.wanted.append(found)
-            if withhold:
-                # The token's own account is the one holder such a ticket can be given back, on the next run with members.
-                # Named by the addresses GitLab shows for it: with no member listed, its link can answer the creator.
-                ticket.left.extend(
-                    Permission(email=address, type=PermissionType.OWNER, entity_type=EntityType.USER)
-                    for user_id in ticket.ids & c.current_token_ids()
-                    for address in sorted(c.current_token_addresses(user_id))
-                )
+            for user_id in ticket.ids & c.current_token_ids():
+                # The token's own account loses the addresses GitLab showed for it before and shows no more. While the
+                # members are unread it loses every one: it is the one holder such a ticket can be given back, on the next
+                # run with members. By address: with no member listed, its link can answer the creator.
+                shown = c.current_token_addresses(user_id)
+                known = shown | c._remembered_token_addresses.get(user_id, set())
+                ticket.left.extend(_account_grant(a, user_id) for a in sorted(known if withhold else known - shown))
         await self._resolve_wanted_edges(tickets)
         # After the wanted grants: one with no principal yet makes its ticket add-only, and so a ticket to trim.
         for ticket in tickets:
@@ -624,7 +628,7 @@ class GitLabProjectsPermissionsMixin:
         with the same address check as the write, so a ticket is rewritten only where the write would differ. A wanted
         address with no principal yet makes its ticket add-only."""
         c = self.c
-        found: dict[tuple[str, str], str | None] = {}
+        found: dict[tuple[str, str, str | None], str | None] = {}
         async with c.data_store_provider.transaction() as tx:
             for ticket in tickets:
                 for permission in ticket.wanted:
@@ -643,7 +647,7 @@ class GitLabProjectsPermissionsMixin:
         if not any(ticket.left for ticket in tickets):
             return
         c = self.c
-        found: dict[tuple[str, str], str | None] = {}
+        found: dict[tuple[str, str, str | None], str | None] = {}
         async with c.data_store_provider.transaction() as tx:
             for ticket in tickets:
                 for permission in ticket.left:
@@ -652,18 +656,18 @@ class GitLabProjectsPermissionsMixin:
                         ticket.left_principals.add(principal)
 
     async def _stored_principal(
-        self, permission: Permission, tx: object, found: dict[tuple[str, str], str | None],
+        self, permission: Permission, tx: object, found: dict[tuple[str, str, str | None], str | None],
     ) -> str | None:
         """``<collection>/<key>`` of the node a grant write would give ``permission`` to, without creating one."""
         c = self.c
         if permission.entity_type == EntityType.USER:
-            principal = ("email", str(permission.email))
+            principal = ("email", str(permission.email), permission.external_id)
         else:
-            principal = ("group", str(permission.external_id))
+            principal = ("group", str(permission.external_id), None)
         if principal not in found:
             if principal[0] == "email":
                 hit = await c.data_entities_processor._resolve_principal(
-                    principal[1], tx, create_if_missing=False, account=(c.connector_id, None),
+                    principal[1], tx, create_if_missing=False, account=(c.connector_id, principal[2]),
                 )
                 found[principal] = f"{hit[1]}/{hit[0]}" if hit else None
             else:
