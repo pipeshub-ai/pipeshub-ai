@@ -3073,6 +3073,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_skill_preloading.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_supervisor_gate.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading.py` unit
+- `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_turn_guards.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/test_pipeline_errors.py` unit
