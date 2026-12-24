@@ -50,6 +50,18 @@
       "question": ""
     },
     {
+      "name": "a quote alone, ending in a byte order mark and other blanks",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\n\ufeff\u00a0\u2028\u3000",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "a control character that is not a blank is a question",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\n\u0085",
+      "quoted": true,
+      "question": "\u0085"
+    },
+    {
       "name": "the excerpt holds the mark and nothing follows, trimmed",
       "text": "Quoted excerpt:\n\"\"\"\ndef plan():\n\"\"\"\nThe board deck\n\"\"\"\n\nreturn \"R says revenue grew\"\n\"\"\"",
       "quoted": true,

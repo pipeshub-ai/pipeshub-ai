@@ -10,6 +10,11 @@ from typing import Final, NamedTuple
 
 HEADER: Final = 'Quoted excerpt:\n"""\n'
 FOOTER: Final = '\n"""\n\n'
+# What Node's ``trim`` takes. Python's own ``rstrip`` leaves U+FEFF and takes a few characters that ``trim`` leaves.
+_NODE_WHITESPACE: Final = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 class QuotedQuestion(NamedTuple):
@@ -25,7 +30,7 @@ def split_quoted_selection(text: str) -> QuotedQuestion:
     if not text.startswith(HEADER):
         return QuotedQuestion(None, text)
     body = text[len(HEADER) :]
-    close = -1 if body.rstrip().endswith(FOOTER.rstrip()) else body.rfind(FOOTER)
+    close = -1 if body.rstrip(_NODE_WHITESPACE).endswith(FOOTER.rstrip()) else body.rfind(FOOTER)
     return QuotedQuestion(body, "") if close < 0 else QuotedQuestion(body[:close], body[close + len(FOOTER) :])
 
 
