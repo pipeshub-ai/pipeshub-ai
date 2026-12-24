@@ -4215,6 +4215,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         init_accessible_records_invalidator(logger, cache, graph_provider)
     except Exception as e:
         logger.warning(f"Failed to register accessible-records invalidator: {error_text(e)}")
+    # Node re-checks the memory citations of a record once it is indexed (MEM-V2-CIT-3b).
+    from app.modules.citation_verifier.indexed_events import (
+        install_record_indexed_events,
+        lazy_producer,
+    )
+
+    install_record_indexed_events(lazy_producer(app_container.config_service(), logger))
 
     from app.services.permissions.wiring import register_viewer_scope_version
 

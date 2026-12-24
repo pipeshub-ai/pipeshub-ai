@@ -10,7 +10,11 @@ const SRC = join(__dirname, '../../../src');
 const REPOSITORY = 'libs/repositories/citation-verification/';
 const MODEL = 'modules/enterprise_search/schema/citation.verification.schema.ts';
 /** Modules that act as the verifier: it records the Python verifier's results. */
-const VERIFIERS: readonly string[] = ['modules/enterprise_search/services/citation-verifier.service.ts'];
+const VERIFIERS: readonly string[] = [
+  'modules/enterprise_search/services/citation-verifier.service.ts',
+  // MEM-V2-CIT-3b: the triggers record results through the service and delete the sweep's orphan rows.
+  'modules/enterprise_search/services/citation-verification-triggers.ts',
+];
 
 const WRITE_PATHS =
   /\b(getCitationVerificationWriter|MongoCitationVerificationStore|PgCitationVerificationStore|CitationVerificationModel|recordVerification)\b|citation_verifications|citationVerifications|citation\.verification\.schema|['"`]CitationVerification['"`]/;

@@ -48,7 +48,7 @@ import {
   type FileRow,
   type RowAuthorship,
 } from './chat-files';
-import { CHAT_SOURCE_KIND } from './citation-fields';
+import { CHAT_SOURCE_KIND, cleanBlockFill } from './citation-fields';
 import { appendChanges, inChangeUnit } from './change-rows/mongo';
 import { handedOverChats, notAnEarlierOwners } from './hand-overs/mongo';
 import { withTheirOwners } from './hand-overs/rows';
@@ -59,6 +59,7 @@ import {
   sharingOf,
 } from './changes';
 import { unusedCitationIds } from './citations';
+import { dropVerificationsOf } from '../citation-verification/mongo';
 import {
   REDACT_PAGE,
   namesGraphRecord,
@@ -87,6 +88,7 @@ import type {
   ChatFileRef,
   ChatHoldingFiles,
   ChatSessionDto,
+  CitationBlockFill,
   CitationDto,
   ClosedShareRequestState,
   ConversationRepository,
@@ -2033,11 +2035,17 @@ export class MongoConversationRepository implements ConversationRepository {
     const citationIds = messages.flatMap((msg) =>
       (msg.citations ?? []).map((citation) => String(citation.citationId)),
     );
-    if (citationIds.length > 0) {
+    // Only the citations no other chat names, as every other path drops them (`dropCitations`).
+    const gone = await unusedCitationIds(citationIds, (wanted) =>
+      this.citationIdsInUse(actor.orgId, wanted, { exceptSession: id }, tx),
+    );
+    if (gone.length > 0) {
+      // Citations carry their org only in metadata (a top-level `orgId` is stripped by strictQuery and pins nothing).
       await Citation.deleteMany(
-        { _id: { $in: citationIds }, orgId: actor.orgId },
+        { _id: { $in: oids(gone) }, 'metadata.orgId': actor.orgId },
         opts(tx),
       );
+      await dropVerificationsOf(actor.orgId, gone, opts(tx));
     }
     // row-writer-exempt: a purged temporary chat's rows go with it; nobody reads them again
     await ChatSessionMessage.deleteMany(
@@ -2686,6 +2694,7 @@ export class MongoConversationRepository implements ConversationRepository {
       { _id: { $in: oids(gone) }, 'metadata.orgId': orgId },
       opts(tx),
     );
+    await dropVerificationsOf(orgId, gone, opts(tx));
   }
 
   async deleteMessages(
@@ -3348,7 +3357,55 @@ export class MongoConversationRepository implements ConversationRepository {
       { _id: { $in: oids(valid) }, 'metadata.orgId': orgId },
       opts(tx),
     );
+    await dropVerificationsOf(orgId, valid, opts(tx));
     return deleted.deletedCount;
+  }
+
+  async citationsAfter(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationDto[]> {
+    const { after, limit } = page;
+    if (!validIds(orgId) || limit <= 0) return [];
+    if (after !== undefined && !validIds(after)) return [];
+    // Index `{metadata.orgId, _id}` (citation.schema.ts).
+    const docs = await Citation.find({
+      'metadata.orgId': orgId,
+      ...(after !== undefined && { _id: { $gt: oid(after) } }),
+    })
+      .sort({ _id: 1 })
+      .limit(limit)
+      .select('-__v')
+      .lean();
+    return toPlain<CitationDto[]>(docs);
+  }
+
+  async fillCitationBlocks(
+    orgId: string,
+    fills: readonly CitationBlockFill[],
+  ): Promise<number> {
+    let written = 0;
+    for (const fill of fills) {
+      const clean = cleanBlockFill(fill);
+      if (clean === null || !validIds(fill.citationId)) continue;
+      const r = await Citation.updateOne(
+        {
+          _id: oid(fill.citationId),
+          'metadata.orgId': orgId,
+          // Only a citation without one: the answer path's own references are never overwritten.
+          'metadata.blockId': { $exists: false },
+          'metadata.recordDeleted': { $ne: true },
+          'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },
+        },
+        {
+          $set: Object.fromEntries(
+            Object.entries(clean).map(([k, v]) => [`metadata.${k}`, v]),
+          ),
+        },
+      );
+      written += r.modifiedCount;
+    }
+    return written;
   }
 
   async citationIdsInUse(
