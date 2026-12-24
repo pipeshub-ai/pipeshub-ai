@@ -12,8 +12,8 @@ Each case syncs, changes the world, syncs again, and compares PipesHub with GitH
   TC-GHSIM-CHG-004  A file deleted in a commit; a force push that drops most of the files [D, F]
   TC-GHSIM-CHG-005  An issue deleted at GitHub is removed [D, F]
   TC-GHSIM-CHG-006  An issue transferred to another repository leaves this one [D, F]
-  TC-GHSIM-CHG-007  A deleted repository: every record is removed [F]
-  TC-GHSIM-CHG-008  The sync account leaves the organisation: the repository's records are removed [F]
+  TC-GHSIM-CHG-007  A deleted repository: hidden from everyone and announced at once, its records removed a week later [F]
+  TC-GHSIM-CHG-008  The sync account leaves the organisation: the repository is hidden from everyone and announced [F]
   TC-GHSIM-CHG-009  Another repository selected: the old one's records go, the new one's arrive [F, G]
   TC-GHSIM-CHG-010  A renamed repository keeps every record (the filter still names the old name) [D]
   TC-GHSIM-CHG-011  Issues turned off remove the tickets, turned on bring them back [D, F]
@@ -21,7 +21,7 @@ Each case syncs, changes the world, syncs again, and compares PipesHub with GitH
   TC-GHSIM-CHG-013  A chosen branch deleted at GitHub: the run fails and the records stay [G, I]
   TC-GHSIM-CHG-014  The default branch moved to a small branch [D]
   TC-GHSIM-CHG-015  A comment added, edited and deleted shows in the streamed issue [D]
-  TC-GHSIM-CHG-016  A repository deleted and restored: records come back [D]
+  TC-GHSIM-CHG-016  A repository deleted and restored within the week: the same people read the same records again [D]
 """
 
 import pytest
@@ -113,19 +113,24 @@ class TestGithubSimChanges:
         assert not await names(w, "TICKET"), "an issue transferred out of the repository is still synced"
         await w.assert_matches_source("after the transfer", allow_empty=False)
 
-    async def test_tc_ghsim_chg_007_deleted_repository_is_removed(self, github_world: GithubWorld) -> None:
+    async def test_tc_ghsim_chg_007_deleted_repository_is_hidden_then_removed(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
+        before = await w.holdings()
         w.ops({"op": "delete_repo", "repo": "widgets"})
         assert succeeded(await w.sync())
-        assert not await w.records(), "records of a deleted repository are still live"
+        await w.assert_hidden(before, "acme/widgets", "after the repository was deleted")
+        await w.let_the_missing_days_pass()
+        assert succeeded(await w.sync())
+        assert not await w.records(), "records of a repository deleted over a week ago are still live"
 
     async def test_tc_ghsim_chg_008_sync_account_leaves_the_organisation(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
+        before = await w.holdings()
         w.ops({"op": "set_member", "org": "acme", "user": "admin", "role": None})
         await w.sync()
-        assert not await w.records(), "the sync account lost access and its records are still live"
+        await w.assert_hidden(before, "acme/widgets", "after the sync account lost access")
 
     async def test_tc_ghsim_chg_009_another_repository_selected(self, github_world: GithubWorld) -> None:
         w = github_world
@@ -212,9 +217,11 @@ class TestGithubSimChanges:
     async def test_tc_ghsim_chg_016_repository_deleted_and_restored(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
+        before = await w.holdings()
         w.ops({"op": "delete_repo", "repo": "widgets"})
         assert succeeded(await w.sync())
-        assert not await w.records()
+        await w.assert_hidden(before, "acme/widgets", "after the repository was deleted")
         w.ops({"op": "restore_repo", "repo": "widgets"})
         assert succeeded(await w.sync(full=True))
+        assert await w.holdings() == before, "not the same people read the same records after the repository came back"
         await w.assert_matches_source("after the repository came back")

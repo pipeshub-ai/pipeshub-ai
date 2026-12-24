@@ -308,6 +308,22 @@ describe('C-21b: steerRunningTask carries the files by reference', () => {
     );
   });
 
+  it('sends of an uploaded file only what the run route takes', async () => {
+    mockedPost.mockResolvedValueOnce({ data: { admission: { queued: { messageSeq: 4 } } } });
+    // As the upload answers it, with a value the server left open.
+    const uploaded = { ...file, parseMode: 'docling', ocrMode: 'docling' };
+    await steerRunningTask(runningSlot(), 'and this', [{ ...uploaded, source: 'upload' }, { ...uploaded, virtualRecordId: null as never }]);
+    const { attachments } = mockedPost.mock.calls[0]![1] as { attachments: Array<Record<string, unknown>> };
+    const { virtualRecordId: _open, ...rest } = file;
+    expect(attachments).toEqual([{ ...file, source: 'upload' }, rest]);
+    expect(Object.keys(attachments[1]!)).not.toContain('virtualRecordId');
+
+    // The route refuses a field its schema doesn't name, so the page and the schema name the same ones.
+    const schemas = readFileSync(join(__dirname, '../../../../../backend/nodejs/apps/src/modules/agent-harness/transport/schemas.ts'), 'utf8');
+    const taken = /const attachment = z\s*\.object\(\{([\s\S]*?)\}\)\s*\.strict\(\)/.exec(schemas)?.[1] ?? '';
+    expect(Object.keys(attachments[0]!).sort()).toEqual([...taken.matchAll(/^\s*(\w+):/gm)].map((field) => field[1]).sort());
+  });
+
   it('nothing to send is refused without a request', async () => {
     await expect(steerRunningTask(runningSlot(), '')).resolves.toEqual({ status: 'refused', code: null });
     expect(mockedPost).not.toHaveBeenCalled();

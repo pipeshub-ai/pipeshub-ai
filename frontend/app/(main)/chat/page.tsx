@@ -97,7 +97,6 @@ import {
   useFeatureFlagsStore,
   selectProjectsEnabled,
   selectApiToolsetsEnabled,
-  selectAgentHarnessResumeEnabled,
   selectContinuePrivatelyEnabled,
 } from '@/lib/store/feature-flags-store';
 import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
@@ -1029,14 +1028,13 @@ function ChatContent() {
             : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
-        if (selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) {
-          void resumeActiveDurableRunForSlot(
-            activeSlotId,
-            historyAndShareAgentId ?? undefined,
-            convId,
-            detail.conversation.activeRunId,
-          );
-        }
+        // Not asked here whether runs are followed: the flags may not have answered yet, and this load runs only once.
+        void resumeActiveDurableRunForSlot(
+          activeSlotId,
+          historyAndShareAgentId ?? undefined,
+          convId,
+          detail.conversation.activeRunId,
+        );
       } catch (error) {
         if (!cancelled && generationOf() !== generation) {
           return retryStale(attempt);
@@ -1994,7 +1992,8 @@ function ChatContent() {
                       >
                         {agentDetail?.agent?.startMessage?.trim() || t('chat.greeting')}
                       </Text>
-                      <MemberWelcome />
+                      {/* Not true of a service agent, which does not search as the reader. */}
+                      {(!agentId || (agentDetail?.agent && agentDetail.agent.isServiceAccount !== true)) && <MemberWelcome />}
                     </Box>
                   </>
                 )}
@@ -2164,34 +2163,7 @@ function ChatContent() {
                   large PDF would cost its own pdf.js worker and fetch the same pages again. */}
               {lingeringPreview.value && dockedShown && (
                 <FilePreviewInlinePanel
-                  source="chat"
-                  file={{
-                    id: lingeringPreview.value.id,
-                    name: lingeringPreview.value.name,
-                    url: lingeringPreview.value.url,
-                    blob: lingeringPreview.value.blob,
-                    rangeSource: lingeringPreview.value.rangeSource,
-                    type: lingeringPreview.value.type,
-                    sourceType: lingeringPreview.value.sourceType,
-                    size: lingeringPreview.value.size,
-                    webUrl: lingeringPreview.value.webUrl,
-                    previewRenderable: lingeringPreview.value.previewRenderable,
-                    version: lingeringPreview.value.version,
-                  }}
-                  isLoading={lingeringPreview.value.isLoading}
-                  error={lingeringPreview.value.error}
-                  recordDetails={lingeringPreview.value.recordDetails}
-                  initialPage={lingeringPreview.value.initialPage}
-                  highlightBox={lingeringPreview.value.highlightBox}
-                  citations={lingeringPreview.value.citations}
-                  initialCitationId={lingeringPreview.value.initialCitationId}
-                  jumpSeq={lingeringPreview.value.jumpSeq}
-                  hideFileDetails={lingeringPreview.value.hideFileDetails}
-                  showDownload={lingeringPreview.value.showDownload}
-                  latestVersion={lingeringPreview.value.latestVersion}
-                  onVersionChange={lingeringPreview.value.onVersionChange}
-                  isSwitchingVersion={lingeringPreview.value.isSwitchingVersion}
-                  defaultTab="preview"
+                  {...chatPreviewProps(lingeringPreview.value)}
                   onToggleFullscreen={() => {
                     exitFullscreenModeRef.current = 'sidebar';
                     setPreviewMode('fullscreen');

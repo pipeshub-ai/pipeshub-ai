@@ -9,10 +9,12 @@
 import { createHash } from 'node:crypto';
 import type { EarlierPart } from '../../enterprise_search/utils/finished-replies';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import { allItRead, withoutReadAsAgent } from './sources-read';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
+import { PART_AUTHOR_FIELD } from './memory-parts';
 
 /** The messages a turn keeps: its question and its final answer. */
 export type ForkMessageType = 'user_query' | 'bot_response';
@@ -49,6 +51,8 @@ export interface ForkedMessageFields {
   metadata?: Record<string, unknown>;
   /** What the answer's run read: the copy's reader check judges it by this list, as the original's does. */
   sourcesRead?: unknown;
+  /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
+  createdAt?: number;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
@@ -86,14 +90,28 @@ export interface ForkedMessage {
   passed?: boolean;
 }
 
-const stubPair = (): ForkedMessage[] =>
-  (['user_query', 'bot_response'] as const).map((messageType) => ({
-    messageType,
-    content: FOREIGN_TURN_STUB,
-    citations: [],
-    fields: {},
-    foreignTurn: true,
-  }));
+/**
+ * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
+ * original times and a conversation is read in time order, so a stub at the fork's time would move after them.
+ */
+const stubPair = (
+  run: ReadonlyArray<{ message: ForkSourceMessage }>,
+): ForkedMessage[] => {
+  const at = [
+    run[0]?.message.fields.createdAt,
+    run.at(-1)?.message.fields.createdAt,
+  ];
+  return (['user_query', 'bot_response'] as const).map((messageType, i) => {
+    const createdAt = at[i];
+    return {
+      messageType,
+      content: FOREIGN_TURN_STUB,
+      citations: [],
+      fields: createdAt === undefined ? {} : { createdAt },
+      foreignTurn: true,
+    };
+  });
+};
 
 /**
  * The fields another participant's message is copied with. The people filter its asker chose (ids and names) stays only
@@ -174,6 +192,31 @@ export function foreignEarlier(
 }
 
 /**
+ * Another member's turn copied because it passed for the forker keeps who said it for the parts registry only
+ * (`metadata.partAuthorId`): the copy is the same part as the original, the fork owner's memory never takes it as
+ * theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
+ * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ */
+const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
+  const value = fields.metadata?.[PART_AUTHOR_FIELD];
+  return typeof value === 'string' && value !== '' ? value : undefined;
+};
+
+function withPartAuthor(
+  fields: ForkedMessageFields,
+  authorId: string,
+): ForkedMessageFields {
+  return {
+    ...fields,
+    metadata: {
+      ...fields.metadata,
+      // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
+      [PART_AUTHOR_FIELD]: recordedAuthor(fields) ?? authorId,
+    },
+  };
+}
+
+/**
  * The fork's transcript before its citations and artifacts are checked: the
  * forker's own questions and answers with only the fields a copy keeps, and
  * one stub pair for each run of someone else's messages.
@@ -195,11 +238,18 @@ export function forkTranscript(
     ({ message, answer }) => own(message) || passing.has(String(answer)),
     ({ message, answer }) => ({
       messageType: message.messageType as ForkMessageType,
-      content: message.content,
+      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      content:
+        own(message) || message.messageType !== 'user_query'
+          ? message.content
+          : splitQuotedSelection(message.content).question,
       citations: message.citations,
       fields: own(message)
         ? message.fields
-        : withoutSendersOwn(message, forkerId, ownerId),
+        : withPartAuthor(
+            withoutSendersOwn(message, forkerId, ownerId),
+            message.senderId ?? ownerId,
+          ),
       ...(message.messageType === 'bot_response' &&
         message.earlier !== undefined &&
         (own(message) || passing.has(`${EARLIER}${String(answer)}`)) && {

@@ -278,7 +278,8 @@ async def compare(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> t
     decided = d.admit | d.deny
     if not decided:
         return set(), "undecided"
-    # the walk is slower than the reader's own limit, and its plans are its own (PROFILE turned sorts and sequential scans off for the reader's seeks)
+    # the walk is slower than the reader's own limit, and its plans are its own (PROFILE turned sorts and sequential scans off for the reader's seeks).
+    # 10 s stays below the client's reply bound of a query unit (core/db/config.py REPLY_SLACK_MS); a raise past it is cut as a lost connection
     await tx.fetchval("/* pipeshub:kg.sample_limits */ SELECT set_config('statement_timeout', '10s', true), set_config('enable_sort', 'on', true), "
                       "set_config('enable_incremental_sort', 'on', true), set_config('enable_seqscan', 'on', true)")
     walked = {r["id"] for r in await access_sql.accessible_rows(tx, org, sorted(decided), [], access)}

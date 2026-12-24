@@ -50,6 +50,9 @@ __all__ = [
 
 SYNC_POINT_SUFFIX = "code-edge-build"
 SYNC_POINT_TYPE = "codeEdgeBuild"
+# A full sync that finds nothing changed re-indexes nothing, so nobody would ask for the build again: the repo's edges
+# stay, and so does the state that says they are built.
+_KEPT = {"keepOnFullSync": True}
 # A request younger than this still has its message in flight (the publish
 # dedupe window in edge_build_trigger is the same length).
 REQUEST_IN_FLIGHT_MS = 60_000
@@ -129,6 +132,9 @@ class BuildState(NamedTuple):
     owed_attempts: int = 0
     # Times in a row a build found no memory or scratch disk: its own count, so waiting never stretches the retry gap of left-out files.
     waited_attempts: int = 0
+    # When the last build that ran to the end started, including one that found nothing new and so kept the watermark
+    # (``last_build``) where it was: the graph has seen every change made before this time.
+    last_check: int | None = None
 
 
 class PendingBuild(NamedTuple):
@@ -271,7 +277,7 @@ _STATE_FIELDS = (
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
     "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
     "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
-    "edgeBuildWaitedAttempts",
+    "edgeBuildWaitedAttempts", "lastEdgeCheckAt",
 )
 
 
@@ -305,6 +311,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildGeneration")) or 0,
         _ms_or_none(row.get("edgeBuildOwedAttempts")) or 0,
         _ms_or_none(row.get("edgeBuildWaitedAttempts")) or 0,
+        _ms_or_none(row.get("lastEdgeCheckAt")),
     )
 
 
@@ -400,7 +407,7 @@ class BuildStateStore:
         before = await self.read_or_empty(org_id, record_group_id)
         generation = before.generation
         if generation <= 0:
-            # No state, or none that counts: a full sync deletes a connector's sync points, this one with them, while the
+            # No state, or none that counts: the state can be gone (a full sync used to delete it) while the
             # repo's edges stay. The counter starts above what those edges already say, or every edge the earlier builds
             # wrote would outrank the next builds.
             generation = await self._highest_edge_generation(org_id, record_group_id)
@@ -408,6 +415,7 @@ class BuildStateStore:
             "edgeBuildStatus": BuildOutcome.BUILDING.value,
             "edgeBuildLeaseToken": lease_token,
             "edgeBuildGeneration": generation + 1,
+            **_KEPT,
         }
         key = sync_point_key_for(record_group_id)
         if before.generation <= 0 and before.lease_token is None and not await self._graph.get_sync_point(
@@ -517,6 +525,8 @@ class BuildStateStore:
             }
             if skipped is not None:
                 out["edgeBuildSkipped"] = list(owed_files) or None
+            # Also when the watermark stays: a check that found nothing new still saw every change made before it began.
+            out["lastEdgeCheckAt"] = started_at_ms
             if advance_watermark:
                 out["lastEdgeBuildAt"] = started_at_ms
                 if full:
@@ -568,7 +578,7 @@ class BuildStateStore:
         await self._graph.upsert_sync_point(
             sync_point_key=sync_point_key_for(record_group_id),
             sync_point_data={"orgId": org_id, "connectorId": connector_id,
-                             "syncDataPointType": SYNC_POINT_TYPE, **data},
+                             "syncDataPointType": SYNC_POINT_TYPE, **_KEPT, **data},
             collection=CollectionNames.SYNC_POINTS.value,
         )
 

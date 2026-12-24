@@ -27,6 +27,8 @@ function renderDialog(
   props: {
     connectorName?: string;
     disabledNoticeSource?: string;
+    forConfigSave?: boolean;
+    recordsWhenOff?: 'keep' | 'hide';
     removes?: boolean;
     onProceed?: () => void | Promise<void>;
   } = {}
@@ -42,6 +44,8 @@ function renderDialog(
       actionLabel="save configuration changes"
       removes={props.removes}
       disabledNoticeSource={props.disabledNoticeSource}
+      forConfigSave={props.forConfigSave}
+      recordsWhenOff={props.recordsWhenOff}
       onProceed={onProceed}
     />
   );
@@ -76,7 +80,7 @@ describe('DisableFirstDialog', () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Remove connector' }));
     await waitFor(() => expect(onProceed).toHaveBeenCalledOnce());
-    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false);
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: false });
   });
 
   it('falls back to a generic sentence without a name', () => {
@@ -93,6 +97,17 @@ describe('DisableFirstDialog', () => {
     expect(screen.getByText("Records from this connector stay searchable, with the access they had when you disabled it. Changes to sharing in Jira won't reach PipesHub until you enable it again. To remove the records, delete the connector.")).toBeTruthy();
   });
 
+  it('says a hide connector turned off to save is hidden after 30 minutes, not that it stays searchable', () => {
+    renderDialog({ disabledNoticeSource: 'Jira', forConfigSave: true, recordsWhenOff: 'hide' });
+    expect(screen.getByText(/stay searchable for 30 minutes while you save/)).toBeTruthy();
+    expect(screen.queryByText(/with the access they had when you disabled it/)).toBeNull();
+  });
+
+  it('keeps the searchable notice for a keep connector turned off to save', () => {
+    renderDialog({ disabledNoticeSource: 'Jira', forConfigSave: true, recordsWhenOff: 'keep' });
+    expect(screen.getByText(/with the access they had when you disabled it/)).toBeTruthy();
+  });
+
   it('leaves the searchable-records notice out unless asked for', () => {
     renderDialog();
     expect(screen.queryByText(/stay searchable/)).toBeNull();
@@ -104,6 +119,15 @@ describe('DisableFirstDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(toggleConnector).not.toHaveBeenCalled();
     expect(onProceed).not.toHaveBeenCalled();
+  });
+
+  it('marks an off made to save configuration, so the backend hides the records only after 30 minutes', async () => {
+    const { onProceed } = renderDialog({ forConfigSave: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+
+    await waitFor(() => expect(onProceed).toHaveBeenCalledTimes(1));
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: true });
   });
 
   it('disables sync, marks the instance disabled everywhere, then runs the action', async () => {
@@ -119,7 +143,7 @@ describe('DisableFirstDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
 
     await waitFor(() => expect(onProceed).toHaveBeenCalledTimes(1));
-    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false);
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: false });
     expect(onOpenChange).toHaveBeenCalledWith(false);
     const s = useConnectorsStore.getState();
     expect(s.panelConnector?.isActive).toBe(false);

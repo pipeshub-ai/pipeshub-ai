@@ -31,6 +31,7 @@ from app.services.graph_db.postgres.kg.writers import KgWriter
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Iterable
 
     from app.core.db import KernelDB, Tx
 
@@ -76,6 +77,29 @@ COUNTS = "/* pipeshub:kg.gone_counts */ SELECT id FROM kg.counts WHERE org_id = 
 _cursor: dict[str, int] = {}          # per org: the last key swept
 _due: dict[str, float] = {}           # per org: when the next page is due (monotonic seconds)
 _fast: set[str] = set()               # orgs whose sweep runs every pass until it ends (a connector of theirs was just purged)
+_held: set[str] = set()               # orgs whose last sweep page found the org held by another unit: they try again at the poll
+
+
+def retain(orgs: Iterable[str]) -> None:
+    """Forget the sweep state of the orgs no longer served: no pass visits them again, and a ``_fast`` left behind would keep the worker from resting."""
+    keep = set(orgs)
+    for org in _fast - keep:
+        _fast.discard(org)
+    _held.intersection_update(keep)
+    for state in (_cursor, _due):
+        for org in [o for o in state if o not in keep]:
+            del state[org]
+
+
+def sweeping() -> bool:
+    """A sweep after a purge is under way: it runs every pass until it ends, and its pages may drop nothing. One whose org another unit
+    holds is not: it cannot run until that unit ends, so it waits for the poll (``held``) instead of making every pass."""
+    return bool(_fast - _held)
+
+
+def held() -> bool:
+    """A sweep after a purge is owed but its org was held by another unit at its last try."""
+    return bool(_fast & _held)
 
 
 async def _locked(tx: Tx, org: str, *, counts: bool) -> bool:
@@ -142,7 +166,9 @@ async def run(db: KernelDB, org: str, *, stop: asyncio.Event | None = None) -> i
                 break
             got = await sweep(db, org)
             if got is None:
+                _held.add(org)
                 break
+            _held.discard(org)
             n, full = got
             done += n
             if not full:                      # every key seen once

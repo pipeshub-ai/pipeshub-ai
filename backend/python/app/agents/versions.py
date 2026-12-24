@@ -10,7 +10,7 @@ runs the latest. An agent with no version yet gets version 1 from its current de
 the startup migration, or on its first read here, whichever comes first.
 
 Only the backend-agnostic graph surface is used (``ensure_nodes``, ``get_document``,
-``get_nodes_by_filters``, ``get_documents_paginated``, ``delete_nodes``), so it runs unchanged on
+``get_nodes_by_filters``, ``get_nodes_by_field_in``, ``get_edges_from_node``, ``get_documents_paginated``, ``delete_nodes``), so it runs unchanged on
 Neo4j and ArangoDB.
 """
 
@@ -52,6 +52,9 @@ AGENT_IDENTITY_FIELDS = frozenset({
 _NODE_ID_FIELDS = frozenset({
     "_key", "_id", "_rev", "id", "createdAtTimestamp", "updatedAtTimestamp", "createdBy", "updatedBy", "userId",
 })
+
+# On the agent a run reads (``without_replaced_skills``), never stored.
+REPLACED_SKILLS_FIELD = "replacedSkills"
 
 NOTE_MAX_CHARS = 500
 # Publishers racing for one number: each loser takes the next. Bounded so a store that never keeps a
@@ -128,6 +131,70 @@ def pinned_agent(live: Mapping[str, Any], version: AgentVersion) -> dict[str, An
     return {**copy.deepcopy(identity), **copy.deepcopy(version.definition)}
 
 
+async def _skills_now(graph: IGraphDBProvider, org_id: str, definition: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the org's skills of the names in ``definition`` are now, by name, in one read. A failed read raises."""
+    names = {s["name"] for s in definition.get("skills") or [] if isinstance(s, dict) and s.get("name")}
+    if not names:
+        return {}
+    rows = await graph.get_nodes_by_field_in(
+        CollectionNames.AGENT_SKILLS.value, "_key", sorted(f"{org_id}_{name}" for name in names),
+        ["name", "orgId", "source", "createdBy", "createdAtTimestamp", "generation"], raise_on_error=True,
+    )
+    return {row["name"]: row for row in rows if org_of(row) == org_id}
+
+
+async def replaced_skills(
+    graph: IGraphDBProvider, org_id: str, definition: Mapping[str, Any], version: AgentVersion,
+) -> frozenset[str]:
+    """The names among the skills of ``definition``, as ``version`` froze it, that another skill holds now: one created
+    after the version was published (an edit keeps its creation's time). The rule is the one a link without a
+    generation goes by (``_requires_bound_to``), so versions stored before this need no change. A name nobody holds is
+    not in it, nor is a builtin's, which its seeder may write again. A failed read raises."""
+    from app.agents.agent_loop.skills.graph_store import (
+        _requires_bound_to,  # pyright: ignore[reportPrivateUsage]
+        is_seeded_builtin,
+    )
+
+    return frozenset(
+        name for name, skill in (await _skills_now(graph, org_id, definition)).items()
+        if not is_seeded_builtin(skill) and not _requires_bound_to({"createdAtTimestamp": version.published_at}, skill)
+    )
+
+
+async def _publish_time(graph: IGraphDBProvider, org_id: str, agent_key: str, agent: Mapping[str, Any]) -> int:
+    """When a version of ``agent`` is published: now, but never before a skill it gives was created, whatever the clock
+    of that skill's writer says (``replaced_skills``). A skill of the name that the agent does not link is not it."""
+    from app.agents.agent_loop.skills.graph_store import (
+        _requires_bound_to,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    now = get_epoch_timestamp_in_ms()
+    skills = await _skills_now(graph, org_id, agent)
+    ahead = {name: skill for name, skill in skills.items() if int(skill.get("createdAtTimestamp") or 0) > now}
+    if not ahead:
+        return now
+    links = await graph.get_edges_from_node(
+        f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}", CollectionNames.AGENT_HAS_SKILL.value, raise_on_error=True,
+    )
+    return max([now, *(
+        int(ahead[link["skillName"]]["createdAtTimestamp"])
+        for link in links if link.get("skillName") in ahead and _requires_bound_to(link, ahead[link["skillName"]])
+    )])
+
+
+async def without_replaced_skills(
+    graph: IGraphDBProvider, org_id: str, definition: dict[str, Any], version: AgentVersion,
+) -> dict[str, Any]:
+    """``definition``, as ``version`` froze it, without its ``replaced_skills``, whose names it then lists under
+    ``REPLACED_SKILLS_FIELD``: a run of it still has an assignment, so it is not offered the person's own skills
+    instead, as when a skill is only deleted."""
+    replaced = await replaced_skills(graph, org_id, definition, version)
+    if not replaced:
+        return definition
+    kept = [s for s in definition["skills"] if not (isinstance(s, dict) and s.get("name") in replaced)]
+    return {**definition, "skills": kept, REPLACED_SKILLS_FIELD: sorted(replaced)}
+
+
 def version_key(agent_key: str, version: int) -> str:
     return f"{agent_key}-v{version}"
 
@@ -145,6 +212,7 @@ def version_document(
     agent: Mapping[str, Any],
     *,
     published_by: str | None,
+    published_at: int | None = None,
     source: VersionSource = VersionSource.PUBLISH,
     rolled_back_from: int | None = None,
     note: object = None,
@@ -163,7 +231,7 @@ def version_document(
         "rolledBackFrom": rolled_back_from,
         "note": _note(note),
         "publishedBy": published_by,
-        "publishedAtTimestamp": get_epoch_timestamp_in_ms(),
+        "publishedAtTimestamp": get_epoch_timestamp_in_ms() if published_at is None else published_at,
         "publishId": publish_id or uuid.uuid4().hex,
     }
 
@@ -234,22 +302,31 @@ class AgentVersionStore:
         rolled_back_from: int | None = None,
     ) -> tuple[AgentVersion, bool]:
         """Freezes ``agent``'s definition as the next version; ``(version, created)``. A definition equal to the
-        latest version's publishes nothing and answers that version. A migration only ever makes version 1."""
-        digest = definition_digest(agent_definition(agent))
+        latest version's publishes nothing and answers that version, unless a skill of it was replaced since
+        (``replaced_skills``). A migration only ever makes version 1."""
         for _ in range(MAX_PUBLISH_ATTEMPTS):
             latest = await self.latest(org_id, agent_key)
-            if latest is not None and (latest.digest == digest or source is VersionSource.MIGRATION):
+            if latest is not None and (
+                source is VersionSource.MIGRATION or not await self.differs(org_id, latest, agent)
+            ):
                 return latest, False
             number = 1 if latest is None else latest.version + 1
             doc = version_document(
                 org_id, agent_key, number, agent,
-                published_by=published_by, source=source, rolled_back_from=rolled_back_from, note=note,
+                published_by=published_by, published_at=await _publish_time(self._graph, org_id, agent_key, agent),
+                source=source, rolled_back_from=rolled_back_from, note=note,
             )
             await self._graph.ensure_nodes([doc], _VERSIONS)
             stored = await self.get(org_id, agent_key, number)
             if stored is not None and stored.publish_id == doc["publishId"]:
                 return stored, True
         raise AgentVersionConflict(f"no version number could be claimed for agent {agent_key}")
+
+    async def differs(self, org_id: str, latest: AgentVersion, draft: Mapping[str, Any]) -> bool:
+        """Whether publishing ``draft`` would make a version after ``latest``."""
+        return definition_digest(agent_definition(draft)) != latest.digest or bool(
+            await replaced_skills(self._graph, org_id, latest.definition, latest)
+        )
 
     async def current(self, org_id: str, agent_key: str, live: Mapping[str, Any]) -> AgentVersion:
         """The latest version; an agent that has none gets version 1 from ``live`` first (GA-01)."""
@@ -279,6 +356,7 @@ class AgentVersionStore:
 
 __all__ = [
     "AGENT_IDENTITY_FIELDS",
+    "REPLACED_SKILLS_FIELD",
     "AgentVersion",
     "AgentVersionConflict",
     "AgentVersionStore",
@@ -286,6 +364,8 @@ __all__ = [
     "agent_definition",
     "definition_digest",
     "pinned_agent",
+    "replaced_skills",
     "version_document",
     "version_key",
+    "without_replaced_skills",
 ]
