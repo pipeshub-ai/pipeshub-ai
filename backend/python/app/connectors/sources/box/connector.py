@@ -1060,7 +1060,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         unlink leaves it alone and still removes the rest. What the filters leave out is a settled answer. While an owner
         the In filter names is not found (held), the walk reads through what that filter leaves out and writes again
         what is stored of it (``Check.walk_through``), so the unlink takes only what Box took away, as with no filter."""
-        return FullSyncCoverage(complete=self._read_complete and self._walk_covered and not self._place_unknown)
+        return FullSyncCoverage(
+            complete=self._read_complete and self._walk_covered and not self._place_unknown,
+            read_failed=not self._read_complete,
+        )
 
     @staticmethod
     def listing_fields() -> str:

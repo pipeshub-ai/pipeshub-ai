@@ -121,6 +121,8 @@ READS = {
         # a deleteRecord the consumer gave up on records its conversation redaction intent there (platform_0023): the write is an
         # upsert, which row security checks against the read policy too; the reads are the intent module's own
         "/services/janitor/conversationRecordRedaction/pending/*": ("app/connectors/services/conversation_redaction_intents.py::due_entries", "DIRECTORY"),
+        # the memory projector's watermarks (platform_0026): indexing hosts the projector, which reads and writes them
+        "/services/memory_index/watermark/*": ("app/modules/memory_index/watermarks.py::ProjectionWatermarks._read", "get_config(key, use_cache=False"),
     },
 }
 
@@ -137,6 +139,8 @@ _COMMON_NOT_READ = {
     "/services/connectors/*": _CONN, "/services/oauth/*": _CONN, "/services/oauth-code-claims/*": _CONN,
     "/services/oauths/*": _TOOLS, "/services/toolset*": _TOOLS,
     "/services/api-toolsets*": _TOOLS, "/services/mcp*": _TOOLS, "/services/agents/*": _QUERY, "/services/webSearch": _QUERY,
+    "/services/agent-tool-confirmations*": "admin confirmations of service account agents' tools (agent_tool_confirmation.py): query's "
+                                          "agents and the connectors service's routes",
     "/services/aiModelApiModes": "read only by query, which creates the store at start (query_main.py::initialize_container); elsewhere get_llm_api_mode_store() is None",
     "/services/systemPrompts": _QUERY, "/services/demoData/*": "demo data markers: the connectors service and query's retrieval",
     "/services/softDeletePurge/*": _CJOBS, "/services/storageRelease/*": _CJOBS, "/services/lateWriteSweep/*": _CJOBS,
@@ -158,6 +162,11 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
+    "/services/attributeCatalog/*": "the attribute catalog v2 (attributes/catalog_store.py): written by the connectors service's syncs "
+                                    "and deleted by its org purge (org_purge.py::org_keyed_directories); read only by query's attribute "
+                                    "lookup (record_index/lookup.py) and the connectors service, both deny-list roles",
+    "/services/attributeCoverage/*": "each connector's attribute coverage (attributes/coverage.py): written by the connectors service's "
+                                     "syncs and deleted by its org purge; reachable here through the attribute modules, no reader yet",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {
@@ -175,6 +184,8 @@ NOT_READ = {
            "/services/vectordb/*": "vector collection settings: indexing and query",
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",
            "/services/entityCleanup/*": "cleanup intents: the connectors service and indexing",
+           "/services/memory_index/*": "the memory projector's watermarks (platform_0026): indexing reads and writes them, the connectors "
+                                       "service's org purge erases them; reachable here through the org purge (org_purge.py)",
            "/services/indexing/pointsRepair/*": "points repair state: indexing (indexing_main.py runs the repair) and the org purge in the connectors service",
            "/services/endpoints": "service URLs: read by query, indexing and the connectors service (caller_role.py is not mounted here)",
            "/services/storage": "storage settings: the Node API and indexing's blob reads",
