@@ -1,7 +1,9 @@
 # PipesHub-AI — CLOUD HA preset
 #
-# Generic high-availability preset for Kubernetes (OpenShift / Rancher / on-prem
-# and other clusters without a preset of their own). The chart's own defaults already encode HA
+# Generic high-availability preset for Kubernetes (Rancher, on-prem and other
+# clusters without a preset of their own). It does not fit OpenShift, whose
+# restricted-v2 SCC refuses the fixed user ids it sets: use values-openshift.yaml.
+# For a single k3s server use values-k3s.yaml. The chart's own defaults already encode HA
 # topology (2 app replicas + 3-node Mongo replicaset + Redis master and replica as
 # the message broker + 3 Qdrant); this file pins them explicitly and adds the storage + ingress
 # placeholders you MUST fill in for your environment.

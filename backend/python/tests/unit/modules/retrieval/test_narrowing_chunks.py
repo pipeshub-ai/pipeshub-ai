@@ -15,6 +15,7 @@ from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
     join_flags,
+    lost_to_storage,
     merge_chunk_responses,
 )
 from app.modules.retrieval.selection_scope import VectorNarrowing
@@ -113,7 +114,7 @@ def _outage() -> dict:
     return {
         "searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
         "message": mod.SEARCH_STORAGE_OUTAGE_MESSAGE, "searchIncomplete": mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
-        "searchDegraded": True,
+        "searchDegraded": True, "storageIncomplete": True,
     }
 
 
@@ -129,15 +130,28 @@ class TestAStorageOutageInOneChunk:
         assert out["searchDegraded"] is True
         assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
 
-    def test_an_outage_beside_chunks_that_found_nothing_is_an_incomplete_empty_200_never_nothing_matched(self) -> None:
+    def test_an_outage_beside_chunks_that_found_nothing_is_a_503_never_an_empty_200(self) -> None:
+        """No readable record remains and a part was unavailable: a 200 with nothing would read as "no documents match"."""
         out = merge_chunk_responses([_nothing(), _outage()], 10)
-        assert out["status_code"] == 200 and out["searchResults"] == []
-        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
-        assert out["message"].startswith(mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
+        assert (out["status"], out["status_code"]) == (Status.STORAGE_UNAVAILABLE.value, 503)
+        assert out["searchResults"] == [] and out["records"] == []
+        assert out["message"] == mod.SEARCH_STORAGE_OUTAGE_MESSAGE
+        assert out["storageIncomplete"] is True
+
+    def test_storage_loss_is_read_from_its_flag_never_from_the_wording(self) -> None:
+        """Only one ``searchIncomplete`` survives a merge, and a message can be rewritten: storage loss is a flag."""
+        index_part = "1 of 3 parts of the search index could not be searched, so this search may have missed documents."
+        lost = _answer([_hit("p1", 0.4, "r1")], searchIncomplete=index_part, storageIncomplete=True, message="anything")
+        worded = _answer([_hit("p2", 0.8, "r2")], message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE)  # the words, no flag
+        out = merge_chunk_responses([worded, lost], 10)
+        assert out["storageIncomplete"] is True and out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["searchIncomplete"] == index_part
+        assert not lost_to_storage(worded), "a message that reads like the notice is not storage loss"
+        assert lost_to_storage(lost)
 
     def test_a_chunk_that_lost_some_matches_to_storage_makes_the_merged_message_say_so(self) -> None:
         partial = _answer([_hit("p1", 0.4, "r1")], searchIncomplete=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
-                          message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
+                          message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE, storageIncomplete=True)
         full = _answer([_hit("p2", 0.8, "r2")], message="Query processed successfully. Relevant records retrieved.")
         out = merge_chunk_responses([full, partial], 10)
         assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
@@ -217,7 +231,8 @@ class TestJoinFlags:
 
     def test_an_earlier_answer_that_lost_matches_to_storage_keeps_saying_so(self) -> None:
         final = _answer([_hit("p1", 0.5, "r1")], message="Query processed successfully. Relevant records retrieved.")
-        earlier = _answer([], searchIncomplete=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE, message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
+        earlier = _answer([], searchIncomplete=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE, message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+                          storageIncomplete=True)
         out = join_flags(final, earlier)
         assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE

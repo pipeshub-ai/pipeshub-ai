@@ -121,7 +121,7 @@ async def test_parse_decodes_text(parser: CSVParser, content: bytes, expected_ro
         return_value=BlocksContainer(blocks=[], block_groups=[])
     )
     with patch(
-        "app.modules.parsers.csv.csv_parser.get_llm_for_role",
+        "app.utils.llm.get_llm_for_role",
         new_callable=AsyncMock,
         return_value=(MagicMock(), {}),
     ):
