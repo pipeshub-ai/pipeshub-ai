@@ -6775,14 +6775,17 @@ resolved_path() {
 # taken (exporting the source stage needs BuildKit and a readable checkout), which reloading the image cannot fix.
 # args: image platform context dockerfile-path
 migrate_image_is_this_checkouts() {
-  local out want have
+  local out want have cid
   out="$(mktemp -d)" || return 2
   want="$(docker build --quiet --file "$4" --target source --output "type=local,dest=$out" "$3" </dev/null >/dev/null 2>&1 \
     && sh "$3/backend/db/source-digest.sh" "$out/app" 2>/dev/null)"
   rm -rf "$out"
   [[ -n "$want" ]] || return 2
-  have="$(docker run --rm --network none ${2:+--platform "$2"} --entrypoint cat "$1" /app/source-sha256 </dev/null 2>/dev/null)"
-  [[ "$have" == "$want" ]]
+  # The stamp is copied out of a created, never started, container: no process from an image not yet trusted runs.
+  cid="$(docker create --pull=never --network none ${2:+--platform "$2"} "$1" </dev/null 2>/dev/null)" || return 1
+  have="$(docker cp "$cid:/app/source-sha256" - </dev/null 2>/dev/null | tar -xOf - 2>/dev/null)"
+  docker rm "$cid" </dev/null >/dev/null 2>&1 || true
+  [[ -n "$have" && "$have" == "$want" ]]
 }
 
 # args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, for

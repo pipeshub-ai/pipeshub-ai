@@ -676,6 +676,9 @@ check "and stamps it with the installer's script before anything else writes to 
   # PRESENT holds IMAGE@PLATFORM for each image on the host. OLD_CLI is a Docker CLI before 28.1, which has no
   # `image inspect --platform`; OLD_ENGINE is a newer CLI on an engine before API 1.49, which refuses it. Both fail with
   # the CLI's own words. The `config` output is Compose's canonical form; the image under networks is no service.
+  # The stamp as `docker cp CONTAINER:FILE -` gives it: a tar stream holding the one file; none when STAMP is empty.
+  tar_stamp() { [[ -n "$1" ]] || return 1; local d; d="$(mktemp -d)"; printf '%s\n' "$1" >"$d/source-sha256"; tar -cf - -C "$d" source-sha256; rm -rf "$d"; }
+  CALLS="$TMP_ROOT/nobuild-calls"
   docker() {
     local entry arg ctx_lines=("      context: $CTX") extra=()
     # Compose folds a long value at a space onto a deeper-indented line, as YAML allows
@@ -690,10 +693,12 @@ check "and stamps it with the installer's script before anything else writes to 
       "build --quiet --file "*" --target source --output type=local,dest="*)
         [[ -z "${EXPORT_FAILS:-}" ]] || return 1
         for arg in "$@"; do [[ "$arg" != type=local,dest=* ]] || cp -R "$_src" "${arg#type=local,dest=}/app"; done ;;
-      "run --rm --network none --platform linux/arm64 --entrypoint cat migrate:1 /app/source-sha256")
-        [[ -n "${STAMP_ARM64-$STAMP}" ]] && printf '%s\n' "${STAMP_ARM64-$STAMP}" ;;
-      "run --rm --network none "*"--entrypoint cat migrate:1 /app/source-sha256")
-        [[ -n "${STAMP:-}" ]] && printf '%s\n' "$STAMP" ;;
+      "create --pull=never --network none --platform linux/arm64 migrate:1") echo "created migrate:1 arm64" >>"$CALLS"; echo c-arm64 ;;
+      "create --pull=never --network none "*"migrate:1") echo "created migrate:1" >>"$CALLS"; echo c-amd64 ;;
+      "cp c-arm64:/app/source-sha256 -") tar_stamp "${STAMP_ARM64-$STAMP}" ;;
+      "cp c-amd64:/app/source-sha256 -") tar_stamp "${STAMP:-}" ;;
+      "rm c-"*) echo "removed $2" >>"$CALLS" ;;
+      "run "*"migrate:1"*) echo "ran migrate:1" >>"$CALLS" ;;
       *" config")
         [[ -z "${CONFIG_FAILS:-}" ]] || return 1
         printf '%s\n' "name: p" "services:" "  app:" "    image: app:1" "  builtonly:" "    build:" "      context: ." \
@@ -756,6 +761,9 @@ check "and stamps it with the installer's script before anything else writes to 
   check "and the warning names it" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
   PRESENT="$all"; STAMP="" no_build_when_images_cached false
   check_exact "one with no stamp (built before it had one) is rebuilt too" "${_UP_ARGS[*]-}" ""
+  : >"$CALLS"; PRESENT="$all"; no_build_when_images_cached false
+  check_exact "the stamp is read from a created container: no process from the image runs, and the container is removed" \
+    "$(cat "$CALLS")" $'created migrate:1\nremoved c-amd64'
   : >"$warned"
   PRESENT="$all"; EXPORT_FAILS=1 no_build_when_images_cached false
   check_exact "a checkout whose source cannot be read (no BuildKit) rebuilds it" "${_UP_ARGS[*]-}" ""
