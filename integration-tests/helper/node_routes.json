@@ -2697,6 +2697,7 @@
    "middleware": [
     "<anonymous>",
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "userAdminCheck"
    ]
@@ -2943,6 +2944,24 @@
   {
    "method": "GET",
    "path": "/api/v1/connectors/:connectorId/permissions/status",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/progress",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/connectors/:connectorId/records-when-off",
    "middleware": [
     "authenticate",
     "requireScopes",
@@ -7540,6 +7559,14 @@
   },
   {
    "method": "GET",
+   "path": "/api/v1/toolsets/agents-awaiting-confirmation",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
    "path": "/api/v1/toolsets/agents/:agentKey",
    "middleware": [
     "authenticate",
@@ -7586,6 +7613,24 @@
    "middleware": [
     "authenticate",
     "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/agents/:agentKey/tool-confirmation",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/agents/:agentKey/tool-confirmation",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
    ]
   },
   {
