@@ -9483,6 +9483,14 @@ class IGraphDBProvider(ABC):
     # is decided) it is not selective, and the full listing is the cheaper way
     # to the same rows.
     _KH_NAME_FIRST_MAX = 20000
+    # A name search inside a group or folder does the same, over the names of its
+    # connector, once this many nodes hang below it. Under that the walk down is
+    # the cheaper one: it reads the few nodes there are, not the connector's names.
+    _KH_NAME_FIRST_MIN_BELOW = 5000
+    # And only with this many nodes below it for each match. A match costs a walk
+    # over every hop above it, wherever in the connector it lies; a node below the
+    # start costs the walk down one hop.
+    _KH_NAME_FIRST_BELOW_PER_MATCH = 8
 
     # A filter on what a node is or holds: a placeholder stub has no content, so
     # it never matches one.
