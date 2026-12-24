@@ -88,6 +88,8 @@ describe('P7.3 memory service (SV)', () => {
       settings: settings,
       access: new SharedCitationService(records, logger),
       runs: { readClaimSubject: async () => subject },
+      // Nothing these runs were told leaves a read out.
+      journal: { runEvents: async () => [], unnamedReads: async () => false },
       logger,
       now: () => 5_000,
     });
