@@ -357,6 +357,16 @@ export function storedOverSince(stored: unknown): Date | null {
   return at && !Number.isNaN(at.getTime()) ? at : null;
 }
 
+/** When the paid features of `license` stop because the install is over its seats, or null while it is within them. */
+async function seatCutoff(
+  store: LicenseStore,
+  license: VerifiedLicense | null,
+): Promise<Date | null> {
+  if (!license || isUnlimitedSeats(license.payload.seats)) return null;
+  const over = storedOverSince(await store.read(SEAT_LIMIT_KEY));
+  return over && new Date(over.getTime() + SEAT_WARNING_MS);
+}
+
 /** The license in force, or null once the install has been over its seats for SEAT_WARNING_DAYS: its paid features then stop. */
 async function featureLicense(
   store: LicenseStore,
@@ -364,11 +374,8 @@ async function featureLicense(
   now: Date,
 ): Promise<VerifiedLicense | null> {
   const license = evaluation.effective;
-  if (!license || isUnlimitedSeats(license.payload.seats)) return license;
-  const over = storedOverSince(await store.read(SEAT_LIMIT_KEY));
-  return over && now.getTime() - over.getTime() >= SEAT_WARNING_MS
-    ? null
-    : license;
+  const cutoff = await seatCutoff(store, license);
+  return cutoff && now >= cutoff ? null : license;
 }
 
 /**
@@ -413,17 +420,21 @@ export function upgradeGraceEnd(upgrade: UpgradeRecord): Date | null {
  * The answer for the connectors: allowed while the license (null when none is
  * in force, or its paid features stopped) turns permission sync on, or while
  * the upgrade grace runs, until the later of the two ends. So a license (a
- * trial, say) only ever extends the grace, never shortens it.
+ * trial, say) only ever extends the grace, never shortens it. `cutoff` ends the
+ * license's part early (`seatCutoff`).
  */
 export function permissionSyncAnswer(
   status: LicenseStatus,
   license: VerifiedLicense | null,
   upgrade: UpgradeRecord,
   now: Date,
+  cutoff: Date | null = null,
 ): PermissionSyncAnswer {
   const ends = [
     license && licenseGrants(license.payload, PERMISSION_SYNC_FEATURE)
-      ? license.graceEndsAt
+      ? cutoff && cutoff < license.graceEndsAt
+        ? cutoff
+        : license.graceEndsAt
       : null,
     upgradeGraceEnd(upgrade),
   ].flatMap((end) => (end && end > now ? [end.getTime()] : []));
@@ -585,9 +596,11 @@ export function publishPermissionSync(
     const evaluation = evaluate(valid, at);
     const answer = permissionSyncAnswer(
       evaluation.status,
-      await featureLicense(store, evaluation, at),
+      evaluation.effective,
       upgrade,
       at,
+      // The connectors read this without asking again, so it ends at the seat cutoff even if no later check runs.
+      await seatCutoff(store, evaluation.effective),
     );
     if (!sameAnswer(stored, answer)) {
       // Only over the answer this pass read: one another replica wrote since is newer than this pass's decision.

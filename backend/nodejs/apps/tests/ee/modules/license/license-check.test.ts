@@ -55,7 +55,9 @@ import {
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
+  type PermissionSyncAnswer,
 } from '../../../../src/ee/modules/license/license.service';
+import { checkSeats } from '../../../../src/ee/modules/license/license-seats';
 import {
   LICENSE_FORMAT,
   type LicensePayload,
@@ -1027,6 +1029,15 @@ describe('license check: features, install and the permission sync answer', () =
       expect(store.answer()).to.deep.equal(denied);
       expect(await featureLicensed(store, SSO_FEATURE, off)).to.equal(false);
       expect((await licenseStatus(store, off)).permissionSync).to.deep.equal(denied);
+    });
+
+    it('the answer ends by itself at the cutoff, even if no later check runs', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      expect(Date.parse((await publishAt(NOW)).until ?? '')).to.be.greaterThan(off.getTime());
+      await checkSeats(store, async () => 101, NOW);
+      expect(store.answer()).to.deep.include({ allowed: true, until: off.toISOString() });
+      await checkSeats(store, async () => 100, NOW);
+      expect(Date.parse((store.answer() as PermissionSyncAnswer).until ?? '')).to.be.greaterThan(off.getTime());
     });
 
     it('never touches a key with unlimited seats', async () => {

@@ -455,8 +455,9 @@ Run: `pytest -m integration -v` (same command; `.env` with `PIPESHUB_TEST_ENV=lo
 
 The licence is always enforced: without one, a company-wide connector is limited to the person who created it. The
 integration stacks (`docker-compose.integration.neo4j.yml` and `.arango.yml`) trust the key behind
-[`helper/test_license.json`](helper/test_license.json), and the suite installs that licence at the start of a local run.
-There is nothing to set up. It turns on permission sync only, not SAML sign-in or live updates.
+[`helper/test_license.json`](helper/test_license.json), and the suite installs that licence at the start of a local run
+that has `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`. A run with only `CLIENT_ID` and `CLIENT_SECRET` uses
+the licence its stack already has. The test licence turns on permission sync only, not SAML sign-in or live updates.
 
 To use it in a stack built from source (`docker-compose.build.neo4j.yml`, or the API run on its own), set the same public
 key in that stack's environment, restart the app, and paste the file's contents on **Workspace > License**:
