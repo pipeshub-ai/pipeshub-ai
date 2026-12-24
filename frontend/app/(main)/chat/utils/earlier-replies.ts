@@ -58,13 +58,16 @@ export function citedEarlierReplies(replies: MessagePart[], maps: CitationMaps):
 
 /**
  * Everything a saved run answered, in order, `last` at the end, with no message added between: as an export takes it.
- * `last` is given as the server stored it, its citations numbered; the earlier ones are read as the chat shows them.
- * The maps hold the sources of all of them.
+ * They are numbered as the chat shows them: `last` first, so a link of its own keeps its number and an earlier answer
+ * takes another one. An answer on its own stays as the server stored it. The maps hold the sources of all of them.
  */
 export function allReplies(parts: MessagePart[] | undefined, last: string, maps: CitationMaps): CitedAnswer {
-  const earlier = [...citedEarlierReplies(earlierReplies(parts ?? []), maps).values()];
+  const replies = earlierReplies(parts ?? []);
+  if (replies.length === 0) return { text: last, citationMaps: maps };
+  const final = citedAnswer(last, maps);
+  const earlier = [...citedEarlierReplies(replies, final.citationMaps).values()];
   return {
-    text: [...earlier.map((reply) => reply.text.trim()), last].filter((text) => text.trim() !== '').join('\n\n'),
-    citationMaps: earlier.at(-1)?.citationMaps ?? maps,
+    text: [...earlier, final].map((reply) => reply.text.trim()).filter(Boolean).join('\n\n'),
+    citationMaps: earlier.at(-1)?.citationMaps ?? final.citationMaps,
   };
 }

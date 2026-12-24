@@ -175,6 +175,22 @@ describe('buildConversationMarkdown', () => {
     );
   });
 
+  it('gives each page two replies link under the same number a number of its own', () => {
+    const twice = row({
+      _id: 'a1',
+      messageType: 'bot_response',
+      content: 'Later [1](https://b.example/late)',
+      parts: [
+        { type: 'text', content: 'First [1](https://a.example/early)' },
+        { type: 'user_input', content: 'And later?', messageSeq: 1 },
+        { type: 'text', content: 'Later [1](https://b.example/late)', isFinal: true },
+      ],
+    });
+    expect(markdownOf([question('q1', 'Q'), twice])).toBe(
+      '# Quarterly revenue\n\n## You\n\nQ\n\n## Assistant\n\nFirst [2]\n\nLater [1]\n\n**Sources**\n\n- [1] [b.example](https://b.example/late)\n- [2] [a.example](https://a.example/early)\n',
+    );
+  });
+
   it('writes the title, then each turn under its label, in order', () => {
     const md = markdownOf([question('q1', 'How did revenue change?'), answer('a1', 'It grew **12%**.')]);
 
