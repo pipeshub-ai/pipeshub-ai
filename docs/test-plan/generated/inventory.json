@@ -9302,6 +9302,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/mcp-picked-tools.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/mcplazy-first-use.test.ts",
      "level": "unit",
      "markers": []
