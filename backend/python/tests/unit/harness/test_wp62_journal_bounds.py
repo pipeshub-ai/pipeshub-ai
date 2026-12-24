@@ -335,7 +335,8 @@ def test_a_delta_over_its_bound_is_logged_with_its_size_after_even_when_nothing_
 
     for data, fits in (
         ({"records": {f"vr{i}": _record(f"r{i}", _MIB) for i in range(8)}}, True),
-        ({"knownRecordNames": [{"id": f"r{i}", "name": "n" * 1000} for i in range(5000)]}, False),
+        ({"knownRecordNames": [{"id": f"r{i}", "name": "n" * 1000} for i in range(5000)]}, True),
+        ({"usage": [{"source": "s" * 1000} for _ in range(5000)]}, False),
     ):
         log = MagicMock()
         bound_delta(data, log=log, call_id="c")

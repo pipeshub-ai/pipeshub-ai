@@ -96,6 +96,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     wait_out_timeout,
     will_retry,
 )
+from app.connectors.core.base.version_time import carry_version_time
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
 from app.connectors.core.sql.graph_links import move_incoming_relations
@@ -4272,6 +4273,8 @@ class DataSourceEntitiesProcessor:
                     incarnation_id=same_id.get("incarnationId"),
                     is_placeholder=bool(same_id.get("isPlaceholder")),
                 ))
+            # Stored under this id (a rename or move): its pair stays only for the same revision, as for any write.
+            carry_version_time(record, same_id if isinstance(same_id, dict) else None)
             # Not stored under this id either: the ArangoDB store inserts first (one call), and a wrong guess only costs a patch.
             record._known_new = not stored_under_its_id
             await self._handle_new_record(record, tx_store)
@@ -4340,6 +4343,8 @@ class DataSourceEntitiesProcessor:
                 record.source_created_at = existing_record.source_created_at
             if record.source_updated_at is None:
                 record.source_updated_at = existing_record.source_updated_at
+            # A version time stays only with the revision it was read for.
+            carry_version_time(record, existing_record)
             # The code edge build re-resolves every file stamped since its last
             # run. A full code sync re-saves every file, so a fresh stamp on
             # unchanged ones turned each resync into a whole-repo build. The
@@ -5293,6 +5298,7 @@ class DataSourceEntitiesProcessor:
                         new_record.source_created_at = old_record.source_created_at
                     if new_record.source_updated_at is None:
                         new_record.source_updated_at = old_record.source_updated_at
+                    carry_version_time(new_record, old_record)
 
                     # Same contract as _process_record: connectors that leave version
                     # at 0 (GitLab) inherit / bump on content change; placeholders are
