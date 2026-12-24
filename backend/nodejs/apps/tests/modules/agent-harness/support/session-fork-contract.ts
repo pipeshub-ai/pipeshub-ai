@@ -34,6 +34,7 @@ import { HarnessLogger } from '../../../../src/modules/agent-harness/application
 import { SessionForkService } from '../../../../src/modules/agent-harness/application/session-fork-service';
 import { SessionWorkspaceKeys } from '../../../../src/modules/agent-harness/application/session-workspace-keys';
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts';
+import { MemoryHolderFixture } from './memory-holders';
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations';
 import { WorkspaceObjectResealer } from '../../../../src/modules/agent-harness/application/workspace-object-resealer';
 import { WorkspaceService } from '../../../../src/modules/agent-harness/application/workspace-service';
@@ -222,6 +223,8 @@ export interface ForkWorld<Tx> {
   registry: FakeArtifactRegistry;
   runs: SteeredRuns;
   lines: Line[];
+  /** Kept memories and who may open which conversation, for answers built on memory (ADR-MEM-06 E4). */
+  holders: MemoryHolderFixture;
   service(overrides?: Partial<ConstructorParameters<typeof SessionForkService<Tx>>[0]>): SessionForkService<Tx>;
 }
 
@@ -231,8 +234,10 @@ export function forkWorld<Tx>(backend: ForkBackend<Tx>): ForkWorld<Tx> {
   const registry = new FakeArtifactRegistry();
   const runs = new SteeredRuns();
   const { logger, lines } = recordingLogger();
+  const holders = new MemoryHolderFixture();
   return {
     backend,
+    holders,
     records,
     artifactAccess,
     registry,
@@ -244,7 +249,7 @@ export function forkWorld<Tx>(backend: ForkBackend<Tx>): ForkWorld<Tx> {
         runs,
         journal: backend.journal,
         recorder: backend.recorder,
-        citations: new SharedCitationService(records),
+        citations: new SharedCitationService(records, undefined, holders.access),
         artifacts: new SharedArtifactService(artifactAccess),
         copier: registry,
         workspaces: {
@@ -922,6 +927,40 @@ export function describeSessionForkContract<Tx>(
           );
           expect((error as Error).message).to.equal('the chat could not be read');
         });
+      });
+
+      it('S3-M: Alice\'s answer built on her memory from a conversation Bob cannot open stays a stub in his fork, with no hint why; hers keeps it', async () => {
+        const s = await labelled();
+        const elsewhere = id();
+        await world.holders.keep(s.orgId, 'mem-private', s.alice, elsewhere);
+        await world.holders.keep(s.orgId, 'mem-here', s.alice, s.sessionId);
+        const withMemory = await world.backend.seed({
+          orgId: s.orgId,
+          ownerId: s.alice,
+          shares: [[s.bob, 'write']],
+          title: 'Memory',
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'ALICE-M question' },
+            { messageType: 'bot_response', senderId: null, content: 'ALICE-M answer', label: { ...labelOf(), memories: ['mem-private'] } },
+            { messageType: 'user_query', senderId: null, content: 'ALICE-N question' },
+            { messageType: 'bot_response', senderId: null, content: 'ALICE-N answer', label: { ...labelOf(), memories: ['mem-private'] } },
+          ],
+        });
+        const scenario = { ...s, sessionId: withMemory };
+        const bobs = await world.backend.messages((await forkAs(world, scenario, s.bob)).sessionId);
+        expect(bobs.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub']);
+        const dump = JSON.stringify(bobs);
+        for (const hidden of ['ALICE-M', 'ALICE-N', 'mem-private', elsewhere]) expect(dump, hidden).to.not.include(hidden);
+        expect(dump).to.not.match(/memor/i);
+        const alices = await world.backend.messages((await forkAs(world, scenario, s.alice, 'key-2')).sessionId);
+        expect(alices.map((m) => m.content)).to.deep.equal(['ALICE-M question', 'ALICE-M answer', 'ALICE-N question', 'ALICE-N answer']);
+
+        world.holders.opens(s.bob, elsewhere);
+        const again = await world.backend.messages((await forkAs(world, scenario, s.bob, 'key-3')).sessionId);
+        expect(again.map((m) => m.content)).to.deep.equal(['ALICE-M question', 'ALICE-M answer', 'ALICE-N question', 'ALICE-N answer']);
+        await world.holders.erase(s.orgId, 'mem-private');
+        const erased = await world.backend.messages((await forkAs(world, scenario, s.bob, 'key-4')).sessionId);
+        expect(erased.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub']);
       });
 
       it('NB-16: a group chat\'s fork (stubOthers) stubs every other person\'s turn whose label passes; no text of it is stored or given to a model', async () => {

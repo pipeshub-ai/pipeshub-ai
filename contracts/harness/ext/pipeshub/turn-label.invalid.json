@@ -31,5 +31,15 @@
       "sources": [],
       "unnamedReads": "no"
     }
+  },
+  {
+    "description": "a memory is named by its id",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "memories": [
+        ""
+      ]
+    }
   }
 ]
