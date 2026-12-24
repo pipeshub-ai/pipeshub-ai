@@ -570,6 +570,8 @@ class TestGCSFullSyncCoverage:
 
         # Saved, the record moves off the ID or, in the trash, stays there and must not be purged.
         assert "b/d/" in listed
+        # Not converted, the ID stays this marker's: a later folder of this run must not take it.
+        assert ("b/d/" in gcs_connector._failed_legacy_ids) is (outcome != "saved")
         # Kept for the full sync's unlink pass too, not only the bucket's removal pass.
         kept = gcs_connector.data_entities_processor.note_kept_records
         if outcome == "saved":
@@ -2301,11 +2303,9 @@ class TestGCSEmptyPathSegments:
         assert connector._moved_record_ids == {"legacy": "bucket/d/"}
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("canonical_revision", "taken"), [(None, "legacy"), ("bucket/d/|", "canonical")],
-                             ids=["placeholder-made-for-a-child", "converted-marker"])
-    async def test_a_marker_record_wins_over_a_folder_made_for_a_child(
-            self, connector, canonical_revision, taken) -> None:
-        # "d/x" made "bucket/d" while the marker failed: the marker's record must not be left behind.
+    @pytest.mark.parametrize("canonical_revision", [None, "bucket/d/|"], ids=["made-for-a-child", "converted-marker"])
+    async def test_a_record_already_at_a_markers_folder_id_is_kept(self, connector, canonical_revision) -> None:
+        # The folder users browse holds the files; a legacy duplicate under the raw key is not looked up.
         connector.scope = ConnectorScope.TEAM.value
         legacy = MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="m", version=0)
         canonical = MagicMock(id="canonical", external_record_id="bucket/d", external_revision_id=canonical_revision,
@@ -2317,9 +2317,27 @@ class TestGCSEmptyPathSegments:
         record, _ = await connector._process_gcs_object(
             {"Key": "d/", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
 
-        assert (record.id, record.external_record_id) == (taken, "bucket/d")
-        assert connector._moved_record_ids == ({"legacy": "bucket/d/"} if taken == "legacy" else {})
-        assert processor.get_record_by_external_id.await_count == (2 if taken == "legacy" else 1)
+        assert (record.id, record.external_record_id) == ("canonical", "bucket/d")
+        assert connector._moved_record_ids == {}
+        processor.get_record_by_external_id.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_folder_whose_id_holds_a_failed_markers_record_waits(self, connector) -> None:
+        # "d/" failed before its move was queued: "d//" must not take its record at "bucket/d/".
+        connector.scope = ConnectorScope.TEAM.value
+        connector._failed_legacy_ids = {"bucket/d/"}
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="m"))
+        connector.data_entities_processor.on_new_records = AsyncMock()
+
+        result = await connector._process_gcs_object(
+            {"Key": "d//", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert result == (None, [])
+        with pytest.raises(RuntimeError):
+            await connector._ensure_parent_folders_exist("bucket", ["d", "d/"])
+        saved = [c.args[0][0][0].external_record_id for c in connector.data_entities_processor.on_new_records.await_args_list]
+        assert "bucket/d/" not in saved
 
     @pytest.mark.asyncio
     async def test_a_marker_moving_off_an_id_does_not_lend_it_to_the_next_marker(self, connector) -> None:

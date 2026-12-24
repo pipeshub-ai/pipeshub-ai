@@ -1662,6 +1662,8 @@ class TestFailedObjectCheckpoint:
 
         # Saved, the record moves off the ID or, in the trash, stays there and must not be purged.
         assert "b1/d/" in listed
+        # Not converted, the ID stays this marker's: a later folder of this run must not take it.
+        assert ("b1/d/" in connector._failed_legacy_ids) is (outcome != "saved")
 
     @pytest.mark.asyncio
     async def test_a_marker_does_not_keep_the_folder_an_empty_segment_implied(self, connector) -> None:

@@ -459,11 +459,9 @@ class TestS3EmptyPathSegments:
         assert records == [] and [(old, r.id) for old, r, _ in moves] == [("bucket/d/", "legacy")]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("canonical_revision", "taken"), [(None, "legacy"), ("bucket/d/|", "canonical")],
-                             ids=["placeholder-made-for-a-child", "converted-marker"])
-    async def test_a_marker_record_wins_over_a_folder_made_for_a_child(
-            self, s3_connector, canonical_revision, taken) -> None:
-        # "d/x" made "bucket/d" while the marker failed: the marker's record must not be left behind.
+    @pytest.mark.parametrize("canonical_revision", [None, "bucket/d/|"], ids=["made-for-a-child", "converted-marker"])
+    async def test_a_record_already_at_a_markers_folder_id_is_kept(self, s3_connector, canonical_revision) -> None:
+        # The folder users browse holds the files; a legacy duplicate under the raw key is not looked up.
         legacy = MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="bucket/e", version=0)
         canonical = MagicMock(id="canonical", external_record_id="bucket/d", external_revision_id=canonical_revision,
                               version=0)
@@ -473,11 +471,24 @@ class TestS3EmptyPathSegments:
 
         record, _ = await s3_connector._process_s3_object({"Key": "d/", "ETag": '"e"', "Size": 0}, "bucket")
 
-        assert (record.id, record.external_record_id) == (taken, "bucket/d")
-        records, moves = s3_connector._split_moves([(record, [])], "bucket")
-        assert [(old, r.id) for old, r, _ in moves] == ([("bucket/d/", "legacy")] if taken == "legacy" else [])
-        # A converted marker has its revision: no second lookup for a raw-key record every sync.
-        assert processor.get_record_by_external_id.await_count == (2 if taken == "legacy" else 1)
+        assert (record.id, record.external_record_id) == ("canonical", "bucket/d")
+        assert s3_connector._split_moves([(record, [])], "bucket")[1] == []
+        processor.get_record_by_external_id.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_folder_whose_id_holds_a_failed_markers_record_waits(self, s3_connector) -> None:
+        # "d/" failed before its move was queued: "d//" must not take its record at "bucket/d/".
+        s3_connector._failed_legacy_ids = {"bucket/d/"}
+        s3_connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="bucket/e"))
+        s3_connector.data_entities_processor.on_new_records = AsyncMock()
+        s3_connector._create_s3_permissions = AsyncMock(return_value=[])
+
+        assert await s3_connector._process_s3_object({"Key": "d//", "ETag": '"e"', "Size": 0}, "bucket") == (None, [])
+        with pytest.raises(RuntimeError):
+            await s3_connector._ensure_parent_folders_exist("bucket", ["d", "d/"])
+        saved = [c.args[0][0][0].external_record_id for c in s3_connector.data_entities_processor.on_new_records.await_args_list]
+        assert "bucket/d/" not in saved
 
     @pytest.mark.asyncio
     async def test_a_batch_saved_again_does_not_move_the_record_that_took_an_old_id(self, s3_connector) -> None:

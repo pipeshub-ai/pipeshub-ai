@@ -515,6 +515,8 @@ class GCSConnector(BaseConnector):
         self._moved_record_ids: dict[str, str] = {}
         # Raw-key IDs (``legacy_marker_id``) whose record a marker of this run found its own.
         self._legacy_markers_found: set[str] = set()
+        # Raw-key IDs whose marker failed this run: still that marker's, no other folder takes them.
+        self._failed_legacy_ids: set[str] = set()
         self.bucket_name: str | None = None
         self.project_id: str | None = None
         # Part of the source was not read (a bucket, a listing, a bucket group, or a folder or batch write failed).
@@ -1139,6 +1141,7 @@ class GCSConnector(BaseConnector):
         batch_records = []
         self._moved_record_ids = {}
         self._legacy_markers_found = set()
+        self._failed_legacy_ids = set()
         has_more = True
         listing_failed = False
         failed = FailedItems()
@@ -1259,6 +1262,7 @@ class GCSConnector(BaseConnector):
                                 if legacy_id:
                                     # It may be this marker's record, not yet converted.
                                     listed.add(legacy_id)
+                                    self._failed_legacy_ids.add(legacy_id)
                         except Exception as e:
                             self.logger.error(
                                 f"Error processing object {obj.get('Key', 'unknown')}: {e}",
@@ -1269,6 +1273,7 @@ class GCSConnector(BaseConnector):
                             unjudged = unjudged or not judged
                             if legacy_id:
                                 listed.add(legacy_id)
+                                self._failed_legacy_ids.add(legacy_id)
                             if own_processing:
                                 self._keep_stored_record(recorded, bucket_name, obj.get("Key", ""))
                             else:
@@ -1357,6 +1362,9 @@ class GCSConnector(BaseConnector):
 
         for i, segment in enumerate(path_segments):
             external_id = f"{bucket_name}/{segment}"
+            if external_id in self._failed_legacy_ids:
+                # Upserted here, the folder would take over the record of a marker that failed to convert.
+                raise RuntimeError(f"{external_id} still holds the record of a marker that failed to convert")
 
             # Root folder: first segment has no parent. Others: parent is previous segment.
             parent_external_id = (
@@ -1479,11 +1487,15 @@ class GCSConnector(BaseConnector):
                 # Already moving away from this ID in this batch (a legacy marker "d/" leaving
                 # "bucket/d/" for "bucket/d"): not this object's record, which would share its id.
                 existing_record = None
-            if is_folder and (existing_record is None or not existing_record.external_revision_id):
+            if is_folder and external_record_id in self._failed_legacy_ids:
+                # Its ID still holds the record of a marker that failed to convert this run ("d/" under
+                # "bucket/d/" when this is "d//"): taking it over would hand that marker's record to this
+                # folder. It waits for the next sync, by which that marker has moved to its folder's ID.
+                self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
+                return None, []
+            if existing_record is None and is_folder:
                 # A marker stored under its raw key is moved to its folder's ID in place, so what
-                # points at its record (a saved selection) still finds it. A folder record with no
-                # revision there was made for an object below it, perhaps while this marker failed:
-                # the move retires it as a duplicate and takes over what it holds.
+                # points at its record (a saved selection) still finds it.
                 legacy = await legacy_marker_record(
                     self.data_entities_processor, self.connector_id, bucket_name, normalized_key
                 )
