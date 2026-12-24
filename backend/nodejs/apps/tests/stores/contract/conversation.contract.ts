@@ -3180,6 +3180,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
           await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), senderId: carl } as NewMessage, failedRun(), card()]);
           expect(await askedBy(org, chat._id)).to.equal(carl);
         });
+
+        it("it is nobody's once anyone but the owner of that time wrote there, before a hand-over and after it alike", async () => {
+          for (const name of ['senderId', 'authorUserId', 'requestedBy']) {
+            for (const when of ['before', 'after']) {
+              const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), carl = fx.newId();
+              const chat = await open(org, bob);
+              const theirs = botMsg('theirs', { [name]: carl } as Partial<NewMessage>);
+              await repo.appendMessages(chat._id, org, [botMsg('mine', { [name]: bob } as Partial<NewMessage>), ...(when === 'before' ? [theirs] : []), userMsg('q'), failedRun(), card()]);
+              expect(await askedBy(org, chat._id), `${name} ${when}`).to.equal(when === 'before' ? NOBODY : null);
+              await repo.transferOwners(org, [chat._id], bob, ann);
+              await repo.appendMessages(chat._id, org, [botMsg('new owner', { [name]: ann } as Partial<NewMessage>)]);
+              expect(await askedBy(org, chat._id), `${name} ${when}`).to.equal(when === 'before' ? NOBODY : bob);
+              if (when === 'after') await repo.appendMessages(chat._id, org, [theirs]);
+              expect(await askedBy(org, chat._id), `${name} ${when}`).to.equal(NOBODY);
+            }
+          }
+        });
       });
 
       it('a question keeps a source stored without its name and id as that', async () => {

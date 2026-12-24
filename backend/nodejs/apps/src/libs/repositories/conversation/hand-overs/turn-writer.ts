@@ -1,7 +1,7 @@
 /**
  * Whose a failed run or a question card is that names no one: whoever its turn's question names (the nearest question
- * before it). When that names no one either, or there is none, it is the chat owner's while nobody else ever wrote in
- * the chat, and else nobody's; in a chat that was handed over it is the owner's of its time (`asOfItsOwner`).
+ * before it). When that names no one either, or there is none, it is the chat owner's of its time (`asOfItsOwner`) while
+ * nobody ever wrote in the chat but whoever owned it then, and else nobody's.
  */
 import { HANDED_OVER } from '../chat-files';
 
@@ -45,6 +45,9 @@ export const TURN_WRITER = `(CASE WHEN m.message_type IN ('error', 'tool_call')
       WHERE q.org_id = m.org_id AND q.session_id = m.session_id AND q.message_type = 'user_query' AND q.seq < m.seq
       ORDER BY q.seq DESC LIMIT 1),
     (SELECT '${NOBODY}' FROM conversation.chat_sessions h
-      WHERE h.org_id = m.org_id AND h.id = m.session_id AND (h.metadata ? '${HANDED_OVER}') IS NOT TRUE
-        AND EXISTS (SELECT 1 FROM conversation.chat_messages o WHERE o.org_id = m.org_id AND o.session_id = m.session_id
-          AND (o.sender_id <> h.user_id OR o.author_user_id <> h.user_id OR o.requested_by <> h.user_id)))) END)`;
+      WHERE h.org_id = m.org_id AND h.id = m.session_id
+        AND EXISTS (SELECT 1 FROM conversation.chat_messages o, LATERAL (SELECT COALESCE((SELECT e->>'from'
+              FROM jsonb_array_elements(h.metadata->'${HANDED_OVER}') WITH ORDINALITY AS t(e, i)
+              WHERE (e->>'seq')::bigint >= o.seq ORDER BY i LIMIT 1), h.user_id) AS id) owner
+          WHERE o.org_id = m.org_id AND o.session_id = m.session_id
+            AND (o.sender_id <> owner.id OR o.author_user_id <> owner.id OR o.requested_by <> owner.id)))) END)`;

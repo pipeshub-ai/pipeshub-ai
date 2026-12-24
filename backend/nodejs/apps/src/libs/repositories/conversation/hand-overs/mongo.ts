@@ -10,7 +10,12 @@ import type {
   IChatSessionMessageDocument,
 } from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import { asQueryFilter } from '../../../utils/mongo-filter';
-import { HANDED_OVER, placesOfOthers, type HandedChat } from '../chat-files';
+import {
+  HANDED_OVER,
+  ownerStretches,
+  placesOfOthers,
+  type HandedChat,
+} from '../chat-files';
 import { NOBODY } from './turn-writer';
 
 /** Of `sessionIds`, the chats that were handed over. */
@@ -99,28 +104,38 @@ export async function turnWriters(
     );
     const writer = asked?.senderId ?? asked?.authorUserId ?? asked?.requestedBy;
     if (writer != null) writers.set(row, String(writer));
-    else if (!handed.has(chat)) unnamed.push(row);
+    else unnamed.push(row);
   }
   if (unnamed.length === 0) return writers;
-  const chats = await ChatSession.find(
-    asQueryFilter<IChatSessionDocument>({
-      _id: { $in: [...new Set(unnamed.map((row) => String(row.sessionId)))] },
-      orgId,
-    }),
-    { userId: 1 },
-  )
-    .session(session ?? null)
-    .lean<Array<{ _id: unknown; userId: unknown }>>();
-  if (chats.length === 0) return writers;
+  const ids = [...new Set(unnamed.map((row) => String(row.sessionId)))];
+  const chats = new Map([...handed].filter(([id]) => ids.includes(id)));
+  const neverHanded = ids.filter((id) => !chats.has(id));
+  if (neverHanded.length > 0) {
+    const found = await ChatSession.find(
+      asQueryFilter<IChatSessionDocument>({ _id: { $in: neverHanded }, orgId }),
+      { userId: 1 },
+    )
+      .session(session ?? null)
+      .lean<Array<{ _id: unknown; userId: unknown }>>();
+    for (const { _id, userId } of found)
+      chats.set(String(_id), {
+        ownerId: String(userId),
+        handedOver: undefined,
+      });
+  }
+  if (chats.size === 0) return writers;
   const written = await ChatSessionMessage.distinct(
     'sessionId',
     asQueryFilter<IChatSessionMessageDocument>({
       orgId,
-      $or: chats.flatMap(({ _id, userId }) =>
-        ['senderId', 'authorUserId', 'requestedBy'].map((name) => ({
-          sessionId: _id,
-          [name]: { $nin: [null, userId] },
-        })),
+      $or: [...chats].flatMap(([id, chat]) =>
+        ownerStretches(chat).flatMap(({ ownerId, after, upTo }) =>
+          ['senderId', 'authorUserId', 'requestedBy'].map((name) => ({
+            sessionId: new mongoose.Types.ObjectId(id),
+            seq: { $gt: after, ...(upTo !== undefined && { $lte: upTo }) },
+            [name]: { $nin: [null, new mongoose.Types.ObjectId(ownerId)] },
+          })),
+        ),
       ),
     }),
   ).session(session ?? null);

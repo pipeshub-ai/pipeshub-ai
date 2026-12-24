@@ -193,6 +193,21 @@ export function asOfItsOwner<T extends object>(
   };
 }
 
+/** Each stretch of a chat's rows, after `after` up to `upTo` (the last has no end), with whose chat it was then. */
+export const ownerStretches = (
+  chat: HandedChat,
+): Array<{ ownerId: string; after: number; upTo?: number }> => {
+  const handOvers = handOversOf(chat.handedOver);
+  return [
+    ...handOvers.map((h, i) => ({
+      ownerId: h.from,
+      after: handOvers[i - 1]?.seq ?? -1,
+      upTo: h.seq,
+    })),
+    { ownerId: chat.ownerId, after: handOvers.at(-1)?.seq ?? -1 },
+  ];
+};
+
 /** Each stretch of a chat's rows, after `after` up to `upTo`, that was written while it was not its present owner's. */
 export const placesOfOthers = (
   chat: HandedChat,
