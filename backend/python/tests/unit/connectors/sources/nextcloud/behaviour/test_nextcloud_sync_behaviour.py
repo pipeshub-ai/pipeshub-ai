@@ -982,6 +982,99 @@ class TestIncrementalSync:
         assert db.path_of("plan.txt") == "Handover/plan.txt"
         assert store.cursor() == str(server.latest_activity_id)
 
+    async def test_a_moved_in_folder_whose_metadata_then_failed_is_still_listed_once_it_loads(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+        db.fail_write_for.clear()
+
+        outage = server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Handover"), lambda: httpx.Response(503))
+        await sync(connector)
+        assert store.checkpoint().get("pending_subtrees") == ["/Handover"], "its contents are still owed"
+        outage.end()
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert store.cursor() == str(server.latest_activity_id)
+        assert not store.checkpoint().get("pending_subtrees")
+
+    async def test_a_moved_in_folder_whose_metadata_then_failed_is_still_listed_by_the_path_retry(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        for _ in range(MAX_HELD_ATTEMPTS):
+            await sync(connector)
+        db.fail_write_for.clear()
+
+        outage = server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Handover"), lambda: httpx.Response(503))
+        await connector.run_sync()
+        outage.end()
+        await connector.run_sync()
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+        assert not store.checkpoint().get("pending_changes")
+
+    async def test_a_moved_in_folder_renamed_before_its_contents_were_saved_is_listed_where_it_is(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan", "Old/minutes.txt": b"minutes"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+        db.fail_write_for.clear()
+
+        server.move("Handover", "Archive")
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Archive/plan.txt"
+        assert db.path_of("minutes.txt") == "Archive/Old/minutes.txt"
+        assert store.cursor() == str(server.latest_activity_id)
+        assert not store.checkpoint().get("pending_subtrees")
+
+    @pytest.mark.parametrize("replaced", [pytest.param(False, id="renamed"), pytest.param(True, id="path-reused")])
+    async def test_a_moved_in_folder_given_up_on_and_then_moved_is_listed_by_the_path_retry_where_it_is(
+            self, server, db, store, replaced) -> None:
+        connector = await synced(server, db, store)
+        handover = server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        for _ in range(MAX_HELD_ATTEMPTS):
+            await sync(connector)
+        db.fail_write_for.clear()
+
+        server.move("Handover", "Archive")
+        if replaced:
+            server.add_folder("Handover")
+        await connector.run_sync()  # the parked path is retried before the feed is read
+
+        assert db.path_of("plan.txt") == "Archive/plan.txt"
+        assert db.by_name("plan.txt").parent_external_record_id == handover.file_id
+        assert not store.checkpoint().get("pending_subtrees")
+        assert not store.checkpoint().get("pending_changes")
+
+    async def test_a_subfolder_replaced_while_the_tree_is_read_keeps_its_own_contents(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan", "Old/minutes.txt": b"minutes"})
+        old = server.nodes["Handover/Old"]
+        list_subfolder = connector._list_subfolder
+
+        async def replaced_before_it_is_listed(user_id: str, folder: dict) -> Any:  # noqa: ANN401
+            if folder.get("file_id") == old.file_id and "Handover/Old" in server.nodes:
+                server.move("Handover/Old", "Handover/Older")
+                server.add_file("Handover/Old/other.txt")
+            return await list_subfolder(user_id, folder)
+
+        connector._list_subfolder = replaced_before_it_is_listed
+
+        await sync(connector)
+
+        assert db.path_of("minutes.txt") == "Handover/Older/minutes.txt"
+        assert db.by_name("minutes.txt").parent_external_record_id == old.file_id
+        assert "other.txt" not in db.names() or db.by_name("other.txt").parent_external_record_id != old.file_id
+
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         before = len(server.calls("PROPFIND"))
