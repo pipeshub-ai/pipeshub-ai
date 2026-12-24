@@ -175,7 +175,8 @@ async def test_a_write_that_raises_reaches_the_caller(order: list) -> None:
 async def test_a_generation_that_cannot_move_fails_the_whole_write(order: list) -> None:
     """The bump is in the transaction of the write: without it a search stamp made before the limit would read as current."""
     provider = _provider(order)
-    provider.increment_node_field = AsyncMock(return_value=None)  # no such connector
+    provider.increment_node_field = AsyncMock(return_value=None)
+    provider.get_document = AsyncMock(return_value={"_key": CONNECTOR})
 
     with pytest.raises(ScopeGenerationError):
         await _processor(provider).set_access_limit(CONNECTOR, AccessLimit.CREATOR)

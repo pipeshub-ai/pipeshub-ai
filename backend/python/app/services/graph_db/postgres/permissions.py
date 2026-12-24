@@ -234,7 +234,7 @@ def _best_role(rows: Any, coll: str, node_id: str, ranks: dict[str, int]) -> tup
 
 
 class PermissionsMixin(PgBase):
-    def permission_stamp_graph(self) -> PostgresStampGraph:
+    def explain_graph(self) -> PostgresStampGraph:
         return PostgresStampGraph(lambda fn: self._q(fn, None))
 
     async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None) -> str | None:

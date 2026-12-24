@@ -151,11 +151,22 @@ async def test_a_stored_value_that_does_not_parse_is_left_as_it_is_and_the_conne
     assert not app_is_current({**tx.app, **_finished(4)})
 
 
-async def test_a_connector_that_does_not_exist_is_an_error_not_a_registration() -> None:
-    with pytest.raises(ScopeGenerationError):
-        await bump_generation_in(AppGraph(None), "gone", ["a"])
+async def test_a_connector_that_does_not_exist_has_nothing_to_bump_and_a_registration_is_an_error() -> None:
+    tx = AppGraph(None)
+    assert await bump_generation_in(tx, "gone", ["a"]) is None and tx.writes == []
     with pytest.raises(ScopeGenerationError):
         await register_pending_roots(AppGraph(None), "gone", ["a"])
+
+
+async def test_a_bump_that_moved_nothing_on_a_connector_that_exists_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    tx = AppGraph({GENERATION_KEY: 3})
+
+    async def moved_nothing(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(tx, "increment_node_field", moved_nothing)
+    with pytest.raises(ScopeGenerationError):
+        await bump_generation_in(tx, "c1", ["a"])
 
 
 class LockedApp:

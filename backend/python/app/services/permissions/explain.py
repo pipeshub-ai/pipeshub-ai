@@ -277,7 +277,7 @@ class ExplainService:
         return list(self.mismatches)
 
     async def _facts(self, org_id: str, record_id: str, viewer_key: str) -> tuple[_Facts, StampNode, StampNode | None, object]:
-        graph = self._provider.permission_stamp_graph()
+        graph = self._provider.explain_graph()
         nodes = dict(await ScopeProjector(graph)._closure(org_id, [record_id]))
         target = nodes.get(record_id)
         if target is None:

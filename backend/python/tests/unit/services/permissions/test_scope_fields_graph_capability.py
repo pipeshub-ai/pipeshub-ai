@@ -13,6 +13,7 @@ from app.modules.indexing import scope_sweep_loop
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres
+from app.services.graph_db.postgres.permission_stamps import PostgresStampGraph
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.services.permissions.mode import graph_serves_scope_fields
 from app.services.vector_db import membership
@@ -60,3 +61,8 @@ def test_postgres_refuses_the_stamp_graph_loudly_never_with_an_empty_walk() -> N
         provider.permission_stamp_graph()
     assert not provider.serves("permission_stamp_graph")
     assert not graph_serves_scope_fields(provider)
+
+
+def test_postgres_still_answers_why_somebody_can_open_a_record() -> None:
+    """`explain` reads apps and nodes only, which PostgreSQL has: it does not need the stamps that store refuses."""
+    assert isinstance(_bare(PostgresGraphProvider).explain_graph(), PostgresStampGraph)

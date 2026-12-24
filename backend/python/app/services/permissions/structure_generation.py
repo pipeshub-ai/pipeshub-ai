@@ -130,10 +130,11 @@ class ScopeGenerationConflict(ScopeGenerationError):
     transient, so the whole block is run again, which rereads the generation."""
 
 
-async def bump_generation_in(tx_store: Any, connector_id: str, roots: Collection[str] | None = None) -> int:  # noqa: ANN401
+async def bump_generation_in(tx_store: Any, connector_id: str, roots: Collection[str] | None = None) -> int | None:  # noqa: ANN401
     """Add one to the connector's generation inside the transaction that writes the structural change, in one statement under the
     app document's write lock (`increment_node_field`), so two transactions that both bump get two different, growing values. Raises when
     the write fails, which rolls the transaction back; a write-write conflict is `ScopeGenerationConflict`, which the caller retries.
+    None when the connector no longer exists: it holds no stamps to call stale, and what a sync wrote late for it can still be removed.
 
     `roots`: the change reaches only the subtrees of these records; they are registered as pending after the bump. In a real transaction
     (``tx_store.explicit``) the app document stays locked until commit, so the read-modify-write of the list is safe and two syncs lose
@@ -157,8 +158,8 @@ async def bump_generation_in(tx_store: Any, connector_id: str, roots: Collection
         if graph.is_write_conflict(exc):
             raise ScopeGenerationConflict(f"another writer moved the structure generation of {connector_id} first") from exc
         raise
-    if new is None:
-        raise ScopeGenerationError(f"could not bump the structure generation of {connector_id}: no such connector")
+    if new is None and await graph.get_document(connector_id, CollectionNames.APPS.value, transaction=tx_store.txn, raise_on_error=True):
+        raise ScopeGenerationError(f"could not bump the structure generation of {connector_id}")
     return new
 
 

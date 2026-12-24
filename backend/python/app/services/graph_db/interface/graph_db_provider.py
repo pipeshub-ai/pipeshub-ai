@@ -6284,6 +6284,11 @@ class IGraphDBProvider(ABC):
         as "every record is its container"."""
         raise NotImplementedError(f"{type(self).__name__} has no permission stamp graph")
 
+    def explain_graph(self) -> "StampGraph":
+        """What `app.services.permissions.explain` reads to say why somebody can or cannot open a record: `app` and `nodes` only. A store
+        that serves no stamps (``permission_stamp_graph`` refused) may still answer it."""
+        return self.permission_stamp_graph()
+
     @abstractmethod
     async def get_entity_access_context(
         self,

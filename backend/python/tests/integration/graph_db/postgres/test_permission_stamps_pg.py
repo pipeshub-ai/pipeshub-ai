@@ -53,7 +53,9 @@ class StampLayer(PgLayer):
 
 
 @pytest.fixture
-async def stamp_layer(pg_provider, pg_db) -> AsyncIterator[StampLayer]:
+async def stamp_layer(pg_provider, pg_db, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[StampLayer]:
+    # The shared checks ask for the stamp graph, which this store refuses; `explain` reads the same view through its own method.
+    monkeypatch.setattr(pg_provider, "permission_stamp_graph", pg_provider.explain_graph)
     layer = StampLayer(pg_provider, pg_db)
     yield layer
     await layer.release(list(layer._prefix))
@@ -77,7 +79,7 @@ async def test_every_read_is_by_key_and_a_subtree_deeper_than_the_limit_is_refus
         await pg_provider.batch_create_edges([{"from_id": a, "from_collection": "records", "to_id": b, "to_collection": "records", "relationshipType": "PARENT_CHILD"}
                                               for a, b in zip(ids, ids[1:])], "nodeRelations")
         try:
-            graph = pg_provider.permission_stamp_graph()
+            graph = pg_provider.explain_graph()
             with pytest.raises(ViewerScopesUnavailable):
                 await graph.subtree_vrids(org, ids[:1])
             assert await graph.subtree_vrids(org, ids[1:2]) == [f"v-{i}" for i in ids[1:]]
