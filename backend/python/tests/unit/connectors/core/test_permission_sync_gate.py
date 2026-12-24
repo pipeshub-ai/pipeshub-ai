@@ -43,6 +43,7 @@ from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import AppRole, AppUser, AppUserGroup, RecordGroup
@@ -949,6 +950,41 @@ async def test_a_date_windowed_full_sync_settles_the_shares_outside_its_window_t
     settle.assert_awaited_once()
     assert settle.await_args.args[4] == windowed
     proc.clear_access_limit.assert_awaited_once_with(CONNECTOR, PermissionModel.RECORD_GROUP_LEVEL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signal", ["stop_requested", "lost"])
+@pytest.mark.parametrize("during", ["removal", "settling_shares"])
+async def test_a_run_stopped_while_it_finishes_does_not_lift_the_limit(
+    signal: str, during: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is recorded as stopped and owes a full sync, so that one lifts the limit; it is not noted as kept either."""
+    app = _app(limit=AccessLimit.CREATOR.value)
+    proc, _ = _gate_processor(LICENSED, app)
+    gp = _runner_graph(app)
+    _wire(proc, gp)
+    lease = SyncLease(CONNECTOR, "tok", 1)
+
+    async def removal(*_a: object, **_k: object) -> tuple[int, bool]:
+        if during == "removal":
+            getattr(lease, signal).set()
+        return 0, True
+
+    async def settle(*_a: object, **_k: object) -> bool:
+        if during == "settling_shares":
+            getattr(lease, signal).set()
+        return True
+
+    gp.unlink_nodes_missed_by_full_sync = AsyncMock(side_effect=removal)
+    monkeypatch.setattr(sync_runner, "settle_shares_outside_window", settle)
+
+    await run_sync_task(
+        _connector(proc), CONNECTOR, gp, _LOG, start_status=AppStatus.FULL_SYNCING.value, lease=lease, coordinator=AsyncMock(),
+    )
+
+    gp.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+    proc.clear_access_limit.assert_not_awaited()
+    assert not any(ConnectorStateKeys.ACCESS_LIMIT_KEPT in c.args[2] for c in gp.update_node.await_args_list)
 
 
 @pytest.mark.asyncio

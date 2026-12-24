@@ -13,7 +13,12 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import AppStatus, CollectionNames, ProgressStatus
+from app.config.constants.arangodb import (
+    AccessLimit,
+    AppStatus,
+    CollectionNames,
+    ProgressStatus,
+)
 from app.connectors.core.base.connector.connector_service import (
     DEFAULT_CONNECTOR_NOTIFICATION_LINK,
 )
@@ -107,7 +112,9 @@ async def _mark_ready(
         await graph_provider.count_connector_records_by_status(connector_id, [ProgressStatus.COMPLETED.value])
     ).get(ProgressStatus.COMPLETED.value, 0)
     logger.info(f"Connector {connector_id} finished its first sync: {searchable} record(s) searchable")
-    recipients = [uid for uid in dict.fromkeys([app.get("createdBy"), app.get("lastSyncedBy")]) if uid]
+    # A limited connector is searchable for its creator only (``AccessLimit.CREATOR``).
+    told = [app.get("createdBy"), None if app.get("accessLimit") == AccessLimit.CREATOR.value else app.get("lastSyncedBy")]
+    recipients = [uid for uid in dict.fromkeys(told) if uid]
     if notification_service is None or not recipients:
         return True
     name = app.get("name") or app.get("type") or "Your connector"
