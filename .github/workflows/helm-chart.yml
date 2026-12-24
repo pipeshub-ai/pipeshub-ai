@@ -21,6 +21,8 @@ on:
     branches:
       - main
     paths:
+      # test_readme_commands.py reads it: the commands it gives are run against the chart.
+      - 'docs/deployment/aws-eks.md'
       - 'deployment/helm/**'
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'
