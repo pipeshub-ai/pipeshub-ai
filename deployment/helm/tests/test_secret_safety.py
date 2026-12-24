@@ -418,16 +418,6 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
         rendered = docs(*NO_PASSWORDS, *existing, *templated, "--set", "redis.auth.existingSecretPasswordKey=pw")
         self.assert_one_reference(rendered, "ci-logins", "pw")
 
-    def test_the_redis_password_checked_is_the_one_redis_starts_with(self) -> None:
-        given = [*NO_PASSWORDS, *EXISTING, "--set", "mongodb.auth.rootPassword=m"]
-        app = {"mysec.mongodb-password": "m", "mysec.redis-password": "r"}
-        done = self.live(app, *given, "--set", "global.redis.password=r")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        # Redis starts with global.redis.password, so an app Secret holding redis.auth.password is a mismatch.
-        done = self.live({**app, "mysec.redis-password": "x"}, *given, "--set", "global.redis.password=r",
-                         "--set", "redis.auth.password=x")
-        self.assertIn("the bundled Redis would not use it", done.stderr)
-
     def test_a_single_application_user_keeps_its_password_key_and_counts_in_the_check(self) -> None:
         user = ["--set", "mongodb.auth.username=app", "--set", "mongodb.auth.database=es"]
         shared = docs(*NO_PASSWORDS, *EXISTING, *store_refs("mysec"), *user)

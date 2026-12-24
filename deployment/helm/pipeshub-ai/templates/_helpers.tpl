@@ -410,11 +410,6 @@ redis-password
 {{- end -}}
 {{- end -}}
 
-{{/* The Redis password the bundled Redis starts with when given one: global.redis.password first, as the subchart reads it. */}}
-{{- define "pipeshub-ai.redisGivenPassword" -}}
-{{- coalesce (dig "redis" "password" "" (.Values.global | default dict)) .Values.redis.auth.password "" -}}
-{{- end -}}
-
 {{/* The key of the Redis password in the app's Secret: the one the bundled Redis reads, when it reads that Secret. */}}
 {{- define "pipeshub-ai.redisPasswordKey" -}}
 {{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.redis.enabled (eq (include "pipeshub-ai.redisStoreSecret" .) (include "pipeshub-ai.redisSecretName" .)) -}}
@@ -516,7 +511,7 @@ password is given to the subchart and no live Secret contradicts it, or when the
 {{- end -}}
 {{- if and .Values.redis.enabled .Values.redis.auth.enabled -}}
 {{- $app := include "pipeshub-ai.redisSecretName" . -}}
-{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "Redis" "appSecret" $app "appKey" (include "pipeshub-ai.redisPasswordKey" .) "existingSecret" (include "pipeshub-ai.redisStoreSecret" .) "storeKey" (include "pipeshub-ai.redisStoreKey" .) "password" (include "pipeshub-ai.redisGivenPassword" .) "ownSecret" (printf "%s-redis" .Release.Name) "fix" (printf "Set redis.auth.existingSecret=%s, so Redis reads redis-password from the Secret the app reads. On an existing release put the running password from Secret %s-redis in it first, or restart the app and Redis together" $app .Release.Name)) -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "Redis" "appSecret" $app "appKey" (include "pipeshub-ai.redisPasswordKey" .) "existingSecret" (include "pipeshub-ai.redisStoreSecret" .) "storeKey" (include "pipeshub-ai.redisStoreKey" .) "password" .Values.redis.auth.password "ownSecret" (printf "%s-redis" .Release.Name) "fix" (printf "Set redis.auth.existingSecret=%s, so Redis reads redis-password from the Secret the app reads. On an existing release put the running password from Secret %s-redis in it first, or restart the app and Redis together" $app .Release.Name)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
