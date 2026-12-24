@@ -1595,29 +1595,43 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
     async def _remove_unlisted_attachments(self, stored: dict[str, str], listing: PageListing) -> None:
         """Remove each of ``stored`` (``{external id: record id}``) no attachment listing had this
-        run, once the wiki answers 404
-        for it (not found, or not readable by the token), or refuses it while the token still reads
-        the wiki (``DrupalWikiRefusedItemError``: its user may not read it, so the stored copy goes).
+        run, once the wiki answers 404 for it (not found, or not readable by the token), or refuses
+        it while the token still reads the wiki (``DrupalWikiRefusedItemError``: its user may not read it, so the stored copy goes).
 
         Only that lookup removes one: the attachment listing is a bare array whose walk ends on a
         short page, and the spec does not say that a short page is the last one. The spec gives
         ``GET /attachment/{id}`` a 200 and a 404 only; any other answer keeps the attachment, and a
         rejected token stops the run. One kept is noted as kept, so the unlink after a full sync
-        leaves it too.
+        leaves it too. A lookup that fails keeps only its own attachment: the rest are still looked
+        up, and DrupalWikiSyncError names the ones kept that way once they have been.
         """
+        unanswered: list[str] = []
         for external_id in sorted(stored.keys() - listing.attachments_listed):
             attachment_id = source_id_from_external(external_id, ATTACHMENT_ID_PREFIX)
             if attachment_id is None:
                 continue
-            probe = await self.data_source.get_attachment(attachment_id)
-            if probe.status != HttpStatusCode.NOT_FOUND.value:
-                try:
+            served = False
+            try:
+                probe = await self.data_source.get_attachment(attachment_id)
+                if probe.status != HttpStatusCode.NOT_FOUND.value:
                     await self._require_ok(probe, f"looking up attachment {attachment_id}")
-                    self.data_entities_processor.note_kept_records(self.connector_id, [stored[external_id]])
-                    continue
-                except DrupalWikiRefusedItemError as e:
-                    self.logger.info("Drupal Wiki: %s; the stored copy of attachment %s goes", e, attachment_id)
-            await self.data_entities_processor.delete_record_by_external_id(self.connector_id, external_id)
+                    served = True
+            except DrupalWikiRefusedItemError as e:
+                self.logger.info("Drupal Wiki: %s; the stored copy of attachment %s goes", e, attachment_id)
+            except DrupalWikiAuthError:
+                raise
+            except Exception as e:
+                unanswered.append(f"{attachment_id} ({describe_exception(e)})")
+                continue
+            if served:
+                self.data_entities_processor.note_kept_records(self.connector_id, [stored[external_id]])
+            else:
+                await self.data_entities_processor.delete_record_by_external_id(self.connector_id, external_id)
+        if unanswered:
+            raise DrupalWikiSyncError(
+                f"Drupal Wiki did not answer the lookup of attachments {', '.join(unanswered)}, "
+                "so they stay until a later sync"
+            )
 
     async def _recheck_attachments(self, listing: PageListing) -> None:
         """List the attachments of pages this run listed but did not write, up to

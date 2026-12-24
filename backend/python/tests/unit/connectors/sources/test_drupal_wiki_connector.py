@@ -3770,6 +3770,22 @@ class TestAttachmentsOfUnwrittenPages:
             processor.note_kept_records.assert_called_with("conn-1", ["internal-att-89"])
 
     @pytest.mark.asyncio
+    async def test_a_lookup_that_does_not_answer_keeps_only_its_own_attachment(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # 89 sorts first and its lookup fails; 90's own 404 still removes it.
+        wiki = QuietWiki(connector, processor, {1: [88, 89, 90]})
+        wiki.pages[1] = [88]
+        connector.data_source.get_attachment = AsyncMock(side_effect=lambda aid: response(
+            {"id": aid}, status=500 if aid == 89 else 404
+        ))
+
+        await connector._sync_pages({12: {"id": 12}})
+
+        assert wiki.attachments() == {"attachment:88", "attachment:89"}
+        assert not connector._failures
+
+    @pytest.mark.asyncio
     async def test_a_recheck_cursor_that_cannot_be_saved_fails_nothing(
         self, connector: DrupalWikiConnector, processor: MagicMock
     ) -> None:
@@ -3973,3 +3989,22 @@ class TestAttachmentsOfUnwrittenPages:
         processor.delete_record_by_external_id.assert_not_awaited()
         # Kept, so the unlink after a full sync leaves it alone too.
         processor.note_kept_records.assert_called_once_with("conn-1", ["internal-att-89"])
+
+    @pytest.mark.asyncio
+    async def test_a_written_page_whose_lookup_does_not_answer_still_removes_the_rest(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # Both unlisted; 88's lookup fails and 89's answers 404. 89 goes; 88 stays, the page stays
+        # owed, and the run is not complete, so a full sync unlinks nothing.
+        TestMovesAndDeletions.page_with_attachments(connector, processor, {}, 1000, response([]))
+        connector.data_source.get_attachment = AsyncMock(side_effect=lambda aid: response(
+            {"id": aid}, status=500 if aid == 88 else 404
+        ))
+
+        await connector._sync_pages({12: {"id": 12}})
+
+        processor.delete_record_by_external_id.assert_awaited_once_with("conn-1", "attachment:89")
+        assert connector._failures
+        assert not connector.full_sync_coverage().complete
+        saved = {c.args[0]: c.args[1] for c in connector.record_sync_point.update_sync_point.await_args_list}
+        assert saved["owed/space/all"] == {"pages": [1]}
