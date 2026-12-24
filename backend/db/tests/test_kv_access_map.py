@@ -139,6 +139,8 @@ _COMMON_NOT_READ = {
     "/services/connectors/*": _CONN, "/services/oauth/*": _CONN, "/services/oauth-code-claims/*": _CONN,
     "/services/oauths/*": _TOOLS, "/services/toolset*": _TOOLS,
     "/services/api-toolsets*": _TOOLS, "/services/mcp*": _TOOLS, "/services/agents/*": _QUERY, "/services/webSearch": _QUERY,
+    "/services/agent-tool-confirmations*": "admin confirmations of service account agents' tools (agent_tool_confirmation.py): query's "
+                                          "agents and the connectors service's routes",
     "/services/aiModelApiModes": "read only by query, which creates the store at start (query_main.py::initialize_container); elsewhere get_llm_api_mode_store() is None",
     "/services/systemPrompts": _QUERY, "/services/demoData/*": "demo data markers: the connectors service and query's retrieval",
     "/services/softDeletePurge/*": _CJOBS, "/services/storageRelease/*": _CJOBS, "/services/lateWriteSweep/*": _CJOBS,
@@ -160,6 +162,11 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
+    "/services/attributeCatalog/*": "the attribute catalog v2 (attributes/catalog_store.py): written by the connectors service's syncs "
+                                    "and deleted by its org purge (org_purge.py::org_keyed_directories); read only by query's attribute "
+                                    "lookup (record_index/lookup.py) and the connectors service, both deny-list roles",
+    "/services/attributeCoverage/*": "each connector's attribute coverage (attributes/coverage.py): written by the connectors service's "
+                                     "syncs and deleted by its org purge; reachable here through the attribute modules, no reader yet",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {

@@ -44,6 +44,12 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # The capture feed the graph copy reads (graph_db/postgres/test_capture_feed_pg.py).
+      - 'backend/python/app/services/graph_db/capture/**'
+      # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
+      - 'backend/python/app/harness/memory_graph.py'
+      - 'backend/python/app/services/graph_db/memory_collections.py'
+      - 'backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py'
       # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
       - 'backend/python/app/core/db/**'
       - 'backend/python/app/utils/graph_call_metrics.py'
@@ -88,6 +94,8 @@ on:
       - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
+      # The read-time connector-off filter runs against the PostgreSQL graph in graph_db/postgres/test_connector_off_filter_pg.py.
+      - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
       - 'backend/python/app/models/entities.py'
@@ -113,6 +121,13 @@ on:
       - 'backend/python/tests/integration/graph_db/agent_people_support.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_record_parent_twins_pg.py and test_record_depth_twins_pg.py: what a reader is told of a file under folders they cannot read
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_parent_twins.py'
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_depth_twins.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/location.py'
+      - 'backend/python/app/api/record_parents.py'
+      - 'backend/python/app/connectors/api/router.py'
+      - 'backend/python/app/api/routes/search.py'
       # postgres/test_records_matching.py: get_record_ids_matching held to the reference model
       - 'backend/python/tests/integration/graph_db/records_matching_support.py'
       # postgres/test_search_under_filters.py: the search scope's golden parity and search, grep and titles end to end
@@ -170,6 +185,13 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
+      # The deletion log and claim write suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
+      - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
+      - 'backend/python/app/modules/attributes/**'
+      # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
+      - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
       # What a code edge build reads of its repository (postgres/test_repository_reads.py).
@@ -429,6 +451,19 @@ jobs:
           python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
+      # The deletion log and claim write suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
+      # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
+      - name: PostgreSQL deletion log and claim write suites
+        if: ${{ matrix.shard == 4 }}
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_claims)"
+          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/claims.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/claims-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/claims-junit.xml" --collected "$RUNNER_TEMP/claims.collected"
+
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings
         if: ${{ !cancelled() }}
@@ -459,7 +494,8 @@ jobs:
             reports+=("$RUNNER_TEMP/py-db-junit.xml" "$RUNNER_TEMP/py-runtime-junit.xml")
             collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
           fi
-          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}"
+          # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
+          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::'
 
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).
@@ -531,8 +567,9 @@ jobs:
           if-no-files-found: warn
 
   # Infrastructure faults while every component is under load (tests/integration/pg_fault): the server restarted (fast and
-  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s. It restarts its own
-  # throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
+  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s; and the path to the server or
+  # the pooler reset, down, silent, slow or dropped while a pooled connection sat idle (test_connection_loss.py, a Toxiproxy
+  # container). It restarts its own throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
   # mid-message, a LISTEN connection gone silent or terminated) run here too.
   faults:
     if: >-

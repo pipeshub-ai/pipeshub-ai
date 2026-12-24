@@ -32,6 +32,7 @@ from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
+    INDEXING_SETTLED_STATUSES,
     PERSON_CRM_EDGES,
     PERSON_CRM_EDGES_INBOUND,
     PERSON_CRM_EDGES_OUTBOUND,
@@ -202,7 +203,7 @@ from app.schema.arango.edges import (
 )
 from app.schema.arango.graph import EDGE_DEFINITIONS
 from app.schema.node_schema_registry import added_edge_schemas
-from app.services.graph_db import edge_effects
+from app.services.graph_db import attr_rev, edge_effects
 from app.services.graph_db.arango.arango_http_client import (
     ARANGO_CONFLICT,
     ARANGO_UNIQUE_CONSTRAINT_VIOLATED,
@@ -213,7 +214,11 @@ from app.services.graph_db.arango.explorer import ArangoExplorerMixin
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
-from app.services.graph_db.common.app_visibility import aql_app_not_deleting
+from app.services.graph_db.attr_rev import ATTR_REV_COMPUTED_VALUES, STORE_SET_FIELDS
+from app.services.graph_db.common.app_visibility import (
+    aql_app_not_deleting,
+    aql_app_served,
+)
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
@@ -303,6 +308,7 @@ from app.services.graph_db.common.utils import (
     RECORD_UPDATE_DROPPED_FIELDS,
     ROLE_CARRIERS_CLAIM_TTL_MS,
     SOFT_DELETE_CHUNK,
+    STATS_REASONED_STATUSES,
     TRASH_LIST_OTHER_ROOT_NAMES,
     TRASH_STATE_FIELDS,
     TRASHED_EXTERNAL_ID_PREFIX,
@@ -315,6 +321,7 @@ from app.services.graph_db.common.utils import (
     check_records_matching_ids,
     check_window_mode,
     collapse_repeated_records,
+    counted_in_stats,
     decode_agent_json_fields,
     dedupe_agents_by_id,
     deleted_record_taxonomy_refs,
@@ -371,6 +378,12 @@ from app.services.graph_db.dated_scope import (
     rows_within,
     scope_for,
 )
+from app.services.graph_db.deletion_log import (
+    DELETION_LOG,
+    LOGGED_COLLECTIONS,
+    SCOPE_CONNECTOR,
+    SCOPE_ORG,
+)
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_INDEX_SOURCES,
@@ -386,6 +399,7 @@ from app.services.graph_db.errors import (
 )
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
+    CONNECTOR_DECLARATION_FIELD,
     CONTAINER_SCOPE_FILTER_KEYS,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
@@ -420,6 +434,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     refuse_key_field,
     requested_scope_ids,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.property_projection_queries import (
     CHANGE_INDEX_FIELDS,
     build_records_needing_projection_aql,
@@ -575,6 +590,58 @@ def _aql_kb_edge_role_ok(edge: str) -> str:
 _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 
 _WRITE_CONFLICT_ATTEMPTS = 6
+_DELETION_LOG_PURGE_PAGE = 10_000
+#: Collections that hold a record's type row (tickets, files, ...): part of the record's core fields.
+_RECORD_TYPE_COLLECTIONS = frozenset(RECORD_TYPE_COLLECTION_MAPPING.values())
+
+
+def _aql_replacement(collection: str, node: str, stored: str) -> str:
+    """The AQL value a REPLACE of ``stored`` in ``collection`` writes: ``node``, and for a record the stored fields a replacement
+    must keep (``attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS``): the computed value adds one to what the replacement carries, so one
+    without the counter would start the record again at 1."""
+    if collection != CollectionNames.RECORDS.value:
+        return node
+    kept = ", ".join(f"'{f}'" for f in attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS)
+    return f"MERGE({node}, KEEP({stored}, [{kept}]))"
+
+
+def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> str:
+    """AQL that writes the deletion log row of the node ``old`` names, for a statement that just removed it from ``collection``
+   : the row is part of the statement, so a delete and its row commit or roll back together, with or without a caller's
+    transaction. Empty for a collection whose deletes are not logged, and while the release switch is off (nothing reads the log
+    before the change feed starts). ``old`` may be null (a REMOVE that ignored a missing key)."""
+    if not attr_rev.ATTR_REV_WRITE or collection not in LOGGED_COLLECTIONS:
+        return ""
+    connector = "gone._key" if collection == CollectionNames.APPS.value else "gone.connectorId"
+    return f"""
+        LET removalLogged{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
+            INSERT {{ orgId: gone.orgId, scope: 'node', coll: '{collection}', connectorId: {connector}, nodeId: gone._key,
+                      deletedAt: DATE_NOW() }} INTO {DELETION_LOG})""" + _aql_remove_record_values(collection, old, suffix=suffix)
+
+
+def _aql_remove_record_values(collection: str, old: str = "OLD", *, suffix: str = "") -> str:
+    """AQL that removes the resolved values (``attr_rev.RECORD_VALUES``) of the record ``old`` names, for a statement that just
+    removed it, so they commit or roll back with it. Part of ``_aql_log_removed``; on its own where a purge logs one row for the
+    whole connector instead of a row per node. Empty for any other collection, and while the release switch is off: nothing writes
+    resolved values before the change feed that switch starts."""
+    if not attr_rev.ATTR_REV_WRITE or collection != CollectionNames.RECORDS.value:
+        return ""
+    return f"""
+        LET valuesRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
+            FOR rv IN {attr_rev.RECORD_VALUES} FILTER rv._key == gone._key REMOVE rv IN {attr_rev.RECORD_VALUES})"""
+
+
+def _aql_bump_typed_record(collection: str, new: str = "NEW") -> str:
+    """AQL that rewrites, unchanged, the record of the type row ``new`` names, for a statement that just wrote it to
+    ``collection``: the computed values bump the record's attrRev and changedAt in the same statement, since the type row holds
+    the record's core fields. Empty for any other collection, and while the release switch is off. ``new`` may be null
+    (an insert that left an existing document alone)."""
+    if not attr_rev.ATTR_REV_WRITE or collection not in _RECORD_TYPE_COLLECTIONS:
+        return ""
+    records = CollectionNames.RECORDS.value
+    return f"""
+        LET typedRecordBumped = (FOR typedRecord IN {records} FILTER {new} != null AND typedRecord._key == {new}._key
+            UPDATE typedRecord WITH {{}} IN {records})"""
 # What a duplicate copy and its twin's reconcile bookkeeping write that an older release's record schema does not declare.
 _OWED_SCHEMA_FIELDS = (*sorted(OWED_MARKER_FIELDS), DUPLICATE_RECONCILE_TOKEN_FIELD)
 # Candidates per permitted-records query; see _walk_permitted_windows.
@@ -1907,9 +1974,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # fields a newer one adds, and nothing else applies these later.
             reported = {
                 CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                *MEMORY_NODE_COLLECTIONS,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)
-            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *ADDED_EDGE_COLLECTIONS]):
+            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS,
+                                      *ADDED_EDGE_COLLECTIONS]):
                 is_edge = name in edge_collection_names
                 col_schema = schema_by_collection.get(name)
                 if not await self.http_client.has_collection(name):
@@ -1957,6 +2026,29 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             # 3. Ensure persistent indexes for frequent query patterns
             await self._ensure_indexes()
+
+            try:
+                await self._ensure_deletion_log()
+            except Exception as error:
+                error_class.log_failure(self.logger, "graph.provider.step_failed", error, include_error_text=False,
+                                        op="ensure_schema", step="deletion_log")
+                required_schemas_applied = False
+
+            try:
+                await self._ensure_record_values()
+            except Exception as error:
+                error_class.log_failure(self.logger, "graph.provider.step_failed", error, include_error_text=False,
+                                        op="ensure_schema", step="record_values")
+                required_schemas_applied = False
+
+            if attr_rev.ATTR_REV_WRITE:
+                # attrRev and changedAt are set by the store on every write of a record, whichever process writes it
+                try:
+                    await self.http_client.ensure_computed_values(CollectionNames.RECORDS.value, ATTR_REV_COMPUTED_VALUES)
+                except Exception as error:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", error, include_error_text=False,
+                                            op="ensure_schema", step="computed_values")
+                    required_schemas_applied = False
 
             # 4. Seed departments collection with predefined department types
             await self._ensure_departments_seed()
@@ -2093,7 +2185,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         if self.http_client is None:
             raise RuntimeError("ArangoDB client is not connected")
-        for collection, indexes in extra_node_collections().items():
+        for collection, indexes in {**extra_node_collections(), **MEMORY_NODE_COLLECTIONS}.items():
             for fields in indexes:
                 if not await self.http_client.ensure_persistent_index(collection, list(fields)):
                     # Not fatal for the schema (it would hold every service's start for one feature's index); the next start retries it.
@@ -2724,6 +2816,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Every edge cleanup names the collections a build adds (``_get_all_edge_collections``), so the transaction must
             # declare them or the statement fails ("unregistered collection used in transaction"). Only ones that exist:
             # naming a missing collection fails the transaction at begin. None are added in a default build.
+            if any(c in LOGGED_COLLECTIONS for c in write):
+                # a delete in the transaction writes its deletion log row in the same transaction
+                await self._ensure_deletion_log()
+                write = [*write, *(c for c in (DELETION_LOG, attr_rev.RECORD_VALUES) if c not in write)]
             declared = await self._with_added(read, write)
             try:
                 return await self.http_client.begin_transaction(*declared)
@@ -2737,6 +2833,39 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return await self.http_client.begin_transaction(*await self._with_added(read, write))
         except Exception:
             raise
+
+    async def _ensure_deletion_log(self) -> None:
+        """The deletion log collection, created once per process when missing: every delete of a record, record group or app
+        names it, and a store whose schema step has not run yet must not refuse those deletes."""
+        if self.__dict__.get("_deletion_log_ready"):
+            return
+        if not await self.http_client.collection_exists(DELETION_LOG, raise_on_error=True):
+            await self.http_client.create_collection(DELETION_LOG)
+            # another process may have created it first
+            if not await self.http_client.collection_exists(DELETION_LOG, raise_on_error=True):
+                raise RuntimeError("the deletion log collection could not be created")
+        # ensure_persistent_index answers False on a failure; marked ready without the index, the next call would not create it
+        if not await self.http_client.ensure_persistent_index(DELETION_LOG, ["orgId", "deletedAt"], name="deletion_log_org_at"):
+            raise RuntimeError("the deletion log index could not be created")
+        # the resolved values of a record go with it in the same statements, so they are named wherever the log is
+        await self._ensure_record_values()
+        self.__dict__["_deletion_log_ready"] = True
+
+    async def _ensure_record_values(self) -> None:
+        """The records' resolved values collection (``attr_rev.RECORD_VALUES``), created once per process when missing. The schema
+        step creates it; this also runs before anything names it (a delete of a record, ``list_node_collections``), so a process that
+        reaches a store whose schema step has not run yet finds it."""
+        if self.__dict__.get("_record_values_ready"):
+            return
+        if not await self.http_client.collection_exists(attr_rev.RECORD_VALUES, raise_on_error=True):
+            await self.http_client.create_collection(attr_rev.RECORD_VALUES)
+            # another process may have created it first
+            if not await self.http_client.collection_exists(attr_rev.RECORD_VALUES, raise_on_error=True):
+                raise RuntimeError("the record values collection could not be created")
+        if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
+                                                              name="record_values_org_connector"):
+            raise RuntimeError("the record values index could not be created")
+        self.__dict__["_record_values_ready"] = True
 
     async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
         """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all)."""
@@ -5242,6 +5371,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             Optional[bool]: True if successful
         """
+        return await self._upsert_nodes(nodes, collection, transaction, bump_records=True)
+
+    async def _upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None, *, bump_records: bool) -> bool | None:
+        """``batch_upsert_nodes``; ``bump_records`` False only for type rows whose records the same transaction just wrote."""
         try:
             if not nodes:
                 return True
@@ -5251,6 +5384,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             arango_nodes = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
 
             if collection != CollectionNames.RECORDS.value:
+                if bump_records and self._bumps_records(collection):
+                    async def write(txn: str) -> bool:
+                        result = await self.http_client.batch_insert_documents(collection, arango_nodes, txn_id=txn, overwrite=True)
+                        await self._bump_records([n["_key"] for n in arango_nodes], txn)
+                        return result.get("errors", 0) == 0
+                    return await self._in_one_transaction([collection, CollectionNames.RECORDS.value], transaction, write)
                 result = await self.http_client.batch_insert_documents(
                     collection, arango_nodes, txn_id=transaction, overwrite=True
                 )
@@ -5431,6 +5570,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if self.http_client is None:
             raise RuntimeError("ArangoDB provider is not connected")
         arango_nodes: list[dict[str, Any]] = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
+        if self._bumps_records(collection):
+            # one statement, so a type row created here bumps its record with it and one left alone bumps nothing
+            await self.http_client.execute_aql(f"""
+                FOR n IN @nodes
+                    INSERT n INTO @@collection OPTIONS {{ overwriteMode: "ignore" }}
+                    {_aql_bump_typed_record(collection)}
+                    RETURN 1""", {"nodes": arango_nodes, "@collection": collection}, txn_id=transaction)
+            return
         # overwriteMode "ignore": an existing _key is left as is and is not an error.
         result = await self.http_client.batch_insert_documents(
             collection, arango_nodes, txn_id=transaction, overwrite=True, overwrite_mode="ignore"
@@ -5456,6 +5603,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             bool: True if successful
         """
+        if collection in LOGGED_COLLECTIONS and keys:
+            await self._ensure_deletion_log()
+            # a key already gone counts as deleted, as the document API's batch delete answers
+            await self._retry_write_conflicts(lambda: self.http_client.execute_aql(f"""
+                FOR k IN @keys
+                    LET d = DOCUMENT(@@collection, k)
+                    FILTER d != null
+                    REMOVE d IN @@collection
+                    {_aql_log_removed(collection)}
+                    RETURN 1""", {"keys": keys, "@collection": collection}, txn_id=transaction), transaction)
+            return True
         try:
             deleted = await self.http_client.batch_delete_documents(
                 collection, keys, txn_id=transaction
@@ -5545,6 +5703,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if done:
                     await self._stamp_repo_keys_of([key], transaction)
                 return bool(done)
+            if self._bumps_records(collection):
+                async def write(txn: str) -> bool:
+                    done = await self.http_client.update_document(collection, key, updates, txn_id=txn) is not None
+                    if done:
+                        await self._bump_records([key], txn)
+                    return done
+                return await self._in_one_transaction([collection, CollectionNames.RECORDS.value], transaction, write)
             return await self.http_client.update_document(collection, key, updates, txn_id=transaction) is not None
         except Exception as e:
             if violates_unique_constraint(str(e)):
@@ -5596,6 +5761,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return await self.update_node_fields_if_match(key, collection, updates, expected, transaction)
         if any(snapshot.get(name) != value for name, value in expected.items()):
             return False
+        if self._bumps_records(collection):
+            async def write(txn: str) -> bool:
+                done = await self.http_client.patch_document_if_match(collection, key, waiting_marked(collection, updates), revision, txn_id=txn)
+                if done:
+                    await self._bump_records([key], txn)
+                return done
+            return await self._in_one_transaction([collection, CollectionNames.RECORDS.value], transaction, write)
         return await self.http_client.patch_document_if_match(collection, key, waiting_marked(collection, updates), revision, txn_id=transaction)
 
     async def update_node_if_match(
@@ -5612,6 +5784,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """REPLACE the document only while `match_field` still equals
         `match_value` and `expected` holds. FILTER + REPLACE is one AQL statement
         so a concurrent overwrite cannot sneak in between the check and the write."""
+        attr_rev.refuse_claims_in_replacement(collection, node)
         try:
             arango_node = waiting_marked(collection, self._translate_node_to_arango(node))
             arango_node["_key"] = key
@@ -5628,7 +5801,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR doc IN @@collection
                 FILTER doc._key == @key AND doc[@field] == @expected
                 {newline.join(filters)}
-                REPLACE doc WITH @node IN @@collection
+                REPLACE doc WITH {_aql_replacement(collection, "@node", "doc")} IN @@collection
+                {_aql_bump_typed_record(collection)}
                 RETURN NEW._key
             """
             updated = await self.http_client.execute_aql(query, bind_vars, transaction)
@@ -5691,7 +5865,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN n
                 """
                 bind_vars["@code_files"] = CollectionNames.CODE_FILES.value
-            result = await self.http_client.execute_aql(aql_query, bind_vars, txn_id=transaction)
+            if self._bumps_records(collection):
+                async def write(txn: str) -> list:
+                    rows = await self.http_client.execute_aql(aql_query, bind_vars, txn_id=txn)
+                    # Only the type rows the update found: a skipped one changed nothing its record should be bumped for.
+                    await self._bump_records([r["_key"] for r in rows or [] if r], txn)
+                    return rows
+                result = await self._in_one_transaction([collection, CollectionNames.RECORDS.value], transaction, write)
+            else:
+                result = await self.http_client.execute_aql(aql_query, bind_vars, txn_id=transaction)
             if result and collection == CollectionNames.RECORDS.value and (changed := _scope_changed_keys(arango_nodes)):
                 await self._stamp_repo_keys_of(changed, transaction)
 
@@ -7258,10 +7440,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         FOR doc IN {collection}
             FILTER doc.{field} == @value
             REMOVE doc IN {collection}
+            {_aql_log_removed(collection)}
             RETURN OLD
         """
 
         try:
+            if collection in LOGGED_COLLECTIONS:
+                await self._ensure_deletion_log()
             results = await self.http_client.execute_aql(
                 query,
                 bind_vars={"value": field_value},
@@ -8770,6 +8955,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc._key == @key
                 {newline.join(filters)}
                 {write}
+                {_aql_bump_typed_record(collection)}
                 RETURN 1
             """
         # Two writers racing on one document: ArangoDB fails the loser with a write-write conflict
@@ -8789,7 +8975,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         ``clock_at_most``. AQL folds `DATE_NOW()` into a constant when it compiles a statement, before the statement waits for a collection lock
         (an exclusive one another transaction holds): read in the writing statement, the clock could be older than the write. The second statement is
         compiled after the first holds the document's lock, which it keeps until the commit."""
-        txn = await self.http_client.begin_transaction([], [collection])
+        bumped = [CollectionNames.RECORDS.value] if self._bumps_records(collection) else []
+        txn = await self.http_client.begin_transaction([], [collection, *bumped])
         committed = False
         try:
             if not await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=txn):
@@ -8808,6 +8995,50 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 # operation", and an abort of one already committed is refused with 400
                 # (https://docs.arango.ai/arangodb/3.12/develop/http-api/transactions/stream-transactions/), so it is always tried, shielded from a cancel.
                 await asyncio.shield(self._abort_quietly(txn))
+
+    @staticmethod
+    def _bumps_records(collection: str) -> bool:
+        """A write of ``collection`` must bump the records of the same keys: it holds their core fields."""
+        return attr_rev.ATTR_REV_WRITE and collection in _RECORD_TYPE_COLLECTIONS
+
+    async def _bump_records(self, keys: list[str], transaction: str | None) -> None:
+        """Rewrite the records of ``keys`` unchanged, so the computed values bump their attrRev and changedAt."""
+        await self.http_client.execute_aql(
+            "FOR k IN @keys LET r = DOCUMENT(@@records, k) FILTER r != null UPDATE r WITH {} IN @@records RETURN 1",
+            {"keys": keys, "@records": CollectionNames.RECORDS.value}, txn_id=transaction,
+        )
+
+    async def _bump_type_row_records(self, keys: list[str] | None) -> None:
+        """Bump the records of type rows a purpose-specific write changed outside the generic writers (the code files' scope
+        copy), as every type-row write does. Separate from the copy: it is derived from the record, so a bump lost to a crash
+        between the two loses nothing a reader needs."""
+        if attr_rev.ATTR_REV_WRITE and keys:
+            await self._bump_records(sorted(set(keys)), None)
+
+    async def _in_one_transaction(
+        self, collections: list[str], transaction: str | None, body: Callable[[str], Awaitable[_T]],
+    ) -> _T:
+        """``body`` in the caller's transaction, or in one of its own over ``collections``, run again on a write conflict, so a
+        record and its type row are written together or not at all."""
+        if transaction is not None:
+            return await body(transaction)
+        attempt = 0
+        while True:
+            txn = await self.http_client.begin_transaction([], list(dict.fromkeys(collections)))
+            committed = False
+            try:
+                out = await body(txn)
+                await self.http_client.commit_transaction(txn)
+                committed = True
+                return out
+            except Exception as exc:
+                attempt += 1
+                if attempt >= _WRITE_CONFLICT_ATTEMPTS or not self.is_transient_error(exc):
+                    raise
+            finally:
+                if not committed:
+                    await asyncio.shield(self._abort_quietly(txn))
+            await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
 
     async def _abort_quietly(self, txn: str) -> None:
         try:
@@ -8878,6 +9109,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc._key == @key
                 {newline.join(filters)}
                 {write}
+                {_aql_bump_typed_record(collection)}
                 RETURN 1
             """
         rows = await self._retry_write_conflicts(
@@ -9030,6 +9262,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             edge_collections = [c for c in edge_collections if c in {spec.collection for spec in ignore_edges}]
         edge_removals = self._remove_edges_aql(edge_collections, "doomed")
         newline = "\n                "
+        if collection in LOGGED_COLLECTIONS:
+            await self._ensure_deletion_log()
         rows = await self._retry_write_conflicts(
             lambda: self.http_client.execute_aql(
                 f"""
@@ -9044,6 +9278,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 {edge_removals}
                 FOR id IN doomed
                     REMOVE PARSE_IDENTIFIER(id).key IN @@coll
+                    {_aql_log_removed(collection)}
                     RETURN OLD._key
                 """,
                 bind_vars=bind_vars,
@@ -9073,6 +9308,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER doc._key IN @keys
                     {newline.join(filters)}
                     UPDATE doc WITH @updates[doc._key] IN @@collection OPTIONS {{ keepNull: false }}
+                    {_aql_bump_typed_record(collection)}
                     RETURN NEW._key
                 """,
                 bind_vars=bind_vars,
@@ -9081,10 +9317,47 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return list(rows or [])
 
+    async def compare_and_set_nodes(
+        self,
+        collection: str,
+        field: str,
+        rows: Sequence[tuple[str, Mapping[str, Any], Any]],
+    ) -> list[str]:
+        """See :meth:`IGraphDBProvider.compare_and_set_nodes`.
+
+        One statement: a writer that committed after this one read the node makes this one's write a write-write
+        conflict, which ``_retry_write_conflicts`` runs again, and the second run reads the new value and refuses."""
+        if not rows:
+            return []
+        items = []
+        for key, updates, expected in rows:
+            if any(name in updates for name in STORE_SET_FIELDS):
+                raise ValueError("attrRev and changedAt are set by the store")
+            items.append({"k": key, "u": dict(waiting_marked(collection, dict(updates))), "e": expected})
+        written = await self._retry_write_conflicts(
+            lambda: self.http_client.execute_aql(
+                f"""
+                FOR row IN @rows
+                    LET doc = DOCUMENT(@@collection, row.k)
+                    FILTER doc != null
+                    FILTER row.e == null ? doc[@field] == null : doc[@field] == row.e
+                    UPDATE doc WITH row.u IN @@collection OPTIONS {{ keepNull: false }}
+                    {_aql_bump_typed_record(collection)}
+                    RETURN NEW._key
+                """,
+                bind_vars={"@collection": collection, "field": field, "rows": items},
+            ),
+            None,
+        )
+        return list(written or [])
+
     async def list_node_collections(self) -> list[str]:
         """See :meth:`IGraphDBProvider.list_node_collections`: every collection the schema creates, but the edge ones."""
         edges = {name for name, _ in EDGE_COLLECTIONS} | set(await self._node_edge_collections())
-        names = dict.fromkeys([*(member.value for member in CollectionNames), *extra_node_collections()])
+        # the records' resolved values carry orgId and connectorId, so the org erase removes any a record's delete left behind; the
+        # collection is made first, as a process that has not run the schema step may be the first to name it
+        await self._ensure_record_values()
+        names = dict.fromkeys([*(member.value for member in CollectionNames), *extra_node_collections(), attr_rev.RECORD_VALUES])
         return [name for name in names if name not in edges]
 
     async def set_record_properties(
@@ -9184,8 +9457,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # conflict that persists is raised: it does not say that the node exists.
         rows = await self._retry_write_conflicts(
             lambda: self.http_client.execute_aql(
-                """
-                INSERT @node INTO @@collection OPTIONS { overwriteMode: "ignore" }
+                f"""
+                INSERT @node INTO @@collection OPTIONS {{ overwriteMode: "ignore" }}
+                {_aql_bump_typed_record(collection)}
                 RETURN NEW
                 """,
                 # The generic `id` becomes the `_key`, as in `batch_upsert_nodes`: a collection with a
@@ -9217,7 +9491,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "values": list(expected.values()),
             })
         updated = await self.http_client.execute_aql(
-            """
+            f"""
             FOR row IN @rows
                 LET doc = DOCUMENT(@@collection, row.key)
                 FILTER doc != null
@@ -9227,6 +9501,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN 1
                 ) == 0
                 UPDATE doc WITH row.updates IN @@collection
+                {_aql_bump_typed_record(collection)}
                 RETURN NEW._key
             """,
             bind_vars={"@collection": collection, "rows": params},
@@ -12109,68 +12384,59 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             self.logger.warning(f"DUPLICATE RECORD IDS IN BATCH: {duplicates}")
             records = collapse_repeated_records(records)          # written once, by the rule every store applies
 
-        try:
+        async def write(txn: str | None) -> None:
+            # One request per kind of write for the whole batch, not per record: inside a stream transaction every request reads
+            # a growing uncommitted write set, so a request per record made a batch cost grow with its square.
+            type_collection = {RecordType(t): c for t, c in RECORD_TYPE_COLLECTION_MAPPING.items()}
+            supported: list[Record] = []
             for record in records:
-                # Define record type configurations
-                record_type_config = {
-                    RecordType(record_type_str): {"collection": collection}
-                    for record_type_str, collection in RECORD_TYPE_COLLECTION_MAPPING.items()
-                }
-
-                # Get the configuration for the current record type
-                record_type = record.record_type
-                if record_type not in record_type_config:
-                    self.logger.error(f"Unsupported record type: {record_type}")
+                if record.record_type not in type_collection:
+                    self.logger.error(f"Unsupported record type: {record.record_type}")
                     continue
-
-                config = record_type_config[record_type]
-
-                # Create the IS_OF_TYPE edge
-                is_of_type_record = {
-                    "_from": f"{CollectionNames.RECORDS.value}/{record.id}",
-                    "_to": f"{config['collection']}/{record.id}",
-                    "createdAtTimestamp": get_epoch_timestamp_in_ms(),
-                    "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-                }
-
-                # Upsert base record
-                if release_trashed_external_ids:
-                    await self._upsert_record_nodes_releasing_trash(
-                        [record.to_arango_base_record()], transaction
-                    )
-                elif record_created_at_insert_only():
-                    base_docs = self._translate_nodes_to_arango([record.to_arango_base_record()])
-                    key = base_docs[0]["_key"]
-                    await self._upsert_record_base_docs(
-                        base_docs,
-                        transaction,
-                        known_new={key} if record._known_new else (),
-                        promotes={key} if record._promotes_stub else (),
-                    )
-                else:
-                    await self.batch_upsert_nodes(
-                        [record.to_arango_base_record()],
-                        collection=CollectionNames.RECORDS.value,
-                        transaction=transaction
-                    )
-
-                # Upsert specific record type
-                await self.batch_upsert_nodes(
-                    [record.to_arango_record()],
-                    collection=config["collection"],
-                    transaction=transaction
+                supported.append(record)
+            if not supported:
+                return
+            typed: dict[str, list[dict]] = defaultdict(list)
+            for record in supported:
+                typed[type_collection[record.record_type]].append(record.to_arango_record())
+            for collection, rows in typed.items():
+                # Type rows first, unbumped: the records' own write below bumps each once, after its type row is stored, so no
+                # reader sees a record's new attrRev before its type row; the batch's transaction undoes the type rows if a record write fails.
+                await self._upsert_nodes(rows, collection, txn, bump_records=False)
+            base = [record.to_arango_base_record() for record in supported]
+            if release_trashed_external_ids:
+                await self._upsert_record_nodes_releasing_trash(base, txn)
+            elif record_created_at_insert_only():
+                base_docs = self._translate_nodes_to_arango(base)
+                await self._upsert_record_base_docs(
+                    base_docs,
+                    txn,
+                    known_new={d["_key"] for r, d in zip(supported, base_docs) if r._known_new},
+                    promotes={d["_key"] for r, d in zip(supported, base_docs) if r._promotes_stub},
                 )
-
-                # Create IS_OF_TYPE edge
-                await self.batch_create_edges(
-                    [is_of_type_record],
-                    collection=CollectionNames.IS_OF_TYPE.value,
-                    transaction=transaction
-                )
+            else:
+                await self.batch_upsert_nodes(base, collection=CollectionNames.RECORDS.value, transaction=txn)
+            now = get_epoch_timestamp_in_ms()
+            await self.batch_create_edges(
+                [{"_from": f"{CollectionNames.RECORDS.value}/{record.id}",
+                  "_to": f"{type_collection[record.record_type]}/{record.id}",
+                  "createdAtTimestamp": now, "updatedAtTimestamp": now} for record in supported],
+                collection=CollectionNames.IS_OF_TYPE.value,
+                transaction=txn,
+            )
 
             code_keys = [r.id for r in records if getattr(r.record_type, "value", r.record_type) == "CODE_FILE"]
             if code_keys:
-                await self._stamp_repo_keys_of(code_keys, transaction)
+                await self._stamp_repo_keys_of(code_keys, txn)
+
+        try:
+            # The batch writes its type rows before their records: outside a caller's transaction a failed record write would
+            # leave type rows newer than their record (and, for a new key, a type row with no record), so it opens its own.
+            collections = [CollectionNames.RECORDS.value, CollectionNames.IS_OF_TYPE.value, CollectionNames.CODE_FILES.value,
+                           CollectionNames.RECORD_GROUPS.value,
+                           *sorted({RECORD_TYPE_COLLECTION_MAPPING[r.record_type] for r in records
+                                    if r.record_type in RECORD_TYPE_COLLECTION_MAPPING})]
+            await self._in_one_transaction(collections, transaction, write)
             self.logger.debug("Successfully upserted records")
             return True
 
@@ -12730,6 +12996,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # 5. Delete the old recordGroup document.
             delete_rg_query = f"""
             REMOVE @kb_key IN {CollectionNames.RECORD_GROUPS.value}
+            {_aql_log_removed(CollectionNames.RECORD_GROUPS.value)}
             """
             await self.execute_query(delete_rg_query, bind_vars={"kb_key": kb_key}, transaction=txn_id)
 
@@ -12873,7 +13140,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR app IN {CollectionNames.APPS.value}
                 FILTER app._key == @hub_app_key
                 REMOVE app IN {CollectionNames.APPS.value}
+                {_aql_log_removed(CollectionNames.APPS.value)}
             """
+            await self._ensure_deletion_log()
             await self.execute_query(delete_query, bind_vars={"hub_app_key": hub_app_key})
             return True
         except Exception as e:
@@ -13679,8 +13948,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     LET r = DOCUMENT(@@records, k)
                     FILTER r != null AND r.orgId == c.orgId AND r.connectorId != null
                     UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
-                    RETURN 1
+                    RETURN c._key
                 """, {"@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value, "keys": keys})
+                await self._bump_type_row_records(filled)
                 return len(filled or [])
         files = [] if cursor is not None else await self.http_client.execute_aql("""
         FOR c IN @@files
@@ -13689,8 +13959,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FILTER r != null AND r.orgId == c.orgId AND r.connectorId != null
             LIMIT @limit
             UPDATE c WITH { connectorId: r.connectorId, recordGroupId: r.recordGroupId } IN @@files
-            RETURN 1
+            RETURN c._key
         """, {"@files": CollectionNames.CODE_FILES.value, "@records": CollectionNames.RECORDS.value, "limit": limit, "org": org_id})
+        await self._bump_type_row_records(files)
         done = len(files or [])
         if done >= limit:
             return done
@@ -14585,6 +14856,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR doc IN {CollectionNames.RECORDS.value}
                     FILTER doc._key == @node_key
                     REMOVE doc IN {CollectionNames.RECORDS.value}
+                    {_aql_log_removed(CollectionNames.RECORDS.value)}
                     RETURN OLD
             )
 
@@ -14612,6 +14884,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "node_key": node_key,
             }
 
+            await self._ensure_deletion_log()
             result = await self.http_client.execute_aql(delete_query, bind_vars, txn_id=transaction)
 
             self.logger.debug(
@@ -15600,12 +15873,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         batch_size: int = 5000,
         *,
         raise_on_error: bool = False,
+        log_nodes: bool = True,
     ) -> tuple[int, int]:
         """
         Delete documents by their _key values using batching.
 
         With *raise_on_error*, the first failed batch is re-raised as it came instead
-        of being counted, so a caller's transaction rolls back.
+        of being counted, so a caller's transaction rolls back. ``log_nodes=False`` is for a
+        connector purge, which writes its one connector row of the deletion log instead.
 
         Returns:
             Tuple of (total_deleted_count, failed_batches_count)
@@ -15617,18 +15892,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         failed_batches = 0
         total_batches = (len(keys) + batch_size - 1) // batch_size
 
+        logged = log_nodes and collection in LOGGED_COLLECTIONS
         # Process in batches to avoid query size limits
         for i in range(0, len(keys), batch_size):
             batch_keys = keys[i:i + batch_size]
 
-            query = """
+            query = f"""
             FOR doc IN @@collection
                 FILTER doc._key IN @keys
                 REMOVE doc IN @@collection
+                {_aql_log_removed(collection) if logged else _aql_remove_record_values(collection)}
                 RETURN 1
             """
 
             try:
+                if collection in LOGGED_COLLECTIONS:
+                    await self._ensure_deletion_log()
                 results = await self.http_client.execute_aql(
                     query=query,
                     bind_vars={
@@ -15916,6 +16195,60 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
 
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.read_deletion_log`: keyset on (deletedAt, _key); ``rowId`` is the row's ``_key``."""
+        await self._ensure_deletion_log()
+        rows = await self.http_client.execute_aql(f"""
+            FOR row IN {DELETION_LOG}
+                FILTER row.orgId == @org AND row.deletedAt >= @since
+                FILTER @after == null OR row.deletedAt > @since OR row._key > @after
+                SORT row.deletedAt, row._key
+                LIMIT @limit
+                RETURN {{ orgId: row.orgId, scope: row.scope, coll: row.coll, connectorId: row.connectorId,
+                          nodeId: row.nodeId, deletedAt: row.deletedAt, rowId: row._key }}""",
+            {"org": org_id, "since": int(since_ms), "limit": int(limit), "after": after_row})
+        return list(rows or [])
+
+    async def trim_deletion_log(self, org_id: str, *, before_ms: int, limit: int) -> int:
+        """See :meth:`IGraphDBProvider.trim_deletion_log`. In the order ``read_deletion_log`` reads, on the (orgId, deletedAt) index."""
+        await self._ensure_deletion_log()
+        removed = await self._retry_write_conflicts(lambda: self.http_client.execute_aql(f"""
+            FOR row IN {DELETION_LOG}
+                FILTER row.orgId == @org AND row.deletedAt < @before
+                SORT row.deletedAt, row._key
+                LIMIT @limit
+                REMOVE row IN {DELETION_LOG}
+                RETURN 1""", {"org": org_id, "before": int(before_ms), "limit": int(limit)}), None)
+        return len(removed or [])
+
+    async def purge_deletion_log(self, org_id: str) -> int:
+        """See :meth:`IGraphDBProvider.purge_deletion_log`. In pages, so a large org is not one huge statement."""
+        await self._ensure_deletion_log()
+        total = 0
+        while True:
+            removed = len(await self._retry_write_conflicts(lambda: self.http_client.execute_aql(f"""
+                FOR row IN {DELETION_LOG}
+                    FILTER row.orgId == @org
+                    LIMIT @limit
+                    REMOVE row IN {DELETION_LOG}
+                    RETURN 1""", {"org": org_id, "limit": _DELETION_LOG_PURGE_PAGE}), None) or [])
+            total += removed
+            if removed < _DELETION_LOG_PURGE_PAGE:
+                return total
+
+    async def log_scope_deletion(self, org_id: str, scope: str, connector_id: str | None = None,
+                                 transaction: str | None = None) -> None:
+        """See :meth:`IGraphDBProvider.log_scope_deletion`."""
+        if scope not in (SCOPE_CONNECTOR, SCOPE_ORG) or (scope == SCOPE_CONNECTOR and not connector_id):
+            raise ValueError("log_scope_deletion takes a connector row with its connector, or an org row")
+        if not attr_rev.ATTR_REV_WRITE:
+            return
+        await self._ensure_deletion_log()
+        await self.http_client.execute_aql(f"""
+            INSERT {{ orgId: @org, scope: @scope, coll: null, connectorId: @connector, nodeId: null, deletedAt: DATE_NOW() }}
+                INTO {DELETION_LOG}""", {"org": org_id, "scope": scope, "connector": connector_id}, txn_id=transaction)
+
     async def delete_connector_instance(
         self,
         connector_id: str,
@@ -16085,6 +16418,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     created_transaction = True
 
                 try:
+                    # One connector row covers every record, group and the app this transaction removes.
+                    await self.log_scope_deletion(org_id, SCOPE_CONNECTOR, connector_id, transaction)
 
                     # Step 7: Delete isOfType target nodes (files, mails, etc.)
                     # This method will raise an exception if any failures occur
@@ -16111,7 +16446,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     ):
                         keys = collected[keys_key]
                         removed, failed_batches = await self._delete_nodes_by_keys(
-                            transaction, keys, collection, raise_on_error=True
+                            transaction, keys, collection, raise_on_error=True, log_nodes=False
                         )
                         if failed_batches:
                             raise Exception(f"CRITICAL: Failed to delete {failed_batches} batch(es) of {collection}.")
@@ -16124,6 +16459,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             deleted_roles = removed
                         else:
                             deleted_groups = removed
+
+                    if attr_rev.ATTR_REV_WRITE:
+                        # resolved values a record's own delete left behind (written while the switch was off for a time)
+                        await self.http_client.execute_aql(
+                            f"""FOR rv IN {attr_rev.RECORD_VALUES} FILTER rv.orgId == @org AND rv.connectorId == @connector_id
+                                REMOVE rv IN {attr_rev.RECORD_VALUES}""",
+                            bind_vars={"org": org_id, "connector_id": connector_id}, txn_id=transaction,
+                        )
 
                     # Step 12: Delete syncPoints and blocks (CRITICAL - must succeed)
                     deleted_sync, sync_success = await self._delete_nodes_by_connector_id(
@@ -16184,7 +16527,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
                     # Step 13: Delete the app itself. Gone is gone, whoever removed it.
                     _, failed_app_batches = await self._delete_nodes_by_keys(
-                        transaction, [connector_id], CollectionNames.APPS.value, raise_on_error=True
+                        transaction, [connector_id], CollectionNames.APPS.value, raise_on_error=True, log_nodes=False
                     )
                     if failed_app_batches:
                         raise Exception(f"CRITICAL: Failed to delete the app in {failed_app_batches} batch(es).")
@@ -17816,6 +18159,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc._key == @key
                 {newline.join(_aql_expectations(expected, bind_vars))}
                 REMOVE doc IN @@collection
+                {_aql_log_removed(collection)}
                 RETURN 1
             """
         node_ids = [f"{collection}/{key}"]
@@ -20014,9 +20358,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         records with no edges and report them deleted."""
         keys = list(set(record_keys))
         deleted = 0
+        await self._ensure_deletion_log()
         for i in range(0, len(keys), 5000):
             rows = await self.http_client.execute_aql(
-                "FOR doc IN @@records FILTER doc._key IN @keys REMOVE doc IN @@records RETURN 1",
+                f"FOR doc IN @@records FILTER doc._key IN @keys REMOVE doc IN @@records {_aql_log_removed(CollectionNames.RECORDS.value)} RETURN 1",
                 bind_vars={"@records": CollectionNames.RECORDS.value, "keys": keys[i:i + 5000]},
                 txn_id=txn_id,
             )
@@ -20321,7 +20666,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type
                 ]
                 return {
@@ -20505,7 +20851,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             deleteBatchId: @batch_id,
                             deletedByUserId: @user_id
                         }} IN @@records
-                        RETURN {{ id: NEW._key, name: NEW.recordName, vrid: NEW.virtualRecordId, orgId: NEW.orgId }}
+                        RETURN {{ id: NEW._key, name: NEW.recordName, vrid: NEW.virtualRecordId, orgId: NEW.orgId,
+                                  isInternal: NEW.isInternal, isPlaceholder: NEW.isPlaceholder, mimeType: NEW.mimeType }}
                     """,
                     bind_vars={
                         "keys": found["keys"][start:start + SOFT_DELETE_CHUNK],
@@ -20790,6 +21137,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return trash_purge_row(rec["_key"], rec, type_doc, payload)
 
     async def _begin_purge_transaction(self, *, read: list[str], write: list[str], exclusive: list[str]) -> str:
+        if any(c in LOGGED_COLLECTIONS for c in write):
+            await self._ensure_deletion_log()
+            write = [*write, DELETION_LOG, attr_rev.RECORD_VALUES]
         try:
             return await self.http_client.begin_transaction(
                 read, write, exclusive=exclusive, lock_timeout_seconds=_PURGE_LOCK_TIMEOUT_SECONDS
@@ -21285,7 +21635,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type
                 ]
                 return {
@@ -22276,10 +22627,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # come out here rather than in each executor.
         await self.delete_blocks_for_records([record_id], transaction=transaction)
 
-        record_deletion_query = """
+        record_deletion_query = f"""
         REMOVE @record_id IN @@records_collection
+        {_aql_log_removed(CollectionNames.RECORDS.value)}
         RETURN OLD
         """
+        await self._ensure_deletion_log()
 
         await self.http_client.execute_aql(
             record_deletion_query,
@@ -22749,6 +23102,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
             "webUrl": _aql_shown_weburl(node_var),
+            # A link the node hides is withheld from the row (``answered_link``), so the flag travels with it.
+            "hideWeburl": f"{node_var}.hideWeburl",
+            # The record's own source name: the link rule checks it against its app (``keeps_source_link``).
+            "connectorName": f"{node_var}.connectorName",
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"NOT_NULL({node_var}.isInternal, false)",
             "isPlaceholder": f"{node_var}.isPlaceholder == true",
@@ -22988,13 +23345,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER DOCUMENT(kh_link._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
                 FILTER linked != null AND {aql_app_in_org("linked", org)} AND linked.accessLimit == null
-                    AND {aql_app_not_deleting("linked")}
+                    AND {aql_app_served("linked")}
                 RETURN linked._key
         )
         LET kh_limited_apps = !kh_user_ok ? [] : (
             FOR kh_lim IN {CollectionNames.APPS.value}
                 FILTER kh_lim.accessLimit != null AND {aql_app_in_org("kh_lim", org)}
-                    AND {aql_app_not_deleting("kh_lim")}
+                    AND {aql_app_served("kh_lim")}
                 FILTER {_aql_limit_admits("kh_lim", "u")}
                 RETURN kh_lim._key
         )
@@ -23011,7 +23368,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN r._to))
                     LET gated = DOCUMENT(app_handle)
                     FILTER gated != null AND {aql_app_in_org("gated", org)} AND gated.accessLimit == null
-                        AND {aql_app_not_deleting("gated")}
+                        AND {aql_app_served("gated")}
                     RETURN gated._key
         )
         """
@@ -23565,8 +23922,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             start_handle = starts[0]["handle"]
             step_bind = {"kh_opens": bind["kh_opens"], "app_id": app_id, **{k: v for k, v in row_ctx.items() if k != "kh_seeded"}}
             if flatten:
-                visible = _Visible(nodes=list(dict.fromkeys([
-                    *await self._kh_v3_walk([start_handle], "step_browse", step_bind, max_depth, transaction), *placed])))
+                within: set[str] | None = None
+                matches = await self._kh_v3_names_below(start_handle, app_id, org_id, filters, max_depth, transaction)
+                if matches is not None:
+                    # Every way from the start to a match runs through the match's ancestors.
+                    within = {*matches, *await self._kh_v3_walk(matches, "step_up", {}, 50, transaction)}
+                below = await self._kh_v3_walk([start_handle], "step_browse", step_bind, max_depth, transaction, within=within)
+                if matches is not None:
+                    named = set(matches)
+                    below = [h for h in below if h in named]
+                visible = _Visible(nodes=list(dict.fromkeys([*below, *placed])))
             else:
                 nodes, undecided, has_stubs = await self._kh_v3_with_undecided(
                     "step_browse", step_bind, start_handle, placed, org_id, transaction, hiding=hiding)
@@ -23669,14 +24034,45 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             rows = [r for r in rows if self._kh_v3_past(r, after, descending=descending, direction=direction)]
         return rows[::-1] if direction == "prev" else rows
 
-    async def _kh_v3_name_matches(self, org_id: str, search: str, transaction: str | None) -> list[str] | None:
+    async def _kh_v3_name_matches(
+        self, org_id: str, search: str, transaction: str | None, *, app_id: str | None = None,
+    ) -> list[str] | None:
         """The org's live records and groups whose name holds ``search``, read as
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
-        Any connector may list them: the walks, not the connectorId, place a node."""
-        found = await self._kh_v3_run("name_matches", {
+        Any connector may list them: the walks, not the connectorId, place a node.
+        ``app_id`` keeps to that connector's, for a walk that passes no other's."""
+        found = await self._kh_v3_run("name_matches" if app_id is None else "name_matches_app", {
             "org_id": org_id, "kh_stem": "", "kh_ext": "", **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            **({} if app_id is None else {"app_id": app_id}),
         }, transaction)
         return None if len(found) > self._KH_NAME_FIRST_MAX else found
+
+    async def _kh_v3_names_below(
+        self, start_handle: str, app_id: str, org_id: str, filters: dict[str, Any] | None, max_depth: int, transaction: str | None,
+    ) -> list[str] | None:
+        """The connector's name matches, for a name search inside a group or folder, or None when the walk down is the
+        cheaper one: few nodes below the start, or few for each match. As ``_kh_v3_flatten`` does, a walk deeper than
+        the 50 hops a match's ancestors are looked for takes the full one."""
+        search = (filters or {}).get("search_query")
+        if not search or max_depth > 50:
+            return None
+
+        async def many_below(many: int) -> bool:
+            below = await self._kh_v3_run(
+                "count_below", {"kh_start": start_handle, "kh_cap": many, "kh_depth": max_depth}, transaction)
+            return int((below or [0])[0] or 0) >= many
+
+        if not await many_below(self._KH_NAME_FIRST_MIN_BELOW):
+            return None
+        matches = await (
+            self._kh_v3_shared(("name-matches", org_id, search.lower(), app_id),
+                               lambda: self._kh_v3_name_matches(org_id, search, None, app_id=app_id))
+            if transaction is None else self._kh_v3_name_matches(org_id, search, transaction, app_id=app_id)
+        )
+        enough = len(matches or ()) * self._KH_NAME_FIRST_BELOW_PER_MATCH
+        if enough > self._KH_NAME_FIRST_MIN_BELOW and not await many_below(enough):
+            return None
+        return matches
 
     async def _kh_v3_flatten(
         self, app: dict[str, Any], bind: dict[str, Any], granted_ids: list[str], transaction: str | None,
@@ -24371,6 +24767,42 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN DISTINCT kh_c._id
             """
 
+        def children_within_by_parent(child_filter: str, parent_let: str) -> str:
+            """``children_within``, grouped so that ``parent_let`` is made once for each parent, as ``children`` makes it,
+            not again for each of its children."""
+            return f"""
+            FOR kh_ch IN @kh_within
+                LET kh_cd = DOCUMENT(kh_ch)
+                FILTER kh_cd != null
+                FOR kh_pd, kh_e IN 1..1 INBOUND kh_cd {relations}
+                    FILTER HAS(@kh_front, kh_pd._id)
+                    FILTER kh_e.relationshipType IN {hierarchy}
+                    COLLECT kh_ph = kh_pd._id INTO kh_chs = kh_cd._id
+                    LET kh_p = DOCUMENT(kh_ph){parent_let}
+                    FOR kh_cc IN kh_chs
+                        LET kh_c = DOCUMENT(kh_cc)
+                        FILTER {listable}
+                        FILTER {child_filter}
+                        RETURN DISTINCT kh_c._id
+            """
+
+        def name_matches(only: str) -> str:
+            return f"""
+            FOR kh_n IN UNION(
+                (FOR x IN {records} FILTER x.orgId == @org_id AND x.isDeleted != true{only}
+                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
+                        OR {aql_file_name("NOT_NULL(x.name, x.recordName, x.groupName)", "x._key")}
+                    LIMIT @kh_cap
+                    RETURN x._id),
+                (FOR x IN {groups} FILTER x.orgId == @org_id AND x.isDeleted != true{only}
+                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
+                    LIMIT @kh_cap
+                    RETURN x._id)
+            )
+                LIMIT @kh_cap
+                RETURN kh_n
+            """
+
         def own_line(v: str) -> str:
             """``v``'s own record groups and their hierarchy ancestors."""
             return f"""(
@@ -24401,6 +24833,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         declared_stop = f"""
                 FILTER NOT (@kh_declared_stop AND IS_SAME_COLLECTION("{groups}", kh_p)
                     AND kh_p.permissionModel == "RECORD_GROUP_LEVEL" AND kh_p.connectorId == @app_id)"""
+        browse_child = _aql_browse_child("kh_c", "kh_p", "b", "@kh_from_app", "kh_pm", "kh_pr", hiding=hiding)
+        browse_let = (f"\n                LET kh_pm = {_aql_is_member('kh_p')}"
+                      f"\n                LET kh_pr = @kh_from_app ? false : {_aql_below_a_seed('kh_p', 'br')}")
         open_parent = "\n                FILTER kh_p.hideChildren != true"
         open_hop = _aql_open_hop("kh_c", "kh_p", "o")
         queries = {
@@ -24428,21 +24863,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN DISTINCT kh_g._id
             """,
             # As the slim query's name and node filters read them.
-            "name_matches": f"""
-            FOR kh_n IN UNION(
-                (FOR x IN {records} FILTER x.orgId == @org_id AND x.isDeleted != true
-                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
-                        OR {aql_file_name("NOT_NULL(x.name, x.recordName, x.groupName)", "x._key")}
-                    LIMIT @kh_cap
-                    RETURN x._id),
-                (FOR x IN {groups} FILTER x.orgId == @org_id AND x.isDeleted != true
-                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
-                    LIMIT @kh_cap
-                    RETURN x._id)
-            )
-                LIMIT @kh_cap
-                RETURN kh_n
-            """,
+            "name_matches": name_matches(""),
+            "name_matches_app": name_matches(" FILTER x.connectorId == @app_id"),
             "declared": f"""
             FOR g IN {groups}
                 FILTER g._key IN @kh_keys AND g.connectorId == @app_id
@@ -24648,10 +25070,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }}
             """,
             # Below a browse start: what a row's arrow reads too.
-            "step_browse": "LET kh_opens = @kh_opens" + children(
-                "", _aql_browse_child("kh_c", "kh_p", "b", "@kh_from_app", "kh_pm", "kh_pr", hiding=hiding),
-                f"\n                LET kh_pm = {_aql_is_member('kh_p')}"
-                f"\n                LET kh_pr = @kh_from_app ? false : {_aql_below_a_seed('kh_p', 'br')}"),
+            "step_browse": "LET kh_opens = @kh_opens" + children("", browse_child, browse_let),
+            "step_browse_within": "LET kh_opens = @kh_opens" + children_within_by_parent(browse_child, browse_let),
+            # Paths, not distinct nodes: the walk can then stop at the cap, where a COLLECT would read the whole tree first. Counting a node once per
+            # way down to it can only pick the other of two walks that list the same rows.
+            "count_below": f"""
+            RETURN LENGTH(FOR kh_c, kh_e, kh_cp IN 1..@kh_depth OUTBOUND @kh_start {relations}
+                PRUNE kh_e != null AND kh_e.relationshipType NOT IN {hierarchy}
+                FILTER kh_e.relationshipType IN {hierarchy}
+                LIMIT @kh_cap
+                RETURN 1)
+            """,
             "enrich": f"""
             LET kh_app = DOCUMENT("{apps}", @app_id)
             LET kh_opens = {_AQL_APP_OPENS}
@@ -24709,7 +25138,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                             f"RETURN {{walked: kh_walked, stubs: {_aql_has_stub_child('DOCUMENT(@kh_frontier[0])')},"
                                             f" undecided: {_aql_undecided('DOCUMENT(@kh_frontier[0])', decided='APPEND(kh_walked, @kh_placed)', hiding=hiding)}}}")
         # The browse step reads the open check's walk from the App (`_aql_below_a_seed`), which needs the App; the undecided form above has it already.
-        queries["step_browse"] = f'LET kh_app = DOCUMENT("{apps}", @app_id)\n            ' + queries["step_browse"]
+        for step in ("step_browse", "step_browse_within"):
+            queries[step] = f'LET kh_app = DOCUMENT("{apps}", @app_id)\n            ' + queries[step]
         # A browse answers a declared group's arrow exactly; a flatten reads arrows by the stricter rule.
         template = queries["enrich"]
         exact_row = template.replace("KH_ROW_FIELDS", ArangoHTTPProvider._kh_v3_row_aql(exact=True, hiding=hiding)).replace(
@@ -26817,7 +27247,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
                         FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
-                            AND (t.{prop}[* RETURN UPPER(TO_STRING(CURRENT))] NONE IN @lists_{i})
+                            AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
+                                OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
 
         seed = record_query_seed(pushed)
@@ -27098,6 +27529,42 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         version = role_carriers_version()
         return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
+
+    async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
+        """See :meth:`IGraphDBProvider.get_connector_declarations`."""
+        if not app_ids:
+            return {}
+        try:
+            rows = await self.http_client.execute_aql(
+                f"""
+                FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
+                    RETURN {{id: a._key, text: a.{CONNECTOR_DECLARATION_FIELD}}}
+                """,
+                {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not read connector declarations") from e
+        return {r["id"]: r["text"] for r in rows or []}
+
+    # The update runs only on a node whose text differs, so an unchanged declaration writes nothing.
+    _SET_CONNECTOR_DECLARATION = f"""
+    LET a = FIRST(FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG} RETURN a)
+    LET written = (
+        FOR x IN (a != null AND a.{CONNECTOR_DECLARATION_FIELD} != @text ? [a] : [])
+            UPDATE x WITH {{{CONNECTOR_DECLARATION_FIELD}: @text}} IN @@apps
+            RETURN 1
+    )
+    RETURN {{found: a != null, written: LENGTH(written) > 0}}
+    """
+
+    async def set_connector_declaration(self, org_id: str, app_id: str, declaration: str) -> bool | None:
+        """See :meth:`IGraphDBProvider.set_connector_declaration`."""
+        rows = await self.http_client.execute_aql(
+            self._SET_CONNECTOR_DECLARATION,
+            {"@apps": CollectionNames.APPS.value, "app_id": app_id, "org_id": org_id, "text": declaration},
+        )
+        answer = (rows or [{}])[0] or {}
+        return bool(answer.get("written")) if answer.get("found") else None
 
     # Takes the connector's backfill when no other process holds it (or its hold has run out) and it is not done.
     # Two claims at once: the later write finds the document changed since it read it, fails with errorNum 1200, and
@@ -28069,16 +28536,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result: is_record ? {{
                 id: n._key, name: n.recordName,
                 nodeType: n.mimeType IN @folder_mime_types ? "folder" : "record",
-                subType: n.recordType, connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
-                recordType: n.recordType, indexingStatus: n.indexingStatus
+                subType: n.recordType, connector: n.connectorName, connectorId: n.connectorId, webUrl: {_aql_shown_weburl("n")},
+                hideWeburl: n.hideWeburl, recordType: n.recordType, indexingStatus: n.indexingStatus
             }} : (is_group ? {{
                 id: n._key, name: n.groupName, nodeType: "recordGroup",
                 subType: n.connectorName == "KB" ? "COLLECTION" : NOT_NULL(n.groupType, n.connectorName),
-                connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
+                connector: n.connectorName, connectorId: n.connectorId, webUrl: {_aql_shown_weburl("n")}, hideWeburl: n.hideWeburl,
                 recordType: null, indexingStatus: null
             }} : {{
                 id: n._key, name: n.name, nodeType: "app", subType: n.type,
-                connector: n.type, webUrl: n.webUrl, recordType: null, indexingStatus: null
+                connector: n.type, connectorId: n._key, webUrl: n.webUrl, hideWeburl: null, recordType: null,
+                indexingStatus: null
             }}),
             kbId: kb_id
         }}
@@ -28161,6 +28629,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     name: doc.recordName,
                     recordType: doc.recordType,
                     connectorName: doc.connectorName,
+                    connectorId: doc.connectorId,
                     webUrl: {_aql_shown_weburl("doc")},
                     relationshipType: relationshipType,
                     indexingStatus: doc.indexingStatus,
@@ -29043,12 +29512,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc.isDeleted != true
                 FILTER doc.mimeType NOT IN @folder_mime_types
                 COLLECT key = doc._key, recordType = doc.recordType, indexingStatus = doc.indexingStatus,
-                    extractionStatus = doc.extractionStatus, vrid = doc.virtualRecordId, rev = doc.contentRev
+                    extractionStatus = doc.extractionStatus, vrid = doc.virtualRecordId, rev = doc.contentRev,
+                    reason = (doc.indexingStatus IN @reasoned_statuses ? doc.reason : null)
                 LET entitiesStatus = {entities_status}
                 COLLECT recordType2 = recordType, indexingStatus2 = indexingStatus,
-                    extractionStatus2 = extractionStatus, entitiesStatus2 = entitiesStatus WITH COUNT INTO cnt
+                    extractionStatus2 = extractionStatus, entitiesStatus2 = entitiesStatus,
+                    reason2 = reason WITH COUNT INTO cnt
                 RETURN {{ recordType: recordType2, indexingStatus: indexingStatus2,
-                    extractionStatus: extractionStatus2, entitiesStatus: entitiesStatus2, cnt }}
+                    extractionStatus: extractionStatus2, entitiesStatus: entitiesStatus2,
+                    reason: reason2, cnt }}
             """
 
             rows = await self.http_client.execute_aql(
@@ -29056,6 +29528,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars={
                     "app_handle": f"{CollectionNames.APPS.value}/{connector_id}",
                     "folder_mime_types": FOLDER_MIME_TYPES,
+                    "reasoned_statuses": list(STATS_REASONED_STATUSES),
                     "@belongs_to": CollectionNames.BELONGS_TO.value,
                     **entities_binds,
                 },
@@ -31187,6 +31660,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET d = DOCUMENT(@@collection, @key)
             FILTER d != null
             UPDATE d WITH {{ {field}: (d.{field} || 0) + 1 }} IN @@collection
+            {_aql_bump_typed_record(collection)}
             RETURN NEW.{field}
             """,
             {"@collection": collection, "key": key},
@@ -31786,6 +32260,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
                     OR app._key IN @source_ids
                 FILTER app._key NOT IN @exclude_app_ids
+                // Only a connector the gate serves (not deleting, not hidden while off), so hidden ones take no search slots
+                FILTER {aql_app_served("app")}
                 COLLECT key = app._key INTO grouped KEEP app
                 LET a = grouped[0].app
                 RETURN {{
@@ -32009,6 +32485,60 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             query, {"virtual_record_ids": wanted}, transaction
         )
         return {vrid for vrid in results or [] if vrid}
+
+    async def count_connector_records_by_status(
+        self,
+        connector_id: str,
+        statuses: list[str],
+        *,
+        transaction: str | None = None,
+    ) -> dict[str, int]:
+        """See :meth:`IGraphDBProvider.count_connector_records_by_status`."""
+        query = f"""
+        FOR record IN {CollectionNames.RECORDS.value} OPTIONS {{ indexHint: "{_INDEXED_SINCE_INDEX}" }}
+            FILTER record.connectorId == @connector_id
+            AND record.indexingStatus IN @statuses
+            FILTER record.isInternal != true
+            FILTER record.isPlaceholder != true
+            FILTER record.isDeleted != true
+            FILTER record.mimeType NOT IN @folder_mime_types
+            COLLECT status = record.indexingStatus WITH COUNT INTO cnt
+            RETURN {{ status, cnt }}
+        """
+        rows = await self.http_client.execute_aql(
+            query,
+            {"connector_id": connector_id, "statuses": statuses, "folder_mime_types": FOLDER_MIME_TYPES},
+            transaction,
+        )
+        return {row["status"]: int(row["cnt"]) for row in rows or [] if row.get("status")}
+
+    async def count_records_indexed_since(
+        self,
+        connector_id: str,
+        since_ms: int,
+        *,
+        transaction: str | None = None,
+    ) -> tuple[int, int | None]:
+        """See :meth:`IGraphDBProvider.count_records_indexed_since`."""
+        query = f"""
+        FOR record IN {CollectionNames.RECORDS.value} OPTIONS {{ indexHint: "{_INDEXED_SINCE_INDEX}" }}
+            FILTER record.connectorId == @connector_id
+            AND record.indexingStatus IN @settled
+            AND record.lastIndexTimestamp > @since_ms
+            COLLECT AGGREGATE cnt = SUM(1), first = MIN(record.lastIndexTimestamp)
+            RETURN [cnt, first]
+        """
+        results = await self.http_client.execute_aql(
+            query,
+            {
+                "connector_id": connector_id,
+                "settled": INDEXING_SETTLED_STATUSES,
+                "since_ms": since_ms,
+            },
+            transaction,
+        )
+        cnt, first = (results or [[0, None]])[0]
+        return int(cnt or 0), int(first) if first is not None else None
 
     async def has_records_indexed_since(
         self,

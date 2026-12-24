@@ -7,6 +7,7 @@ from app.modules.parsers.code_parser import CodeFileParser, code_file_parser
 from app.modules.parsers.code_parser.engine import decode_source, parse_code
 from app.modules.parsers.code_parser.languages import cython
 from app.modules.parsers.text_decoding import decode_text
+from tests.support.cpu_budget import thread_cpu
 
 NESTED_PY = b'''
 class Outer:
@@ -562,9 +563,9 @@ def test_cython_cast_masking_is_linear_in_the_statement() -> None:
     def fastest(source: bytes) -> float:
         took = []
         for _ in range(3):
-            started = time.perf_counter()
-            cython.mask(source)
-            took.append(time.perf_counter() - started)
+            with thread_cpu() as cpu:       # CPU time: a busy host's waiting is not the masking's work
+                cython.mask(source)
+            took.append(cpu.seconds)
         return min(took)
 
     small, large = statement(1000), statement(4000)
