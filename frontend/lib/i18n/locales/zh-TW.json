@@ -2807,13 +2807,13 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "需要授權金鑰後，經過 21 天寬限期，僅限各連接器的建立者使用",
+            "permissionSync": "僅限各連接器的建立者使用",
             "samlSso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft",
             "scim": "手動管理使用者",
             "collaborativeChat": "共用聊天供閱讀",
             "groups": "團隊",
             "oidc": "Google 和 Microsoft",
-            "personalConnectors": "需要授權金鑰後，經過 21 天寬限期，每個應用程式最多 5 人"
+            "personalConnectors": "每個應用程式最多 5 人"
           }
         },
         "faq": {
@@ -3348,6 +3348,8 @@
         "indexingRoleDescription": "在索引期間用於文件摘要、分類與資料擷取的模型。指派較小、具成本效益的模型以降低成本。",
         "indexingRoleAssigned": "索引使用 {{model}}",
         "indexingRoleFallback": "未設定——將改用您的查詢模型。",
+        "noImageReader": "沒有已設定的模型能讀取影像，因此不會有模型描述圖片，也不會有模型讀取掃描頁面和影像檔案。請新增一個開啟多模態的模型，並將其設為索引模型。",
+        "imageReaderOther": "由於索引模型無法讀取影像，影像和掃描頁面由 {{model}} 讀取。",
         "requiredHint": "請先選擇索引模型的運作方式，才能繼續。",
         "useDefaultModel": "與查詢模型相同",
         "selectModel": "選取模型",
@@ -7039,7 +7041,6 @@
       },
       "on": "開啟",
       "off": "關閉",
-      "notEnforced": "此版本暫不要求授權金鑰，因此權限同步維持開啟。SAML 登入需要包含此功能的金鑰。",
       "installTitle": "安裝授權金鑰",
       "installDescription": "貼上授權金鑰檔案的內容，或上傳該檔案。目前使用的金鑰顯示在本頁的狀態中。",
       "keyLabel": "授權金鑰",
@@ -11736,8 +11737,8 @@
     "graceKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後，即使金鑰生效，它們也將僅限其建立者使用。不會刪除任何內容。",
     "graceKeyEnded": "您的授權金鑰已於 {{ended}} 到期。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "openLicensePage": "開啟授權設定",
-    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。在 {{date}} 之前仍可新增使用者。",
-    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者。",
+    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。自 {{date}} 起將無法新增使用者，付費功能也會停止。",
+    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
     "syncEndingKeyEnded": "您的授權金鑰已於 {{ended}} 到期。其寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "syncEndingKeyEnds": "您的授權金鑰將於 {{ended}} 到期。加上其寬限期，全公司連接器會繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。"
   },

@@ -9,7 +9,12 @@ export interface SenderHistoryQuery {
   /** Absent: a new chat, asked only for what its question picks (`picks`). */
   sessionId?: string;
   /** The sources the question picks, as its input names them; absent when it picks none. */
-  picks?: { appliedFilters?: Record<string, unknown>; filters?: unknown };
+  picks?: {
+    appliedFilters?: Record<string, unknown>;
+    filters?: unknown;
+    /** Records searched beside the filters. */
+    recordIds?: string[];
+  };
   /** The agent whose chat this is; absent: the person's own chat. */
   agentKey?: string;
   /** Regenerate: this answer and its question leave the chat, so neither is a turn before this one. */
