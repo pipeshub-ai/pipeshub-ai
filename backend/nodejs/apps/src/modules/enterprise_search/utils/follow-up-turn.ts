@@ -1,3 +1,4 @@
+import { searchedScopeOf } from './ai-chat-payload';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
@@ -161,7 +162,6 @@ export async function appendPlainFollowUp(
       inReplyTo: userRow._id,
       ...sentRunId(body),
     },
-    searched: storedScopeOf({ filters: body.filters }),
   };
 }
 
@@ -217,7 +217,7 @@ export async function plainFollowUpContext(
               ownerId: String(conversation.userId),
               ...(agentChat && { agentChat }),
             }),
-            { agentChat, sent: turn.searched },
+            { agentChat, sent: searchedScopeOf(req?.body) },
           ),
         };
       }),

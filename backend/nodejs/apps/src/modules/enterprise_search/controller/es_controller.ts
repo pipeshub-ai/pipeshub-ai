@@ -151,7 +151,6 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../utils/viewer-redaction';
-import { storedScopeOf } from '../utils/stored-scope';
 import {
   DEFAULT_CHECK_TIMEOUT_MS,
   idOf as idOfValue,
@@ -268,6 +267,7 @@ import {
   assignToolsToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
+  searchedScopeOf,
 } from '../utils/ai-chat-payload';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { startAIStream } from '../utils/ai-stream';
@@ -3307,7 +3307,7 @@ async function regenerateAnswersInternal(
           ownerId: String(existingConversation.userId),
           ...(agentChat && { agentChat }),
         }),
-        { agentChat, sent: storedScopeOf({ filters: req.body.filters }) },
+        { agentChat, sent: searchedScopeOf(req.body) },
       ),
     };
     run = turnRun;

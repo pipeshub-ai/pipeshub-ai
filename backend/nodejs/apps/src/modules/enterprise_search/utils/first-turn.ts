@@ -1,3 +1,4 @@
+import { searchedScopeOf } from './ai-chat-payload';
 import {
   scheduledTurnOf,
   scheduledTurnOrigin,
@@ -112,7 +113,7 @@ export async function createPlainFirstTurn(
       {
         agentChat:
           input.target.kind === 'agent' || session.projectId !== undefined,
-        sent: storedScopeOf({ filters: body.filters }),
+        sent: searchedScopeOf(body as Record<string, unknown>),
       },
     ),
   ]);

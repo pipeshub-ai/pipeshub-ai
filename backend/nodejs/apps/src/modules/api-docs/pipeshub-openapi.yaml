@@ -10870,6 +10870,14 @@ components:
         check it by, unless the limit covers the record's whole app.
         `fileRecord.path` is `null` unless the limit covers the whole app or
         collection; `webUrl` is kept.
+
+        For a file made in a chat (`recordType` `ARTIFACT`) of which the
+        caller may open only an older version, `record` describes the newest
+        version they may open: `version`, `sizeInBytes`, `mimeType`,
+        `updatedAtTimestamp` and `sourceLastModifiedTimestamp` are that
+        version's (`sizeInBytes` and `mimeType` are `null` when not known),
+        and fields that describe a later version's content or processing are
+        absent.
       required:
         - record
         - knowledgeBase

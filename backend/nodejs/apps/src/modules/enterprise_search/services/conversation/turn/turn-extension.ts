@@ -6,7 +6,6 @@ import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types'
 import type { ProjectDto } from '../../../../projects/types/project.interfaces';
 import { AppConfig } from '../../../../tokens_manager/config/config';
 import {
-  IAppliedFilters,
   AIServiceResponse,
   IAIResponse,
   IChatAttachmentRef,
@@ -82,8 +81,6 @@ export interface AppendedTurn {
   conversation: TurnSession;
   userRow: TurnRow;
   run: TurnRun;
-  /** What the run searches, where the request says it: its question may show other sources as picked. */
-  searched?: IAppliedFilters;
 }
 
 export interface FollowUpContext {

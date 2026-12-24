@@ -11,6 +11,7 @@ import {
 import { rowAuthorOf } from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
 import { answersOnlyTurns } from './earlier-turns';
+import { searchedScopeOf } from './ai-chat-payload';
 import { storedScopeOf } from './stored-scope';
 import { formatPreviousConversations, getMessages } from './utils';
 import {
@@ -80,7 +81,7 @@ export const senderHistoryCheck =
       givenWithPicks(appConfig(), viewer, filters, given, {
         agentChat,
         // What the turn searches counts, whatever its question shows as picked.
-        sent: storedScopeOf({ filters: picks?.filters }),
+        sent: searchedScopeOf(picks),
         timeoutMs: HISTORY_CHECK_MS,
       });
     const asked = storedScopeOf(picks ?? {});
