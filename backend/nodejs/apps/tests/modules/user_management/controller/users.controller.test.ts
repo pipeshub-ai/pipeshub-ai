@@ -3503,6 +3503,7 @@ describe('UserController', () => {
           .stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission')
           .callsFake(async () => {
             if (down !== 'answers') throw new Error('upstream timeout');
+            return false;
           });
         const giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').callsFake(async () => {
           if (down === 'give back') throw new Error('still down');
