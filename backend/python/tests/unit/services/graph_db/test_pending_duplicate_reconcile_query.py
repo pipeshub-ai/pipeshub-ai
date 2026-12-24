@@ -47,11 +47,11 @@ class TestNeo4j:
         assert params == {"due_before_ms": 123, "limit": 20}
         assert rows == [ROW]
 
-    def test_flag_is_indexed_by_itself(self) -> None:
-        """The read tests the due time inside ``coalesce``, which no index serves: one that also holds the due time is never used
-        (the plan on a real store: test_recovery_sweeps_real_backends.py)."""
-        statements = [s for s in _neo4j([])._generate_performance_indexes() if "duplicateReconcilePending" in s]
-        assert len(statements) == 1 and "FOR (n:Record) ON (n.duplicateReconcilePending)" in statements[0]
+    def test_flag_is_indexed(self) -> None:
+        """On the flag alone: the sweep reads a missing due time as 0, and an index on both properties holds no such record,
+        so Neo4j would not use it. The plan is checked in tests/integration/graph_db/test_index_diet_neo4j.py."""
+        statements = _neo4j([])._generate_replacement_indexes()
+        assert any("FOR (n:Record) ON (n.duplicateReconcilePending)" in s for s in statements)
 
 
 class TestArango:

@@ -13,6 +13,7 @@ from app.agent_loop_lib.hooks.middleware.builtin.skill_learning import SkillLear
 from app.agent_loop_lib.modules.providers.skills.base import SkillCandidate
 from app.agents.agent_loop.skills.graph_store import (
     GraphSkillStore,
+    erase_org_skill_candidates,
     erase_session_skill_candidates,
 )
 from app.config.constants.arangodb import CollectionNames
@@ -59,6 +60,33 @@ async def test_cleanup_g7_a_conversations_erasure_takes_its_candidates_page_by_p
     assert await erase_session_skill_candidates(graph, "org-1", "conv-1", page=2) == (1, False)  # type: ignore[arg-type]
     assert await erase_session_skill_candidates(graph, "org-1", "conv-1", page=2) == (0, False)  # type: ignore[arg-type]
     assert set(graph.nodes[CANDIDATES]) == {"other-chat", "no-chat", "other-org"}
+
+
+@pytest.mark.asyncio
+async def test_a_draft_queued_before_candidates_named_their_conversation_waits_for_review_and_goes_with_the_org() -> None:
+    """Before #6259 the graph store kept no ``sessionId`` (nor ``proposedBy``) on a candidate, so deleting the
+    conversation it was learned from cannot find it. It is not lost from view: it stays in the review queue, where an
+    admin rejects it, and the org's erasure takes it."""
+    graph = FakeGraphProvider()
+    store = GraphSkillStore(graph, "org-1", "user-1")  # type: ignore[arg-type]
+    await store.queue_candidate(_candidate("named", "conv-1"))
+    # The document as the store wrote it then: the run's content, but no conversation and no learner.
+    legacy = {
+        "orgId": "org-1", "candidateId": "legacy", "name": "skill-legacy", "description": "when to use it",
+        "body": "steps", "tags": [], "status": "pending", "sourceTrajectorySummary": "what the run did",
+        "createdAtTimestamp": 1,
+    }
+    await graph.create_node_if_absent("legacy", CANDIDATES, legacy)
+
+    assert await erase_session_skill_candidates(graph, "org-1", "conv-1") == (1, False)  # type: ignore[arg-type]
+    pending = await store.get_pending_candidates()
+    assert [(c.candidate_id, c.source_session_id, c.proposed_by) for c in pending] == [("legacy", None, None)]
+    await store.remove_candidate("legacy")
+    assert "legacy" not in graph.nodes[CANDIDATES]
+
+    await graph.create_node_if_absent("legacy", CANDIDATES, legacy)
+    assert await erase_org_skill_candidates(graph, "org-1") == (1, False)  # type: ignore[arg-type]
+    assert graph.nodes[CANDIDATES] == {}
 
 
 @pytest.mark.asyncio

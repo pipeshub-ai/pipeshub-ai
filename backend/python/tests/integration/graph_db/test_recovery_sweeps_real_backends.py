@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from neo4j import AsyncGraphDatabase
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import for_org, system
@@ -24,12 +23,10 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,
 )
 from tests.integration.real_graph import (
-    NEO4J_PASSWORD,
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
-from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -96,46 +93,6 @@ async def test_the_reconcile_read_tells_each_rows_organisation(graph: IGraphDBPr
     with system("test.pending_reconciles"):
         rows = {r["_key"]: r for r in await graph.get_records_pending_duplicate_reconcile(due_before_ms=10, limit=100000)}
     assert [rows[k]["orgId"] for k in keys] == orgs
-
-
-def _operators(plan: dict) -> list[str]:
-    return [plan["operatorType"], *[o for child in plan.get("children", []) for o in _operators(child)]]
-
-
-@pytest.mark.neo4j_only
-async def test_the_reconcile_read_seeks_the_flag_and_finds_a_record_without_a_due_time(
-    graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The sweep reads every organisation about once a minute: it must cost the few flagged records, not every record."""
-    for statement in graph._generate_performance_indexes():
-        if "record_duplicate_reconcile_flag" in statement:
-            await graph.client.execute_query(statement)  # a store reused from before this index has the constraints, so its schema is not made again
-    await graph._await_indexes_online()
-    key = f"rec-rf-{uuid.uuid4().hex[:10]}"
-    await graph.batch_upsert_nodes([{
-        "_key": key, "id": key, "orgId": f"org-{key}", "recordName": key, "connectorId": "c", "origin": "CONNECTOR", "recordType": "FILE",
-        "externalRecordId": key, "version": 1, "createdAtTimestamp": 1, "updatedAtTimestamp": 1, DUPLICATE_RECONCILE_PENDING_FIELD: True,
-    }], RECORDS)
-    sent: list[tuple[str, dict]] = []
-    run = graph.client.execute_query
-
-    async def recorded(query: str, parameters: dict | None = None, **kw: object) -> list[dict]:
-        sent.append((query, parameters or {}))
-        return await run(query, parameters=parameters, **kw)
-
-    monkeypatch.setattr(graph.client, "execute_query", recorded)
-    with system("test.pending_reconciles"):
-        rows = await graph.get_records_pending_duplicate_reconcile(due_before_ms=10, limit=100000)
-    assert key in {r["_key"] for r in rows}
-    [(query, parameters)] = sent
-    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
-    try:
-        async with driver.session() as session:
-            result = await session.run(f"EXPLAIN {query}", parameters)
-            operators = _operators((await result.consume()).plan)
-    finally:
-        await driver.close()
-    assert any("NodeIndexSeek" in o for o in operators) and not any("LabelScan" in o for o in operators), operators
 
 
 async def test_the_orphan_sweep_filters_the_mapping_scan_on_its_organisation(graph: IGraphDBProvider) -> None:
