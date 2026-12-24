@@ -252,6 +252,8 @@ jobs:
             -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA ext' -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ext' \
             -c 'CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA ext'
           python -m db.migrate
+          # the read-only health check, the services' login check SQL included, runs without a superuser too
+          python -m db.doctor
           psql -h 127.0.0.1 -U postgres -d ci_managed -v ON_ERROR_STOP=1 -tA -c 'SELECT count(*) FROM kernel.rls_violations' | grep -qx 0
           # nothing but the server's own superuser holds an attribute that reaches around row security
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -tA -c "SELECT count(*) FROM pg_roles WHERE (rolsuper OR rolbypassrls) AND rolname <> 'postgres'" | grep -qx 0

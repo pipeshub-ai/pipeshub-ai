@@ -3072,6 +3072,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/test_journal_item_bounds.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_keyring_rotation.py",
      "level": "unit",
      "markers": []
@@ -3184,7 +3189,9 @@
    "id": "PRJ",
    "name": "Projection, live bus and streaming",
    "status": "built",
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/modules/agent-harness/support/live-frames-http.ts"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
@@ -3260,6 +3267,11 @@
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/live-bus.redis.itest.ts",
      "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/live-frames.http.test.ts",
+     "level": "component",
      "markers": []
     },
     {
@@ -3693,6 +3705,11 @@
      "markers": [
       "integration"
      ]
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_livebus_node.py",
+     "level": "unit",
+     "markers": []
     },
     {
      "path": "backend/python/tests/unit/harness/test_presentation.py",
@@ -8200,10 +8217,23 @@
    "unmatchedTestGlobs": [
     "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
     "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json",
-    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts"
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts",
+    "backend/python/tests/support/memory_index_contract.py",
+    "backend/python/tests/support/memory_authority.py",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts"
    ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.boundary.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.test.ts",
+     "level": "unit",
+     "markers": []
+    },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
      "level": "unit",
@@ -8231,6 +8261,36 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-forget.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-classify.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-e2e.redis.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-lag.perf.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-poison.redis.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.pg.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -8300,9 +8360,28 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
+     "level": "contract",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
      "level": "unit",
      "markers": []
+    },
+    {
+     "path": "backend/python/tests/integration/vector_db/test_memory_index_real_stores.py",
+     "level": "integration",
+     "markers": [
+      "integration"
+     ]
+    },
+    {
+     "path": "backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py",
+     "level": "integration",
+     "markers": [
+      "integration"
+     ]
     },
     {
      "path": "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
@@ -8338,6 +8417,41 @@
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_render.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/modules/memory_index/test_memory_index_contract.py",
+     "level": "contract",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/modules/memory_index/test_model_change.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/modules/memory_index/test_org_erasure.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/modules/memory_index/test_t13d_no_call_without_partition.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/modules/memory_index/test_wakeup_and_items.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/modules/memory_index/test_watermarks.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/services/vector_db/test_memory_collection_type.py",
      "level": "unit",
      "markers": []
     },
@@ -9252,6 +9366,11 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/cost-ledger-domain.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/mcp-picked-tools.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -15166,6 +15285,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py",
      "level": "unit",
      "markers": []
@@ -18003,6 +18127,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/test_people_list_gate.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/test_period_summary.py",
      "level": "unit",
      "markers": []
@@ -18483,6 +18612,16 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/test_agent_tool_confirmation_forget.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/test_agent_tool_confirmation_store.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/test_assist1_assistant_definition.py",
      "level": "unit",
      "markers": []
@@ -18724,6 +18863,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_create_update_characterization.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_agent_credentials_admin_only.py",
      "level": "unit",
      "markers": []
     },
@@ -19460,6 +19604,26 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_controls.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_cursor.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_oracle.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_route.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_records_read.py",
      "level": "unit",
      "markers": []
@@ -19526,6 +19690,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_people_recent.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_rerank.py",
      "level": "unit",
      "markers": []
     },
@@ -19736,6 +19905,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_toolsets_instance_flag.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_toolsets_list_tags.py",
      "level": "unit",
      "markers": []
     },
@@ -24286,6 +24460,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/people-list-tools.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/personal-toolsets-palette.test.tsx",
      "level": "unit",
      "markers": []
@@ -26071,6 +26250,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/storage/__tests__/storage-page.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/teams/__tests__/api.test.ts",
      "level": "unit",
      "markers": []
@@ -26287,6 +26471,11 @@
     },
     {
      "path": "frontend/tests/e2e/workspace/services.spec.ts",
+     "level": "e2e-browser",
+     "markers": []
+    },
+    {
+     "path": "frontend/tests/e2e/workspace/storage.spec.ts",
      "level": "e2e-browser",
      "markers": []
     },
@@ -26674,6 +26863,11 @@
      "markers": []
     },
     {
+     "path": "deployment/docker-compose/tests/pg_drill_exec_target_test.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/docker-compose/tests/pg_entrypoint_layout_test.sh",
      "level": "deployment",
      "markers": []
@@ -26869,6 +27063,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_app_rollout.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_arango_memory.py",
      "level": "deployment",
      "markers": []
@@ -27019,6 +27218,16 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_rollout_availability.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_rollout_gap.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_secret_key_ring.py",
      "level": "deployment",
      "markers": []
@@ -27030,6 +27239,11 @@
     },
     {
      "path": "deployment/helm/tests/test_store_auth.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_store_readonly_root.py",
      "level": "deployment",
      "markers": []
     },
@@ -27275,6 +27489,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/test_citations.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_citations_failed_delta.py",
      "level": "unit",
      "markers": []
     },
@@ -28085,6 +28304,7 @@
   "backend/python/tests/cohesion/test_r41opsfu10_seckey_mints_as_the_proxy.py",
   "backend/python/tests/cohesion/test_r46_lane_scripts.py",
   "backend/python/tests/cohesion/test_r47_lane_seed.py",
+  "backend/python/tests/cohesion/test_search_scope_switch_declared.py",
   "backend/python/tests/cohesion/test_v2_agents_md_harness_services.py",
   "backend/python/tests/cohesion/test_v2_guides.py",
   "backend/python/tests/cohesion/test_v2_spec_trackers.py",
