@@ -253,6 +253,61 @@ async def test_a_freeze_that_fails_unfreezes_what_it_froze_before_trying_again()
     assert v[i + 1:i + 5] == ["docs.thaw", "graph.thaw", "docs.freeze", "graph.freeze"]
 
 
+async def test_a_thaw_that_fails_after_a_failed_freeze_is_counted_and_replayed_before_any_freeze() -> None:
+    r = Rig()
+    r.w.fault("graph", "freeze", RuntimeError("capture would not freeze"))
+    r.w.fault("graph", "thaw", RuntimeError("the source will not take writes"), Crash())     # then the leader dies retrying it
+    with pytest.raises(Crash):
+        await r.orch().drive(**ALL)
+    v = r.verbs()
+    assert v[v.index("graph.freeze") + 1:] == ["docs.thaw", "graph.thaw", "graph.thaw"]      # no freeze while the graph is frozen
+    row = r.store.rows[-1]
+    assert (row["state"], row["entering"], row["to_thaw"]) == ("verified_pre", None, ["graph"])
+    assert row["tries"] == {"verified_pre>frozen": 1, "thaw": 1}
+    before = len(r.w.calls)
+    assert await r.orch(r.resumed()).drive(**ALL) is Outcome.RETIRED
+    v = r.verbs()[before:]
+    assert v[:2] == ["graph.thaw", "docs.freeze"] and "to_thaw" not in r.store.rows[-1]
+
+
+async def test_a_thaw_that_keeps_failing_after_a_failed_freeze_blocks_and_is_replayed_on_resume() -> None:
+    r = Rig()
+    r.w.fault("graph", "freeze", RuntimeError("capture would not freeze"))
+    r.w.fault("graph", "thaw", *[RuntimeError("the source will not take writes")] * MAX_TRIES)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    p, row = r.row(), r.store.rows[-1]
+    assert (p.blocked_at, row["to_thaw"], row["tries"]["thaw"]) == (S.VERIFIED_PRE, ["graph"], MAX_TRIES)
+    assert r.verbs().count("docs.freeze") == 1 and r.verbs("graph").count("thaw") == MAX_TRIES
+    before = len(r.w.calls)
+    assert await r.orch(r.resumed()).drive(resume=True, **ALL) is Outcome.RETIRED
+    assert r.verbs()[before:before + 2] == ["graph.thaw", "docs.freeze"]
+
+
+@pytest.mark.parametrize("crash", ["in_the_re_fence", "before_it_was_entered"])
+@pytest.mark.parametrize("failed", ["switch", "re_verify"])
+async def test_a_re_fence_after_the_docs_flip_is_replayed_on_resume_before_the_switch(failed, crash) -> None:
+    """The graph's switch fails after the flip (or its re-verify goes red), the run enters its re-fence, and the leader dies: the next
+    leader re-fences, drains and re-verifies before it switches, never switching on the old verify."""
+    r = Rig()
+    r.switch_faults.append(RuntimeError("lock timeout"))
+    if failed == "re_verify":                           # green before the flip, then red in the first re-fence round
+        r.w.fault("graph", "verify_final", lambda: None, RuntimeError("red"))
+    r.w.fault("graph", "fence", *[lambda: None] * (1 if failed == "switch" else 2), Crash())
+    with pytest.raises(Crash):
+        await r.orch().drive(**ALL)
+    row = r.store.rows[-1]
+    assert (row["state"], row["docs_flipped"], row["entering"]["state"]) == (
+        "verified_final" if failed == "switch" else "drained", True, "fenced")
+    if crash == "before_it_was_entered":                # died right after saving the failure, before the re-fence's own save
+        last_failure = max(i for i, g in enumerate(r.store.rows) if g.get("failures") != r.store.rows[i - 1].get("failures"))
+        del r.store.rows[last_failure + 1:]
+    before = len(r.w.calls)
+    assert await r.orch(r.resumed()).drive(**ALL) is Outcome.RETIRED
+    assert r.verbs()[before:before + 6] == ["graph.fence", "graph.drain", "graph.verify_final", "graph.probe", "graph.probe",
+                                            "graph.switch"]
+    assert r.switches == 1 and r.w.flips_done == 1
+
+
 async def test_an_offline_failure_is_retried_in_place_then_blocks_and_resumes_only_when_asked() -> None:
     r = Rig(Mode.OFFLINE)
     r.w.fault("graph", "bulk", *[RuntimeError("copy failed")] * (MAX_TRIES + 1))
@@ -461,6 +516,8 @@ def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> No
     {"state": "fenced", "tries": {"fenced>drained": "2"}},
     {"state": "fenced", "tries": [2]},
     {"state": "fenced", "window_until": "soon"},
+    {"state": "verified_pre", "to_thaw": "graph"},
+    {"state": "verified_pre", "to_thaw": [1]},
     {"state": "following", "entering": {"state": "drained", "docs_flipped": False, "graph_switched": False}},  # not a step from it
 ])
 def test_a_row_no_run_can_be_in_is_reported_with_its_job_and_what_to_do(bad) -> None:

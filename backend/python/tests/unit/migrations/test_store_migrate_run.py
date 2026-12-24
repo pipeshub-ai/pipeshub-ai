@@ -84,6 +84,73 @@ async def test_the_watchdog_fires_while_a_stalled_write_holds_the_connection() -
     assert lost.is_set()
 
 
+class _Leader:
+    """A direct connection to the server: the session holds the run's lock until it is closed."""
+
+    def __init__(self, holds: bool = True) -> None:
+        self.holds, self.closed, self.terminated = holds, False, False
+
+    def get_server_pid(self) -> int:
+        return 100
+
+    async def fetchval(self, sql: str, *args: object) -> object:
+        return 100 if "store_migrate.backend" in sql else self.holds and not self.closed
+
+    async def close(self, timeout: float | None = None) -> None:
+        self.closed = True
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+
+async def test_close_ends_the_watchdog_without_a_new_connection_or_a_lost_leader(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.migrations.store_migrate import run as run_mod
+
+    connected: list[_Leader] = []
+
+    async def connect(_url: str) -> _Leader:
+        connected.append(_Leader(holds=False))              # a new session holds no lock
+        return connected[-1]
+
+    monkeypatch.setattr(run_mod.asyncpg, "connect", connect)
+    store = JobsRunStore("postgresql://db/db")
+    store._con = _Leader()
+    lost: list[bool] = []
+    watch = asyncio.create_task(store.watch(on_lost=lambda: lost.append(True), every=0.01))
+    await asyncio.sleep(0.05)
+    await store.close()
+    await asyncio.wait_for(watch, timeout=3)
+    assert lost == [] and connected == [] and store._con is None
+
+
+async def test_close_during_the_watchdogs_connect_drops_that_connection_and_loses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.migrations.store_migrate import run as run_mod
+
+    connecting, go = asyncio.Event(), asyncio.Event()
+    connected: list[_Leader] = []
+
+    async def connect(_url: str) -> _Leader:
+        connecting.set()
+        await go.wait()
+        connected.append(_Leader(holds=False))
+        return connected[-1]
+
+    monkeypatch.setattr(run_mod.asyncpg, "connect", connect)
+    store = JobsRunStore("postgresql://db/db")
+    lost: list[bool] = []
+    watch = asyncio.create_task(store.watch(on_lost=lambda: lost.append(True), every=0.01))
+    await asyncio.wait_for(connecting.wait(), timeout=3)
+    closing = asyncio.create_task(store.close())
+    await asyncio.sleep(0.01)
+    go.set()
+    await asyncio.wait_for(asyncio.gather(closing, watch), timeout=3)
+    assert lost == [] and store._con is None and all(c.terminated or c.closed for c in connected)
+
+
 def test_the_fail_stop_exits_even_when_stderr_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.migrations.store_migrate import run as run_mod
 
