@@ -37,6 +37,12 @@ export interface SourcesGiven {
    */
   allNamed?: true;
   /**
+   * Beside `readCut`, when it is there only for answers from before these lists were kept, each given as its text alone:
+   * another reader of the chat then sees this answer by what is named here, while the chat shows them every answer
+   * before it. It says nothing for a file made of them, for results given again, or for a copy.
+   */
+  olderText?: true;
+  /**
    * Set beside `complete: false` when that is only because there were too many to keep. Its asker is then judged by the
    * earlier answers of their chat too, as an answer from before these were kept is: the answer goes once one of those
    * does.
@@ -125,6 +131,12 @@ export function joinSourcesGiven(
   const cut = over || overRead || all.some((part) => part.readCut === true);
   const complete = !over && all.every((part) => part.complete);
   const allNamed = !over && !overRead && all.every(namesAllGiven);
+  const olderText =
+    cut &&
+    complete &&
+    !overRead &&
+    !allNamed &&
+    all.every((part) => namesAllGiven(part) || part.olderText === true);
   return {
     recordIds: over ? recordIds.slice(0, MAX_SOURCES_GIVEN) : recordIds,
     ...(!over && urls.length > 0 && { urls }),
@@ -134,6 +146,7 @@ export function joinSourcesGiven(
     ...(mayLack.length > 0 && { mayLack }),
     ...(cut && { readCut: true as const }),
     ...(allNamed && (cut || !complete) && { allNamed: true as const }),
+    ...(olderText && { olderText }),
     ...(tooMany && { tooMany }),
     complete,
   };
@@ -169,7 +182,7 @@ export function openedByAsker(given: SourcesGiven): string[] {
  * judged by their chat's earlier answers (`tooMany`), and it is unconfirmed for everyone else.
  */
 export function withLaterAnswer(given: SourcesGiven): SourcesGiven {
-  const { allNamed: _allNamed, ...rest } = given;
+  const { allNamed: _allNamed, olderText: _olderText, ...rest } = given;
   return {
     ...rest,
     readCut: true,
@@ -208,6 +221,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
     ...(given.allNamed === true && { allNamed: true as const }),
+    ...(given.olderText === true && { olderText: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
     complete: given.complete === true,
@@ -256,8 +270,14 @@ export function withSourcesLeft(
   ]);
 }
 
-/** `value` as a copy for someone other than its asker keeps it: all its runs read counts for them. */
-export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
+/**
+ * `value` as a copy for someone other than its asker keeps it: all its runs read counts for them. `inChat`: for a later
+ * answer of the same chat, where `olderText` still holds; a copy goes without it.
+ */
+export function sourcesGivenToOthers(
+  value: unknown,
+  inChat = false,
+): SourcesGiven | undefined {
   const given = parseSourcesGiven(value);
   if (given === undefined) return undefined;
   // Nobody else is judged by the earlier answers of the chat: too many to keep is unknown to them.
@@ -265,15 +285,22 @@ export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
     read,
     readCut,
     allNamed,
+    olderText,
     unopened,
     mayLack: _mayLack,
     tooMany: _tooMany,
     ...rest
   } = given;
   const known = allNamed === true && { allNamed };
+  const older = inChat && olderText === true;
   return joinSourcesGiven([
     { ...rest, ...known },
     { recordIds: [], picked: unopened ?? [], complete: true },
-    { recordIds: read ?? [], complete: readCut !== true, ...known },
+    {
+      recordIds: read ?? [],
+      complete: readCut !== true || older,
+      ...known,
+      ...(older && { readCut: true as const, olderText }),
+    },
   ]);
 }

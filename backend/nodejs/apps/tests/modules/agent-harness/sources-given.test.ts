@@ -5,6 +5,7 @@ import {
   MAX_READ_GIVEN,
   MAX_SOURCES_GIVEN,
   parseSourcesGiven,
+  type SourcesGiven,
   sourcesGivenToOthers,
   sourcesGivenToRun,
   withPicksClosed,
@@ -29,6 +30,29 @@ describe('the sources of the earlier answers an answer was given', () => {
 
   it('one that is incomplete leaves the whole incomplete', () => {
     expect(joinSourcesGiven([{ recordIds: ['a'], complete: true }, { recordIds: [], complete: false }]).complete).to.equal(false);
+  });
+
+  it('a list cut only by older answers given as text says so while every part does, and is stored with it', () => {
+    const older: SourcesGiven = { recordIds: ['a'], readCut: true, olderText: true, complete: true };
+    const whole = { recordIds: ['b'], complete: true };
+    const both = joinSourcesGiven([older, whole, { recordIds: ['c'], readCut: true, allNamed: true, complete: true }]);
+    expect(both).to.deep.equal({ recordIds: ['a', 'b', 'c'], readCut: true, olderText: true, complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(both)))).to.deep.equal(both);
+    expect(withPicksClosed(both, [], ['kb'])).to.deep.equal({ ...both, unopened: ['kb'] });
+    for (const [why, given] of Object.entries({
+      'one cut for another reason': joinSourcesGiven([older, { recordIds: [], readCut: true, complete: true }]),
+      'one that is not whole': joinSourcesGiven([older, { recordIds: [], complete: false }]),
+      'more than are kept': joinSourcesGiven([older, { recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }]),
+      'more read than are kept': joinSourcesGiven([older, { recordIds: [], read: ids(MAX_READ_GIVEN + 1), complete: true }]),
+      'an answer left': withSourcesLeft(whole, older),
+      'an answer written later': sourcesGivenAsRead({ sourcesGiven: older, sourcesGivenThrough: 1 } as never, [{ seq: 2 }])!,
+      'a copy': sourcesGivenToOthers(older)!,
+    })) {
+      expect(given, why).to.not.have.property('olderText');
+      expect(given.readCut === true || !given.complete, why).to.equal(true);
+    }
+    expect(sourcesGivenToOthers({ ...older, read: ['r'] }, true)).to.deep.equal({ ...older, recordIds: ['a', 'r'] });
+    expect(sourcesGivenToRun(older)).to.deep.equal({ recordIds: ['a'], complete: false });
   });
 
   it('past the cap the first are kept, and that is said; unknown to everyone else, and to all where something unnamed is among them', () => {
