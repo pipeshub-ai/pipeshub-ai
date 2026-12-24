@@ -31,16 +31,16 @@ async def check_profile_graph_store(provider_type: str) -> None:
     Without PostgreSQL configured (no ``PG_CORE_URL``) no move is possible and nothing is read. Configured but unreachable, the
     connection error is raised: an unanswered check is not a pass.
 
-    The store is read in the same statement as the profile epoch, and that epoch is pinned for the process
-    (``app.core.db.uow.pin_profile_epoch``): when the profile switched since the process's first database read the epoch, the check
-    refuses, and a database the process opens after a switch is refused too. A switch therefore needs every Python service restarted;
+    The store is read in the same statement as the profile epoch, and that epoch is pinned for the process and database
+    (``app.core.db.uow.pin_profile_epoch``): when the profile switched since the process first read the epoch there, the check
+    refuses, and a pool the process opens there after a switch is refused too. A switch therefore needs every Python service restarted;
     until then their PostgreSQL write units fail (``ProfileEpochMismatch``).
     """
     if not os.getenv("PG_CORE_URL"):
         return
-    from app.core.db import DbConfig
+    from app.core.db import DbConfig, DbConfigError
     from app.core.db.shared import acquire_db, release_db
-    from app.core.db.uow import pin_profile_epoch
+    from app.core.db.uow import database_key, pin_profile_epoch
     from app.edition import check_runtime_settings
     from app.services.pg_runtime import runtime_service
 
@@ -53,9 +53,12 @@ async def check_profile_graph_store(provider_type: str) -> None:
             row = await tx.fetchrow(
                 "/* pipeshub:platform.profile_store */ SELECT kernel.profile_epoch() AS epoch, platform.profile_store('graph') AS named"
             )
+            key = await database_key(tx)
     finally:
         await release_db(cfg)
-    pin_profile_epoch(row["epoch"])
+    if row["epoch"] is None:
+        raise DbConfigError("the deployment profile has no row")
+    pin_profile_epoch(key, row["epoch"])
     named = row["named"]
     if named is not None and named != provider_type:
         raise RuntimeError(f"the deployment profile names the graph store {named}, but DATA_STORE is {provider_type}: set DATA_STORE={named}")

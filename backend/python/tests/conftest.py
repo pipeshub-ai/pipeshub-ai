@@ -199,7 +199,7 @@ def _no_deployment_switch_left_behind(request: pytest.FixtureRequest) -> Iterato
 
 @pytest.fixture(autouse=True)
 def _no_pinned_profile_epoch() -> Iterator[None]:
-    """The deployment-profile epoch is pinned once per process (``app.core.db.uow._boot_epoch``): a test that started a database on
+    """The deployment-profile epoch is pinned once per process and database (``app.core.db.uow._boot_epoch``): a test that started a database on
     one epoch would otherwise refuse every database a later test in the worker starts on another."""
     yield
     module = sys.modules.get("app.core.db.uow")

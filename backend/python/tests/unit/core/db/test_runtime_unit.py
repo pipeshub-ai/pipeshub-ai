@@ -36,7 +36,7 @@ from app.core.db import (
 )
 from app.core.db import capabilities as caps
 from app.core.db.pool import PooledConnection
-from app.core.db.uow import OrgLimits, Tx, pin_profile_epoch
+from app.core.db.uow import OrgLimits, Tx, database_key, pin_profile_epoch
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -1364,9 +1364,21 @@ def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypa
     assert DbConfig.from_env("query").reserved_dsn == want
 
 
-def test_a_process_pins_the_profile_epoch_its_first_database_read_and_refuses_another() -> None:
+def test_a_process_pins_each_databases_profile_epoch_and_refuses_another() -> None:
     """A database opened after a profile switch, on any loop or thread, must not write at the new epoch: the process restarts."""
-    assert pin_profile_epoch(7) == 7
-    assert pin_profile_epoch(7) == 7
+    assert pin_profile_epoch("core@1", 7) == 7
+    assert pin_profile_epoch("core@1", 7) == 7
     with pytest.raises(ProfileEpochMismatch, match="moved from epoch 7 to 8 after this process started: restart it"):
-        pin_profile_epoch(8)
+        pin_profile_epoch("core@1", 8)
+    assert pin_profile_epoch("vectors@1", 3) == 3          # another database has an epoch of its own
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch("vectors@1", 4)
+
+
+@pytest.mark.parametrize(("may", "key", "statements"), [(True, "pipeshub@7722", 2), (False, "pipeshub", 1)])
+async def test_the_database_key_is_the_name_and_cluster_and_the_name_alone_where_the_cluster_is_not_readable(may, key, statements) -> None:
+    # pg_control_system() taken away from the login must not fail the start: the statement that runs it is not sent
+    from unittest.mock import AsyncMock
+    tx = SimpleNamespace(fetchrow=AsyncMock(return_value={"name": "pipeshub", "may": may}), fetchval=AsyncMock(return_value=7722))
+    assert await database_key(tx) == key
+    assert tx.fetchrow.await_count + tx.fetchval.await_count == statements

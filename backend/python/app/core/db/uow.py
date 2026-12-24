@@ -130,22 +130,37 @@ BACKOFF_BASE_S = 0.01
 JOBS_ROLE = "pipeshub_jobs"
 ABORT_TIMEOUT_S = 5.0
 
-# The deployment-profile epoch this process started at, pinned by the first database it opens: a database opened later, on any loop or
-# thread, writes at this epoch, so a process that started before a profile switch cannot write after it however late it opens a pool.
-_boot_epoch: list[int] = []        # empty until pinned; a list so that the pin needs no global statement
+# The deployment-profile epoch this process started at, per database, pinned by the first pool it opens there: a pool opened later, on
+# any loop or thread, writes at this epoch, so a process that started before a profile switch cannot write after it however late it opens
+# a pool. Keyed by the database (its cluster's system identifier and its name: the same through a pooler or a direct connection), since a
+# second database (a separately configured vector store) has a profile and an epoch of its own.
+_boot_epoch: dict[str, int] = {}
 _boot_epoch_lock = threading.Lock()
 
 
-def pin_profile_epoch(epoch: int) -> int:
-    """Pin ``epoch`` as this process's boot epoch and return it, or raise ``ProfileEpochMismatch`` when another one is pinned."""
+async def database_key(tx: Tx) -> str:
+    """The key of the database ``tx`` runs on: its name and its cluster's system identifier, the same through a pooler as directly.
+
+    Every role may read the identifier by default; where an administrator took that away, the name alone, so two databases of one
+    name share a pin, which refuses rather than admits. Two statements: a function the login may not run fails the whole statement,
+    even under a CASE that would not call it.
+    """
+    row = await tx.fetchrow("/* pipeshub:kernel.database_key */ SELECT current_database() AS name, "
+                            "has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS may")
+    if not row["may"]:
+        return row["name"]
+    cluster = await tx.fetchval("/* pipeshub:kernel.database_key */ SELECT system_identifier FROM pg_catalog.pg_control_system()")
+    return f"{row['name']}@{cluster}"
+
+
+def pin_profile_epoch(database: str, epoch: int) -> int:
+    """Pin ``epoch`` as this process's boot epoch for ``database`` and return it, or raise ``ProfileEpochMismatch`` when another one
+    is pinned for it."""
     with _boot_epoch_lock:
-        if not _boot_epoch:
-            _boot_epoch.append(epoch)
-        elif _boot_epoch[0] != epoch:
-            raise ProfileEpochMismatch(
-                f"the deployment profile moved from epoch {_boot_epoch[0]} to {epoch} after this process started: restart it"
-            )
-        return _boot_epoch[0]
+        pinned = _boot_epoch.setdefault(database, epoch)
+    if pinned != epoch:
+        raise ProfileEpochMismatch(f"the deployment profile moved from epoch {pinned} to {epoch} after this process started: restart it")
+    return pinned
 
 # One round trip. ``pre`` is read before the role switch; the LATERAL subquery is correlated so it runs after it.
 # A role other than 'none' here is a session-level SET ROLE left behind by an earlier client.
@@ -618,7 +633,7 @@ class KernelDB:
                     epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
                     if epoch is None:
                         raise DbConfigError("the deployment profile has no row")
-                    self.profile_epoch = pin_profile_epoch(epoch)
+                    self.profile_epoch = pin_profile_epoch(await database_key(tx), epoch)
             logger.info("database ready service=%s %s epoch=%s", cfg.service, self.capabilities.summary(), self.profile_epoch)
         except BaseException:
             await self.close()
