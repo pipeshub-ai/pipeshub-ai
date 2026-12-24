@@ -57,6 +57,7 @@ def _make_mock_deps():
     dep = MagicMock()
     dep.org_id = "org-jira-1"
     dep.on_new_app_users = AsyncMock()
+    dep.get_app_user_links = AsyncMock(return_value=[])
     dep.withdraw_team_app_edge = AsyncMock()
     dep.unlink_authenticator = AsyncMock()
     dep.on_new_user_groups = AsyncMock()

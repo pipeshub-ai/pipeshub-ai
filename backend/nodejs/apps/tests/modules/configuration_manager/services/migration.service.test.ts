@@ -118,7 +118,7 @@ describe('MigrationService', () => {
       expect(chatIndexesStub.calledOnce).to.be.true
       expect(chatSessionsStub.calledBefore(chatIndexesStub)).to.be.true
       expect(serviceAccountKindStub.calledOnce).to.be.true
-      expect(mockLogger.info.calledWith('✅ Migration completed')).to.be.true
+      expect(mockLogger.info.calledWith('Migration completed')).to.be.true
     })
   })
 
@@ -198,7 +198,7 @@ describe('MigrationService', () => {
       await new MigrationService(mockLogger, mockKeyValueStore).signInMethodsRemovalMigration()
 
       expect(runStub.calledOnce).to.be.true
-      expect(mockLogger.info.calledWith('✅ Sign-in methods removed', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Sign-in methods removed', sinon.match.object)).to.be.true
     })
 
     it('warns, so the next boot retries, when some policies failed', async () => {
@@ -207,7 +207,7 @@ describe('MigrationService', () => {
       await new MigrationService(mockLogger, mockKeyValueStore).signInMethodsRemovalMigration()
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Sign-in methods removal finished with errors — will retry on next boot',
+        'Sign-in methods removal finished with errors — will retry on next boot',
         sinon.match.object,
       )).to.be.true
     })
@@ -239,7 +239,7 @@ describe('MigrationService', () => {
       await new MigrationService(mockLogger, mockKeyValueStore).webSearchDuckDuckGoDefaultMigration()
 
       expect(runStub.calledOnce).to.be.true
-      expect(mockLogger.info.calledWith('✅ Web search default handled', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Web search default handled', sinon.match.object)).to.be.true
     })
 
     it('warns, so the next boot retries, when it errored', async () => {
@@ -248,7 +248,7 @@ describe('MigrationService', () => {
       await new MigrationService(mockLogger, mockKeyValueStore).webSearchDuckDuckGoDefaultMigration()
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Web search default migration finished with errors — will retry on next boot',
+        'Web search default migration finished with errors — will retry on next boot',
         sinon.match.object,
       )).to.be.true
     })
@@ -288,7 +288,7 @@ describe('MigrationService', () => {
 
       expect(adminRoleMigrationStub.calledOnce).to.be.true
       expect(mockLogger.info.calledWith('Migrating admin group membership to user.role')).to.be.true
-      expect(mockLogger.info.calledWith('✅ Admin role migrated', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Admin role migrated', sinon.match.object)).to.be.true
     })
 
     it('should warn when migration finishes with errors', async () => {
@@ -304,7 +304,7 @@ describe('MigrationService', () => {
       await service.adminRoleMigration()
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Admin-role migration finished with errors — will retry on next boot',
+        'Admin-role migration finished with errors — will retry on next boot',
         sinon.match.object,
       )).to.be.true
     })
@@ -361,7 +361,7 @@ describe('MigrationService', () => {
 
       expect(chatSessionsMigrationStub.calledOnce).to.be.true
       expect(mockLogger.info.calledWith('Migrating legacy conversations into chatSessions')).to.be.true
-      expect(mockLogger.info.calledWith('✅ Chat sessions migrated', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Chat sessions migrated', sinon.match.object)).to.be.true
     })
 
     it('should read the batch size from CHAT_SESSIONS_MIGRATION_BATCH_SIZE', async () => {
@@ -420,7 +420,7 @@ describe('MigrationService', () => {
       await service.chatSessionsMigration()
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Chat sessions migration finished with errors — will retry unmigrated documents on next boot',
+        'Chat sessions migration finished with errors — will retry unmigrated documents on next boot',
         sinon.match.object,
       )).to.be.true
     })
@@ -468,7 +468,7 @@ describe('MigrationService', () => {
 
       expect(documentOrgIdMigrationStub.calledOnce).to.be.true
       expect(mockLogger.info.calledWith('Migrating document orgId backfill')).to.be.true
-      expect(mockLogger.info.calledWith('✅ Document orgId migrated', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Document orgId migrated', sinon.match.object)).to.be.true
     })
 
     it('should warn when migration finishes with errors', async () => {
@@ -481,7 +481,7 @@ describe('MigrationService', () => {
       await service.documentOrgIdMigration()
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Document orgId migration finished with errors — will retry on next boot',
+        'Document orgId migration finished with errors — will retry on next boot',
         sinon.match.object,
       )).to.be.true
     })
@@ -546,7 +546,7 @@ describe('MigrationService', () => {
       await (service as any).connectorSyncScheduleMigration(mockScheduler, mockAppConfig)
 
       expect(scheduledJobsMigrationStub.calledOnce).to.be.true
-      expect(mockLogger.info.calledWith('✅ Connector sync schedules migrated', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Connector sync schedules migrated', sinon.match.object)).to.be.true
     })
 
     it('should warn when migration finishes with errors', async () => {
@@ -557,7 +557,7 @@ describe('MigrationService', () => {
       await (service as any).connectorSyncScheduleMigration(mockScheduler, mockAppConfig)
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Connector sync schedule migration finished with errors — will retry on next boot',
+        'Connector sync schedule migration finished with errors — will retry on next boot',
         sinon.match.object,
       )).to.be.true
     })
@@ -609,7 +609,7 @@ describe('MigrationService', () => {
 
       expect(chatKbFiltersMigrationStub.calledOnce).to.be.true
       expect(mockLogger.info.calledWith('Migrating chat KB filters')).to.be.true
-      expect(mockLogger.info.calledWith('✅ Chat KB filters migrated', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Chat KB filters migrated', sinon.match.object)).to.be.true
     })
 
     it('should warn when migration finishes with errors', async () => {
@@ -623,7 +623,7 @@ describe('MigrationService', () => {
       await service.chatKbFiltersMigration()
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Chat KB-filters migration finished with errors — will retry on next boot',
+        'Chat KB-filters migration finished with errors — will retry on next boot',
         sinon.match.object,
       )).to.be.true
     })
@@ -672,7 +672,7 @@ describe('MigrationService', () => {
 
       expect(documentOrgIdMigrationStub.calledOnce).to.be.true
       expect(mockLogger.info.calledWith('Migrating document orgId backfill')).to.be.true
-      expect(mockLogger.info.calledWith('✅ Document orgId migrated', sinon.match.object)).to.be.true
+      expect(mockLogger.info.calledWith('Document orgId migrated', sinon.match.object)).to.be.true
     })
 
     it('should warn when migration finishes with errors', async () => {
@@ -685,7 +685,7 @@ describe('MigrationService', () => {
       await service.documentOrgIdMigration()
 
       expect(mockLogger.warn.calledWith(
-        '⚠️  Document orgId migration finished with errors — will retry on next boot',
+        'Document orgId migration finished with errors — will retry on next boot',
         sinon.match.object,
       )).to.be.true
     })

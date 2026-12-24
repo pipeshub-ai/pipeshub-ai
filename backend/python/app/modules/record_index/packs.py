@@ -44,6 +44,7 @@ from app.modules.record_index.catalog import (
     attribute_key,
 )
 from app.modules.retrieval import record_fields
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -389,7 +390,7 @@ def load_packs() -> PackRegistry:
         try:
             registry.register(pack)  # type: ignore[arg-type]
         except IncompatiblePack as exc:
-            logger.error("domain pack left out: %s", exc)
+            logger.error("domain pack left out: %s", error_text(exc))
         except Exception as exc:  # a pack that raises while it is checked is left out too, never the whole registry
             logger.error("domain pack left out: a %s could not be checked (%s)", type(pack).__name__,
                          type(exc).__name__)

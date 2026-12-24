@@ -24,7 +24,8 @@ requests that touch the connector, its clients or the platform code under it, an
 nightly on main. Any skip fails the job; the strict expected failure does not. Each
 job picks its tests by the store id in their names (`-k neo4j`, `-k arango`); a test
 that takes no `world` has no store id, so the conftest marks it `graph_free` and only
-the Neo4j job selects it.
+the Neo4j jobs select it. Each store's suite runs in shards of whole files
+(`scripts/gitlab_shards.py`; a new file goes to the last shard), so every test runs once.
 
 Where each simulated behaviour comes from (docs, GitLab's source, live checks) is listed
 in `SOURCES.md`, with the confidence of each. When the connector starts using a field or

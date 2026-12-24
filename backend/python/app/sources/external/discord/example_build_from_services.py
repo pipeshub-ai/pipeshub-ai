@@ -11,6 +11,7 @@ from app.sources.client.discord.discord import DiscordResponse, DiscordTokenConf
 from app.config.configuration_service import ConfigurationService
 import logging
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
+from app.utils.error_class import error_text
 
 async def main():
     # Set up logging
@@ -31,7 +32,7 @@ async def main():
         )
         print(f"Discord client created successfully: {discord_client}")
     except Exception as e:
-        logger.error(f"Failed to create Discord client: {e}")
+        logger.error(f"Failed to create Discord client: {error_text(e)}")
         print(f"❌ Error creating Discord client: {e}")
         return
     

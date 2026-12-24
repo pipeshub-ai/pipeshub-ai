@@ -189,8 +189,11 @@ export function handleFlowCanvasDrop(
         (existingToolsetNode.data.config?.availableTools as typeof normalizedTools) || existingTools;
       const mergedAvail = mergeToolsByKey(existingAvail, normalizedTools);
       const existingNames = new Set(existingTools.map((t) => t.fullName || t.name));
+      // Only what the drop selects, as for a new node: on a service account agent that leaves out the tools that
+      // list people, which are added one at a time.
+      const dropped = new Set(selectedTools);
       const newTools = normalizedTools.filter(
-        (t) => !existingNames.has(t.fullName) && !existingNames.has(t.name)
+        (t) => dropped.has(t.name) && !existingNames.has(t.fullName) && !existingNames.has(t.name)
       );
       if (newTools.length > 0) {
         ctx.setNodes((nds) =>
@@ -738,6 +741,21 @@ export function handleFlowCanvasDrop(
           name: template.label,
         })
       );
+      return;
+    }
+  }
+
+  // A model goes on once: a second node of the same configured model adds nothing but another edge.
+  if (NODE_TYPES_WITHOUT_INPUT_HANDLES.LLM_MODELS(template.type)) {
+    const { modelKey, modelName } = template.defaultConfig ?? {};
+    const duplicate = nodes.some(
+      (n) =>
+        NODE_TYPES_WITHOUT_INPUT_HANDLES.LLM_MODELS(n.data?.type ?? '') &&
+        n.data.config?.modelKey === modelKey &&
+        n.data.config?.modelName === modelName
+    );
+    if (duplicate) {
+      onError?.(t('agentBuilder.dropDuplicateModel', { name: template.label }));
       return;
     }
   }

@@ -46,6 +46,7 @@ from app.services.graph_db.neo4j.pool_wait import time_pool_acquires
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -364,6 +365,15 @@ class Neo4jClient:
         self.logger.info(f"Connecting to Neo4j at {uri}, database {database}")
 
 
+    async def server_started_at(self) -> int | None:
+        """When the server process started (epoch ms), to tell a restart: the driver reconnects an idle pool to a
+        restarted server in place, so no connect shows it. ``SHOW DATABASES``' ``lastStartTime`` survives a restart."""
+        rows = await self.execute_query(
+            'CALL dbms.queryJmx("java.lang:type=Runtime") YIELD attributes RETURN attributes.StartTime.value AS started',
+            parameters={},
+        )
+        return rows[0].get("started") if rows else None
+
     @staticmethod
     def _current_loop() -> Any:
         try:
@@ -589,7 +599,7 @@ class Neo4jClient:
                 await resource.close()
             return True
         except Exception as e:
-            self.logger.warning("Error closing %s: %s", what, e)
+            self.logger.warning("Error closing %s: %s", what, error_text(e))
             return False
 
     def _close_could_be_retried(self, owner: Any) -> bool:
@@ -838,7 +848,7 @@ class Neo4jClient:
                     # lost connection) cannot be rolled back and needs no
                     # rollback; the session close below still releases the
                     # pooled connection either way.
-                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, e)
+                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, error_text(e))
             await session.close()
             self.logger.debug(f"Aborted Neo4j transaction: {txn_id}")
         finally:

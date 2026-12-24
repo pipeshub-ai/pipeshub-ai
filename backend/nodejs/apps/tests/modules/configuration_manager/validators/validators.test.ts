@@ -159,6 +159,15 @@ describe('CM Validators', () => {
       })
       expect(result.success).to.be.true
     })
+
+    it('refuses Azure storage without a way to sign in', () => {
+      const parse = (body: object) =>
+        storageValidationSchema.safeParse({ body: { storageType: 'azureBlob', containerName: 'c', ...body } }).success
+      expect(parse({})).to.be.false
+      expect(parse({ accountName: 'a' })).to.be.false
+      expect(parse({ accountName: 'a', accountKey: 'k' })).to.be.true
+      expect(parse({ azureBlobConnectionString: 's' })).to.be.true
+    })
   })
 
   describe('smtpConfigSchema', () => {
@@ -167,6 +176,18 @@ describe('CM Validators', () => {
         body: { host: 'smtp.example.com', port: 587, fromEmail: 'noreply@example.com' },
       })
       expect(result.success).to.be.true
+    })
+
+    it('takes a port a mail server can have and a sender with an address', () => {
+      const refusedOn = (change: object) =>
+        smtpConfigSchema
+          .safeParse({ body: { host: 'smtp.example.com', port: 587, fromEmail: 'x@y.com', ...change } })
+          .error?.issues.map((i) => i.path.join('.'))
+      for (const port of [0, 65536, 25.5]) expect(refusedOn({ port }), String(port)).to.deep.equal(['body.port'])
+      for (const fromEmail of ['', ' ', 'x', 'x@', 'PipesHub', 'a@b.com, c@d.com'])
+        expect(refusedOn({ fromEmail }), fromEmail).to.deep.equal(['body.fromEmail'])
+      for (const fromEmail of ['root@mailhost', 'PipesHub <noreply@example.com>', CONFIG_SECRET_PLACEHOLDER])
+        expect(refusedOn({ port: 65535, fromEmail }), fromEmail).to.equal(undefined)
     })
 
     it('should reject missing host', () => {
@@ -236,6 +257,18 @@ describe('CM Validators', () => {
       expect(result.success).to.be.true
     })
 
+    for (const tenantId of [undefined, '', '  ']) {
+      it(`azureAdConfigSchema should read tenant ID ${JSON.stringify(tenantId)} as common`, () => {
+        const result = azureAdConfigSchema.safeParse({ body: { clientId: 'abc', tenantId } })
+        expect(result.data?.body.tenantId).to.equal('common')
+      })
+    }
+
+    it('azureAdConfigSchema should keep a given tenant ID', () => {
+      const result = azureAdConfigSchema.safeParse({ body: { clientId: 'abc', tenantId: 'acme' } })
+      expect(result.data?.body.tenantId).to.equal('acme')
+    })
+
     it('googleAuthConfigSchema should accept valid config', () => {
       const result = googleAuthConfigSchema.safeParse({ body: { clientId: 'gid' } })
       expect(result.success).to.be.true
@@ -293,6 +326,13 @@ describe('CM Validators', () => {
         body: { name: 'MyBot', botToken: 'xoxb-abc', signingSecret: 'secret123' },
       })
       expect(result.success).to.be.true
+    })
+
+    it('takes the masked placeholder for a secret on an edit only', () => {
+      const body = { name: 'MyBot', botToken: CONFIG_SECRET_PLACEHOLDER, signingSecret: CONFIG_SECRET_PLACEHOLDER }
+      const created = createSlackBotConfigSchema.safeParse({ body })
+      expect(created.error?.issues.map((i) => i.path.join('.'))).to.deep.equal(['body.botToken', 'body.signingSecret'])
+      expect(updateSlackBotConfigSchema.safeParse({ params: { configId: 'cfg1' }, body }).success).to.be.true
     })
 
     it('updateSlackBotConfigSchema should require configId param', () => {
@@ -464,7 +504,11 @@ describe('CM Validators', () => {
   describe('url schemas', () => {
     it('urlSchema should accept valid url', () => {
       expect(urlSchema.safeParse({ body: { url: 'https://example.com' } }).success).to.be.true
-      expect(urlSchema.safeParse({ body: { url: 'not-a-url' } }).success).to.be.false
+      expect(urlSchema.safeParse({ body: { url: 'http://localhost:3000' } }).success).to.be.true
+      for (const url of ['not-a-url', 'ftp://files.example.com/x', 'file:///etc/passwd']) {
+        const refused = urlSchema.safeParse({ body: { url } })
+        expect(refused.error?.issues.map((i) => i.path.join('.')), url).to.deep.equal(['body.url'])
+      }
     })
 
     it('publicUrlSchema should accept optional urls', () => {

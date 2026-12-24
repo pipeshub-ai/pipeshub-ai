@@ -9,6 +9,7 @@ import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/chat/types';
 import type { ProjectKnowledgeScope } from '@/chat/project-types';
 import { CONNECTOR_ICONS } from '@/app/components/ui/ConnectorIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const CONNECTORS_PAGE_LIMIT = 100;
 const CONNECTORS_MAX_PAGES = 10;
@@ -254,16 +255,10 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
     [appliedFilters, catalogById, knowledgeScope, onChange],
   );
 
-  if (isLoading) {
-    return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('common.loading', { defaultValue: 'Loading…' })}
-      </Text>
-    );
-  }
+  if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: '#ef4444' }}>
+      <Text size="2" style={{ color: 'var(--red-11)' }}>
         {t('chat.projects.workspace.failedToLoadConnectors', {
           defaultValue: 'Failed to load connectors',
         })}
