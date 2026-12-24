@@ -6,6 +6,7 @@ with none of V's record ids in it, whatever stopped the walk.
 """
 from __future__ import annotations
 
+import base64
 import re
 from typing import Any
 from unittest.mock import AsyncMock
@@ -55,6 +56,15 @@ def _too_broad(rows: list[dict[str, Any]], readable: set[str]) -> AsyncMock:
 
 async def _ask(graph: AsyncMock, **args: object) -> tuple[bool, str]:
     return await values.execute_find_records_by_value(_state(graph), **args)
+
+
+def _named_ids(body: str) -> set[str]:
+    """The record ids a reply names in the clear. A sealed continuation (``"s<base64url>"``) is ciphertext, where four
+    characters can read as an id; one in the clear (``"<sortTs>:<recordId>"``) stays in, its id counts."""
+    cursor = _cursor(body)
+    if cursor and cursor.startswith(values._SEALED_PREFIX):
+        body = body.replace(cursor, "")
+    return set(re.findall(r"r\d{3}", body))
 
 
 def _assert_hidden(reply: tuple[bool, str], unknown: tuple[bool, str]) -> None:
@@ -158,7 +168,7 @@ async def test_a_page_cut_by_its_scan_budget_names_no_record_the_user_cannot_rea
     readable = {"r005", "r090"}
     listed, bodies = await _follow(_graph(_rows(100), readable), kinds=["date"])
     assert listed == ["r005", "r090"]
-    assert {found for body in bodies for found in re.findall(r"r\d{3}", body)} <= readable
+    assert set().union(*map(_named_ids, bodies)) <= readable
 
 
 # --- a walk its deadline stops is not an answer -----------------------------------------
@@ -264,14 +274,21 @@ async def test_revoked_grants_ahead_of_a_readable_hit_never_end_the_lookup_early
 
     assert listed == sorted(still_readable)
     assert all(values.NO_MATCH_MSG not in body for body in bodies)
-    assert {found for body in bodies for found in re.findall(r"r\d{3}", body)} <= still_readable
+    assert set().union(*map(_named_ids, bodies)) <= still_readable
     if not still_readable:
         assert bodies[-1].startswith(values.NO_FURTHER_RECORDS_MSG)
 
 
+# A nonce whose base64url reads "AAAAr987AAAAAAAA": the sealed continuation then holds characters that look like an id.
+_ID_LIKE_NONCE = base64.urlsafe_b64decode("AAAAr987AAAAAAAA")
+
+
+@pytest.mark.parametrize("nonce", [None, _ID_LIKE_NONCE], ids=["random-nonce", "id-like-nonce"])
 async def test_a_readable_set_that_shrinks_between_calls_never_skips_a_hit_still_readable(
-    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch, nonce: bytes | None,
 ) -> None:
+    if nonce is not None:
+        monkeypatch.setattr(values.os, "urandom", lambda size: nonce[:size])
     # The first call's walk runs out of time on hits whose grants went, so it hands back a continuation. Before the
     # next call the readable set itself drops them. The continuation must still lead to r095: a position in the
     # longer list would start past it in the shorter one.
@@ -285,7 +302,7 @@ async def test_a_readable_set_that_shrinks_between_calls_never_skips_a_hit_still
 
     assert listed == ["r095"]
     # No continuation names a record or reads as a count of them.
-    assert not re.search(r"r\d{3}", first) and not re.fullmatch(r"v?\d+", _cursor(first) or "")
+    assert not _named_ids(first) and not re.fullmatch(r"v?\d+", _cursor(first) or "")
 
 
 async def test_a_continuation_from_another_user_or_a_tampered_one_is_refused(
@@ -354,7 +371,7 @@ async def test_a_deadline_inside_a_selection_never_hides_the_one_record_the_sele
     # The pages before it say the walk is unfinished and hand back a cursor past the records it reached: their key
     # sealed, since the key of any of them in the clear would name a record outside the selection.
     assert bodies[0].startswith(values.NONE_LISTABLE_YET_MSG) and (_cursor(bodies[0]) or "").startswith("s")
-    assert {found for body in bodies for found in re.findall(r"r\d{3}", body)} == {"r090"}
+    assert set().union(*map(_named_ids, bodies)) == {"r090"}
 
 
 async def test_a_deadline_lists_a_readable_copy_the_one_record_map_would_not_keep(
