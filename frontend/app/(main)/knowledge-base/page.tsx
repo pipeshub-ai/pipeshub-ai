@@ -715,6 +715,9 @@ function KnowledgeBasePageContent() {
   // Superseded table fetches are aborted so a slower earlier response cannot
   // overwrite the latest one, or clear its loading flag.
   const allRecordsFetchRef = useRef<AbortController | null>(null);
+  // Which listing (node, filters, page) each view's rows are: a refresh of it that fails keeps them, after the API client's toast.
+  const shownAllRecordsRef = useRef('');
+  const shownTableRef = useRef('');
   const [allRecordsRefused, setAllRecordsRefused] = useState(false);
   // A busy answer (503) is retried by itself, a few times, after the seconds the server asked for.
   const allRecordsBusyTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -764,6 +767,7 @@ function KnowledgeBasePageContent() {
     if (allRecordsBusyTimer.current) clearInterval(allRecordsBusyTimer.current);
     const fetchGeneration = ++allRecordsFetchGeneration;
     const stillSignedIn = kbSessionToken();
+    let listing = '';
     try {
       setIsLoadingAllRecordsTable(true);
       setAllRecordsTableError(null);
@@ -791,6 +795,7 @@ function KnowledgeBasePageContent() {
         delete params.cursor;
         params.page = page;
       }
+      listing = JSON.stringify([nodeType, nodeId, params]);
 
       // Check if we have URL parameters for drill-down (nodeType and nodeId)
       let data;
@@ -826,6 +831,7 @@ function KnowledgeBasePageContent() {
       const answered = interpretExtraListing({ data, bag: pickExtras(currentAllRecordsFilter.extra, extraKeysRef.current) });
       if (answered?.action === 'restart') toast.info(answered.message);
       setAllRecordsTableData(data);
+      shownAllRecordsRef.current = data.items?.length ? listing : '';
       setAllRecordsAnswered({ filter: currentAllRecordsFilter, searchQuery: currentAllRecordsSearchQuery });
       settlePreparing(preparingKey(true, nodeType, nodeId), data.preparing, () => void fetchAllRecordsTableDataRef.current?.(nodeType, nodeId, page, true, fetchGeneration));
       // An app's tree lives in the app children cache, which this does not fill.
@@ -858,6 +864,7 @@ function KnowledgeBasePageContent() {
       }
       if (extraNotice?.action === 'show') {
         // No automatic retry: Retry, when it can help, is the person's.
+        shownAllRecordsRef.current = '';
         setAllRecordsRefused(!extraNotice.retryable);
         setAllRecordsTableError(extraNotice.message);
         return;
@@ -889,6 +896,11 @@ function KnowledgeBasePageContent() {
       // A view too large to list answers 422 with the sentence to show; asking again cannot change that, nor a 404.
       const refused = isProcessedError(error) && error.statusCode === 422;
       const gone = isProcessedError(error) && error.statusCode === 404;
+      // A 503 raises no toast (`quietListingRefusals`), so it is still said in place of the rows.
+      // Nor do rows stay that the reader may no longer see (403).
+      const told = !refused && !gone && !(isProcessedError(error) && (error.statusCode === 503 || error.statusCode === 403));
+      if (told && shownAllRecordsRef.current === listing && useKnowledgeBaseStore.getState().allRecordsTableData) return;
+      shownAllRecordsRef.current = '';
       setAllRecordsRefused(refused || gone);
       setAllRecordsTableError(gone ? t('accessNotice.noAccess.title') : refused ? error.message : t('kb.allRecordsLoadFailed'));
     } finally {
@@ -1061,6 +1073,7 @@ function KnowledgeBasePageContent() {
         setTableDataError(null);
       }
 
+      let listing = '';
       try {
         // Get the latest state from store to avoid stale closure
         const currentState = useKnowledgeBaseStore.getState();
@@ -1076,6 +1089,7 @@ function KnowledgeBasePageContent() {
           currentSort,
           currentPagination
         );
+        listing = JSON.stringify([nodeType, nodeId, params]);
 
         const answer = await KnowledgeHubApi.loadFolderData(
           nodeType as NodeType,
@@ -1089,6 +1103,7 @@ function KnowledgeBasePageContent() {
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
         setTableData(data);
+        shownTableRef.current = data.items?.length ? listing : '';
         // Asked again quietly while the source is being prepared, a row is still being indexed or a moved row is still named
         // (no event says when it ends).
         if (key) settlePreparing(key, data.preparing || data !== answer || Date.now() < uploadedUntilRef.current || hasIndexingInFlight(data.items), () => {
@@ -1216,6 +1231,8 @@ function KnowledgeBasePageContent() {
           if (status !== 422) settlePreparing(key, true, () => { if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true); });
         } else {
           console.error('Failed to fetch table data:', error);
+          // A view refused as too large (422) stays refused: it is said in place of the rows.
+          if (status !== 422 && shownTableRef.current === listing && useKnowledgeBaseStore.getState().tableData) return;
           setTableDataError('Failed to load items. Please try again.');
           setTableData(null);
         }
@@ -1279,6 +1296,7 @@ function KnowledgeBasePageContent() {
     const stillSignedIn = kbSessionToken();
     setIsLoadingTableData(true);
     setTableDataError(null);
+    let view = '';
     try {
       const currentState = useKnowledgeBaseStore.getState();
       const currentPagination = currentState.collectionsPagination;
@@ -1291,6 +1309,7 @@ function KnowledgeBasePageContent() {
         currentSort,
         currentPagination
       );
+      view = JSON.stringify(['all', params]);
 
       const useFlattenedSearch = hasKnowledgeHubFlatteningFilters(
         currentFilter,
@@ -1323,6 +1342,7 @@ function KnowledgeBasePageContent() {
       const data = named ? withCollectionsInFront(found, named.items) : found;
 
       setTableData(data);
+      shownTableRef.current = data.items?.length ? view : '';
       setSelectedNode(null);
       if (data.pagination) {
         setCollectionsPagination(
@@ -1338,6 +1358,10 @@ function KnowledgeBasePageContent() {
         useKnowledgeBaseStore.getState().setCollectionsCursor(null);
         return;
       }
+      const refused = isProcessedError(error) && (error.statusCode === 422 || error.statusCode === 403);
+      if (!refused && shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
+      // The error stands in the rows' place from here on: a later failure must not bring them back.
+      shownTableRef.current = '';
       setTableDataError(
         getUserFacingErrorMessage(
           error,
