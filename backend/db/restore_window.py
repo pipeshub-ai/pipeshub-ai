@@ -73,13 +73,18 @@ def _backup_may_read(backup: psycopg.Connection, org: str) -> None:
         raise Refused(f"the backup login may not read {org} (kernel.backup_allows): its rows cannot be checked or exported")
 
 
-_RULE_ROW = "SELECT oid::int, xmin::text, prosrc FROM pg_proc WHERE oid = 'kernel.backup_allows(text)'::regprocedure"
+_RULE_ROW = "SELECT oid::int, xmin::text, prosrc, provolatile::text FROM pg_proc WHERE oid = 'kernel.backup_allows(text)'::regprocedure"
 _RULE_REPLACED = "the backup read rule (kernel.backup_allows) was replaced while the backup login read; run it again"
+
+
+def _outside_transaction(conn: psycopg.Connection) -> bool:
+    """Autocommit and idle: each statement commits on its own and reads a fresh snapshot."""
+    return conn.autocommit and conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
 
 
 def _rule_row(migrate: psycopg.Connection) -> tuple:
     """The rule's pg_proc row on a fresh snapshot: only an autocommit connection outside a transaction gets one per statement."""
-    if not migrate.autocommit or migrate.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+    if not _outside_transaction(migrate):
         raise Refused("the backup read rule is checked on the migrate connection outside a transaction (autocommit and idle); "
                       "this one is in a transaction, where it would read a stale row")
     return migrate.execute(_RULE_ROW).fetchone()
@@ -92,6 +97,8 @@ def _rule_unchanged(migrate: psycopg.Connection) -> Iterator[tuple]:
     catalog as last committed, whatever its transaction's snapshot, while a SELECT on pg_proc inside a REPEATABLE READ transaction
     sees that snapshot's row: so the row is read on the migrate connection, autocommit, a fresh snapshot each time."""
     rule = _rule_row(migrate)
+    if rule[3] == "v":      # the reads trust one answer per snapshot; a VOLATILE body may give each statement another
+        raise Refused("the backup read rule (kernel.backup_allows) is VOLATILE; its answer must hold for a whole snapshot (STABLE)")
     try:
         yield rule
     except Refused as exc:
@@ -300,16 +307,20 @@ def org_in_files(directory: Path) -> str:
 
 
 @contextmanager
-def _loading(restore: psycopg.Connection, migrate: psycopg.Connection) -> Iterator[None]:
+def _loading(restore: psycopg.Connection, migrate: psycopg.Connection, org: str) -> Iterator[None]:
     """A load step: one restore transaction holding the window's lock as a transaction lock, so the lock lasts until the rows
     commit or roll back, whatever happens to the migrate session (it conflicts with the session lock of `sequences` and `close`).
     Rows loaded after `sequences` may hold ids above what it set: its mark is cleared once the lock is held and before any row is
-    written, so `close` refuses until it runs again."""
+    written, so `close` refuses until it runs again. The clear commits on its own before the rows do (an autocommit migrate
+    connection outside a transaction), and only on the window of ``org``: a load of another org's rows leaves it as it is."""
+    if not _outside_transaction(migrate):
+        raise Refused("a load clears the window's mark on the migrate connection outside a transaction (autocommit and idle); "
+                      "this one is in a transaction, which could roll the clear back after the rows commit")
     with restore.transaction():
         if not restore.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s))", (WINDOW_LOCK,)).fetchone()[0]:
             raise Refused(_WINDOW_BUSY)
-        if migrate.execute("UPDATE kernel.restore_window SET sequences_restored = false RETURNING org").fetchone() is None:
-            raise Refused("no restore window is open")
+        if migrate.execute("UPDATE kernel.restore_window SET sequences_restored = false WHERE org = %s RETURNING org", (org,)).fetchone() is None:
+            raise Refused(f"no restore window is open for {org}")
         yield
 
 
@@ -327,7 +338,7 @@ def restore_rows(restore: psycopg.Connection, migrate: psycopg.Connection, org: 
     cols = sql.SQL(", ").join(map(sql.Identifier, columns))
     stmt = sql.SQL("INSERT INTO {} ({}) OVERRIDING SYSTEM VALUE VALUES ({})").format(
         sql.SQL(table), cols, sql.SQL(", ").join(sql.Placeholder() * len(columns)))
-    with _loading(restore, migrate), restore.cursor() as cur:
+    with _loading(restore, migrate, org), restore.cursor() as cur:
         if rows:
             cur.executemany(stmt, rows)
     return len(rows)
@@ -348,7 +359,7 @@ def load_org(restore: psycopg.Connection, migrate: psycopg.Connection, org: str,
         at = columns.index("org_id")
         if foreign := sorted({r[at] or "" for r in files[table][1] if r[at] != org}):
             raise Refused(f"{table}: rows belong to other orgs ({foreign}); nothing was inserted")
-    with _loading(restore, migrate):
+    with _loading(restore, migrate, org):
         return {table: restore_rows(restore, migrate, org, table, columns, rows) for table, (columns, rows) in files.items()}
 
 
