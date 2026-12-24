@@ -40,4 +40,10 @@ async def revoke_agent_credentials(
         out["apiToolsetCredentials"] = await ApiToolsetStore(config_service).remove_owner(org_id, agent_id)
     except Exception as e:
         error_class.log_failure(log, event, e, op="remove_api_toolset_credentials", include_error_text=False)
+    try:
+        from app.agents import agent_tool_confirmation
+
+        await agent_tool_confirmation.forget(config_service, org_id, agent_id)
+    except Exception as e:
+        error_class.log_failure(log, event, e, op="remove_tool_confirmation", include_error_text=False)
     return out
