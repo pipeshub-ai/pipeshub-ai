@@ -86,6 +86,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
+        id: installed
         run: |
           cd backend/python
           requirements/install.sh dev --project . --editable
@@ -104,7 +105,9 @@ jobs:
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/oracle-junit.xml" --collected "$RUNNER_TEMP/oracle.collected" \
             --allow test_coverage_gaps_are_reported
 
+      # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
       - name: Run the viewer-scope service tests (no services)
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         run: |
           cd backend/python
           args=(tests/unit/services/permissions)
@@ -253,6 +256,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
+        id: installed
         run: |
           cd backend/python
           requirements/install.sh dev --project . --editable
@@ -303,8 +307,9 @@ jobs:
       # tests/support/in_memory_config.py): what anyone reads must not change. A few minutes in the shard that already runs this folder.
       # Only the designed skips pass (the address registry's immediate hand-over, the case of the setting off): a store that could not be
       # reached skips its cases, and that fails the step, as in the shard steps above.
+      # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
       - name: Write-path suites with the source-account writers on
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
         env:
           KH_PERM_ARANGO_DB: kh_perm_conformance
           PERM_SOURCE_ACCOUNTS: '1'

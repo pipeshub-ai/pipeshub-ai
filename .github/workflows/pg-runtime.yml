@@ -286,16 +286,16 @@ jobs:
       fail-fast: false
       matrix:
         # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
-        # run EXPLAIN or read plan_gate): shards 1 to 5 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
-        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
+        # run EXPLAIN or read plan_gate): shards 1 to 6 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
+        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 6 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13},{"pg":"17","shard":14}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -346,6 +346,7 @@ jobs:
           sudo systemctl stop postgresql || true
 
       - name: Install the migration tool and the Python dependencies
+        id: installed
         run: |
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
@@ -365,8 +366,9 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-db.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-db-junit.xml"
 
+      # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
       - name: Python runtime stores (tests/integration/pg_runtime)
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
         working-directory: backend/python
         run: |
           # the package does not always create "main" (the runner image already has PostgreSQL 16 configured), and the cluster that
@@ -380,7 +382,7 @@ jobs:
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-runtime-junit.xml"
 
       - name: Python runtime stores with key-value access by prefix in shadow, nothing outside a role's prefixes
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
         working-directory: backend/python
         run: |
           # the step above runs on the default, enforce, where a read outside a role's prefixes finds nothing instead of failing; in
@@ -402,7 +404,7 @@ jobs:
           fi
 
       - name: Python runtime window store as the indexing service, key-value access by prefix enforced
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
         working-directory: backend/python
         run: |
           # the coalesced re-purge window runs in the indexing service, whose login is not the connectors one the suite above uses
@@ -415,6 +417,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/py-runtime-indexing-junit.xml" --collected "$RUNNER_TEMP/py-runtime-indexing.collected"
 
       - name: PostgreSQL graph provider (tests/integration/graph_db/postgres, shard ${{ matrix.shard }})
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         working-directory: backend/python
         env:
           PYTHONPATH: ${{ github.workspace }}/scripts
@@ -432,7 +435,7 @@ jobs:
       # (PERM_SOURCE_ACCOUNTS=1, tests/support/in_memory_config.py): what anyone reads must not change. Its skips are designed (the address
       # registry's immediate hand-over, the case of the setting off). Under a minute, in shard 4.
       - name: PostgreSQL processor suites with the source-account writers on
-        if: ${{ matrix.shard == 4 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
         env:
           PERM_SOURCE_ACCOUNTS: '1'
@@ -454,7 +457,7 @@ jobs:
       # The deletion log and claim write suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
       # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
       - name: PostgreSQL deletion log and claim write suites
-        if: ${{ matrix.shard == 4 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
@@ -609,6 +612,7 @@ jobs:
           sudo systemctl stop postgresql || true
 
       - name: Install the migration tool and the Python dependencies
+        id: installed
         run: |
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
@@ -628,6 +632,7 @@ jobs:
           python -m pytest "${args[@]}" --timeout=900 --durations=10 --junitxml="$RUNNER_TEMP/py-fault-junit.xml"
 
       - name: Killed consumers and lost LISTEN connections (tests/integration/pg_runtime -m chaos)
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         working-directory: backend/python
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"

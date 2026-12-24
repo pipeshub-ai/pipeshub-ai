@@ -92,6 +92,7 @@ jobs:
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
 
       - name: Install Node dependencies
+        id: installed
         working-directory: backend/nodejs/apps
         run: npm ci --ignore-scripts
 
@@ -106,7 +107,9 @@ jobs:
           REPLICA_SET_AVAILABLE: 'false'
         run: npm run test:pg-stores -- --reporter xunit --reporter-option output="$RUNNER_TEMP/pg-stores-junit.xml"
 
+      # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
       - name: Clean-up contract on both document stores (test:cleanup-stores)
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         working-directory: backend/nodejs/apps
         env:
           PG_TEST_BINS: /usr/lib/postgresql/${{ matrix.pg }}/bin
@@ -118,12 +121,14 @@ jobs:
         run: npm run test:cleanup-stores -- --reporter xunit --reporter-option output="$RUNNER_TEMP/cleanup-stores-junit.xml"
 
       - name: Import layer (test:pg-import)
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         working-directory: backend/nodejs/apps
         env:
           PG_TEST_BINS: /usr/lib/postgresql/${{ matrix.pg }}/bin
         run: npm run test:pg-import -- --reporter xunit --reporter-option output="$RUNNER_TEMP/pg-import-junit.xml"
 
       - name: Agent harness and control-plane stores (test:pg-harness)
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         working-directory: backend/nodejs/apps
         env:
           PG_TEST_BINS: /usr/lib/postgresql/${{ matrix.pg }}/bin
