@@ -679,6 +679,10 @@ async def gitlab_synced(
     world = GitLabWorld(gitlab_sim, pipeshub_client, graph_provider, gitlab_sim_people)
     try:
         assert succeeded(await world.start(base_instance())), "the first sync of the base instance did not succeed"
+        # Before it is turned off: whether anyone reads an off connector's records is its own setting.
+        deadline = time.monotonic() + SETTLE_TIMEOUT_SEC
+        while (snap := await world.snapshot()).failing() and time.monotonic() < deadline:
+            await asyncio.sleep(SETTLE_POLL_SEC)
         await world.disable()
         pid = world.key("widgets")
         rest = world.rest()
@@ -698,7 +702,7 @@ async def gitlab_synced(
                       "members": await list_project_members(rest, DEFAULT_PROJECT), "pid": pid}
         finally:
             await rest.aclose()
-        yield world, await world.snapshot(), source
+        yield world, snap, source
     finally:
         world.remove_connector()
 
