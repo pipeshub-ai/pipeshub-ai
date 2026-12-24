@@ -46648,7 +46648,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '409':
-          description: "`reasonCode` `already_licensed`: the key of a subscription is already running here, or is in its grace and the subscription has not ended, so a late payment can still renew it. Change or settle that subscription instead. A key issued for an address, with no subscription, does not count."
+          description: "`reasonCode` `already_licensed`: the key of a subscription is installed here and has not ended (this server's clock can be behind its start), or is in its grace and the subscription has not ended, so a late payment can still renew it. Change or settle that subscription instead. A key issued for an address, with no subscription, does not count."
           content:
             application/json:
               schema:

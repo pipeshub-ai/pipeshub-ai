@@ -707,10 +707,17 @@ describe('licence: trial, development key, purchase and renewal through the bill
       setIdentityPort({ oldestOrgId: async () => 'org' } as never);
       setUserRepository({ countLive: async () => 2 } as never);
       const order = { plan: 'business_annual', seats: 25 };
+      const inAnHour = new Date(Date.now() + DAY_MS / 24)
+        .toISOString()
+        .replace(/\.\d+Z$/, 'Z');
+      // The second one: bought while this server's clock is an hour behind.
+      for (const key of [signed(), signed({ startDate: inAnHour })]) {
+        await installed(key);
+        const refused = await route('checkout', order);
+        expect(refused.status).to.equal(409);
+        expect(refused.json.reasonCode).to.equal('already_licensed');
+      }
       await installed(signed());
-      const refused = await route('checkout', order);
-      expect(refused.status).to.equal(409);
-      expect(refused.json.reasonCode).to.equal('already_licensed');
       // Nor does a server clock that jumped past the key's end let one through: the key still runs by licence time.
       const mark = new Date().toISOString();
       await store.write(CLOCK_KEY, { at: mark, clock: mark });

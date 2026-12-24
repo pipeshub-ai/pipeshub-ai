@@ -532,6 +532,7 @@ export async function startCheckout(
     body,
   );
   // The bought key's own window: a key issued for an address can run beside it and says nothing about the subscription.
+  // One dated ahead counts too: billing never issues that, so this server's clock is behind and the subscription is paid.
   const held = await subscriptionLicense(store, now);
   const window =
     held &&
