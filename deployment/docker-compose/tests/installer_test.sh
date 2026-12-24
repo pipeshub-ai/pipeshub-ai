@@ -94,7 +94,7 @@ done
 if [[ -n "$out" ]]; then
   case "$url" in
     *install.sh)       cp "$FAKE_INNER" "$out" ;;
-    *docker-compose.yml) printf '%s\n' "${FAKE_COMPOSE:-fake-compose}" >"$out" ;;
+    *docker-compose.yml) if [[ -n "${FAKE_COMPOSE_FILE:-}" ]]; then cp "$FAKE_COMPOSE_FILE" "$out"; else echo fake-compose >"$out"; fi ;;
     *)                 echo "x" >"$out" ;;
   esac
   exit 0
@@ -151,7 +151,8 @@ echo "== Root wrapper: standalone mode downloads the files the release's compose
   export CURL_LOG="$TMP_ROOT/curl_seccomp.log"; : >"$CURL_LOG"
   export RELEASE_JSON='{"tag_name":"v9.9.9"}'
   # The compose file the wrapper downloads is this tree's, so what it names is what a release of it needs.
-  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  # By path: one environment string is capped at 128 KiB (MAX_ARG_STRLEN), and the compose file is near that.
+  export FAKE_COMPOSE_FILE="$REPO_ROOT/deployment/docker-compose/docker-compose.yml"
   export PIPESHUB_DIR="$work/pipeshub"
   out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)"
   check "a compose file that names Qdrant's seccomp profile still runs the installer" "$out" "INNER_RAN"
@@ -175,7 +176,7 @@ echo "== Root wrapper: standalone mode downloads every file the compose file bin
   export FAKE_INNER="$TMP_ROOT/fake_inner.sh"; make_fake_inner "$FAKE_INNER"
   export CURL_LOG="$TMP_ROOT/curl_mounts.log"; : >"$CURL_LOG"
   export RELEASE_JSON='{"tag_name":"v9.9.9"}'
-  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  export FAKE_COMPOSE_FILE="$REPO_ROOT/deployment/docker-compose/docker-compose.yml"
   export PIPESHUB_DIR="$work/pipeshub"
   ec=0; out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
   check_exact "the install reaches the inner installer (exit status)" "$ec" "0"
@@ -333,7 +334,7 @@ check "sandbox image is profile-gated" "$compose" 'profiles: ["sandbox"]'
 check "eval skip slackbot env is wired" "$compose" "PIPESHUB_SKIP_SLACKBOT"
 echo "== Installer: standalone MongoDB converts before the stack starts =="
 # The conversion itself runs against Docker in mongodb_replset_test.sh.
-_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 _start_line="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
 if [[ -n "$_migrate_line" && -n "$_start_line" && "$_migrate_line" -lt "$_start_line" ]]; then
   pass "installer converts MongoDB before compose up"
@@ -534,7 +535,7 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
 )
 # The checks above eval the functions on their own; the script runs top to bottom, so the order matters too.
 snap_def="$(grep -n '^snapshot_restarts()' "$INNER_INSTALLER" | cut -d: -f1)"
-first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$snap_def" && -n "$first_call" && "$snap_def" -lt "$first_call" ]]; then pass "snapshot_restarts is defined before the launch uses it"; else fail "snapshot_restarts is defined before the launch uses it ($snap_def vs $first_call)"; fi
 resets="$(grep -c '^_RESTART_BASELINE=""' "$INNER_INSTALLER")"
 check_exact "the baseline is reset once, before the snapshot, not after the stack starts" "$resets" "1"
@@ -599,7 +600,7 @@ out="$(redis_aof_case "$damaged" false "yes")"
 check "an explicit yes repairs the log" "$out" "rc=0"
 out="$(redis_aof_case "$damaged" false "")"
 check "accepting repairs the log" "$out" "rc=0"
-check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
+check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | sed -n 1p)" "--entrypoint tar"
 check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
 check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar' <<<"$out")" "--log-driver none"
 check "--fix is answered yes" "$out" "fix-stdin=y"
@@ -1671,7 +1672,7 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_COMPOSE_OVERRIDES='my extra.yml'" >"$work/.env"
   run_logged --upgrade --print-env-only; rc=$?
   check_exact "--upgrade with an overrides path holding a space exits 0" "$rc" "0"
-  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | head -1)"
+  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | sed -n 1p)"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$DOCKER_LOG"\n' >"$work/bin/docker"
   (cd "$TMP_ROOT" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/args.log" bash -c "$printed") \
     && pass "the printed start command runs" || fail "the printed start command runs: $printed"
@@ -2354,7 +2355,7 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
     'exit 0' >"$work/bin/docker"
   chmod +x "$work/bin/docker"
   out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
-  step="$(printf '%s\n' "$out" | grep -m1 '^ *docker run ' | sed 's/^ *//')"
+  step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
   check "--print-env-only prints the bundle build command" "$step" "docker run --rm -i --network none"
   cp "$work/certs/ca-bundle.pem" "$work/ca-bundle.before"
   (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step") || true
@@ -2997,8 +2998,8 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
 
 # Order, which the --print-env-only runs above cannot reach.
 upgrade_block="$(awk '/^if \$FLAG_UPGRADE; then$/{p=1} p{print} p&&/^elif /{exit}' "$INNER_INSTALLER")"
-src_at="$(grep -n 'apply_requested_image_source' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
-eng_at="$(grep -n 'engines_check_upgrade' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
+src_at="$(grep -n 'apply_requested_image_source' <<<"$upgrade_block" | sed -n 1p | cut -d: -f1)"
+eng_at="$(grep -n 'engines_check_upgrade' <<<"$upgrade_block" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$src_at" && -n "$eng_at" && "$src_at" -lt "$eng_at" ]]; then pass "--upgrade --build --enable-engines checks the build it asked for"
 else fail "--upgrade --build --enable-engines checks the build it asked for ($src_at $eng_at)"; fi
 # Each launch branch saves the switch only after Qdrant's backup prompt and MongoDB's checks, which can still stop the run.
@@ -3008,8 +3009,8 @@ calls="$(grep -c '^ *persist_requested_image_source$' "$INNER_INSTALLER")"
 check_exact "and only there and in --print-env-only" "$calls" "3"
 check "the switch survives the summary's re-read of .env" \
   "$(grep -A2 '^# Source .env so all variables are available for display' "$INNER_INSTALLER" | tail -1)" "export_requested_image_source"
-pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
-build_at="$(grep -n 'build pipeshub-ai' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
+build_at="$(grep -n 'build pipeshub-ai' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$pin_at" && -n "$build_at" && "$pin_at" -lt "$build_at" ]]; then pass "the app pin is cleared before any build"; else fail "the app pin is cleared before any build ($pin_at vs $build_at)"; fi
 
 echo "== App image capabilities: an image without the label is set up as upstream did (published before the broker) =="
@@ -3063,7 +3064,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
 (
   for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
             mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
-            mongo_root_user_state ensure_mongo_root_user; do
+            mongo_root_user_state give_mongo_app_login ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -3164,6 +3165,21 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   PIPESHUB_HARDENED=false ensure_mongo_root_user >/dev/null 2>&1
   check_exact "no volume, compatibility profile: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
   unset NOVOL
+
+  # --upgrade --store-users on a volume that needed its root user: the opt-in found no MongoDB password to give the app a
+  # login under (store_user_credentials), so the repair that adds the root user gives the app its own login as well.
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""; MOCK_USERS=0; MONGO_APP_PASSWORD=""; MONGO_APP_USERNAME=""
+  out="$(FLAG_STORE_USERS=true ensure_mongo_root_user 2>&1; echo "APP=$MONGO_APP_USERNAME:$MONGO_APP_PASSWORD")"
+  app_pw="$(grep '^MONGO_APP_PASSWORD=' "$ENV_FILE" | cut -d= -f2)"
+  [[ "$app_pw" =~ ^[a-f0-9]{32}$ ]] && pass "--store-users with the root user repair: the app gets a MongoDB password" \
+    || fail "--store-users with the root user repair: the app gets a MongoDB password"
+  check_exact "and the login's name" "$(grep '^MONGO_APP_USERNAME=' "$ENV_FILE" | cut -d= -f2)" "pipeshub_app"
+  check "and Compose gets both from the shell" "$out" "APP=pipeshub_app:$app_pw"
+  [[ -n "$app_pw" && "$(sed "s/APP=pipeshub_app:$app_pw//" <<<"$out")" != *"$app_pw"* ]] && pass "without printing it" \
+    || fail "without printing it"
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""; MONGO_APP_PASSWORD=""; MONGO_APP_USERNAME=""
+  FLAG_STORE_USERS=false ensure_mongo_root_user >/dev/null 2>&1
+  check_exact "without --store-users the repair gives the app no login" "$(grep -c '^MONGO_APP_' "$ENV_FILE")" "0"
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1
@@ -3690,13 +3706,13 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   out="$( (set -e; HANG=1; run_qdrant_step vol 1.17.1 img) >/dev/null 2>&1; echo "rc=$?")"
   check_exact "a Qdrant that never answers still ends the step at its deadline" "$out" "rc=1"
   (( SECONDS - start <= 4 )) && pass "within the deadline, not the requests' own time" || fail "within the deadline, not the requests' own time"
-  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | head -1)"
+  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | sed -n 1p)"
   [[ -z "$past" ]] && pass "no wait between tries runs past the deadline" || fail "no wait between tries runs past the deadline ($past)"
   # Every request, checked against the time left when it was made: each must carry a timeout, of at most that (one
   # second of slack: the two readings of SECONDS can fall either side of a second boundary).
   requests="$(grep -c . "$ARGS")"
   bad="$(awk '{ t = ""; for (i = 1; i < NF; i++) if ($i == "timeout") t = $(i + 1); left = $NF; sub(/^left=/, "", left)
-                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | head -1)"
+                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | sed -n 1p)"
   (( requests > 1 )) && [[ -z "$bad" ]] && pass "each request is cut off at what is left of the step" \
     || fail "each request is cut off at what is left of the step (${requests} requests; ${bad:-none bad})"
   QDRANT_STEP_DEADLINE=""
@@ -3707,7 +3723,7 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
 echo "== The Qdrant walk runs after image verification and before anything starts =="
 (
   pull_pin="$(grep -n 'pin_release_images "\$_DO_PULL"' "$INNER_INSTALLER" | cut -d: -f1)"
-  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
   build_up="$(grep -n 'compose_up_with_mongo_heal "up --build"' "$INNER_INSTALLER" | cut -d: -f1)"
   walks="$(grep -n '^ *upgrade_qdrant_storage$' "$INNER_INSTALLER" | cut -d: -f1 | tr '\n' ' ')"
   set -- $walks
@@ -3858,7 +3874,11 @@ docker_shim() { # dir
     printf '  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n'
     printf '  "info "*) exit 0 ;;\n'
+    # DOCKER_SHIM_VOLUMES (unset: none, as a new install has) lists the volume names, without the project, that exist.
+    printf '  "volume inspect") for v in ${DOCKER_SHIM_VOLUMES:-}; do case "$3" in *"_$v") exit 0 ;; esac; done; exit 1 ;;\n'
     printf 'esac\n'
+    # DOCKER_SHIM_ENV (unset: nothing) names a file that gets the environment of the last `docker compose` call.
+    printf '[ -n "${DOCKER_SHIM_ENV:-}" ] && [ "$1" = compose ] && env >"$DOCKER_SHIM_ENV"\n'
     printf 'case " $* " in\n'
     printf '  *" image inspect "*ai.pipeshub.capabilities*) echo "${DOCKER_SHIM_CAPABILITIES-%s}"; exit 0 ;;\n' "$caps"
     printf '  *" image inspect "*|*" volume inspect "*|*" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;;\n'
@@ -3866,6 +3886,166 @@ docker_shim() { # dir
   } >"$1/bin/docker"
   chmod +x "$1/bin/docker"
 }
+
+echo "== The stores' own logins: a new install has them, an upgrade only with --store-users =="
+(
+  work="$TMP_ROOT/store-users"; mkdir -p "$work"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  val() { grep "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
+  run() { # volumes-that-exist args...: the installer, which must exit 0 for what the checks after it read to mean anything
+    local vols="$1" rc=0; shift
+    (cd "$work" && DOCKER_SHIM_VOLUMES="$vols" bash ./install.sh --yes --print-env-only "$@" >"$work/out.txt" 2>&1) || rc=$?
+    [[ "$rc" -eq 0 ]] || { fail "install.sh --print-env-only $* exits 0 (got $rc)"; tail -3 "$work/out.txt" | sed 's/^/        /'; }
+    return "$rc"
+  }
+  hex32() { [[ "$1" =~ ^[0-9a-f]{32}$ ]]; }
+  rm -f "$work/.env"
+  run "" && pass "a new install exits 0" || fail "a new install exits 0"
+  check_exact "a new install gives the app a MongoDB login of its own" "$(val MONGO_APP_USERNAME)" "pipeshub_app"
+  hex32 "$(val MONGO_APP_PASSWORD)" && pass "with a random password" || fail "with a random password"
+  [[ "$(val MONGO_APP_PASSWORD)" != "$(val MONGO_PASSWORD)" ]] && pass "not the administrator's" || fail "not the administrator's"
+  hex32 "$(val NEO4J_MIGRATOR_PASSWORD)" && pass "a Neo4j install gets a migrator login" || fail "a Neo4j install gets a migrator login"
+  check_exact "and no ArangoDB logins" "$(val ARANGO_APP_USERNAME)$(val ARANGO_APP_PASSWORD)$(val ARANGO_FENCER_PASSWORD)" ""
+  for k in MONGO_APP_PASSWORD NEO4J_MIGRATOR_PASSWORD; do
+    grep -qF "$(val "$k")" "$work/out.txt" && fail "$k is not printed" || pass "$k is not printed"
+  done
+  kept="$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)"
+  run "mongodb_data neo4j_data"
+  check_exact "a re-run keeps them" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "$kept"
+  run "mongodb_data neo4j_data" --reconfigure
+  check_exact "--reconfigure keeps them" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "$kept"
+  # An ArangoDB install: the app's login and the fencer.
+  rm -f "$work/.env"
+  (cd "$work" && DOCKER_SHIM_VOLUMES="" PIPESHUB_GRAPH_DB=arangodb bash ./install.sh --yes --print-env-only >"$work/out.txt" 2>&1) \
+    && pass "a new ArangoDB install exits 0" || fail "a new ArangoDB install exits 0"
+  check_exact "and is an ArangoDB install" "$(val DATA_STORE)" "arangodb"
+  check_exact "a new ArangoDB install gives the app a login of its own" "$(val ARANGO_APP_USERNAME)" "pipeshub_app"
+  hex32 "$(val ARANGO_APP_PASSWORD)" && hex32 "$(val ARANGO_FENCER_PASSWORD)" && pass "and a fencer, with random passwords" \
+    || fail "and a fencer, with random passwords"
+  check_exact "and no Neo4j migrator" "$(val NEO4J_MIGRATOR_PASSWORD)" ""
+  # An install from before the logins: its volumes exist, its .env has none.
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  printf "$base" >"$work/.env"
+  run "mongodb_data neo4j_data" && pass "an older install re-runs" || fail "an older install re-runs"
+  check_exact "it keeps the app on the administrator's login" "$(val MONGO_APP_USERNAME)$(val MONGO_APP_PASSWORD)$(val NEO4J_MIGRATOR_PASSWORD)" ""
+  check "and says how to change that" "$(cat "$work/out.txt")" "--upgrade --store-users"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "--store-users gives the app its MongoDB login" "$(val MONGO_APP_USERNAME)" "pipeshub_app"
+  hex32 "$(val MONGO_APP_PASSWORD)" && hex32 "$(val NEO4J_MIGRATOR_PASSWORD)" && pass "and the migrator's, with random passwords" \
+    || fail "and the migrator's, with random passwords"
+  check "and names the keys it wrote" "$(cat "$work/out.txt")" "Generated MONGO_APP_PASSWORD NEO4J_MIGRATOR_PASSWORD in"
+  check_exact "the administrator's password is unchanged" "$(val MONGO_PASSWORD)" "m"
+  kept="$(val MONGO_APP_PASSWORD)"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "a second --store-users keeps the password" "$(val MONGO_APP_PASSWORD)" "$kept"
+  check_exact "and writes each key once" "$(grep -c '^MONGO_APP_PASSWORD=' "$work/.env"):$(grep -c '^MONGO_APP_USERNAME=' "$work/.env")" "1:1"
+  # The opt-in file of an earlier release set only MONGO_APP_PASSWORD; the name it used is written beside it.
+  printf "${base}MONGO_APP_PASSWORD=handset\n" >"$work/.env"
+  run "mongodb_data neo4j_data"
+  check_exact "a saved app password gets the name pipeshub_app" "$(val MONGO_APP_USERNAME):$(val MONGO_APP_PASSWORD)" "pipeshub_app:handset"
+  # A saved value that needs quotes goes back into .env as it was, through the wizard's rewrite and an upgrade alike.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD='two words'\nNEO4J_MIGRATOR_PASSWORD='m two'\n" >"$work/.env"
+  run "mongodb_data neo4j_data" --reconfigure
+  check_exact "a quoted saved password survives --reconfigure" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "'two words':'m two'"
+  check_exact "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo "$MONGO_APP_PASSWORD"' _ "$work/.env" 2>/dev/null)" "two words"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "and --store-users" "$(val MONGO_APP_PASSWORD)" "'two words'"
+  # Compose prefers the exported value to --env-file's: an upgrade must hand it the value, not the quotes around it.
+  rm -f "$work/compose.env"
+  (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
+    bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
+  check_exact "an upgrade's Compose gets the saved passwords without their quotes" \
+    "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
+    "MONGO_APP_PASSWORD=two words;NEO4J_MIGRATOR_PASSWORD=m two;"
+  check_exact "while .env keeps them quoted" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "'two words':'m two'"
+  # Compose expands ${VAR} in an unquoted or double-quoted .env value and reads a single-quoted one literally: the
+  # exported value must be the one it would read.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD='\${MONGO_PASSWORD}x'\nNEO4J_MIGRATOR_PASSWORD=\"\${NEO4J_PASSWORD}_migration\"\n" >"$work/.env"
+  rm -f "$work/compose.env"
+  (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
+    bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
+  check_exact "an upgrade's Compose gets a saved \${VAR} reference expanded, and a single-quoted one as written" \
+    "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
+    'MONGO_APP_PASSWORD=${MONGO_PASSWORD}x;NEO4J_MIGRATOR_PASSWORD=n_migration;'
+  # Bash, which reads .env back and exports what it reads, expands a ~ at the start or after a colon; Compose reads it as
+  # written. The saved value goes into single quotes, which both read literally, so Compose gets its own reading.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=~\nNEO4J_MIGRATOR_PASSWORD=x:~\n" >"$work/.env"
+  rm -f "$work/compose.env"
+  (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
+    bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
+  check_exact "an upgrade's Compose gets a saved ~ as Compose reads it, not a home directory" \
+    "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
+    'MONGO_APP_PASSWORD=~;NEO4J_MIGRATOR_PASSWORD=x:~;'
+  check_exact "and .env holds it in single quotes" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "'~':'x:~'"
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=~\n" >"$work/.env"
+  run "mongodb_data neo4j_data" --reconfigure
+  check_exact "as --reconfigure writes it" "$(val MONGO_APP_PASSWORD)" "'~'"
+  check_exact "which sources as Compose reads it" "$(env -i HOME=/h bash -c 'set -a; . "$1" && echo "$MONGO_APP_PASSWORD"' _ "$work/.env" 2>/dev/null)" "~"
+  # A form the two read differently that no quoting makes alike ($$: Bash's process id, Compose's $) stops the run before
+  # any write, naming the key and never the value.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nNEO4J_MIGRATOR_PASSWORD=a\$\$b\n" >"$work/.env"
+  ec=0; (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" bash ./install.sh --yes --print-env-only >"$work/out.txt" 2>&1) || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a value the two read differently stops the run" || fail "a value the two read differently stops the run"
+  check "naming the key" "$(cat "$work/out.txt")" "NEO4J_MIGRATOR_PASSWORD in"
+  check_exact "and leaves it as it was" "$(val NEO4J_MIGRATOR_PASSWORD)" 'a$$b'
+  # A save cut short leaves .env as it was before the key that failed (persist_env_var puts the copy back), so each prefix
+  # of STORE_USER_ENV_KEYS is a state a failed --store-users can leave. A plain re-run must not end with a login's name
+  # saved without its password: mongodb-users and arango-users refuse to start on one, and the app with them. Each login
+  # ends with both its name and its password or with neither, on an ArangoDB install, from a re-run that exits 0.
+  eval "$(sed -n '/^STORE_USER_ENV_KEYS=(/,/)/p' "$work/install.sh")"
+  torn=""
+  for ((i = 1; i < ${#STORE_USER_ENV_KEYS[@]}; i++)); do
+    printf "${base/DATA_STORE=neo4j/DATA_STORE=arangodb}" >"$work/.env"
+    printf 'ARANGO_PASSWORD=a\n' >>"$work/.env"
+    for k in "${STORE_USER_ENV_KEYS[@]:0:i}"; do
+      case "$k" in *_USERNAME) echo "$k=pipeshub_app" ;; *) echo "$k=$(printf '%032d' "$i")" ;; esac >>"$work/.env"
+    done
+    run "mongodb_data arango_data" || torn+=" exit@$i"
+    [[ "$(val DATA_STORE)" == arangodb ]] || torn+=" store@$i"
+    for p in MONGO_APP ARANGO_APP; do
+      u="$(val "${p}_USERNAME")"; w="$(val "${p}_PASSWORD")"
+      [[ ( -n "$u" && -n "$w" ) || ( -z "$u" && -z "$w" ) ]] || torn+=" ${p}@$i"
+    done
+  done
+  check_exact "a save cut short after any key leaves each login whole after a re-run" "$torn" ""
+  # An .env from before DATA_STORE on an ArangoDB volume: the repair picks ArangoDB, and --store-users gives it its logins.
+  printf "${base/DATA_STORE=neo4j/ARANGO_PASSWORD=a}" >"$work/.env"
+  run "mongodb_data arango_data" --store-users
+  check_exact "an .env without DATA_STORE is repaired to ArangoDB" "$(val DATA_STORE)" "arangodb"
+  hex32 "$(val ARANGO_APP_PASSWORD)" && hex32 "$(val ARANGO_FENCER_PASSWORD)" && pass "and --store-users gives it the ArangoDB logins" \
+    || fail "and --store-users gives it the ArangoDB logins"
+  # An install whose MongoDB has no administrator password yet checks no login: no app login until it has one.
+  printf "${base/MONGO_PASSWORD=m/MONGO_PASSWORD=}" >"$work/.env"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "no app login while MongoDB has no administrator password" "$(val MONGO_APP_PASSWORD)" ""
+  # What Compose renders from these .env files.
+  if [[ -n "$REAL_DOCKER" ]] && "$REAL_DOCKER" compose version >/dev/null 2>&1; then
+    uri() { printf "$1" >"$work/r.env"; "$REAL_DOCKER" compose --env-file "$work/r.env" -f "$work/docker-compose.yml" config pipeshub-ai 2>/dev/null | sed -n 's/^ *MONGO_URI: //p'; }
+    req='SECRET_KEY=x\nREDIS_PASSWORD=r\nQDRANT_API_KEY=q\nKAFKA_PASSWORD=k\n'
+    check "without app logins the app signs in as the administrator" "$(uri "${req}MONGO_PASSWORD=m\n")" "mongodb://admin:m@mongodb"
+    check "with them, as its own login" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=a\n")" "mongodb://pipeshub_app:a@mongodb"
+    check "a password alone signs in as pipeshub_app" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_PASSWORD=a\n")" "mongodb://pipeshub_app:a@mongodb"
+    check "a name alone keeps the administrator" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_USERNAME=u\n")" "mongodb://admin:m@mongodb"
+    check "an external MONGO_URI still wins" "$(uri "${req}MONGO_URI=mongodb://ext\nMONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=a\n")" "mongodb://ext"
+    # The app's ArangoDB database is the one its config names (ARANGO_DB_NAME in backend/nodejs/apps/src/libs/enums/db.enum.ts,
+    # es), whatever .env says: arango-users grants that one, and the app is handed the same.
+    printf "${req}ARANGO_PASSWORD=a\nARANGO_APP_USERNAME=pipeshub_app\nARANGO_APP_PASSWORD=b\nARANGO_DB_NAME=customdb\n" >"$work/r.env"
+    dbs="$("$REAL_DOCKER" compose --env-file "$work/r.env" -f "$work/docker-compose.yml" --profile graph-arango config pipeshub-ai arango-users 2>/dev/null \
+      | awk '/^  [a-z0-9-]+:$/ { s = $1 } s == "arango-users:" && $1 == "PXH_DB:" { print "users=" $2 } s == "pipeshub-ai:" && $1 == "ARANGO_DB_NAME:" { print "app=" $2 }' \
+      | sort | tr '\n' ';')"
+    check_exact "arango-users grants the database the app uses, whatever ARANGO_DB_NAME says" "$dbs" "app=es;users=es;"
+    check_exact "and that is the app's own (db.enum.ts)" \
+      "$(sed -n "s/^export const ARANGO_DB_NAME = '\(.*\)';/\1/p" "$REPO_ROOT/backend/nodejs/apps/src/libs/enums/db.enum.ts")" "es"
+    # Compose's own reading of a ${VAR} reference in .env, which the installer's export above matches.
+    printf "${req}NEO4J_PASSWORD=n\nNEO4J_MIGRATOR_PASSWORD=\"\${NEO4J_PASSWORD}_migration\"\n" >"$work/r.env"
+    check_exact "Compose expands a \${VAR} reference in .env" \
+      "$("$REAL_DOCKER" compose --env-file "$work/r.env" -f "$work/docker-compose.yml" --profile graph-neo4j config neo4j-users 2>/dev/null | sed -n 's/^ *PXH_MIGRATOR_PW: //p')" "n_migration"
+  else
+    pass "the rendered MONGO_URI (skipped: no docker compose here)"
+  fi
+)
 
 echo "== Root wrapper: a standalone install has the helper scripts --ai-mode cpu runs =="
 (
@@ -3904,7 +4084,7 @@ EOF
   # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
   # pinned checksum, so no 5 GB file is needed. A docker stand-in answers the checks and refuses to pull, run or start
   # anything, so the install stops at the next step (the model volume's prefetch) with nothing started.
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | sed -n 1p)"
   models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
   real_sha="$(command -v sha256sum 2>/dev/null || true)"
   printf '#!/bin/sh\ncase "$1" in *.gguf) echo "%s  $1" ;; *) [ -n "%s" ] && exec "%s" "$1"; exec shasum -a 256 "$1" ;; esac\n' \
@@ -3940,6 +4120,28 @@ EOF
   check "with an error that names the file" "$out" "scripts/local-ai-model.sh from v9.9.9 is not a copy this script knows"
   [[ ! -x "$work/tampered/scripts/local-ai-model.sh" && ! -f "$work/tampered/.env" ]] \
     && pass "it is not made executable, and the installer never ran" || fail "it is not made executable, and the installer never ran"
+  # A refusal leaves a running install as it was: its host watcher runs the helper from this directory, by bash, so a
+  # rejected copy written there would run at the next request.
+  live="$work/live"; mkdir -p "$live/scripts" "$live/neo4j" "$live/seccomp"
+  for f in docker-compose.yml install.sh scripts/pipeshub-updater.sh scripts/local-ai-model.sh neo4j/memory-entrypoint.sh \
+           seccomp/qdrant-io-uring.json .env; do echo "live $f" >"$live/$f"; done
+  live_state() { (cd "$live" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$f: $(cat "$f")"; done); }
+  before="$(live_state)"
+  for refusal in TAMPER=pipeshub-updater.sh MISSING=pipeshub-updater.sh MISSING=qdrant-io-uring.json MISSING=install.sh; do
+    ec=0; env "$refusal" PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+      bash "$work/install.sh" --yes --print-env-only </dev/null >/dev/null 2>&1 || ec=$?
+    [[ "$ec" -ne 0 ]] && pass "$refusal stops the install" || fail "$refusal stops the install"
+    check_exact "$refusal leaves every file of the running install as it was, and nothing beside them" "$(live_state)" "$before"
+  done
+  # So does a target that no file can replace: Compose creates a missing bind-mount source as a directory.
+  rm "$live/neo4j/memory-entrypoint.sh"; mkdir "$live/neo4j/memory-entrypoint.sh"; before="$(live_state)"
+  ec=0; out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+    bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a directory in a file's place stops the install" || fail "a directory in a file's place stops the install"
+  check "naming it" "$out" "neo4j/memory-entrypoint.sh is a directory"
+  check_exact "with the running install as it was" "$(live_state)" "$before"
+  [[ -z "$(find "$dest" -maxdepth 1 -name '.download.*')" ]] && pass "a finished install leaves no download directory" \
+    || fail "a finished install leaves no download directory"
   # Every helper the installer names has a pinned copy in the wrapper, and this tree's copy is one of them.
   eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
   for f in $(installer_download_files "$INNER_INSTALLER"); do
@@ -4712,7 +4914,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   work="$TMP_ROOT/model-helper"; mkdir -p "$work/bin" "$work/scripts"
   cp "$COMPOSE_DIR/scripts/local-ai-model.sh" "$work/scripts/"
   helper="$work/scripts/local-ai-model.sh"
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | sed -n 1p)"
   printf '#!/bin/sh\ncase "$1" in *partial*|*.gguf) [ "$(head -c 7 "$1")" = weights ] && echo "%s  $1" || echo "0  $1" ;; esac\n' \
     "$pinned" >"$work/bin/sha256sum"
   cat >"$work/bin/curl" <<'STUB'
@@ -4776,7 +4978,7 @@ PY
     || fail "the local model server's entrypoint is read"
   starts() { # args: file content -> "started" or the refusal
     printf '%b' "$1" >"$work/key"
-    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | head -1
+    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | sed -n 1p
   }
   script="${script//exec \/app\/llama-server/echo started}"
   check_exact "a generated key starts the server" "$(starts '0123456789abcdef0123456789abcdef\n')" "started"
@@ -4845,7 +5047,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   CALLS="$TMP_ROOT/prefetch.calls"
   ai_mode_floor() { printf '%s' "${FLOOR:-}"; }
   # CHECK_RC: the model volume already holds every model (0) or not (1); FETCH_RC: the download worked (0) or not.
-  docker() { echo "$*" >>"$CALLS"; case "$*" in *--check*) return "${CHECK_RC:-1}" ;; *app.ai_mode.prefetch*) return "${FETCH_RC:-0}" ;; esac; }
+  docker() { echo "$*" >>"$CALLS"; case "$*" in *--check*) [[ -z "${CHECK_SAYS:-}" ]] || echo "$CHECK_SAYS" >&2; return "${CHECK_RC:-1}" ;; *app.ai_mode.prefetch*) return "${FETCH_RC:-0}" ;; esac; }
   run() { : >"$CALLS"; ( prefetch_private_models ) 2>&1; }
   for floor in "" cloud; do
     out="$(FLOOR="$floor"; run)"
@@ -4881,6 +5083,16 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check "the documented manual fetch is not held offline either" "$(cat "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" \
     "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'"
   check "the stop names the air-gapped route (HF_HOME copied into the volume)" "$out" "pf_pipeshub_hf_cache"
+  # The check loads Docling's models from the image; a damaged directory there is named when the install stops.
+  out="$(FLOOR=cpu; CHECK_RC=1; FETCH_RC=1; CHECK_SAYS="Docling's PDF models in the image's directory /opt/x did not load"; run)"
+  check "a failed fetch shows what the check found" "$out" "Docling's PDF models in the image's directory /opt/x did not load"
+  # Exit 3: Docling's models do not load and a fetch cannot fix it (the operator's directory, memory, a hung load).
+  out="$(FLOOR=cpu; CHECK_RC=3; FETCH_RC=0; CHECK_SAYS="Docling's PDF models in /mnt/d (DOCLING_ARTIFACTS_PATH) did not load within 600 seconds"; run)"
+  check_exact "a check that a fetch cannot fix fetches nothing" "$(grep -vc -- '--check' "$CALLS")" "0"
+  check "and stops the install" "$out" "DIE "
+  check "showing what the check found first" "$out" "Docling's PDF models in /mnt/d (DOCLING_ARTIFACTS_PATH) did not load within 600 seconds"
+  out="$(FLOOR=cpu; CHECK_RC=0; CHECK_SAYS="NOTE quiet"; run)"
+  check_exact "a passing check's output stays quiet" "$(grep -c 'NOTE quiet' <<<"$out")" "0"
   # Exit 2: the rest is in the volume but the saved embedding model could not be looked up (its store is down).
   out="$(FLOOR=cpu; CHECK_RC=2; run)"
   check_exact "unread settings: nothing is fetched (a fetch could not read them either)" "$(grep -vc -- '--check' "$CALLS")" "0"
@@ -4908,7 +5120,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   out="$(FLOOR=cpu; CHECK_RC=1; : >"$CALLS"; ( prefetch_private_models --build ) 2>&1)"
   check "--build reaches compose run" "$(cat "$CALLS")" "docker-entrypoint.sh --build -e HF_HUB_OFFLINE="
   env_only="$(grep -n '^if \$FLAG_PRINT_ENV_ONLY; then' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
-  first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
   [[ -n "$env_only" && -n "$first" && "$env_only" -lt "$first" ]] && pass "--print-env-only stops before any fetch" \
     || fail "--print-env-only stops before any fetch"
 )

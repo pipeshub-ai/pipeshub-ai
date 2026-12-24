@@ -9,7 +9,7 @@ from psycopg import errors as pg
 from db import vetted_harness
 from db.lib import fold
 
-from .conftest import run_migrate, start_migrate
+from .conftest import MIGRATE_TIMEOUT_S, run_migrate, start_migrate
 from .rls_fixture import ORG_A, ORG_B, uow
 
 BIGGER = ("points", "point_text", "point_groups", "group_members", "point_tombstones", "postings", "lexical_df_delta")
@@ -914,7 +914,7 @@ def test_the_upgrade_to_the_term_bounds_takes_its_locks_in_the_order_a_running_f
                 else:
                     raise AssertionError("the upgrade never waited for the fold")
             fold_tx.execute("DELETE FROM retrieval.lexical_term_delta WHERE org_id = %s", (ORG_A,))   # then FOLD_TERMS: no deadlock
-        out, _ = proc.communicate(timeout=120)
+        out, _ = proc.communicate(timeout=MIGRATE_TIMEOUT_S)
         assert proc.returncode == 0, out
     finally:
         if proc is not None and proc.poll() is None:      # a failure anywhere above: the upgrade never outlives the test
@@ -1185,6 +1185,35 @@ def test_downgrading_the_tie_order_restores_the_previous_search_and_an_upgrade_b
     assert r.returncode == 0, r.stdout
     assert state() == (1, 1, True, True, True, 0)
     assert [r[0] for r in search(cluster, name, ORG_A, (5,), leg=1)] == [sks[-1]]
+
+
+def test_downgrading_the_said_time_column_drops_it_and_its_index_and_an_upgrade_adds_them_again(rdb):
+    """retrieval_0014 adds ``points.said_at`` (a memory part's said time) and a partial index on it, on every leaf: a downgrade removes both
+    with no catalog violation, and an upgrade from there adds them again, with a value written after it read back."""
+    cluster, name = rdb
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def state() -> tuple:
+        with cluster.admin(name) as a:
+            return (a.execute("SELECT count(*) FROM pg_attribute WHERE attrelid = 'retrieval.points'::regclass AND attname = 'said_at' "
+                              "AND NOT attisdropped").fetchone()[0],
+                    a.execute("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'retrieval'::regnamespace "
+                              "AND c.relname LIKE 'points%%' AND i.indisvalid AND pg_get_indexdef(i.indexrelid) LIKE '%%partition_key, said_at)%%'").fetchone()[0],
+                    a.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0])
+
+    with_index = state()
+    assert with_index[0] == 1 and with_index[1] > 1 and with_index[2] == 0          # the parent's index and one per leaf
+    r = run_migrate(url, "downgrade", "retrieval_0013", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    assert state() == (0, 0, 0)
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert state() == with_index
+    adopt(cluster, name, ORG_A)
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        put(c, ORG_A, "00000000-0000-0000-0000-0000000000c1")
+        c.execute("UPDATE retrieval.points SET said_at = 1767225600000 WHERE point_id = '00000000-0000-0000-0000-0000000000c1'")
+        assert c.execute("SELECT said_at FROM retrieval.points WHERE said_at >= 1767225600000").fetchall() == [(1767225600000,)]
 
 
 def test_a_space_check_is_written_and_read_by_its_own_org_only_and_the_lock_classes_are_registered(rdb):

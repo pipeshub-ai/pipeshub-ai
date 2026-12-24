@@ -274,6 +274,37 @@ async def test_a_hung_observer_is_cut_off_and_the_next_still_runs(guard, caplog,
     assert line.levelno == logging.WARNING
 
 
+def _cold_report() -> VectorDBMemoryReport:
+    from app.services.vector_db.models import CollectionMemoryFootprint
+    from app.services.vector_db.qdrant.memory_sizing import STATUS_LAYOUT_COLD
+
+    cold = CollectionMemoryFootprint(
+        name="records", points=3_670_000, quantization="turbo", always_ram=False,
+        quantized_vectors_bytes=1_409_280_000, hnsw_bytes=293_600_000, sparse_index_bytes=0, payload_index_bytes=0,
+        cold_hot_path=("hnsw", "quantized"), cold_hot_path_bytes=1_409_280_000 + 293_600_000,
+    )
+    report = _report(STATUS_LAYOUT_COLD, index_gib=1.6)
+    report.collections = [cold]
+    return report
+
+
+def test_a_cold_working_set_warns_once_at_start_up_and_names_the_fix(guard, caplog) -> None:
+    for _ in range(3):
+        guard.observe(_cold_report())
+    (warning,) = _events(caplog, "vector_db.layout_cold_hot_path")
+    assert warning.levelno == logging.WARNING
+    fields = log_record_fields(warning)
+    assert fields["collections"] == "records:hnsw+quantized"
+    assert fields["cold_bytes"] == 1_409_280_000 + 293_600_000
+    assert "VECTOR_MEMORY_QUANTIZED=pinned" in fields["fix"] and "1.19" in fields["fix"]
+    # Plan mode only logs: the fix must not promise a rewrite there.
+    assert "VECTOR_STORAGE_AUTOTUNE=auto" in fields["fix"] and "not off" not in fields["fix"]
+    # Not a shortfall: the limit holds the working set, it is the layout that reads it from disk.
+    assert not _events(caplog, "vector_db.memory_insufficient")
+    guard.observe(_report(STATUS_OK, available_gib=16))
+    assert len(_events(caplog, "vector_db.layout_hot_path_warm")) == 1
+
+
 def test_short_for_writes_warns_once_and_names_the_cap(guard, caplog) -> None:
     for _ in range(3):
         guard.observe(_report(STATUS_OK, index_gib=1.5, available_gib=4, write_status=STATUS_INSUFFICIENT,

@@ -28,6 +28,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     MIN_INDEX_BYTES_TO_WARN,
     RECOMMEND_SEGMENT_CAP,
     STATUS_INSUFFICIENT,
+    STATUS_LAYOUT_COLD,
     STATUS_OK,
     STATUS_UNKNOWN,
 )
@@ -58,6 +59,15 @@ JOB_NAME = "vector_db_memory"
 LIMIT_ENV = "QDRANT_MEMORY_LIMIT"
 HELM_LIMIT_VALUE = "qdrant.resources.limits.memory"
 SIZING_DOC = "docs/deployment/vector-db-sizing.md"
+# Says when the autotuner acts rather than promising it will: an operator may have placed the copy cold, turned the
+# autotuner off or to plan, or run a Qdrant older than 1.19, which has no tiers.
+AUTOTUNE_FIX = (
+    "on Qdrant 1.19+ with QDRANT_MEMORY_LIMIT set, VECTOR_STORAGE_AUTOTUNE=auto (the default; plan only logs) and "
+    "no VECTOR_MEMORY_* tier or preset chosen, the layout autotuner pins a TurboQuant or binary copy and caches the "
+    "graph once they fit; to place "
+    "them yourself on 1.19+, set VECTOR_MEMORY_QUANTIZED=pinned, VECTOR_MEMORY_HNSW=cached and "
+    "VECTOR_STORAGE_RECONCILE_ENABLED=true"
+)
 SEGMENT_CAP_ENV = "QDRANT_MAX_SEGMENT_SIZE_KB"
 
 _GIB = 1024**3
@@ -98,6 +108,7 @@ class MemoryGuardrail:
         # The same for writing (search plus the page cache of the largest merge), announced on its own.
         self._write_state: str | None = None
         self._unknown_hinted = False
+        self._cold_warned = False
         self._failing = False
         self.unsupported = False
 
@@ -127,7 +138,7 @@ class MemoryGuardrail:
             recommendation=report.recommendation,
         )
         self._observe_writing(report)
-
+        self._observe_layout(report)
         if report.status == STATUS_INSUFFICIENT:
             if self._state != STATUS_INSUFFICIENT:
                 log_event(
@@ -145,7 +156,7 @@ class MemoryGuardrail:
                     docs=SIZING_DOC,
                 )
             self._state = STATUS_INSUFFICIENT
-        elif report.status == STATUS_OK:
+        elif report.status in (STATUS_OK, STATUS_LAYOUT_COLD):
             if self._state == STATUS_INSUFFICIENT:
                 log_event(
                     self._logger, "vector_db.memory_recovered",
@@ -168,6 +179,26 @@ class MemoryGuardrail:
                     docs=SIZING_DOC,
                 )
                 self._unknown_hinted = True
+
+    def _observe_layout(self, report: VectorDBMemoryReport) -> None:
+        """One WARNING when a collection's quantized copy or graph is first seen cold (the first report runs at
+        start-up), one INFO when none is any more."""
+        cold = [fp for fp in report.collections if fp.cold_hot_path]
+        if cold and not self._cold_warned:
+            log_event(
+                self._logger, "vector_db.layout_cold_hot_path", level=logging.WARNING,
+                store=self._store,
+                collections=",".join(f"{fp.name}:{'+'.join(fp.cold_hot_path)}" for fp in cold),
+                cold_bytes=report.cold_hot_path_bytes,
+                cold_gib=_gib(report.cold_hot_path_bytes),
+                needed_gib=_gib(report.needed_bytes),
+                available_gib=_gib(report.available_bytes),
+                fix=AUTOTUNE_FIX,
+                docs=SIZING_DOC,
+            )
+        elif not cold and self._cold_warned:
+            log_event(self._logger, "vector_db.layout_hot_path_warm", store=self._store)
+        self._cold_warned = bool(cold)
 
     def _observe_writing(self, report: VectorDBMemoryReport) -> None:
         """Warn once when indexing would not fit (search fits or not), and say when it does again."""

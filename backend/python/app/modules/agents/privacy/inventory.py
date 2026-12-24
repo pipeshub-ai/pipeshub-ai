@@ -4,13 +4,14 @@ relates to an answer's label.
 A model call is found statically (`scan_model_calls`): a call of `ainvoke`,
 `astream`, `abatch`, `agenerate`, `complete`, `complete_structured`,
 `invoke_with_structured_output_and_reflection`, `images.generate`,
-`images.edit` or `get_llm_gateway().invoke`. Every file with one is listed in
+`images.edit` or `get_llm_gateway().invoke`, under `app/` and `harness_core/` (where
+the agent loop's kernel and transports live). Every file with one is listed in
 `MODEL_CALL_SITES` with its class and how many calls it holds, so a new call
 anywhere fails the inventory test until someone classifies it. At run time the
 LangChain tripwire is the backstop for a call this list got wrong.
 
 `SCOPED_SITES` are the calls that do not go through a request's transports and
-so open a `model_call_scope` of their own; the test checks the scope is there.
+so open a `model_call_scope` of their own.
 """
 
 from __future__ import annotations
@@ -37,7 +38,9 @@ class SiteClass(StrEnum):
     HELPER = "helper"
     # Runs after the answer's label is final; reported, never labelled.
     AFTER_LABEL = "after_label"
-    # Never runs inside a chat request: indexing, parsing, health, other routes, evals.
+    # Runs inside an agent harness run, whose answer is labelled from the run's journal (`app/harness/labels.py`).
+    HARNESS = "harness"
+    # Never runs inside a chat request: indexing, parsing, health, other routes, evals, test support.
     NOT_CHAT = "not_chat"
     # The method name matches, but it is not a model call.
     NOT_MODEL = "not_model"
@@ -51,24 +54,28 @@ class Site:
 
 
 MODEL_CALL_SITES: Final[dict[str, Site]] = {
-    # The agent loop and the request's transports.
-    "app/agent_loop_lib/agent/__init__.py": Site(SiteClass.REGISTRY, 1, "Agent.step, the main loop and every child"),
-    "app/agent_loop_lib/models/transport.py": Site(SiteClass.REGISTRY, 2, "Model over a registry transport"),
+    # The agent loop and the request's transports. The kernel and transports live in `harness_core`; their
+    # `app/agent_loop_lib` paths are import shims.
+    "harness_core/kernel/agent/__init__.py": Site(SiteClass.REGISTRY, 1, "Agent.step, the main loop and every child"),
+    "harness_core/models/transport_model.py": Site(SiteClass.REGISTRY, 2, "Model over a registry transport"),
     "app/agent_loop_lib/hooks/middleware/builtin/auto_compact.py": Site(SiteClass.REGISTRY, 1, "auto-compaction"),
     "app/agent_loop_lib/modules/pipeline/critic/plan_critic.py": Site(SiteClass.REGISTRY, 1, "critique_plan"),
     "app/agent_loop_lib/modules/pipeline/critic/result_critic.py": Site(SiteClass.REGISTRY, 1, "verify_result"),
     "app/agent_loop_lib/modules/pipeline/planner/default.py": Site(SiteClass.REGISTRY, 1, "create_plan"),
     "app/agent_loop_lib/modules/pipeline/planner/plan_ahead.py": Site(SiteClass.REGISTRY, 1, "plan ahead"),
     "app/agent_loop_lib/modules/pipeline/planner/replanner.py": Site(SiteClass.REGISTRY, 1, "replan"),
-    "app/agent_loop_lib/transport/anthropic.py": Site(SiteClass.TRANSPORT, 2, "direct SDK transport"),
-    "app/agent_loop_lib/transport/gemini.py": Site(SiteClass.TRANSPORT, 1, "direct SDK transport"),
-    "app/agent_loop_lib/transport/opik_tracing.py": Site(SiteClass.TRANSPORT, 2, "tracing wrapper"),
-    "app/agent_loop_lib/transport/registry.py": Site(SiteClass.TRANSPORT, 1, "registry helper"),
+    "harness_core/models/transports/anthropic.py": Site(SiteClass.TRANSPORT, 2, "direct SDK transport"),
+    "harness_core/models/transports/gemini.py": Site(SiteClass.TRANSPORT, 1, "direct SDK transport"),
+    "harness_core/models/transports/opik_tracing.py": Site(SiteClass.TRANSPORT, 2, "tracing wrapper"),
+    "harness_core/models/transports/registry.py": Site(SiteClass.TRANSPORT, 1, "registry helper"),
     "app/agents/agent_loop/cancellation_transport.py": Site(SiteClass.TRANSPORT, 2, "cancellation wrapper"),
     "app/agents/agent_loop/image_guard.py": Site(SiteClass.TRANSPORT, 2, "image cap wrapper"),
     "app/agents/agent_loop/langchain_transport.py": Site(SiteClass.TRANSPORT, 4, "LangChain transport"),
     "app/agents/agent_loop/model_call_interceptor.py": Site(
         SiteClass.TRANSPORT, 2, "interceptor wrapper, inside the label wrapper: a call it answers is observed too",
+    ),
+    "app/agents/agent_loop/text_tool_calls.py": Site(
+        SiteClass.TRANSPORT, 2, "Private mode's text tool-call wrapper, inside the label wrapper",
     ),
     "app/agents/agent_loop/output_cap_transport.py": Site(SiteClass.TRANSPORT, 2, "output cap wrapper"),
     "app/agents/agent_loop/usage_transport.py": Site(SiteClass.TRANSPORT, 2, "usage wrapper"),
@@ -77,13 +84,28 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     # Calls made inside a chat request outside its transports.
     "app/modules/named_entities/linking/verifier.py": Site(SiteClass.SCOPED, 1, "entity verifier, inside a tool"),
     "app/utils/pattern_match.py": Site(SiteClass.SCOPED, 1, "grep generation, inside the search tool"),
-    "app/utils/concept_table_search.py": Site(SiteClass.SCOPED, 1, "concept extraction, inside table discovery"),
     "app/utils/streaming.py": Site(SiteClass.HELPER, 5, "no-tools answer and structured output helpers"),
-    "app/services/llm_gateway/gateway.py": Site(SiteClass.HELPER, 1, "the gateway the streaming helpers call"),
+    "app/services/llm_gateway/gateway.py": Site(
+        SiteClass.HELPER, 2, "the gateway the streaming helpers call, and its breaker probe (fixed text)",
+    ),
     "app/utils/aimodels.py": Site(SiteClass.HELPER, 2, "image adapters; the image tool scopes them"),
     "app/agent_loop_lib/modules/providers/skills/extractor.py": Site(
         SiteClass.AFTER_LABEL, 1, "skill learning after the run (off by default)",
     ),
+    "app/modules/retrieval/record_query/judge.py": Site(SiteClass.SCOPED, 1, "find_records' possible-match judge"),
+    # An agent harness run's own calls.
+    "app/harness/run_chat_model.py": Site(SiteClass.HARNESS, 2, "the run's model, for the legacy tools' helpers"),
+    "app/harness/assembly/followups.py": Site(SiteClass.HARNESS, 1, "suggested next questions, after the answer"),
+    "app/harness/assembly/memory_extraction.py": Site(
+        SiteClass.HARNESS, 1, "memories proposed from the person's own message, after the answer",
+    ),
+    "harness_core/budget/metered.py": Site(SiteClass.HARNESS, 3, "a run's calls, charged to its ledger account"),
+    "harness_core/models/transports/admitted.py": Site(SiteClass.HARNESS, 2, "a run's calls, after its provider slot"),
+    "harness_core/kernel/durable/adapters.py": Site(SiteClass.HARNESS, 1, "the durable kernel's model port"),
+    "harness_core/context/compaction.py": Site(SiteClass.HARNESS, 1, "a run's context compaction"),
+    "harness_core/context/quarantine.py": Site(SiteClass.HARNESS, 1, "the quarantined summarizer, no tools"),
+    "harness_core/engines/durable/wrap_up.py": Site(SiteClass.HARNESS, 1, "an engine run's wrap-up answer"),
+    "harness_core/gateway/model_gateway.py": Site(SiteClass.HARNESS, 1, "the model gateway coding engines call"),
     # Not part of a chat request.
     "app/agent_loop_lib/eval/rubric.py": Site(SiteClass.NOT_CHAT, 1, "evals"),
     "app/agent_loop_lib/tools/builtin/coordination/route_task.py": Site(
@@ -92,13 +114,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/api/routes/health.py": Site(SiteClass.NOT_CHAT, 2, "health probes"),
     "app/api/routes/search.py": Site(SiteClass.NOT_CHAT, 2, "the knowledge search page"),
     "app/connectors/sources/demo/harness/answer_judge.py": Site(SiteClass.NOT_CHAT, 1, "demo data harness"),
-    "app/modules/derive_relations/implicit_relations/step3_llm.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
     "app/modules/entity_resolution/resolver.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
-    "app/modules/knowledge/concepts/dedup.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
-    "app/modules/knowledge/step0_base.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
-    "app/modules/knowledge/step1_queries.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
-    "app/modules/knowledge/step3_filter.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
-    "app/modules/knowledge/step4_extract.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
     "app/modules/named_entities/resolution.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
     "app/modules/named_entities/strategies/agent/transport.py": Site(SiteClass.NOT_CHAT, 2, "indexing"),
     "app/modules/named_entities/strategies/single_call.py": Site(SiteClass.NOT_CHAT, 3, "indexing"),
@@ -110,12 +126,19 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/utils/indexing_helpers.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
     "app/utils/query_decompose.py": Site(SiteClass.NOT_CHAT, 2, "not imported by any service"),
     "app/utils/record_extract.py": Site(SiteClass.NOT_CHAT, 1, "the records extract route"),
-    "app/utils/table_enrichment.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
+    "app/utils/table_enrichment.py": Site(SiteClass.NOT_CHAT, 3, "indexing and parsing"),
+    "app/harness/testing_adapters.py": Site(SiteClass.NOT_CHAT, 4, "test support: nothing in the product imports it"),
+    "harness_core/testing/cassette.py": Site(SiteClass.NOT_CHAT, 2, "test support: nothing in the product imports it"),
+    "harness_core/testing/engines/gateway_model.py": Site(
+        SiteClass.NOT_CHAT, 1, "test support: nothing in the product imports it",
+    ),
     # The Linear API client's paginator is called `complete`.
-    "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 10, "Linear API pagination"),
+    "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 8, "Linear API pagination"),
+    "app/ee/permission_sync/linear.py": Site(SiteClass.NOT_MODEL, 2, "Linear API pagination"),
     "app/connectors/sources/linear/source_reconciler.py": Site(SiteClass.NOT_MODEL, 1, "Linear API pagination"),
     # docling_models.complete(directory, mode) checks that the model files are on disk; it sends nothing anywhere.
     "app/modules/parsers/pdf/docling_processor.py": Site(SiteClass.NOT_MODEL, 1, "a check that the Docling model files exist"),
+    "app/ai_mode/prefetch.py": Site(SiteClass.NOT_MODEL, 2, "the same check, for the prefetch --check command"),
 }
 
 
@@ -135,8 +158,8 @@ SCOPED_SITES: Final[dict[str, ScopedSite]] = {
     "app/utils/pattern_match.py": ScopedSite(
         "grep_generation", CallKind.INSIDE_TOOL, "given the tool query and the asker's words only",
     ),
-    "app/utils/concept_table_search.py": ScopedSite(
-        "concept_extraction", CallKind.INSIDE_TOOL, "given the tool query and phrases already searched",
+    "app/modules/retrieval/record_query/judge.py": ScopedSite(
+        "record_judge", CallKind.INSIDE_TOOL, "the judge names every candidate it reads, pruned ones too",
     ),
     "app/agents/actions/image_generator/image_generator.py": ScopedSite(
         "image_generation", CallKind.INSIDE_TOOL, "a model-written prompt; an edit's source image is read through the registry",
@@ -220,7 +243,9 @@ def _is_model_call(node: ast.Call) -> bool:
     )
 
 
-def scan_model_calls(root: Path, *, include: tuple[str, ...] = ("app",), exclude: tuple[str, ...] = ()) -> dict[str, int]:
+def scan_model_calls(
+    root: Path, *, include: tuple[str, ...] = ("app", "harness_core"), exclude: tuple[str, ...] = (),
+) -> dict[str, int]:
     """`{path relative to root: number of model calls}` for every file under
     `root/include` with at least one, skipping paths that start with an `exclude` prefix."""
     found: dict[str, int] = {}

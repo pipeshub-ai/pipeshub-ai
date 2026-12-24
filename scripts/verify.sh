@@ -153,9 +153,21 @@ run shell "eks install profile tests" \
   'exists deployment/helm/tests/aws_install_profile_test.sh' \
   bash deployment/helm/tests/aws_install_profile_test.sh
 
+run shell "kind setup keeps data tests" \
+  'exists deployment/helm/tests/kind_setup_data_test.sh' \
+  bash deployment/helm/tests/kind_setup_data_test.sh
+
+run shell "eks deploy safety tests" \
+  'exists deployment/helm/tests/test_eks_deploy_safety.py' \
+  python3 -m unittest discover -s deployment/helm/tests -p test_eks_deploy_safety.py
+
 run shell "release tooling tests" \
   'exists deployment/docker-compose/tests/release_tooling_test.sh' \
   bash deployment/docker-compose/tests/release_tooling_test.sh
+
+run shell "platform template tests" \
+  'exists deployment/platforms/tests/test_platform_templates.py && have python3 && python3 -c "import yaml" || { echo "needs python3 with PyYAML"; false; }' \
+  python3 -B -m unittest discover -s deployment/platforms/tests
 
 run shell "document-store move script tests" \
   'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \
@@ -191,6 +203,11 @@ run python "edition guard" \
 run python "journey registry coverage" \
   'exists scripts/journey_matrix.py && have python3' \
   bash -c "python3 -I -m unittest discover -s scripts -p 'test_journey_matrix.py' && python3 -I scripts/journey_matrix.py --check && python3 -I scripts/owner_shape.py --check"
+
+# The security gate's own logic (scripts/security/gate.py): pinned downloads, hash checks, the part verdicts.
+run python "security gate" \
+  'exists scripts/security/gate.py && have python3' \
+  bash -c "python3 -I -m unittest discover -s scripts/security -p 'test_*.py'"
 
 run python "python unit tests" \
   "exists backend/python/tests/unit && have $PY && has_pytest $PY" \

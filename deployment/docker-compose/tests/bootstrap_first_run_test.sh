@@ -457,8 +457,8 @@ if grep -q '"email":"alice@acme-demo.example"' "$CURL_LOG" && grep -q '"email":"
 else
   fail "personas carry fixture emails, full names and the starting password"
 fi
-users_line="$(grep -n 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG" | head -1 | cut -d: -f1)"
-conn_line="$(grep -n 'METHOD=POST PATH=/api/v1/connectors/' "$CURL_LOG" | head -1 | cut -d: -f1)"
+users_line="$(grep -n 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG" | sed -n 1p | cut -d: -f1)"
+conn_line="$(grep -n 'METHOD=POST PATH=/api/v1/connectors/' "$CURL_LOG" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$users_line" && -n "$conn_line" && "$users_line" -lt "$conn_line" ]]; then
   pass "personas created before the connector sync"
 else

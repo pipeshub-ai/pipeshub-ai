@@ -244,7 +244,7 @@ async def mark_sent(
     """
     marked: list[str] = []
     for record_id in dict.fromkeys(record_ids):
-        record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+        record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
         if not record or org_of(record) != org_id or record.get("connectorName") != Connectors.ATTACHMENTS.value:
             continue
         if AWAITING_SEND_FIELD not in record:

@@ -148,6 +148,20 @@ describe('scripts/remove-plugin-deps.mjs', () => {
     });
   });
 
+  it('an optional peer does not keep a removed package in the lockfile; a required one does', () => {
+    plugin('other');
+    const removedWithPeer = (optional: boolean): string[] => {
+      const lock = json('package-lock.json');
+      const express = lock.packages['node_modules/express'];
+      express.peerDependencies = { 'meter-lib': '^1' };
+      express.peerDependenciesMeta = { 'meter-lib': { optional } };
+      writeFileSync(file('package-lock.json'), `${JSON.stringify(lock, null, 2)}\n`);
+      return run('--dry-run').removedFromLock;
+    };
+    expect(removedWithPeer(true)).to.include('node_modules/meter-lib');
+    expect(removedWithPeer(false)).to.not.include('node_modules/meter-lib');
+  });
+
   it('removes a shared package once every plug-in that lists it is gone', () => {
     const result = run();
     expect(result.removedPlugins).to.deep.equal(['meter', 'other']);
@@ -221,10 +235,15 @@ describe('scripts/remove-plugin-deps.mjs', () => {
       const lock = JSON.parse(
         readFileSync(join(APP, 'package-lock.json'), 'utf8'),
       ).packages;
+      // OpenTelemetry packages another feature declares for itself stay: only the ones telemetry brought must go.
+      const ownOtel = Object.keys(declared.dependencies).some((name) =>
+        name.startsWith('@opentelemetry/'),
+      );
+      const gone = ownOtel
+        ? /node_modules\/prom-client$/
+        : /node_modules\/(prom-client|@opentelemetry\/[^/]+)$/;
       const left = Object.keys(lock).filter(
-        (path) =>
-          !result.removedFromLock.includes(path) &&
-          /node_modules\/(prom-client|@opentelemetry\/[^/]+)$/.test(path),
+        (path) => !result.removedFromLock.includes(path) && gone.test(path),
       );
       expect(left).to.deep.equal([]);
     });

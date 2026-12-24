@@ -25,6 +25,9 @@ export const TURN_LABELS_FEATURE = 'turn_labels';
 /** A larger set is recorded as unknown (P3.5's bound; the label's schema). */
 export const MAX_LABEL_SOURCES = 2000;
 
+/** A larger set of memory holders is recorded as unknown (ADR-MEM-06 E4's reference cap; the label's schema). */
+export const MAX_LABEL_MEMORIES = 500;
+
 /** Foreign runs one admission checks at most, newest first; older ones stay stubs. */
 export const MAX_VISIBLE_RUNS = 100;
 
@@ -74,13 +77,15 @@ export function joinLabels(
 ): TurnLabel {
   const integrity = joinIntegrity(labels);
   const sources = new Map<string, CheckedSource>();
+  const memories = new Set<string>();
   for (const label of labels) {
     if (!label?.complete) {
       return withIntegrity(unknown(), integrity);
     }
     for (const source of label.sources) sources.set(sourceKey(source), source);
+    for (const memoryId of label.memories ?? []) memories.add(memoryId);
   }
-  if (sources.size > MAX_LABEL_SOURCES)
+  if (sources.size > MAX_LABEL_SOURCES || memories.size > MAX_LABEL_MEMORIES)
     return withIntegrity(unknown(), integrity);
   return withIntegrity(
     {
@@ -88,9 +93,25 @@ export function joinLabels(
       sources: [...sources.entries()]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([, source]) => source),
+      ...(memories.size > 0 ? { memories: [...memories].sort() } : {}),
     },
     integrity,
   );
+}
+
+/**
+ * `label` with `memoryIds` added to its memory holders (ADR-MEM-06 E4), its sources and integrity unchanged. Unknown
+ * stays unknown; past the cap it becomes unknown.
+ */
+export function withMemories(
+  label: TurnLabel | null,
+  memoryIds: readonly string[],
+): TurnLabel | null {
+  if (label === null || memoryIds.length === 0 || !label.complete) return label;
+  const memories = new Set([...(label.memories ?? []), ...memoryIds]);
+  if (memories.size > MAX_LABEL_MEMORIES)
+    return withIntegrity(unknown(), label.integrity);
+  return { ...label, memories: [...memories].sort() };
 }
 
 /**
@@ -121,6 +142,58 @@ const REPOSITORY_FETCHED_EVENT = 'x.pipeshub.repository.fetched';
 
 type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
+const SPEC_PINNED_EVENT = 'run.spec_pinned';
+const MEMORY_RECALLED_EVENT = 'x.pipeshub.memory.recalled';
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+const ids = (values: unknown, field?: string): string[] =>
+  Array.isArray(values)
+    ? (values as unknown[])
+        .map((value) => (field === undefined ? value : record(value)?.[field]))
+        .filter((id): id is string => typeof id === 'string' && id !== '')
+    : [];
+
+/**
+ * The kept memories whose text could have reached the run's model, from its own journal (ADR-MEM-06 E4): those its
+ * pinned spec names, those its worker says it rendered (`x.pipeshub.memory.recalled`), and those its recall tool handed
+ * over (`skillLabels` entries naming a `memory`). Pinned ones count even when the worker left some out: a holder too many
+ * only hides an answer from readers, one too few would show it.
+ */
+export function memoryHolders(
+  events: readonly RunEvent[],
+  runId: string,
+): string[] {
+  const found = new Set<string>();
+  for (const event of events) {
+    if (event.runId !== runId) continue;
+    const data = event.data;
+    switch (event.type) {
+      case SPEC_PINNED_EVENT: {
+        const pin = record(
+          record(
+            record(record(data?.['spec'])?.['extensions'])?.['x.pipeshub'],
+          )?.['memory'],
+        );
+        for (const id of ids(pin?.['recalled'])) found.add(id);
+        break;
+      }
+      case MEMORY_RECALLED_EVENT:
+        for (const id of ids(data?.['entries'], 'memoryId')) found.add(id);
+        break;
+      case CITATIONS_EVENT:
+        for (const id of ids(data?.['skillLabels'], 'memory')) found.add(id);
+        break;
+      default:
+        break;
+    }
+  }
+  return [...found].sort();
+}
+
 /** The own-work label the worker pinned on the run's answer; null when it pinned none. */
 export function ownWorkLabel(
   events: readonly RunEvent[],
@@ -134,6 +207,13 @@ export function ownWorkLabel(
   if (!readOutsideContent(events, runId)) return label;
   return { ...(label ?? unknown()), integrity: 'external' };
 }
+
+/** The run's own part of its turn's label: its own work, and the memories that reached its model (`memoryHolders`). */
+export const runLabel = (
+  events: readonly RunEvent[],
+  runId: string,
+): TurnLabel | null =>
+  withMemories(ownWorkLabel(events, runId), memoryHolders(events, runId));
 
 /**
  * Defence in depth for SEC-B-05: what the run's own journal shows an outsider

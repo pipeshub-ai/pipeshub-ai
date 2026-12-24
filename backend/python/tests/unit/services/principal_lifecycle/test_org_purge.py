@@ -95,6 +95,10 @@ class Graph:
         self.calls.append("graph_page")
         return self.pages.pop(0) if self.pages else 0
 
+    async def purge_deletion_log(self, org_id) -> int:
+        self.calls.append("deletion_log_purge")
+        return 0
+
     async def count_org_nodes(self, org_id) -> int:
         return self.nodes_left
 
@@ -319,8 +323,10 @@ async def test_order_graph_last(tmp_path, vectors) -> None:
     result = await purge_org(deps, "o1", dry_run=False)
     assert result["state"] == "done" and result["graphRemoved"] == 8 and result["graph"] == 0
     assert order == ["kb_mark", "kb_delete", "kb_release", "paid", "kv"]
+    # a delete after the graph step must not leave rows of an org nothing lists again
+    assert graph.calls[-1] == "deletion_log_purge" and graph.calls.count("deletion_log_purge") == 1
     assert vectors["deleted"] == 1
-    assert graph.calls[-4:] == ["in_flight", "graph_page", "graph_page", "graph_page"]
+    assert graph.calls[-5:-1] == ["in_flight", "graph_page", "graph_page", "graph_page"]
 
 
 @pytest.mark.asyncio
@@ -691,3 +697,25 @@ async def test_an_erase_removes_the_record_index_documents_and_is_done_only_when
         assert (result["state"], result["reason"], result["vector"]) == ("busy", "residual", late)
     else:
         assert result["state"] == "done" and store.docs["o1"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_orgs_version_time_lanes_go_before_its_connectors(tmp_path, monkeypatch) -> None:
+    """The demand lanes of the org's connectors (ids of records waiting for a version-time read) are dropped first, also
+    for connectors already being deleted and when the graph sweep takes the connectors; never the knowledge bases'."""
+    from app.services.principal_lifecycle import org_purge
+
+    apps = [{"_key": "c1", "type": "Drive"}, {"_key": "c2", "type": "Jira", "status": "DELETING"}, {"_key": "kb", "type": KB}]
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=apps)
+    deps, order = _deps(graph, tmp_path)
+
+    async def dropped(connector_ids: list[str]) -> bool:
+        order.append(f"lanes:{','.join(connector_ids)}")
+        return True
+
+    monkeypatch.setattr(org_purge, "drop_version_time_demand", dropped)
+    await purge_org(deps, "o1", dry_run=False)
+    assert order[:2] == ["lanes:c1,c2", "connector_delete"]
+    order.clear()
+    await purge_org(deps, "o1", dry_run=False, connectors_in_graph=True)
+    assert order[0] == "lanes:c1,c2"

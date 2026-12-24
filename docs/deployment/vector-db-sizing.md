@@ -6,95 +6,130 @@ what happens below it, and how PipesHub warns you.
 
 ## Why memory decides search speed
 
-In the disk-backed layouts (int8, and collections created before Qdrant 1.19), PipesHub stores every large Qdrant
-structure on disk and memory-maps it, so a collection never makes Qdrant run out of memory; speed is the cost
-instead. The balanced layout, the default for new collections on Qdrant 1.19+, pins its TurboQuant 2-bit codes in
-Qdrant's memory: they cannot be reclaimed, so Qdrant needs room for them and is killed for running out of memory if
-the limit is too small (see "Keeping the quantized vectors in RAM" below). Each
-query walks four structures:
+Each query walks four structures:
 
-- the **quantized vectors**, a compact int8 copy of every vector that the
-  nearest-neighbour search compares against;
+- the **quantized vectors**, a compact copy of every vector (2 bits a dimension in
+  the default layout) that the nearest-neighbour search compares against;
 - the **HNSW graph**, the links between neighbouring vectors;
 - the **sparse (keyword) index**;
 - the **payload indexes** on the fields every search filters on (organization,
   connector, record group, record).
 
-The operating system keeps recently read file pages in its page cache. Under a
-container memory limit, that cache shares the limit with Qdrant's own process
-memory. When the four structures fit in what is left, queries are served from
-memory. When they do not, each new query reads them back from disk, and queries
-running at the same time wait on that disk.
-
 The full-precision vectors are not part of this working set. A query reads only
-the few dozen it rescores (about 1.5 times the requested depth; see
-[tuning Qdrant search accuracy](qdrant-search-tuning.md)), so they can stay on
-disk without slowing search.
+the few dozen it rescores (see [tuning Qdrant search accuracy](qdrant-search-tuning.md)),
+so PipesHub creates them cold (on disk) unless `VECTOR_MEMORY_ORIGINALS` sets a tier.
+With `VECTOR_MEMORY_ORIGINALS=cached` they are preloaded as well, and the report counts
+them in memory: add their bytes (`dimensions × 2` a point at float16) to the figures below.
+
+Qdrant 1.19+ places each structure in a memory tier
+([Memory tiers](https://qdrant.tech/documentation/ops-configuration/memory-tiers/)):
+
+- **pinned**: loaded into Qdrant's own memory and never evicted. Fast, but the
+  memory cannot be reclaimed, so it must fit at all times.
+- **cached**: preloaded into the page cache at start; the kernel may evict it under
+  memory pressure.
+- **cold**: read from disk on demand.
+
+The recommended layout, and the default for new collections, pins the quantized
+copy and caches the graph, with the full vectors cold. Qdrant's capacity guide says
+the same: "Explicitly setting the quantized vectors to `pinned` keeps them in RAM
+even when the originals are `cold`", and "avoid moving [the HNSW graph] to `cold`
+if you can, since graph traversal does many small random reads"
+([Capacity planning](https://qdrant.tech/documentation/capacity-planning/)). Setting
+only `VECTOR_QUANTIZATION` or `VECTOR_TURBO_BITS` no longer leaves them cold: when no
+`VECTOR_MEMORY_QUANTIZED` or `VECTOR_MEMORY_HNSW` is set, the graph is cached and a
+TurboQuant or binary copy is pinned. An int8 or product copy is cached instead: preloaded,
+but the kernel can reclaim it under memory pressure, since the autotuner never moves that
+copy out of memory. Before, a quantization setting alone left the copy and the graph
+cold, because Qdrant places a quantized copy without a tier where the on-disk originals are.
 
 ## How much memory
 
 ```text
-memory needed ≈ points × (dimensions + 374 bytes) + 2 GiB
+memory needed ≈ 1.2 × points × (dimensions × bits / 8 + 80 + 50 + 33 × indexed fields) + 2 GiB
 ```
 
 - **points** is the number of chunks in the vector database. One record usually
-  becomes several chunks. The warning described below reports the current count.
-- **dimensions** is the embedding size: 1024 for the default local model
-  (`BAAI/bge-large-en-v1.5`), 1536 for OpenAI `text-embedding-3-small` and
-  `text-embedding-ada-002`, 3072 for `text-embedding-3-large`.
-- **374 bytes per point** covers the rest of the working set: 4 bytes of scalar
-  quantization overhead, about 60 for the HNSW graph (at the default `m=16`),
-  about 50 for the sparse index, and about 260 for the payload indexes
-  (about 65 bytes for each indexed field a point carries, four on average).
-- **2 GiB** is Qdrant's own process memory on a large collection.
+  becomes several chunks. The report below gives the current count.
+- **dimensions × bits / 8** is the quantized copy: 384 bytes a point at 1536
+  dimensions and 2 bits (the default), 1,536 at int8.
+- **80** bytes a point is the HNSW graph at the default `m=16`; **50** the sparse
+  index; **33** each keyword payload index a point carries (nine on a typical
+  collection). Measured on Qdrant 1.20 collections of 3.7M and 5.3M points with
+  `GET /collections/{name}/memory`.
+- **1.2** is Qdrant's "~20% headroom" (capacity guide): the optimizer builds
+  segments in it.
+- **2 GiB** is Qdrant's own process memory on a large collection, for planning. The report and the autotuner
+  measure it instead: the memory Qdrant's allocator holds (`memory.resident_bytes` in its telemetry) less the
+  pinned structures counted above (copies, payload indexes, and a pinned graph or sparse index), and at least 256 MiB. A fresh Qdrant 1.20 holds about 160 MiB.
+  Only when the telemetry cannot be read do they use the 2 GiB.
 
-The per-point figures were measured on a 5.08 million-point collection with 1536
-dimensions:
+### RAM per million points
 
-| Part of the working set | Size on disk | Per point |
-| --- | --- | --- |
-| Quantized vectors (int8) | 7.8 GiB | 1,640 bytes |
-| Payload indexes | 1.24 GiB | 263 bytes |
-| HNSW graph | 0.28 GiB | 58 bytes |
-| Sparse index | 0.23 GiB | 48 bytes |
-| Qdrant itself | about 2 GiB | — |
-| **Total** | **about 11.5 GiB** | |
+At 1536 dimensions, nine indexed fields, headroom included. The tiers are the ones
+the layout autotuner picks from (below):
 
-The full-precision vectors of the same collection took 31 GiB, and the whole
-collection 46 GiB on disk; neither number decides speed. Those vectors were
-float32; new collections store them as float16 by default, half that size (see
+| Tier | What stays in memory | Per 1M points | Points in 6 GiB | Points in 16 GiB |
+| --- | --- | --- | --- | --- |
+| 1. Codes pinned, graph cached (default) | everything search walks | 0.91 GiB | 4.4M | 15.4M |
+| 2. Codes cached, graph cached | graph, sparse index, payload indexes (the codes are preloaded but evictable) | 0.48 GiB | 8.4M | 29.3M |
+| 3. As 2, write-path indexes cold | graph, sparse index, the four search filter indexes | 0.29 GiB | 13.7M | 47.8M |
+| 4. Everything cold | the search filter indexes | 0.15 GiB | 27.1M | 94.9M |
+
+The full-precision vectors are not in these figures: a query reads only the few it
+rescores, and they are cold unless `VECTOR_MEMORY_ORIGINALS` places them (above). New collections store them as float16 by default, half the disk of float32 (see
 [dense vector datatype](#dense-vector-datatype)).
 
-### Memory needed by corpus size
+Tier 1 by corpus size:
 
 | Points (chunks) | 1024 dimensions | 1536 dimensions | 3072 dimensions |
 | --- | --- | --- | --- |
-| 100,000 | 2.1 GiB | 2.2 GiB | 2.3 GiB |
-| 500,000 | 2.7 GiB | 2.9 GiB | 3.6 GiB |
-| 1,000,000 | 3.3 GiB | 3.8 GiB | 5.2 GiB |
-| 2,000,000 | 4.6 GiB | 5.6 GiB | 8.4 GiB |
-| 5,000,000 | 8.5 GiB | 10.9 GiB | 18.0 GiB |
-| 10,000,000 | 15.0 GiB | 19.8 GiB | 34.1 GiB |
-| 20,000,000 | 28.0 GiB | 37.6 GiB | 66.2 GiB |
+| 1,000,000 | 2.8 GiB | 2.9 GiB | 3.3 GiB |
+| 2,000,000 | 3.5 GiB | 3.8 GiB | 4.7 GiB |
+| 5,000,000 | 5.8 GiB | 6.5 GiB | 8.7 GiB |
+| 10,000,000 | 9.6 GiB | 11.1 GiB | 15.4 GiB |
+| 20,000,000 | 17.3 GiB | 20.1 GiB | 28.7 GiB |
 
-Set Qdrant's memory limit to at least this figure, and leave room for the corpus
-to grow. Read it the other way to see what a limit holds:
+1-bit codes (`VECTOR_TURBO_BITS=1`) halve the 2-bit copy (192 bytes a point at
+1536 dimensions) for about two points of recall@10
+([vector-storage-autotune.md](./vector-storage-autotune.md)). PipesHub switches to them
+only with `VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY=true` and no quantization setting of your own:
+the autotuner then tries 1-bit pinned codes before a smaller tier. Without that opt-in it
+only names them in its log when a smaller tier is chosen.
 
-| Qdrant memory limit | 1024 dimensions | 1536 dimensions | 3072 dimensions |
-| --- | --- | --- | --- |
-| 4 GiB | 1.5M points | 1.1M points | 0.6M points |
-| 6 GiB | 3.1M points | 2.2M points | 1.2M points |
-| 8 GiB | 4.6M points | 3.4M points | 1.9M points |
-| 12 GiB | 7.7M points | 5.6M points | 3.1M points |
-| 16 GiB | 10.7M points | 7.9M points | 4.4M points |
+### The memory budget
 
-With more than one Qdrant node, each node needs memory for the shards it holds.
-A collection with one shard sits whole on one node however many nodes there are.
+`QDRANT_MEMORY_LIMIT` is the budget. With the autotuner on (the default), it
+reconciles the layout with the budget after each memory report (hourly by
+default): it keeps the heaviest tier whose part of the working set fit at that
+report, and moves toward the tier that fits as points are added. It can skip tiers: from
+tier 1 to tier 4 it first moves the write-path indexes cold, then the copy and the graph
+straight to cold. It counts one segment
+being rewritten next to its old copy, so a move planned from a report fits the
+budget at that report's size, and it moves back up only with 10% to spare. This
+is best effort, not a hard bound: points ingested between reports, and while a
+move's rewrite runs, grow the pinned structures before the next report sees them,
+so leave headroom under the limit for that growth. From tier 2 on nothing pinned
+grows with the corpus except the payload indexes, so past the budget search gets
+slower, and what does not fit is read from disk. Qdrant: "if you store half as many vectors in RAM, search latency will
+roughly double" (capacity guide).
+
+### When to shard
+
+One Qdrant node "typically tops out around 100 million vectors" (capacity guide).
+Well before that, if tier 1 no longer fits the largest memory you can give one
+node, add nodes and shard the collection rather than accept tier 3 or 4. Qdrant
+fixes a collection's shard count at creation ("create at least two shards per node
+so you can add nodes without having to reshard"), so plan shards when the corpus is
+expected to outgrow a node. With more than one Qdrant node, each node needs memory
+for the shards it holds; a collection with one shard sits whole on one node however
+many nodes there are.
 
 ## What happens below it
 
-Nothing fails; search slows down, and it slows down more under load. Measured on
-the 5.08 million-point collection above, which needs about 11.5 GiB:
+With nothing pinned, nothing fails; search slows down, and it slows down more under
+load. Measured on a 5.08 million-point int8 collection on disk, which needed about
+11.5 GiB:
 
 | Qdrant memory limit | One search at a time | Three at once | Six at once |
 | --- | --- | --- | --- |
@@ -182,11 +217,11 @@ Where the figures come from:
 
 - **What the index needs** comes from Qdrant's collection information: the point
   count, the vector size, the quantization settings, the HNSW `m` and the number
-  of points in each payload index, multiplied by the per-point figures above.
-  It lands within about 5% of the files on disk, on the low side. Points deleted
-  but not yet cleaned up are counted for the quantized copy and the graph when
-  Qdrant reports its stored vectors (from its telemetry); without that figure
-  they are not counted, and the estimate reads lower.
+  of points in each payload index, multiplied by the per-point figures above,
+  plus 20% headroom. Points deleted but not yet cleaned up are counted for the
+  quantized copy and the graph when Qdrant reports its stored vectors (from its
+  telemetry); without that figure they are not counted, and the estimate reads
+  lower.
 - **What Qdrant has** is `QDRANT_MEMORY_LIMIT` when the deployment states it. Without it, Qdrant's own figure is
   used, and what that is depends on the release. From 1.20 Qdrant reports its cgroup (container) limit when it runs
   under one, and the host's RAM otherwise: the figure is what Qdrant can actually use, so it can show that memory
@@ -197,9 +232,28 @@ Where the figures come from:
   it.
 
 There is no warning while the index itself is under 1 GiB, unless the limit is
-below the 2 GiB base figure: Qdrant needs that on its own, so a lower limit is
-reported as `insufficient` whatever the index size. Small installs at the
-shipped limit never see a warning.
+below the base (the measured base, or 2 GiB when Qdrant's resident memory is
+unknown): Qdrant needs that on its own, so a lower limit is reported as
+`insufficient` whatever the index size. Small installs at the shipped limit
+never see a warning.
+
+**A cold working set is never "ok".** When a collection's quantized copy or graph
+sits in the cold tier, every query reads it from disk, and a container that is
+reclaiming page cache evicts exactly those pages. The report then counts them all
+the same, with `coldHotPathBytes` giving their size. Its status is `insufficient` when
+the working set does not fit (for an index of 1 GiB or more), `unknown` when the memory
+Qdrant has is not known (or only the host's RAM is, before 1.20), and `layout_cold`
+otherwise. `layout_cold` warns about placement; it does not prove the working set fits:
+below 1 GiB of index it is shown even when `neededBytes` exceeds `availableBytes`. The indexing log says so once, at
+start-up, as `vector_db.layout_cold_hot_path` (WARNING), naming each collection, the
+bytes that pinning would add, and the fix. On Qdrant 1.19+, with
+`QDRANT_MEMORY_LIMIT` set, the autotuner on and no tier or preset chosen, the
+autotuner pins a TurboQuant or binary copy and caches the graph once the budget
+holds them (below); their quantization is kept unless
+`VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY=true` opts in to 1-bit codes. To place them yourself on
+1.19+, set `VECTOR_MEMORY_QUANTIZED=pinned`, `VECTOR_MEMORY_HNSW=cached` and
+`VECTOR_STORAGE_RECONCILE_ENABLED=true`. An older Qdrant has no tiers: upgrade it
+first.
 
 ## The warning in the indexing log
 
@@ -224,7 +278,7 @@ autotuner still follows the search verdict only.
 | --- | --- | --- |
 | `VECTOR_DB_MEMORY_CHECK_INTERVAL_S` | `3600` | Seconds between reports. `0` turns the check off; values under 60 are raised to 60. |
 
-A report that says memory is short also drives the layout autotuner, which moves the collection one step toward fitting: see [vector-storage-autotune.md](./vector-storage-autotune.md).
+Every report also drives the layout autotuner, which keeps the layout at the heaviest tier the budget holds, one step at a time: see [vector-storage-autotune.md](./vector-storage-autotune.md).
 
 With several indexing worker processes, only the one holding cell 0 reports;
 each indexing pod reports on its own. On a vector store without a memory report
@@ -236,7 +290,7 @@ With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_points`, `pipeshub_vector_db_memory_insufficient`
 (1 while short), `pipeshub_vector_db_memory_write_needed_bytes` and
 `pipeshub_vector_db_memory_write_insufficient` (1 while `write_status` is
-`insufficient`; 0 for `ok` and also for `unknown` or an index under 1 GiB with a limit of at least 2 GiB, so 0
+`insufficient`; 0 for `ok` and also for `unknown` or an index under 1 GiB with a limit of at least the base, so 0
 alone does not prove indexing fits),
 each labelled with the `store`.
 
@@ -392,31 +446,22 @@ query unless given `--allow-large-scan`. Run it off-peak, with few samples, a
 ## Keeping the quantized vectors in RAM (`always_ram`)
 
 Qdrant can hold the quantized vectors in its own process memory instead of the
-page cache (`always_ram: true` in the collection's quantization config). They
-then never leave memory, but that memory cannot be reclaimed: if the limit is
-too small, Qdrant is killed for running out of memory instead of slowing down.
-For that reason the disk-backed int8 layout (the default before Qdrant 1.19) creates collections with
-`always_ram: false`. The balanced layout, the default for new collections on Qdrant 1.19+, pins its 2-bit codes
-(`memory: pinned`) on purpose, because at 384 bytes a point at 1536 dimensions they are small enough to fit; size
-`QDRANT_MEMORY_LIMIT` for them with the table above, or the memory report warns and the autotuner acts.
+page cache (`memory: pinned`, or the older `always_ram: true`). They then never
+leave memory, but that memory cannot be reclaimed: if the limit is too small,
+Qdrant is killed for running out of memory instead of slowing down. The default
+layout pins the 2-bit codes on purpose, because at 384 bytes a point at 1536
+dimensions they are small, and the autotuner moves them to `cached` at the first
+report that finds them outgrowing `QDRANT_MEMORY_LIMIT`; keep headroom for what is
+ingested between reports. With the autotuner off (`VECTOR_STORAGE_AUTOTUNE=off`)
+or a tier set by hand, size the limit with the tables above.
 
-Turning it on with Qdrant's update-collection API makes Qdrant rebuild the
-quantized data of every segment in the background: heavy disk I/O, and
-temporarily more disk space while old and new segments coexist. If
-`VECTOR_STORAGE_RECONCILE_ENABLED=true` is set, PipesHub resets the setting to
-`false` on its next storage reconcile, keeping the quantization's type and
-parameters. A copy placed with a Qdrant 1.19+ memory tier (`memory: pinned`)
-is left alone unless `VECTOR_MEMORY_QUANTIZED` asks for another tier (see
-[storage layout](qdrant-search-tuning.md#storage-layout-of-new-collections)).
-
-With memory tiers the estimate follows them: a structure in `pinned` or
-`cached` counts, full-precision vectors included when they are `cached`, and a
-structure in `cold` does not, since it is read from disk by choice. A
-structure without a tier counts as before. Binary and TurboQuant copies are
-counted at their bits per dimension.
-
-Raising the memory limit to the figure above gives the same speed without the
-out-of-memory risk, so prefer that.
+Changing a tier with Qdrant's update-collection API makes Qdrant rebuild every
+segment in the background: heavy disk I/O, and temporarily more disk space while
+old and new segments coexist. With `VECTOR_STORAGE_RECONCILE_ENABLED=true` and no
+tier chosen, PipesHub resets a legacy `always_ram` to `false` on its next storage
+reconcile, keeping the quantization's type and parameters; a copy with a Qdrant
+1.19+ memory tier is left alone unless `VECTOR_MEMORY_QUANTIZED` asks for another
+tier (see [storage layout](qdrant-search-tuning.md#storage-layout-of-new-collections)).
 
 ## Datastore memory settings on small machines
 
