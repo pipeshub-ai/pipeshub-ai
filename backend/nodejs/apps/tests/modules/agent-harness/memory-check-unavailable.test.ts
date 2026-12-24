@@ -401,11 +401,15 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       await stuck('org-a', 'ann', 50);
       await stuck('org-b', 'ben', 50);
       const settledOrgs: string[] = [];
-      const real = store.update.bind(store);
-      store.update = async (orgId, memoryId, change, expected) => {
-        // A repeat that retires the older one is a second write of the same settlement.
-        if (change.status !== undefined) settledOrgs.push(orgId);
-        return real(orgId, memoryId, change, expected);
+      const { update, updateCorrection } = store;
+      store.update = async (...args) => {
+        settledOrgs.push(args[0]);
+        return update.apply(store, args);
+      };
+      // A repeat retires the older one in the same write.
+      store.updateCorrection = async (...args) => {
+        settledOrgs.push(args[0]);
+        return updateCorrection.apply(store, args);
       };
       expect(await sweeper({}).settleDue(10)).to.equal(10);
       expect(settledOrgs.slice(0, 4)).to.deep.equal(['org-a', 'org-b', 'org-a', 'org-b']);
