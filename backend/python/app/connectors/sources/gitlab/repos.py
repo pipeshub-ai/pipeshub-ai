@@ -92,6 +92,7 @@ from app.modules.parsers.code_parser.path_policy import (
     exclude_meaning_stale,
 )
 from app.services.graph_db.common.record_visibility import is_live_record
+from app.utils.error_class import log_skipped_part
 from app.utils.user_errors import unsupported_file_type
 
 from .code_scheme import (
@@ -360,7 +361,7 @@ class ReposSync:
         try:
             target = await self.pins.resolve(project_id, project_path, default_branch, entry, verified=verified)
         except PinError as why:
-            self.logger.error("Pin %r of %s not applied, existing records kept: %s", entry.revision, project_path, why)
+            log_skipped_part(self.logger, why, "Pin %r of %s not applied, existing records kept: %s", entry.revision, project_path, why)
             c.note_sync_problem(f"code of project {project_path}: pin {entry.revision!r} not applied ({why}); existing records kept")
             # The proof of an earlier run is no longer one (the commit may have been force-pushed off its ref).
             try:
@@ -440,7 +441,7 @@ class ReposSync:
         broken = stored_entry_problem(c.sync_filters, project_id, project_path, nested=True)
         if broken is not None:
             # Skipped: an entry that does not parse would sync its project unpinned or whole.
-            self.logger.error("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", project_path, broken)
+            self.logger.warning("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", project_path, broken)
             c.note_sync_problem(f"code of project {project_path}: a stored pin or include entry cannot be read ({broken}); existing records kept")
             await self._keep_stored_code(project_id, project_path)
             return
@@ -479,7 +480,7 @@ class ReposSync:
         if last_sha is not None and stored_point.get("included") and not include:
             # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some other way.
             # Widening to the whole project would be a surprise.
-            self.logger.error(
+            self.logger.warning(
                 "Code of %s not synced, existing records kept: it was synced under Include paths %s and none is set now. "
                 "Re-save the filters to index the whole project.", project_path, stored_point["included"],
             )
@@ -545,7 +546,7 @@ class ReposSync:
             if isinstance(opened, GitReady):
                 session = opened.session
             else:
-                self.logger.info("Project %s: code is listed through the API (git: %s)", project_id, getattr(opened, "cause", None))
+                self.logger.debug("Project %s: code is listed through the API (git: %s)", project_id, getattr(opened, "cause", None))
                 if getattr(opened, "lasting", False):
                     self._git_off_pending[project_id] = opened.cause
         linguist_read: LinguistRead | None
@@ -575,7 +576,7 @@ class ReposSync:
         if last_sha is not None:
             await self._clean_skipped_folders(project_id, project_path, rules_known=rules_known)
         if last_sha is None:
-            self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
+            self.logger.debug("No code-repo checkpoint for project %s; running full sync", project_id)
             if marker_needed and not await self._mark_applying(project_id):
                 c.note_sync_problem(f"code of project {project_path}: the sync could not be marked as started; existing records kept")
                 await self._keep_stored_code(project_id, project_path)
@@ -591,7 +592,7 @@ class ReposSync:
                     return
                 # The walk that was left open ran at an older commit: the records are now that commit's, and the changes since
                 # then are applied the way any change is.
-                self.logger.info(
+                self.logger.debug(
                     "Project %s: the walk finished at %s; syncing the changes up to %s", project_id, walk_sha[:8], current_sha[:8],
                 )
                 last_sha = walk_sha
@@ -644,7 +645,7 @@ class ReposSync:
             else:
                 # A project synced before the stamp existed gets it here, without a resync.
                 await self._record_synced_commit(project_id, current_sha)
-            self.logger.info(
+            self.logger.debug(
                 "Code repo unchanged for project %s (HEAD %s); skipping",
                 project_id, current_sha[:8],
             )
@@ -712,7 +713,7 @@ class ReposSync:
             # A project whose payload carries a null default branch has no commits to read. A repository
             # that is turned off never gets here: the project's feature check removes its code first and
             # skips this step, and a payload with no default branch key at all is kept as stored.
-            self.logger.info("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
+            self.logger.debug("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
             return None
         branch_res = await c.runtime.ds_call(
             c.data_source.get_branch, project_id=project_id, branch=branch,
@@ -726,7 +727,7 @@ class ReposSync:
                     "Default branch %s of project %s (%s) not found", branch, project_id, project_path,
                 )
             else:
-                self.logger.error(
+                self.logger.warning(
                     "Failed to fetch branch %s for project %s (%s): %s",
                     branch, project_id, project_path, branch_res.error,
                 )
@@ -746,7 +747,7 @@ class ReposSync:
 
         current_sha = _branch_head_commit_sha(branch_res.data)
         if not current_sha:
-            self.logger.error(
+            self.logger.warning(
                 "No commit SHA on branch %s for project %s (%s)",
                 branch, project_id, project_path,
             )
@@ -997,7 +998,7 @@ class ReposSync:
             tally.add(listing.blob_paths())
         why = tally.refusal(project_path, walk_ref)
         if why is not None:
-            self.logger.error("%s", why)
+            self.logger.warning("%s", why)
             await self._keep_stored_code(project_id, project_path)
             self.c.note_sync_problem(f"code of project {project_path}: {why}")
             return WalkOutcome.FAILED_NOTED
@@ -1180,7 +1181,7 @@ class ReposSync:
         self._facts.update(facts)
         self._fact_shas.setdefault(project_id, set()).update(facts)
         self._content_done[project_id] = (session.head_sha, tree_total, digest)
-        self.logger.info(
+        self.logger.debug(
             "Contents of project %s: %s sized, %s over the limit, %s unknown (%s fetches, %s bytes, %s)",
             project_id, len(result.sizes), len(result.over), len(result.unknown | result.uncached) if result.unknown else len(result.uncached),
             result.fetches, result.bytes_received, "no tip" if result.full else "tip",
@@ -1266,7 +1267,7 @@ class ReposSync:
                     )
                 if marked:
                     await tx_store.batch_update_nodes(marked, CollectionNames.CODE_FILES.value)
-            self.logger.info("Project %s: %s stored sizes and %s over-limit marks added to existing records", project_id, len(sized), len(marked))
+            self.logger.debug("Project %s: %s stored sizes and %s over-limit marks added to existing records", project_id, len(sized), len(marked))
         except Exception as e:
             self.logger.warning("Could not add the stored sizes to the records of project %s: %s", project_id, e)
             return False
@@ -1629,10 +1630,10 @@ class ReposSync:
             for node in gone:
                 await c.data_entities_processor.on_record_deleted(node.get("id") or node.get("_key"))
         except Exception as e:
-            self.logger.error("Could not remove the skipped folders of project %s: %s", project_id, e)
+            log_skipped_part(self.logger, e, "Could not remove the skipped folders of project %s: %s", project_id, e)
             return
         if gone:
-            self.logger.info("Removed %s folder record(s) inside skipped trees of project %s", len(gone), project_id)
+            self.logger.debug("Removed %s folder record(s) inside skipped trees of project %s", len(gone), project_id)
         await self._note_folder_policy(project_id)
 
     async def _record_synced_commit(self, project_id: int, commit_sha: str) -> None:
@@ -1686,7 +1687,7 @@ class ReposSync:
             nonlocal all_ok, folders_walked, blobs_walked
             if any(n.get("pathMissing") for n in page_trees + page_blobs):
                 # An entry that cannot be keyed is not known to be gone: nothing is removed this walk.
-                self.logger.error("Repository walk for project %s met an entry without a path", project_id)
+                self.logger.warning("Repository walk for project %s met an entry without a path", project_id)
                 all_ok = False
             # What this walk writes: a blob the path policy leaves out is not kept.
             # A folder inside a skipped tree gets no record, and one stored earlier is removed with the rest;
@@ -1798,7 +1799,7 @@ class ReposSync:
                         break
                     continue_paging, next_cursor = _should_continue_repo_tree_pagination(page_info)
                     if continue_paging and next_cursor == after_cursor:
-                        self.logger.error(
+                        self.logger.warning(
                             "Repository walk for project %s stalled: cursor %r did not advance; "
                             "stopping without advancing the checkpoint.",
                             project_id, next_cursor,
@@ -1827,7 +1828,7 @@ class ReposSync:
             if listing is not None:
                 # Git proves an empty branch only when the head's tree is the empty tree: any other empty answer keeps everything.
                 if listing.proved_empty:
-                    self.logger.info("The branch of project %s is empty (empty tree)", project_id)
+                    self.logger.debug("The branch of project %s is empty (empty tree)", project_id)
                     return WalkOutcome.COMPLETE if await self._remove_unwalked(project_id, set()) else WalkOutcome.FAILED
                 await self._keep_stored_code(project_id, project_path)
                 c.note_sync_problem(
@@ -1843,7 +1844,7 @@ class ReposSync:
                     "files (or it could not be checked); existing records kept"
                 )
                 return WalkOutcome.FAILED_NOTED
-            self.logger.info("No repository entries found for project %s", project_id)
+            self.logger.debug("No repository entries found for project %s", project_id)
             return WalkOutcome.COMPLETE if await self._remove_unwalked(project_id, set()) else WalkOutcome.FAILED
 
         all_ok = await self._replay_deferred_moves(deferred, claimed) and all_ok
@@ -1855,7 +1856,7 @@ class ReposSync:
         # Checked before anything is removed: the unresolved-name pruning below removes records too.
         # A continued walk counted only this run's pages, so the tally cannot judge it (it continues only a walk with nothing stored).
         if all_ok and not resumed and walk_tally is not None and (why := walk_tally.refusal(project_path, walk_ref)) is not None:
-            self.logger.error("%s", why)
+            self.logger.warning("%s", why)
             await self._keep_stored_code(project_id, project_path)
             c.note_sync_problem(f"code of project {project_path}: {why}")
             return WalkOutcome.FAILED_NOTED
@@ -1909,7 +1910,7 @@ class ReposSync:
                     raise_on_error=True,
                 )
         except Exception as e:
-            self.logger.error("Could not read the stored code of project %s to keep it: %s", project_id, e)
+            log_skipped_part(self.logger, e, "Could not read the stored code of project %s to keep it: %s", project_id, e)
             c.note_sync_problem(f"code of project {project_path}: stored code could not be kept: {e}")
             return
         record_ids = [rid for n in nodes if (only is None or n.get("externalRecordId") in only) and (rid := n.get("id") or n.get("_key"))]
@@ -1953,10 +1954,10 @@ class ReposSync:
             gone.sort(key=lambda n: str(n.get("externalRecordId") or "").count("/"), reverse=True)
             await self._delete_records([n.get("id") or n.get("_key") for n in gone])
         except Exception as e:
-            self.logger.error("Could not remove files the walk of project %s did not find: %s", project_id, e)
+            log_skipped_part(self.logger, e, "Could not remove files the walk of project %s did not find: %s", project_id, e)
             return False
         if gone:
-            self.logger.info("Removed %s file/folder record(s) no longer in project %s", len(gone), project_id)
+            self.logger.debug("Removed %s file/folder record(s) no longer in project %s", len(gone), project_id)
         return True
 
     async def _persist_folder_records(
@@ -2023,7 +2024,7 @@ class ReposSync:
         except Exception as e:
             # Not known which old ids are stored: every one stays claimed, so no other entry takes a record this walk could not move.
             claimed.update(moved_from.values())
-            self.logger.error("Could not read the stored code records to move: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Could not read the stored code records to move: %s", e)
             return False
         move = _moves_left({u.external_record_id: moved_from.get(u.external_record_id) for u in updates}, same)
         plain: list[RecordUpdate] = []
@@ -2049,7 +2050,7 @@ class ReposSync:
         try:
             await self._move(moves)
         except Exception as e:
-            self.logger.error("Error moving repo records to their raw ids: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error moving repo records to their raw ids: %s", e)
             return False
         return ok
 
@@ -2128,10 +2129,10 @@ class ReposSync:
                     return False
                 pending = still
         except Exception as e:
-            self.logger.error("Error moving repo records to their raw ids: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error moving repo records to their raw ids: %s", e)
             return False
         if pending:
-            self.logger.error("%s code record(s) could not be written: their id or their folder's is still held",
+            self.logger.warning("%s code record(s) could not be written: their id or their folder's is still held",
                               len(pending))
             return False
         return True
@@ -2223,7 +2224,7 @@ class ReposSync:
             if kind != "retry":
                 return kind, trees, blobs, page_info
 
-        self.logger.error(
+        self.logger.warning(
             "Repository entries page failed after %s attempts for project %s "
             "(cursor=%r): %s",
             _GITLAB_TREE_PAGE_MAX_ATTEMPTS, project_id, after_cursor, last_error,
@@ -2257,7 +2258,7 @@ class ReposSync:
             # A truncated body is a transport problem, not a semantic one.
             return "retry", empty, empty, {}, f"malformed JSON: {e}"
         if "errors" in data:
-            self.logger.error(
+            self.logger.warning(
                 "GraphQL errors for project %s: %s", project_id, json.dumps(data["errors"])
             )
             return "abort", empty, empty, {}, None
@@ -2268,7 +2269,7 @@ class ReposSync:
         if paginated_tree is None:
             # An empty repository never reaches the walk, so a missing tree cannot vouch
             # that the stored code is gone.
-            self.logger.error(
+            self.logger.warning(
                 "GitLab returned no repository tree for project %s although its branch has a commit",
                 project_id,
             )
@@ -2352,7 +2353,7 @@ class ReposSync:
             return False
 
         deletes, adds, modifies, renames = _classify_compare_diffs(diffs, self._policy)
-        self.logger.info(
+        self.logger.debug(
             "Incremental code sync for project %s: %s deletes, %s adds, %s modifies, %s renames (before SHA reconcile)",
             project_id, len(deletes), len(adds), len(modifies), len(renames),
         )
@@ -2360,7 +2361,7 @@ class ReposSync:
         deletes, adds, extra_renames = await self._reconcile_sha_moves(project_id, project_path, deletes, adds, ref=to_sha)
         renames = renames + extra_renames
         if extra_renames:
-            self.logger.info("SHA reconcile promoted %s delete+add pair(s) to rename for project %s", len(extra_renames), project_id)
+            self.logger.debug("SHA reconcile promoted %s delete+add pair(s) to rename for project %s", len(extra_renames), project_id)
 
         self.logger.info(
             "Incremental code sync for project %s (final): %s deletes, %s adds, %s modifies, %s renames",
@@ -2739,7 +2740,7 @@ class ReposSync:
             doomed.append(folder.id)
         if doomed:
             await self._delete_records(doomed)
-            self.logger.info("Folder cleanup removed %d emptied folder record(s) for project %s", len(doomed), project_id)
+            self.logger.debug("Folder cleanup removed %d emptied folder record(s) for project %s", len(doomed), project_id)
 
     # ------------------------------------------------------------------
     # Code file record building
@@ -2951,7 +2952,7 @@ class ReposSync:
         if list_records_new:
             ok = await self._write_page(list_records_new, moved_from, deferred, claimed)
             if files_skipped:
-                self.logger.info("Processed %s code file records; %s skipped (non-indexable/missing metadata)", len(list_records_new), files_skipped)
+                self.logger.debug("Processed %s code file records; %s skipped (non-indexable/missing metadata)", len(list_records_new), files_skipped)
             return ok
         return True
 
@@ -3117,9 +3118,9 @@ class ReposSync:
             for project in projects:
                 await self._run_code_file_timestamp_backfill(project.id)
         except Exception as e:
-            self.logger.error(
-                "Code file timestamp backfill failed for connector %s: %s",
-                c.connector_id, e, exc_info=True,
+            log_skipped_part(
+                self.logger, e, "Code file timestamp backfill failed for connector %s: %s",
+                c.connector_id, e,
             )
         finally:
             c._code_file_timestamp_backfill_task = None
@@ -3220,12 +3221,12 @@ class ReposSync:
             if walked is not None:
                 pending -= walked  # git ran: a file it did not date waits for the next run, no per-file call
                 if pending:
-                    self.logger.info("Project %s: %s code file(s) not dated by the history.", project_id, len(pending))
+                    self.logger.debug("Project %s: %s code file(s) not dated by the history.", project_id, len(pending))
                 return
             await self._backfill_by_api(project_id, sorted(pending), path_to_record_ids)
         except Exception as e:
-            self.logger.error(
-                "Code file timestamp backfill failed for project %s: %s", project_id, e, exc_info=True,
+            log_skipped_part(
+                self.logger, e, "Code file timestamp backfill failed for project %s: %s", project_id, e,
             )
 
     async def _history_target(self, project_id: int) -> tuple[str, str] | None:
@@ -3254,7 +3255,7 @@ class ReposSync:
         # A refused history fetch is a refusal of the project: its cached blobs go as a refused listing's do, not only its dates.
         await self.git.drop_if_refused(self.git.key_of(project_id), outcome.failure)
         if outcome.action == "defer":
-            self.logger.info("Project %s: file dates wait for the next run (%s).", project_id, outcome.reason)
+            self.logger.debug("Project %s: file dates wait for the next run (%s).", project_id, outcome.reason)
             return set()
         if outcome.action == "api":
             return None
@@ -3312,7 +3313,7 @@ class ReposSync:
         batch_size = 100
         if not file_paths or not self.dates.backoff.due(project_id):
             return
-        self.logger.info("Timestamp backfill for project %s: %s file(s) pending.", project_id, len(file_paths))
+        self.logger.debug("Timestamp backfill for project %s: %s file(s) pending.", project_id, len(file_paths))
         self.dates.budget.new_run()
         left = 0
         for offset in range(0, len(file_paths), batch_size):
@@ -3357,7 +3358,7 @@ class ReposSync:
         if isinstance(extra, int) and extra > 1:
             self.dates.budget.spend(extra - 1)
         if data.get("capped"):
-            self.logger.info("gitlab.file_dates.page_cap project=%s cap=%s", project_id, FALLBACK_PAGE_CAP)
+            self.logger.debug("gitlab.file_dates.page_cap project=%s cap=%s", project_id, FALLBACK_PAGE_CAP)
             return (None, None)
         return (_gitlab_timestamp_to_ms(data.get("oldest_committed_date")), _gitlab_timestamp_to_ms(data.get("newest_committed_date")))
 
@@ -3424,7 +3425,7 @@ class ReposSync:
         try:
             await self.c.data_entities_processor.on_new_records(batch_sent)
         except Exception as e:
-            self.logger.error("Error persisting repo records: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error persisting repo records: %s", e)
             return False
         return True
 

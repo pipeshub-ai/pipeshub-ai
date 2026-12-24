@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sql.record_moves import Moves, hold_renames, rename_updates
 from app.models.entities import Record, RecordType
+from app.utils.error_class import log_skipped_part
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -104,7 +105,7 @@ class SqlSyncLifecycleMixin:
                 except Exception as e:
                     if attempt == LOOKUP_ATTEMPTS:
                         self.sync_stats.errors += 1
-                        self.logger.error(f"Could not look up restructured table {fqn}: {e}")
+                        log_skipped_part(self.logger, e, f"Could not look up restructured table {fqn}: {e}")
                     else:
                         await asyncio.sleep(attempt)
             if record and record.id:
@@ -203,7 +204,7 @@ class SqlSyncLifecycleMixin:
         ]
         if not stale:
             return set()
-        self.logger.info(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
+        self.logger.debug(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
         return {external_id for external_id, _ in stale} - await self._remove_in_batches(sorted(stale))
 
     # --- renames ------------------------------------------------------------
@@ -241,7 +242,7 @@ class SqlSyncLifecycleMixin:
             except Exception as e:
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
-                self.logger.error(f"Could not look up renamed table {old_fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Could not look up renamed table {old_fqn}: {e}")
 
         hold_renames(renamed, moves, unmoved, blocked)
         if not moves:
@@ -262,7 +263,7 @@ class SqlSyncLifecycleMixin:
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
                 moves.pop(old_fqn)
-                self.logger.error(f"Could not free {new_fqn} for {old_fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Could not free {new_fqn} for {old_fqn}: {e}")
         hold_renames(renamed, moves, unmoved, blocked)
 
         updates = rename_updates(moves, renamed, column_fqn)
@@ -273,11 +274,11 @@ class SqlSyncLifecycleMixin:
                 )
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Could not move {len(moves)} renamed table(s): {e}")
+                log_skipped_part(self.logger, e, f"Could not move {len(moves)} renamed table(s): {e}")
                 return {}, {}
         done = {old: renamed[old] for old in moves}
         for old_fqn, new_fqn in sorted(done.items()):
-            self.logger.info(f"Table {old_fqn} is now {new_fqn}; kept its record")
+            self.logger.debug(f"Table {old_fqn} is now {new_fqn}; kept its record")
         return done, moves
 
     async def _finish_interrupted_moves(self, stored: Mapping[str, Any]) -> None:
@@ -302,7 +303,7 @@ class SqlSyncLifecycleMixin:
                     current = await tx_store.get_record_by_external_id(self.connector_id, new_fqn, raise_on_error=True)
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Could not check the move of {old_fqn} to {new_fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Could not check the move of {old_fqn} to {new_fqn}: {e}")
                 continue
             if current is None or current.id != expected[old_fqn]:
                 unfinished[old_fqn] = new_fqn
@@ -347,7 +348,7 @@ class SqlSyncLifecycleMixin:
             return True
         except Exception as e:
             self.sync_stats.errors += 1
-            self.logger.error(f"Could not move the renamed columns of {table_fqn}: {e}")
+            log_skipped_part(self.logger, e, f"Could not move the renamed columns of {table_fqn}: {e}")
             return False
 
     async def _on_table_renamed(self, table_record_id: str) -> None:

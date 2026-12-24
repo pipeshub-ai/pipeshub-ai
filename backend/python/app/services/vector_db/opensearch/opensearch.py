@@ -118,7 +118,7 @@ from app.services.vector_db.opensearch.utils import (
     OpenSearchUtils,
 )
 from app.services.vector_db.storage_layout import refuse_unsupported
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal, running_loop
 
@@ -435,7 +435,7 @@ class OpenSearchService(IVectorDBService):
                 f"(client will be created lazily on first use)"
             )
         except Exception as e:
-            logger.error(f"Failed to load OpenSearch config: {e}")
+            logger.error(f"Failed to load OpenSearch config: {error_text(e)}")
             raise
 
     @staticmethod
@@ -930,7 +930,7 @@ class OpenSearchService(IVectorDBService):
         except Exception as exc:
             # Only ignore genuine 404s; surface unexpected errors
             if not _is_not_found_error(exc):
-                logger.warning(f"Unexpected error deleting pipeline '{pipeline_name}': {exc}")
+                logger.warning(f"Unexpected error deleting pipeline '{pipeline_name}': {error_text(exc)}")
 
     async def create_index(
         self,
@@ -1208,7 +1208,7 @@ class OpenSearchService(IVectorDBService):
                 key = "indices.query.bool.max_clause_count"
                 limit = int(next((got[k][key] for k in ("transient", "persistent", "defaults") if key in (got.get(k) or {})), 1024))
             except Exception as exc:
-                logger.warning(f"OpenSearch max_clause_count not read, assuming 1024: {exc}")
+                logger.warning(f"OpenSearch max_clause_count not read, assuming 1024: {error_text(exc)}")
             self.__dict__["_max_clause_count"] = limit
         return self.__dict__["_max_clause_count"]
 

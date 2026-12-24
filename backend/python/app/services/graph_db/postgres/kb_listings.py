@@ -461,7 +461,7 @@ class KbListingsMixin(PgBase):
                 refs = await tx.fetchval("""/* pipeshub:graph.delete_kb_hub_app_refs */ SELECT count(*) FROM graph.edges e WHERE e.org_id = $1 AND e.coll IN ('belongsTo', 'permission')
                     AND e.to_coll = 'apps' AND e.to_id = $2""", org, hub)
                 if refs:
-                    self.logger.error(f"❌ Refusing to delete legacy KB hub app {hub}: still referenced by belongsTo/permission edges")
+                    self.logger.error(f"Refusing to delete legacy KB hub app {hub}: still referenced by belongsTo/permission edges")
                     return False
                 await tx.execute("""/* pipeshub:graph.delete_kb_hub_app_edges */ DELETE FROM graph.edges e WHERE e.org_id = $1
                     AND ((e.from_coll = 'apps' AND e.from_id = $2) OR (e.to_coll = 'apps' AND e.to_id = $2))""", org, hub)

@@ -12,6 +12,7 @@ const PERMISSIONS = [
   { id: 'k-creator', userId: 'creator', type: 'USER', name: 'Cora Creator', role: 'OWNER' },
   { id: 'k-viewer', userId: 'viewer', type: 'USER', name: 'Vic Viewer', role: 'OWNER' },
   { id: 'k-other', userId: 'other', type: 'USER', name: 'Otto Other', role: 'OWNER' },
+  { id: 'k-writer', userId: 'writer', type: 'USER', name: 'Wes Writer', role: 'WRITER' },
   { id: 'creator', type: 'TEAM', name: 'A team whose id matches', role: 'READER' },
 ];
 
@@ -25,13 +26,14 @@ const locked = async () =>
 
 beforeEach(() => vi.clearAllMocks());
 
-describe('KB share adapter: the creator row', () => {
-  it('locks only the collection creator, for every viewer', async () => {
+describe('KB share adapter: locked rows', () => {
+  it('locks the creator, and another owner for a viewer who is not the creator', async () => {
     answer(Promise.resolve({ data: { id: 'kb1', createdBy: 'creator' } }));
     expect(await locked()).toEqual({
       'Cora Creator': true,
       'Vic Viewer': false,
-      'Otto Other': false,
+      'Otto Other': true,
+      'Wes Writer': false,
       'A team whose id matches': false,
     });
     expect(api.get).toHaveBeenCalledWith('/api/v1/knowledgeBase/kb1', { suppressErrorToast: true });
@@ -42,7 +44,8 @@ describe('KB share adapter: the creator row', () => {
     expect(await locked()).toEqual({
       'Cora Creator': true,
       'Vic Viewer': false,
-      'Otto Other': false,
+      'Otto Other': true,
+      'Wes Writer': false,
       'A team whose id matches': false,
     });
     const members = await createKBShareAdapter('kb1').getSharedMembers();
@@ -56,7 +59,13 @@ describe('KB share adapter: the creator row', () => {
       'Cora Creator': false,
       'Vic Viewer': false,
       'Otto Other': false,
+      'Wes Writer': false,
       'A team whose id matches': false,
     });
+  });
+
+  it.each(['viewer', 'k-viewer'])('leaves other owners open for the creator, who may change them (createdBy %s)', async (createdBy) => {
+    answer(Promise.resolve({ data: { id: 'kb1', createdBy } }));
+    expect(await locked()).toMatchObject({ 'Vic Viewer': true, 'Otto Other': false, 'Cora Creator': false });
   });
 });
