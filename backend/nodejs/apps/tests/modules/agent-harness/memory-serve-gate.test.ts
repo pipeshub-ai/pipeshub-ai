@@ -113,6 +113,7 @@ describe('MemoryServeGate', () => {
     requestMessageId: 'run-msg',
     path: 'tool',
     authorization: 'Bearer alice',
+    agentDefinition: { definitionVersion: 1 },
     ...over,
   });
   const item = (id: string, messageId: string, over: Partial<ServeItem> = {}): ServeItem => ({
@@ -273,6 +274,8 @@ describe('MemoryServeGate', () => {
       expect(await servedIds(subject({ agentKey: 'ag' }), [item('a', 'm1')])).to.deep.equal(['a']);
       consent = new Error('never asked');
       expect(await servedIds(subject(), [item('a', 'm1')])).to.deep.equal(['a']);
+      const unpinned = await gate().gate(subject({ agentKey: 'ag', agentDefinition: undefined }), [item('a', 'm1')]);
+      expect(unpinned, 'an agent with no pinned definition is never asked about, and gets none').to.deep.include({ served: [], withheld: { agent_consent: 1 } });
     });
 
     it("conversation and agent scope: the same conversation's own words; agent memory only under the agent policy", async () => {

@@ -70,15 +70,24 @@ export interface GateSubject extends ServeSubject {
   /** The person's own credential, for the label check. */
   authorization: string | undefined;
   requestId?: string;
+  /** The run's agent as admission pinned it; absent with an agent key, the person's memory never reaches it. */
+  agentDefinition?: RunAgent;
 }
 
-/** Whether the person's memory may reach an agent they did not author (design 3.2, "Agents"). */
+/** The run's agent, as far as the consent rule needs it. */
+export interface RunAgent {
+  /** Its owner by user id; absent when the authority could not say. */
+  owner?: string;
+  definitionVersion: number;
+}
+
+/** Whether the person's memory may reach an agent (design 3.2, "Agents"). */
 export interface AgentMemoryConsent {
   /** Throws when it cannot be read. */
   mayReadPerson(
     orgId: string,
     actorId: string,
-    agentKey: string,
+    agent: RunAgent & { agentKey: string },
   ): Promise<boolean>;
 }
 
@@ -229,20 +238,10 @@ export class MemoryServeGate {
       }
       if (!run.session.memoryOn)
         return { outcome: 'off', reason: 'conversation_off' };
-      const agentKey = subject.agentKey;
-      const needsConsent =
-        agentKey !== null &&
-        items.some(
-          (i) => i.scope.kind === 'person' || i.scope.kind === 'project',
-        );
       place = {
         ...place,
         audience: run.session.audience,
-        agentMayReadPerson: needsConsent
-          ? await read('agent_consent', () =>
-              this.deps.consent.mayReadPerson(orgId, actorId, agentKey),
-            )
-          : true,
+        agentMayReadPerson: await this.agentMayReadPerson(subject, items),
       };
     }
 
@@ -290,6 +289,28 @@ export class MemoryServeGate {
         ...new Set(served.map((item) => `memory:${item.partitionKey}`)),
       ].sort(),
     };
+  }
+
+  /** The built-in assistant always; another agent only as the consent rule says, asked only when it matters. */
+  private async agentMayReadPerson(
+    subject: GateSubject,
+    items: readonly ServeItem[],
+  ): Promise<boolean> {
+    const { agentKey, agentDefinition } = subject;
+    if (
+      agentKey === null ||
+      !items.some(
+        (i) => i.scope.kind === 'person' || i.scope.kind === 'project',
+      )
+    )
+      return true;
+    if (agentDefinition === undefined) return false;
+    return read('agent_consent', () =>
+      this.deps.consent.mayReadPerson(subject.orgId, subject.actorId, {
+        ...agentDefinition,
+        agentKey,
+      }),
+    );
   }
 
   /** Why `item` may not be served, before its label is checked; null when nothing stops it. */

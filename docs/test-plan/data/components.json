@@ -2047,6 +2047,7 @@
         "backend/python/tests/unit/harness/test_memories.py",
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
+        "backend/python/tests/unit/harness/test_mem_v2_flow_fact.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*",
         "backend/python/tests/unit/modules/memory_index/test_*.py",
         "backend/python/tests/support/memory_index_contract.py",
