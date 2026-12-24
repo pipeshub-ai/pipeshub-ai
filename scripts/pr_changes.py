@@ -125,8 +125,11 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
         f"{COMPOSE}/docker-compose.yml",
         f"{COMPOSE}/env.template",
-        # test_compose_parsing_overlay.py reads the parsing overlay.
-        f"{COMPOSE}/docker-compose.parsing.yml",
+        # test_compose_matrix.py renders every Compose file the guide's table lists (test_compose_parsing_overlay.py
+        # reads the parsing overlay too).
+        f"{COMPOSE}/docker-compose*.yml",
+        f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
+        f"{COMPOSE}/caddy/**",
         f"{COMPOSE}/tests/capacity_blank_env_test.sh",
         "deployment/helm/pipeshub-ai/templates/deployment.yaml",
         "deployment/helm/pipeshub-ai/values.yaml",

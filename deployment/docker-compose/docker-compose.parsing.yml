@@ -5,6 +5,13 @@
 # The app container is pointed at the parsing container and no longer starts a
 # local Parsing service. The parsing container runs the same image with
 # PIPESHUB_ROLE=parsing and shares the app's configuration store.
+# The app's log limit, as in docker-compose.yml (a YAML anchor does not reach another file).
+x-log-limit: &log-limit
+  driver: ${LOG_DRIVER:-local}
+  options:
+    max-size: "${LOG_MAX_SIZE:-20m}"
+    max-file: "${LOG_MAX_FILE:-15}"
+
 services:
   pipeshub-ai:
     environment:
@@ -40,6 +47,7 @@ services:
     # Compose's default 10 s would kill a parse that needs longer. Matches the Helm
     # chart's parsing.terminationGracePeriodSeconds.
     stop_grace_period: ${PARSING_STOP_GRACE_PERIOD:-120s}
+    logging: *log-limit
     environment:
       - PIPESHUB_ROLE=parsing
       - PARSING_SERVICE_PORT=8092
@@ -97,8 +105,14 @@ services:
       - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
       - REDIS_URL=redis://:${REDIS_PASSWORD:-}@${REDIS_HOST:-redis}:${REDIS_PORT:-6379}
       - REDIS_CACHE_URL=${REDIS_CACHE_URL:-}
-      - ETCD_URL=http://etcd:2379
+      # etcd takes only TLS with a client certificate (kv-etcd profile). This container is the app's own parsing
+      # process and holds the same secrets, so it uses the app's certificate.
+      - ETCD_URL=https://etcd:2379
       - ETCD_HOST=etcd
+      - ETCD_CA_FILE=/run/pipeshub/etcd-tls/ca.crt
+      - ETCD_CERT_FILE=/run/pipeshub/etcd-tls/tls.crt
+      - ETCD_KEY_FILE=/run/pipeshub/etcd-tls/tls.key
+      - ETCD_TIMEOUT=${ETCD_TIMEOUT:-5000}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8092/health/ready"]
@@ -106,8 +120,17 @@ services:
       timeout: 5s
       retries: 20
       start_period: 120s
+    # Not required: docker-compose.external-redis.yml turns the bundled Redis off.
     depends_on:
-      - redis
+      redis:
+        condition: service_started
+        required: false
+      etcd:
+        condition: service_healthy
+        required: false
+    volumes:
+      # Empty unless the kv-etcd profile runs etcd-tls.
+      - etcd_tls_pipeshub_ai:/run/pipeshub/etcd-tls:ro
     networks:
       - pipeshub
     # Model endpoints on the host (for example Ollama) are reached by this name, as from the app.

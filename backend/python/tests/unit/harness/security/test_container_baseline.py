@@ -45,7 +45,12 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            # PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-only.yml", "docker-compose.postgres-backup.yml",
            # Main's own MongoDB login for the API (#6416): listed in PIPESHUB_COMPOSE_OVERRIDES.
-           "docker-compose.mongo-app-user.yml", *edition_defaults.shipped_compose_files_extra())
+           "docker-compose.mongo-app-user.yml",
+           # HTTPS in front of the app, databases of the operator's own, and the parsing container on PostgreSQL alone.
+           "docker-compose.https.yml", "docker-compose.external-mongodb.yml", "docker-compose.external-redis.yml",
+           "docker-compose.external-qdrant.yml", "docker-compose.external-neo4j.yml",
+           "docker-compose.postgres-only.parsing.yml", "docker-compose.external-redis.parsing.yml",
+           *edition_defaults.shipped_compose_files_extra())
 # Contributor builds and legacy layouts: never what install.sh or the docs start for an install.
 # docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
 # base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
@@ -65,6 +70,8 @@ CAP_ADD = {
     "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "neo4j": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "redis": {"CHOWN", "DAC_READ_SEARCH", "SETUID", "SETGID"},
+    # Ports 80 and 443; the image's binary carries the file capability and will not exec without it.
+    "caddy": {"NET_BIND_SERVICE"},
     # ADR-OPS-03: hands each etcd client its own certificate files; no network, read-only root.
     "etcd-tls": {"CHOWN"},
     # R51-COMPAT (ADR-OPS-07): started as root when DOCKER_GID is unset, it takes the socket's group and drops to uid
@@ -73,7 +80,7 @@ CAP_ADD = {
 }
 # The sandbox-facing services, and the others whose image writes only to their volumes.
 READ_ONLY = {"egress-proxy", "sandbox-broker", "sandbox-image", "redis", "etcd", "etcd-tls", "web-readers-gateway",
-             "docker-socket-proxy"}
+             "docker-socket-proxy", "caddy"}
 # R38IDENT-FU-1: the Docker API policy proxy, the only socket holder, is part of the sandbox plane too.
 SANDBOX_PLANE = ("egress-proxy", "sandbox-broker", "docker-socket-proxy")
 
@@ -210,10 +217,14 @@ def shipped_gaps(files: tuple[str, ...] = SHIPPED) -> dict[str, list[str]]:
     into the hardened one and is held by test_no_compose_file_opens_a_hole; a service an overlay adds starts from
     nothing, so it is held here to the whole baseline (main's pg-backup, placement, fold and parsing services)."""
     base = _services(COMPOSE_DIR / "docker-compose.yml")
+    added = {name for file in files for name, svc in _services(COMPOSE_DIR / file).items() if svc.get("image")}
     gaps = {}
     for file in files:
         for name, svc in _services(COMPOSE_DIR / file).items():
             if file != "docker-compose.yml" and name in base:
+                continue
+            # A change to a service another shipped overlay adds (parsing on PostgreSQL), held to the baseline there.
+            if name in added and not (svc.keys() & {"image", "build", "extends"}):
                 continue
             if found := baseline_gaps(name, svc):
                 gaps[f"{file}:{name}"] = found

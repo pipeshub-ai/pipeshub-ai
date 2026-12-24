@@ -181,7 +181,71 @@ _unquote() {
 # The repository this run was given, before the saved one fills in for it (apply_requested_image_repo).
 _ASKED_IMAGE="${PIPESHUB_IMAGE:-}"
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
-PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")}"
+# The files a run is given are added to the saved ones, never put in their place: a later run names only what it adds
+# (HTTPS on an install with its own databases), and leaving a saved file out would bring back the bundled store it
+# replaced. A list that names every saved file is taken in its own order. --replace-overrides takes the given list as it
+# is, and saves it, to drop a file on purpose.
+# One name per file, however its path is written.
+override_key() { # args: path -> absolute, symlinked directories resolved
+  local f="$1" d
+  [[ "$f" == /* ]] || f="$(pwd)/${f#./}"
+  if d="$(cd "$(dirname "$f")" 2>/dev/null && pwd -P)"; then f="${d}/$(basename "$f")"; fi
+  printf '%s' "$f"
+}
+# A colon-separated list as one line per file: "key<newline>"; empty entries skipped.
+override_keys() { # args: list
+  local f
+  local -a list=()
+  IFS=':' read -r -a list <<< "$1"
+  for f in ${list[@]+"${list[@]}"}; do [[ -z "$f" ]] || printf '%s\n' "$(override_key "$f")"; done
+}
+# The saved files the given list does not name, space-separated.
+saved_overrides_not_given() { # args: saved given
+  local f out="" given
+  local -a list=()
+  given="$(override_keys "$2")"
+  IFS=':' read -r -a list <<< "$1"
+  for f in ${list[@]+"${list[@]}"}; do
+    [[ -z "$f" ]] || grep -qxF -- "$(override_key "$f")" <<< "$given" || out="${out:+${out} }${f}"
+  done
+  printf '%s' "$out"
+}
+merge_compose_overrides() { # args: saved given -> the colon-separated list this run uses
+  local saved="$1" given="$2" all out="" f key seen base
+  local -a list=()
+  [[ -n "$given" ]] || { printf '%s' "$saved"; return 0; }
+  if [[ -z "$(saved_overrides_not_given "$saved" "$given")" ]]; then all="$given"; else all="${saved}:${given}"; fi
+  base="$(override_key docker-compose.yml)"
+  seen="$base"
+  IFS=':' read -r -a list <<< "$all"
+  for f in ${list[@]+"${list[@]}"}; do
+    [[ -n "$f" ]] || continue
+    key="$(override_key "$f")"
+    grep -qxF -- "$key" <<< "$seen" && continue
+    seen="${seen}"$'\n'"${key}"
+    out="${out:+${out}:}${f#./}"
+  done
+  printf '%s' "$out"
+}
+# Read ahead of the option loop, which runs after the file list is built.
+REPLACE_OVERRIDES=false; _STOP_ONLY=false
+for _arg in "$@"; do
+  case "$_arg" in --replace-overrides) REPLACE_OVERRIDES=true ;; --stop) _STOP_ONLY=true ;; esac
+done
+_saved_overrides="$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")"
+if $REPLACE_OVERRIDES; then
+  [[ -n "${PIPESHUB_COMPOSE_OVERRIDES+set}" ]] \
+    || die "--replace-overrides saves a new list in place of the one in .env: give it in PIPESHUB_COMPOSE_OVERRIDES (empty for no extra files)."
+else
+  if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
+    _added="$(saved_overrides_not_given "$_saved_overrides" "$PIPESHUB_COMPOSE_OVERRIDES")"
+    if [[ -n "$_added" ]]; then
+      warn "Added from .env: ${_added}. To use only the files you named, and save that list, add --replace-overrides."
+      warn "To drop one file, edit the PIPESHUB_COMPOSE_OVERRIDES line of ${ENV_FILE}."
+    fi
+  fi
+  PIPESHUB_COMPOSE_OVERRIDES="$(merge_compose_overrides "$_saved_overrides" "${PIPESHUB_COMPOSE_OVERRIDES:-}")"
+fi
 # The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
 # own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
 PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
@@ -205,7 +269,12 @@ if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
   IFS=':' read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"
   for _override in "${_compose_overrides[@]}"; do
     [[ -n "$_override" ]] || continue
-    [[ -f "$_override" ]] || die "PIPESHUB_COMPOSE_OVERRIDES: $_override not found"
+    if [[ ! -f "$_override" ]]; then
+      # Stopping needs no file of the stack: `down --remove-orphans` removes its containers and keeps every volume.
+      $_STOP_ONLY || die "PIPESHUB_COMPOSE_OVERRIDES: $_override not found. If it is no longer used, remove it from the PIPESHUB_COMPOSE_OVERRIDES line of ${ENV_FILE}."
+      warn "PIPESHUB_COMPOSE_OVERRIDES: $_override not found; stopping without it."
+      continue
+    fi
     BASE_COMPOSE_FILES+=(-f "$_override")
   done
 fi
@@ -354,6 +423,9 @@ Options:
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume, with the
                        files, settings and search index its data needs, and an interactive run asks.
+      --replace-overrides
+                       Take PIPESHUB_COMPOSE_OVERRIDES as the whole list of extra files and save it, instead of adding it to
+                       the list in .env (empty for none). With an install, --upgrade or --reconfigure
   -h, --help           Show this help
 
 Environment overrides (bypass prompts in CI):
@@ -371,7 +443,9 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_SANDBOX_IMAGE code sandbox image, a full reference (default: pipeshubai/pipeshub-sandbox:<tag>;
                          a prebuilt install writes it to .env as SANDBOX_DOCKER_IMAGE)
   PIPESHUB_COMPOSE_OVERRIDES  extra compose files, colon-separated, layered over docker-compose.yml
-                         (relative paths start in this directory; saved in .env with PIPESHUB_IMAGE)
+                         (relative paths start in this directory; saved in .env with PIPESHUB_IMAGE).
+                         Files named here are added to the saved ones; remove one by editing .env,
+                         or give the whole list with --replace-overrides
   PIPESHUB_ENV_EXTRA     file whose lines are appended to a newly written .env (no keys the
                          installer writes itself; relative paths start in this directory)
   PIPESHUB_PUBLIC_URL    public HTTPS URL (e.g. https://pipeshub.yourdomain.com)
@@ -429,6 +503,7 @@ while [[ $# -gt 0 ]]; do
     --ca-cert)           [[ $# -lt 2 ]] && die "--ca-cert requires a FILE argument (e.g. --ca-cert ./internal-ca.pem)"; CLI_CA_CERTS+=("$2"); shift ;;
     --remove-ca-certs)   FLAG_REMOVE_CA_CERTS=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
+    --replace-overrides) ;;  # read before the file list is built
     -h|--help)           usage; exit 0 ;;
     *) die "Unknown option: $1. Use --help for usage." ;;
   esac
@@ -446,6 +521,13 @@ if [[ -n "$OFFLINE_BUNDLE" ]]; then
   # The tag the bundle's images carry; the signature over this line is checked before anything is loaded.
   if [[ -z "$CLI_VERSION" && -z "${PIPESHUB_VERSION:-}" && -f "$OFFLINE_BUNDLE" ]]; then
     CLI_VERSION="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$OFFLINE_BUNDLE" | sed -n 1p)"
+  fi
+fi
+
+if $REPLACE_OVERRIDES; then
+  if $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE \
+      || { { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; }; then
+    die "--replace-overrides saves a new list of files, so it goes with a run that starts the stack (install, --upgrade or --reconfigure)."
   fi
 fi
 
@@ -1189,6 +1271,10 @@ ai_mode_uses_bundled_server() {
 # docker-compose.postgres-only.yml removes the sandbox broker (it reads its component document from Redis or etcd): code runs
 # go through the Docker API proxy (SANDBOX_MODE=docker), hardened or not.
 pg_only_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; }
+
+# Overrides under which the sandbox broker cannot run: PostgreSQL alone (above), and an external Redis, which the
+# broker's egress proxy has no route to and whose bundled service it starts after. Code then stays on SANDBOX_MODE=docker.
+no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.external-redis.yml* ]]; }
 
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both. The backup
@@ -2133,6 +2219,9 @@ STATEFUL_SERVICES=(mongodb redis postgres qdrant neo4j arango etcd)
 
 # Why this install cannot run coding engines, or nothing when it can.
 engines_unsupported_reason() { # args: capabilities harness_switch(true|false) deploy_type sandbox_mode("__unset__" when absent)
+  if no_broker_override; then
+    echo "coding engines need the sandbox broker, which cannot run with an external Redis or on PostgreSQL alone (PIPESHUB_COMPOSE_OVERRIDES)"; return
+  fi
   if ! image_can sandbox-broker "$1" || ! image_can agent-harness "$1"; then
     echo "this app version has no coding engines; upgrade first (./install.sh --upgrade)"; return
   fi
@@ -3636,7 +3725,7 @@ fi
 # Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
 # bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
-ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel,bundled-mongodb,bundled-neo4j,bundled-qdrant,bundled-redis"
 
 # The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
 # asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
@@ -4049,10 +4138,11 @@ apply_requested_image_repo() {
   export_requested_image_source
 }
 
-# PIPESHUB_COMPOSE_OVERRIDES given to a run that reuses a .env without it: saved, or the next run without the variable
-# would plan other stores. A value already in .env is left as it is.
+# Files given to a run that reuses .env are saved with the ones it has (merge_compose_overrides), or the next run without
+# the variable would plan other stores, or drop HTTPS.
 apply_requested_overrides() { # args: the value this run was started with
-  [[ -n "$1" && -z "$(env_unquoted PIPESHUB_COMPOSE_OVERRIDES)" ]] || return 0
+  [[ -n "$1" ]] || $REPLACE_OVERRIDES || return 0
+  [[ "$1" != "$(env_unquoted PIPESHUB_COMPOSE_OVERRIDES)" ]] || return 0
   env_line_value PIPESHUB_COMPOSE_OVERRIDES "$1" >/dev/null || exit 1
   _REQUESTED_SOURCE_VARS+=("PIPESHUB_COMPOSE_OVERRIDES=$1")
   export_requested_image_source
@@ -4550,10 +4640,10 @@ if ! ${SKIP_WIZARD:-false}; then
   else
     # Hardened, a fresh install with the harness, or the harness asked for: the broker. Otherwise (an existing .env
     # under the compatibility profile) docker, as the release it comes from ran code.
-    if pg_only_override && [[ "$SANDBOX_MODE" == broker ]]; then SANDBOX_MODE=docker; fi
+    if no_broker_override && [[ "$SANDBOX_MODE" == broker ]]; then SANDBOX_MODE=docker; fi
     case "$SANDBOX_MODE" in
       broker|docker|e2b|local) ;;
-      *) if pg_only_override || ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
+      *) if no_broker_override || ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
          elif [[ "$PIPESHUB_HARDENED" == true || "$(agent_harness_requested)" == true ]] \
            || [[ "$AGENT_HARNESS_WORKER_ENABLED" == true && "$_env_existed" != true ]]; then SANDBOX_MODE=broker
          else SANDBOX_MODE=docker; fi ;;
@@ -5358,13 +5448,13 @@ fi
 APP_IMAGE_CAPABILITIES="$(app_image_capabilities)"
 _image_runs_broker=false
 image_can sandbox-broker "$APP_IMAGE_CAPABILITIES" && _image_runs_broker=true
-if pg_only_override; then
+if no_broker_override; then
   _image_runs_broker=false
   if [[ "${SANDBOX_MODE-__unset__}" == broker ]]; then SANDBOX_MODE=docker; fi
 fi
 SANDBOX_PLAN="$(sandbox_plan "${DEPLOY_TYPE:-}" "${SANDBOX_MODE-__unset__}" "${PIPESHUB_HARDENED:-false}" \
   "$(agent_harness_requested)" "$_image_runs_broker")"
-if [[ "$_image_runs_broker" != true ]] && ! pg_only_override; then
+if [[ "$_image_runs_broker" != true ]] && ! no_broker_override; then
   case "${SANDBOX_MODE-__unset__}" in
     broker) warn "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} cannot run the sandbox broker that SANDBOX_MODE=broker names: code execution will not work until the image is upgraded." ;;
     *) [[ "$SANDBOX_PLAN" == docker ]] && info "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} predates the sandbox broker: code execution stays on SANDBOX_MODE=docker." ;;
@@ -7087,6 +7177,12 @@ prepare_mongo_for_launch() {
   snapshot_mongo_restarts
   snapshot_restarts
 }
+
+# A value the files require and .env does not have stops every compose call: said once, with Compose's own message,
+# before a pull or a build fails for it and blames the image.
+if ! docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config -q; then
+  die "Compose cannot read this configuration (its message is above). This run pulled and started nothing; a stack that is already running is left as it is."
+fi
 
 if $_USE_BUILD; then
   $FLAG_UPGRADE && info "Rebuilding image from source for tag: ${IMAGE_TAG:-local}..."

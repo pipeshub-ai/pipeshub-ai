@@ -20,6 +20,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Durable agent harness topology](#durable-agent-harness-topology)
 - [Code execution: sandbox broker and egress proxy](#code-execution-sandbox-broker-and-egress-proxy)
 - [Remote access and HTTPS](#remote-access-and-https)
+- [External databases](#external-databases)
 - [Secrets and configuration](#secrets-and-configuration)
 - [Store credentials](#store-credentials)
 - [Sign-in challenge and hidden email addresses](#sign-in-challenge-and-hidden-email-addresses)
@@ -630,7 +631,8 @@ says so when it closes a port that used to be open.
 The port speaks plain HTTP. Sign-in passwords and session tokens must not cross a network in the clear, so put HTTPS
 in front before anyone reaches the app from another machine:
 
-- **HTTPS proxy on this machine (recommended).** Keep `APP_BIND_ADDRESS=127.0.0.1` and point the proxy at
+- **The bundled proxy (recommended):** see [HTTPS with the bundled proxy](#https-with-the-bundled-proxy) below.
+- **Your own HTTPS proxy on this machine.** Keep `APP_BIND_ADDRESS=127.0.0.1` and point the proxy at
   `localhost:${APP_PORT}`. With [Caddy](https://caddyserver.com), which gets and renews the certificate itself:
 
   ```caddyfile
@@ -647,6 +649,142 @@ in front before anyone reaches the app from another machine:
   or the `DOCKER-USER` iptables chain. `ufw` rules alone do not apply to published container ports.
 
 `install.sh` warns when the app listens on every interface, and warns again when the public URL is `http://`.
+
+### HTTPS with the bundled proxy
+
+`docker-compose.https.yml` runs [Caddy](https://caddyserver.com) in front of the app, so there is no proxy to set up by
+hand. It gets and renews a certificate by itself, publishes ports 80 and 443, and moves the app port to `127.0.0.1`.
+**On a new install, create the first account before you open 443.** Whoever signs up first becomes the administrator,
+and the certificate makes the host name public at once. So:
+
+1. Start without the proxy. Run `./install.sh --print-env-only` if there is no `.env` yet, set
+   `APP_BIND_ADDRESS=127.0.0.1` and leave `FRONTEND_PUBLIC_URL` empty in it, then run `./install.sh`. From your own
+   computer run `ssh -L 3000:localhost:3000 user@server` (with another `APP_PORT`, use it in both places), open
+   `http://localhost:3000` and create the account.
+2. Point a DNS name at the machine, open 80 and 443, set `PUBLIC_HOST` in `.env` to that name (no `http://` or
+   `https://`: with one, Caddy serves no certificate or does not start) and run the command below.
+
+Like every file here, the proxy needs a checkout of the repository: the one-line installer does not download it or
+`caddy/Caddyfile`.
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml ./install.sh
+# or, with a -f for every other file you use:
+# docker compose -f docker-compose.yml -f docker-compose.https.yml -p pipeshub-ai up -d
+```
+
+The file sets `TRUST_PROXY=1` and, when `FRONTEND_PUBLIC_URL` is empty, `https://PUBLIC_HOST`. A value of either in
+`.env` wins, so remove an old `http://` address. Websockets, streamed answers and large uploads pass through; the
+settings are in `caddy/Caddyfile`. Keep the `caddy_data` volume: it holds the certificates. A host that is not reachable
+from the internet cannot get a public certificate: with `PUBLIC_HOST=localhost` or an IP address Caddy signs with its
+own CA, which each browser has to trust. To use another certificate or proxy, keep one of the setups above.
+
+## External databases
+
+Each of these files uses your own server instead of the bundled store, which then does not start:
+
+| File | Required in `.env` | TLS |
+|---|---|---|
+| `docker-compose.external-mongodb.yml` | `MONGO_URI` | in the URI (`mongodb+srv://`, `tls=true`) |
+| `docker-compose.external-redis.yml` | `REDIS_HOST`, `REDIS_TLS_ENABLED` | `REDIS_TLS_ENABLED=true` or `false`; `REDIS_TLS_CA_PATH` |
+| `docker-compose.external-qdrant.yml` | `QDRANT_HOST`, `QDRANT_API_KEY` | on unless `QDRANT_TLS_ENABLED=false`; `QDRANT_TLS_CA_PATH` |
+| `docker-compose.external-neo4j.yml` | `NEO4J_URI`, `NEO4J_PASSWORD` | `neo4j+s://`, or `NEO4J_TLS_ENABLED=true` and `NEO4J_TLS_CA_PATH` |
+
+Without TLS, the store's password or key and your data cross the network unencrypted. Releases up to 1.3.0 cannot use
+TLS with Qdrant, or `NEO4J_TLS_ENABLED`: there the `qdrant-tls-check` or `neo4j-tls-check` container stops the start
+and its log says what to set (`docker compose -p pipeshub-ai logs qdrant-tls-check`). A `neo4j+s://` address and the
+Redis settings work on 1.3.0.
+
+A Redis without TLS needs `REDIS_TLS_ENABLED=false`. With `true` the app cannot connect to it, and its log shows
+`ERR_SSL_WRONG_VERSION_NUMBER` or `[SSL: WRONG_VERSION_NUMBER]`.
+
+In `.env`, put single quotes round an address or password that holds `&`, `$` or spaces, for example
+`MONGO_URI='mongodb+srv://user:password@cluster.example.com/?retryWrites=true&w=majority'`.
+
+Set the values in `.env`, then run:
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml:docker-compose.external-redis.yml ./install.sh
+```
+
+`install.sh` adds the files you name to the ones saved in `.env`, says which saved ones it added, and uses them all on
+every later run. To stop using one, remove it from `PIPESHUB_COMPOSE_OVERRIDES` in `.env`, or give the whole list and
+`--replace-overrides`, which saves it in place of the old one:
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml ./install.sh --upgrade --replace-overrides
+```
+
+Removing an external database file brings back the bundled store, which does not hold your server's data. Plain
+`docker compose` reads only the files after `-f`, so name every one you use each time.
+
+On a machine with no `.env` yet, run `./install.sh --print-env-only` first, then put your addresses into the file it
+writes, and your server's `QDRANT_API_KEY` or `NEO4J_PASSWORD` in place of the generated one.
+
+Put a private CA's PEM file, readable by every user, in `store-ca/` next to the Compose files (or in `STORE_CA_DIR`,
+a folder of its own: on an SELinux host it is relabelled for containers);
+the app sees it as `/etc/pipeshub/store-ca/<file>`. An address in `.env` alone changes nothing about which containers
+run: only listing the file does, so an upgrade never drops a bundled store.
+
+**No data is copied.** On an install that already holds data, move it to the new server first. Then add the file, start
+again, and remove the old container once (`docker compose -p pipeshub-ai rm -sf mongodb`); a container that is only stopped starts
+again with Docker. Its volume stays. Each file's
+header says what else applies to it. `install.sh` steps that work on a bundled store (its upgrades, backups and
+store logins) are not for an external one.
+
+External Redis does not work with the sandbox broker (`SANDBOX_MODE=broker`, profile `sandbox-broker`): the egress
+proxy is on internal networks only and cannot reach it. With `docker-compose.external-redis.yml` in
+`PIPESHUB_COMPOSE_OVERRIDES`, `install.sh` therefore keeps `SANDBOX_MODE=docker`, hardened or not; with plain
+`docker compose`, set it yourself. This costs isolation: the app container holds the credential of the Docker API proxy
+and can create containers through it, sandboxes get no allowlisted way out or short-lived tokens (the egress proxy does
+not run), and coding engines are not available. Keep the bundled Redis if you need those.
+
+The bundled stores log with Docker's `local` driver, capped by `LOG_MAX_SIZE` and `LOG_MAX_FILE`, so a tool that reads
+`*-json.log` files or a journal no longer sees them. `LOG_DRIVER` names another driver that takes those two limits
+(`json-file`; `k8s-file` on Podman).
+
+#### Supported combinations
+
+Files are layered after `docker-compose.yml`, in the order shown, as `docker-compose.<name>.yml`. An empty profile cell
+means the `COMPOSE_PROFILES` of `env.template`. CI renders every row.
+
+| Combination | Files | `COMPOSE_PROFILES` |
+|---|---|---|
+| Default | | |
+| HTTPS | `https` | |
+| Parsing container | `parsing` | |
+| Parsing container, etcd | `parsing` | `graph-neo4j,kv-etcd,sandbox` |
+| Parsing container, HTTPS | `parsing` `https` | |
+| External MongoDB | `external-mongodb` | |
+| External Redis | `external-redis` | `graph-neo4j,sandbox` |
+| External Redis, parsing container | `parsing` `external-redis` `external-redis.parsing` | `graph-neo4j,sandbox` |
+| External Qdrant | `external-qdrant` | |
+| External Neo4j | `external-neo4j` | |
+| All four external, HTTPS | `external-mongodb` `external-redis` `external-qdrant` `external-neo4j` `https` | `graph-neo4j,sandbox` |
+| Sandbox egress tunnels | `egress-tunnels` | |
+| Secret key from a file | `secret-key-file` | |
+| Harness preset | `agent-harness` | |
+| Legacy sandbox file | `sandbox-legacy` | |
+| Monitoring | `agent-harness` `monitoring` | |
+| Monitoring with PostgreSQL alerts | `agent-harness` `monitoring` `monitoring-postgres` | `graph-neo4j,sandbox,postgres,postgres-metrics` |
+| PostgreSQL document store | `postgres-docstore` | `graph-neo4j,sandbox,postgres,postgres-migrate` |
+| Shadow reads during the move | `docstore-shadow` | `graph-neo4j,sandbox,postgres,postgres-migrate` |
+| PostgreSQL documents and graph | `postgres-docstore` `postgres-graph` | `sandbox,postgres,postgres-migrate` |
+| PostgreSQL only | `postgres-only` | `sandbox` |
+| PostgreSQL only, backups | `postgres-only` `postgres-backup` | `sandbox` |
+| PostgreSQL only, parsing container | `postgres-only` `parsing` `postgres-only.parsing` | `sandbox` |
+| PostgreSQL only, egress tunnels (no effect without the broker) | `postgres-only` `egress-tunnels` | `sandbox` |
+| PostgreSQL only, HTTPS, secret key from a file | `postgres-only` `https` `secret-key-file` | `sandbox` |
+| PostgreSQL only, monitoring | `postgres-only` `agent-harness` `monitoring` `monitoring-postgres` | `sandbox,postgres-metrics` |
+
+#### Combinations that do not render
+
+| Combination | Files | `COMPOSE_PROFILES` |
+|---|---|---|
+| External Redis with the sandbox broker | `external-redis` | `graph-neo4j,sandbox,sandbox-broker` |
+| PostgreSQL only, parsing container without its third file | `postgres-only` `parsing` | `sandbox` |
+| PostgreSQL only, egress tunnels, with the sandbox broker profile (that install has no broker) | `postgres-only` `egress-tunnels` | `sandbox,sandbox-broker` |
+| The retired MongoDB login file | `mongo-app-user` | |
 
 ## Secrets and configuration
 
