@@ -165,7 +165,7 @@ class TestConnectorFinisherForgetsTheReplaySets:
         _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
         delete = graph.delete_connector_instance
         graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
-        config = MagicMock()
+        config = AsyncMock()
 
         async def listed(g: object, c: object, *_a: object, **_k: object) -> list[str]:
             assert (g, c) == (graph, config)
@@ -186,7 +186,7 @@ class TestConnectorFinisherForgetsTheReplaySets:
     async def test_a_finish_that_stops_part_way_purges_the_results_of_what_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _, graph, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
         graph.get_document = AsyncMock(return_value=DELETING_CONNECTOR)
-        config = MagicMock()
+        config = AsyncMock()
         monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
         of_gone = AsyncMock()
         monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", of_gone)
@@ -212,7 +212,7 @@ class TestConnectorFinisherRedactsTheConversations:
         monkeypatch.setattr(storage_release, "record_redaction_intent", record)
         monkeypatch.setattr(storage_release, "settle_after_delete", settle)
 
-        await storage_release._connector_finisher(MagicMock(), graph, kafka, None, MagicMock())(ORG, KB)
+        await storage_release._connector_finisher(MagicMock(), graph, kafka, None, AsyncMock())(ORG, KB)
 
         assert order == ["record", "graph", "settle"]
         assert record.await_args.kwargs["record_ids"] == ["r1", "r2"]

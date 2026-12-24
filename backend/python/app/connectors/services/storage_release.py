@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -48,7 +49,11 @@ from app.connectors.services.vector_cleanup_events import (
     build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
 )
-from app.connectors.sources.localKB.handlers.delete_lease import lease_is_held
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    FINISHER_OWNER,
+    hold_delete_lease,
+    lease_is_held,
+)
 from app.core.org_context import for_org, spawn_in_request
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
@@ -445,13 +450,24 @@ def _connector_finisher(
     """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events
     and ``on_deleted(org_id, connector_id)``. The storage release is the next pass's. Never raises."""
     async def finish(org_id: str, connector_id: str) -> dict[str, Any]:
+        # Taken only when nobody holds it, and held to the end: a delete event that fails puts the connector back, which must
+        # not happen while the rows go here.
+        async with hold_delete_lease(
+            config_service, connector_id, f"{FINISHER_OWNER}{uuid4().hex}", logger, exclusive=True,
+        ) as ours:
+            if not ours:
+                logger.info("Interrupted delete not resumed yet: another delete holds its lease | org=%s connector=%s", org_id, connector_id)
+                return {"success": False}
+            return await finish_held(org_id, connector_id)
+
+    async def finish_held(org_id: str, connector_id: str) -> dict[str, Any]:
         try:
             # As the delete event does, before the graph rows go: nothing can list the records after.
             record_ids = (
                 await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id, raise_on_error=True)
                 if config_service is not None else []
             )
-            # Read again right before the rows go: a delete event that failed meanwhile has put the connector back.
+            # Read under the lease, right before the rows go: a delete event that failed before it has put the connector back.
             app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
             if app is not None and app.get("status") != APP_STATUS_DELETING:
                 logger.warning("Interrupted delete left alone; the connector was put back | org=%s connector=%s", org_id, connector_id)

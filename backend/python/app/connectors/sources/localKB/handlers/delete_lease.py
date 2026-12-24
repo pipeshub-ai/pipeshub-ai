@@ -1,9 +1,12 @@
 """A hint that the delete of a knowledge base or a connector is running.
 
-The owner's delete and the storage-release finisher both run the same idempotent
+For a KB, the owner's delete and the storage-release finisher both run the same idempotent
 cascade, so correctness never depends on this key. The finisher reads it only to
 avoid starting a second copy of work that is already under way; a lost or stale
 lease costs at most one extra pass or one TTL of delay.
+
+A connector's delete event puts the connector back when it fails, so there the key also keeps the event and the
+finisher apart (``hold_delete_lease``).
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LEASE_TTL_SECONDS = 120
+# How the storage-release finisher signs its lease on a connector: a delete event waits its turn behind it.
+FINISHER_OWNER = "delete-finisher:"
 RENEW_SECONDS = 30.0
 
 
@@ -45,6 +50,11 @@ async def lease_is_held(config_service: ConfigurationService, kb_id: str) -> boo
         return True
 
 
+async def _finisher_holds(config_service: ConfigurationService, kb_id: str) -> bool:
+    holder = await config_service.get_config(lease_key(kb_id), use_cache=False, raise_on_error=True)
+    return isinstance(holder, dict) and str(holder.get("owner") or "").startswith(FINISHER_OWNER)
+
+
 @contextlib.asynccontextmanager
 async def hold_delete_lease(
     config_service: ConfigurationService | None,
@@ -53,16 +63,27 @@ async def hold_delete_lease(
     logger: Logger,
     *,
     renew_seconds: float = RENEW_SECONDS,
-) -> AsyncIterator[None]:
-    """Take (or overwrite) the lease and renew it while the body runs. Never raises."""
+    exclusive: bool = False,
+) -> AsyncIterator[bool]:
+    """Take (or overwrite) the lease and renew it while the body runs. Never raises.
+
+    Yields whether the caller may go on. A finisher's lease is never overwritten, and with ``exclusive`` (the finisher
+    itself) no lease is: a connector's delete event puts the connector back when it fails, so it and the finisher must
+    not both be at work. A store that does not answer stops only an ``exclusive`` caller."""
     value = {"owner": owner, "startedAt": int(time.time() * 1000)}
     task: asyncio.Task | None = None
     if config_service is not None:
         try:
             if not await config_service.create_config_if_absent(lease_key(kb_id), value, ttl_seconds=LEASE_TTL_SECONDS):
+                if exclusive or await _finisher_holds(config_service, kb_id):
+                    yield False
+                    return
                 await config_service.set_config(lease_key(kb_id), value, ttl_seconds=LEASE_TTL_SECONDS)
         except Exception:
             logger.warning("Could not take the delete lease of KB %s", kb_id, exc_info=True)
+            if exclusive:
+                yield False
+                return
 
         async def renew() -> None:
             while True:
@@ -74,7 +95,7 @@ async def hold_delete_lease(
 
         task = spawn_in_request(renew(), name=f"kb-delete-lease-{kb_id}")
     try:
-        yield
+        yield True
     finally:
         if task is not None:
             task.cancel()
