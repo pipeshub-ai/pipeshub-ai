@@ -155,7 +155,9 @@ async def a_purge_removes_its_connector_or_its_org_and_nothing_else(
     assert await writer.purge(org, CONNECTOR) == 2
     assert set(await writer.read(org, ["a1", "a2", "b1"])) == {"b1"}
     assert not await writer.holds_any(org, CONNECTOR) and await writer.holds_any(org, OTHER_CONNECTOR)
+    assert await writer.holds_any(org, None)
     assert await writer.purge(org, None) == 1
+    assert not await writer.holds_any(org, None) and await writer.holds_any(other_org, None)
     assert await writer.read(org, ["b1"]) == {} and set(await writer.read(other_org, ["x1"])) == {"x1"}
 
 

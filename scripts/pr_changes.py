@@ -228,6 +228,7 @@ INTEGRATION_HELPERS = (
     # The resource governor fakes the Redis heavy hand-back suite drives (tests/integration/messaging/test_redis_heavy_handback_it.py).
     f"{PYTHON}/tests/unit/services/messaging/governor_test_helpers.py",
     f"{PYTHON}/tests/unit/services/vector_db/test_strategy_contract.py",
+    f"{PYTHON}/tests/unit/modules/record_index/conformance.py",  # the record index writers' shared cases
     f"{PYTHON}/tests/unit/web/qa/lab.py",
     f"{PYTHON}/tests/permissions/graph.py",
     f"{PYTHON}/tests/permissions/model.py",

@@ -413,6 +413,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
     ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
+    ('services/vector_db/opensearch/record_index.py', 'dict', "'mapping'"): 1,  # a log field: why the record index writer refused to start; never a record's
+    ('services/vector_db/pgvector/pgvector.py', 'dict', "'not_connected'"): 1,  # a log field: why the store has no record index writer yet
+    ('services/vector_db/pgvector/record_index.py', 'dict', "'schema_not_migrated'"): 1,  # a log field: why the record index writer refused to start
     ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,

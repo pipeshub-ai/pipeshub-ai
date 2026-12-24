@@ -394,5 +394,7 @@ class IndexWriterV2(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def holds_any(self, org_id: str, connector_id: str) -> bool:
+    async def holds_any(self, org_id: str, connector_id: str | None) -> bool:
+        """Whether any document of the connector (None: of the org) is stored, tombstones included. A collection never
+        created holds none."""
         raise NotImplementedError

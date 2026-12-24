@@ -159,4 +159,7 @@ async def count_org_vectors(
         left += len((await vector_db.scroll(name, filt, 1000, with_payload=[key])).points)
     if (index := vector_db.record_index()) is not None:
         left += await index.count_org(org_id)
+    # The document v2 collection the projector writes: delete_org_vectors purges it, so a residue there counts too.
+    if (writer := vector_db.record_index_writer()) is not None and await writer.holds_any(org_id, None):
+        left += 1
     return left
