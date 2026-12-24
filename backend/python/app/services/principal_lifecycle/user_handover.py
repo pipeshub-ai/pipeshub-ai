@@ -145,8 +145,9 @@ async def _give_back_team(
 async def give_back_item(
     graph: Any, user_key: str, heir_key: str, doc: dict[str, Any], item: dict[str, Any],  # noqa: ANN401
 ) -> dict[str, Any]:
-    """The item is the user's again, and the heir has the role on it they had before the hand-over. With "ofProject" that
-    role is what the project gives them, so they get it also when they have none. Returns what was written to the item."""
+    """The item is the user's again, and the heir has the role on it they had before the hand-over ("heirRole"), in place
+    of the ownership they hold now. An heir without a permission on it gets none: it may have been taken away since that
+    role was read. Returns what was written to the item."""
     collection, key = item["c"], str(item["id"])
     now = get_epoch_timestamp_in_ms()
     # A new save, as the hand-over was: an edit read while the heir held it is refused.
@@ -172,8 +173,6 @@ async def give_back_item(
                 await tx_store.batch_create_edges([edge(heir_key, item["heirRole"])], _PERMISSION)
             else:
                 await tx_store.batch_delete_edges([edge(heir_key)], _PERMISSION)
-        elif not of_heir and item.get("ofProject") and item.get("heirRole"):
-            await tx_store.batch_create_edges([edge(heir_key, item["heirRole"])], _PERMISSION)
         if collection != _APPS:
             await tx_store.batch_create_edges([edge(user_key)], _PERMISSION)
             return
@@ -283,7 +282,7 @@ async def _give_back_items(
             role, before = returned[key], item.get("heirRole")
             if role and before and before != "OWNER":
                 role = before
-            item = {**item, "heirRole": role, "ofProject": True}
+            item = {**item, "heirRole": role}
         await give_back_item(graph, user_key, heir_key, doc, item)
         return True
 
@@ -331,7 +330,7 @@ async def _give_back_project_collections(
         creator = {"createdBy": user_id} if kb.get("createdBy") == heir_user_id else {}
         await give_back_item(
             graph, user_key, heir_key, kb,
-            {"c": _APPS, "id": key, "heirRole": returned[key], "ofProject": True, "set": creator},
+            {"c": _APPS, "id": key, "heirRole": returned[key], "set": creator},
         )
         return True
 

@@ -643,11 +643,12 @@ async def test_an_event_gives_no_collection_the_heir_does_not_hold(event: str) -
     assert g.edges == before and g.docs["apps"]["kb-p"] == kb
 
 
-async def test_a_project_member_without_a_role_gets_the_projects_role_with_the_give_back() -> None:
+async def test_an_heir_without_a_permission_gets_none_with_the_give_back() -> None:
+    """It may have been taken away after the event named their role in the project."""
     g, kv = _with_project(_world(), "admin1"), FakeKv({})
     del g.edges[("permission", "users", "hk", "apps", "kb-p")]
     await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned={"kb-p": "READER"})
-    assert _role(g, "hk", "kb-p") == "READER" and not _member(g, "hk", "kb-p")
+    assert _role(g, "hk", "kb-p") is None and not _member(g, "hk", "kb-p") and _role(g, "uk", "kb-p") == "OWNER"
 
 
 async def test_the_recorded_collection_of_a_returned_project_comes_back_whatever_it_is_called_now() -> None:
