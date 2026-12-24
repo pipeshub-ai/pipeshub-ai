@@ -1719,6 +1719,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 ### MEM Governed memory
 
+- `backend/nodejs/apps/tests/modules/agent-harness/chat-records.boundary.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/chat-records.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-check-unavailable.test.ts` unit
