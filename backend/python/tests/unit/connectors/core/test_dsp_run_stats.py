@@ -96,6 +96,7 @@ class _Store:
         self.fail: dict[int, Exception] = {int(k.removeprefix("t")): v for k, v in fail.items()}
         self.opened = 0
         self.by_key: dict[str, dict] = {}
+        self.edges_from: list[dict] = []
         proc.data_store_provider.transaction = self.transaction
 
     @contextlib.asynccontextmanager
@@ -104,10 +105,10 @@ class _Store:
         number, staged = self.opened, {}
         tx_store = _make_tx_store()
 
-        async def by_external_id(*, connector_id: str, external_id: str) -> Record | None:
+        async def by_external_id(*, connector_id: str, external_id: str, **_: object) -> Record | None:
             return staged.get(external_id) or self.committed.get(external_id)
 
-        async def upsert(records: list[Record]) -> None:
+        async def upsert(records: list[Record], **_: object) -> None:
             for record in records:
                 if record.record_name == "bad":
                     raise SchemaValidationError("records", "refused")
@@ -119,6 +120,7 @@ class _Store:
         tx_store.get_record_by_external_id = AsyncMock(side_effect=by_external_id)
         tx_store.batch_upsert_records = AsyncMock(side_effect=upsert)
         tx_store.get_record_by_key = AsyncMock(side_effect=by_key)
+        tx_store.get_edges_from_node = AsyncMock(side_effect=lambda *_a, **_k: list(self.edges_from))
         tx_store.restore_records = AsyncMock(side_effect=lambda items, _batch: [i["id"] for i in items])
         yield tx_store
         if number in self.fail:
@@ -373,6 +375,66 @@ class TestCountedOnlyOnCommit:
 
         assert delay.call_count == attempts - 1
         assert _records(stats) == {"new": 100, "failed": 150}
+
+
+class TestFoundWithoutAnUpsert:
+    """Items the sync read but wrote by another path than an upsert: the page must not leave them out of "found"."""
+
+    @staticmethod
+    def _stored(proc: DataSourceEntitiesProcessor, **fields: object) -> Record:
+        record = _make_record(external_record_id="ext-1", external_revision_id="r1")
+        store = _Store(proc, stored=[record])
+        store.by_key[record.id] = {"id": record.id, "orgId": proc.org_id, "connectorId": record.connector_id, **fields}
+        # Already in its group, as every stored item is: without it the call falls back to the counted main path.
+        store.edges_from = [{"_from": f"records/{record.id}", "_to": "recordGroups/rg-1"}]
+        return record
+
+    async def test_an_item_whose_sharing_alone_was_written_is_found_and_unchanged(self) -> None:
+        proc = _make_processor()
+        record = self._stored(proc)
+        with _sync() as progress:
+            await proc.on_updated_record_permissions(record, [])
+            await proc.on_updated_record_permissions(record, [])
+        assert _found(progress) == {"found": 1, "unchanged": 1}, "once, however many people it is shared with"
+
+    async def test_a_content_change_after_the_sharing_update_makes_it_changed(self) -> None:
+        proc = _make_processor()
+        record = self._stored(proc)
+        with _sync() as progress:
+            await proc.on_updated_record_permissions(record, [])
+            await proc.on_record_content_update(record.model_copy(update={"external_revision_id": "r2"}))
+        assert _found(progress) == {"found": 1, "changed": 1}
+
+    @pytest.mark.parametrize("fields", [{"isDeleted": True}, {"isPlaceholder": True}])
+    async def test_an_item_the_connector_page_leaves_out_is_not_found(self, fields: dict[str, bool]) -> None:
+        proc = _make_processor()
+        record = self._stored(proc, **fields)
+        with _sync() as progress:
+            await proc.on_updated_record_permissions(record, [])
+        assert _found(progress) == {}
+
+    async def test_an_item_the_sync_did_not_read_is_not_found(self) -> None:
+        proc = _make_processor()
+        record = self._stored(proc)
+        with _sync() as progress:
+            await proc.on_updated_record_permissions(record, [], read_at_source=False)
+        assert _found(progress) == {}
+
+    @pytest.mark.parametrize(("name", "expected"), [("New name", "changed"), (None, "unchanged")])
+    async def test_a_rename_the_source_gives_no_new_revision_is_a_change(self, name: str | None, expected: str) -> None:
+        proc = _make_processor()
+        record = self._stored(proc)
+        with _sync() as progress:
+            await proc.on_record_metadata_update(record.model_copy(update={"record_name": name or record.record_name}))
+        assert _found(progress) == {"found": 1, expected: 1}
+
+    async def test_a_moved_item_is_found_and_changed(self) -> None:
+        proc = _make_processor()
+        old = self._stored(proc)
+        moved = _make_record(external_record_id="ext-2", external_revision_id="r1")
+        with _sync() as progress:
+            await proc.on_records_moved([(old.external_record_id, moved, [])])
+        assert _found(progress) == {"found": 1, "changed": 1}
 
 
 class TestFailures:

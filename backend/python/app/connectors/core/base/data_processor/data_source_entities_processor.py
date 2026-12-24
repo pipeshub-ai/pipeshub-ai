@@ -3725,7 +3725,10 @@ class DataSourceEntitiesProcessor:
             raise
 
     @retry_on_deadlock()
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Permission], *, read_at_source: bool = True
+    ) -> None:
+        """``read_at_source``: False for an item the sync did not read, so its progress does not say it was found."""
         self.logger.debug(f"Starting permission update for record: {record.record_name} ({record.id})")
         pending_moves: list[PendingMove] = []
 
@@ -3738,9 +3741,8 @@ class DataSourceEntitiesProcessor:
         try:
             async with self._sync_transaction() as tx_store:
                 # Every write below goes to record.id, whoever stored it.
-                if _owned_elsewhere(
-                    await tx_store.get_record_by_key(record.id, raise_on_error=True), self.org_id, record.connector_id
-                ):
+                stored = await tx_store.get_record_by_key(record.id, raise_on_error=True)
+                if _owned_elsewhere(stored, self.org_id, record.connector_id):
                     self.logger.error(
                         "Not updating permissions of %s (%s): it is a record of another connector or org",
                         record.record_name, record.id,
@@ -3890,6 +3892,12 @@ class DataSourceEntitiesProcessor:
                     )
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
                 self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+                # The sync read the item and only its sharing was written: found, and unchanged.
+                if (
+                    read_at_source and isinstance(stored, dict)
+                    and is_live_record(stored) and not stored.get("isPlaceholder")
+                ):
+                    self._note_sync_progress(record, record, restored_from_trash=False, content_changed=False)
                 if record_group:
                     self._note_full_sync_seen(
                         record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group.id
@@ -5074,7 +5082,12 @@ class DataSourceEntitiesProcessor:
         # A placeholder is a stand-in (a page known only from a link to it): the record that replaces it is new.
         if existing_record is None or existing_record.is_placeholder or restored_from_trash:
             kind = ChangeKind.NEW
-        elif content_changed or record.external_revision_id != existing_record.external_revision_id:
+        elif (
+            content_changed
+            or record.external_revision_id != existing_record.external_revision_id
+            # Some sources (Google Drive) keep the revision when only the name changes.
+            or record.record_name != existing_record.record_name
+        ):
             kind = ChangeKind.CHANGED
         else:
             kind = ChangeKind.UNCHANGED
@@ -5502,6 +5515,10 @@ class DataSourceEntitiesProcessor:
                         )
                         self._note_full_sync_seen(
                             new_record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group_id
+                        )
+                        # A new path or name is a change, whether or not the content moved with it.
+                        self._note_sync_progress(
+                            new_record, old_record, restored_from_trash=False, content_changed=True
                         )
 
             # Compute and attempt the storage move for every record that was
