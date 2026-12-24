@@ -38,6 +38,7 @@ from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_client import TRANSACTION_TIMED_OUT
 from app.services.graph_db.neo4j.neo4j_provider import (
     SCHEMA_MIGRATION_LABEL,
@@ -88,7 +89,7 @@ _EDGE_FOREIGN = "MATCH ()-[r:`{t}`]->() RETURN count(CASE WHEN coalesce(r.orgId,
 
 def label_map() -> dict[str, str]:
     """Neo4j label -> collection, for every collection the application keeps (the provider's own ``collection_to_label``)."""
-    colls = dict.fromkeys([*COLLECTION_TO_LABEL, *(n for n, _ in NODE_COLLECTIONS), *extra_node_collections()])
+    colls = dict.fromkeys([*COLLECTION_TO_LABEL, *(n for n, _ in NODE_COLLECTIONS), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS])
     return _one_to_one({collection_to_label(c): c for c in colls}, colls)
 
 
