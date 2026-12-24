@@ -31,6 +31,8 @@ describe('CIT-3: recording the verifier results', () => {
     let writes = 0;
     // Another check's failed read lands before each write: the version moves, the result it holds does not.
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map<string, CitationVerification>(),
       recordVerification: async () => {
         writes += 1;
@@ -59,6 +61,8 @@ describe('CIT-3: recording the verifier results', () => {
     const reads = [row(1, new Date('2026-12-24T10:00:00.000Z')), row(2, new Date('2026-12-24T10:00:00.250Z'))];
     let writes = 0;
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map([['c1', reads.shift()!]]),
       recordVerification: async () => {
         writes += 1;
@@ -74,6 +78,8 @@ describe('CIT-3: recording the verifier results', () => {
     // A store that writes only on the version it is given, as the Mongo and PostgreSQL writers do.
     let row = unverified('c1', 'on_event');
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map(row.version ? [['c1', row]] : []),
       recordVerification: async (_o, r, read) => {
         if (read.version !== row.version || read.verifiedRevision !== row.verifiedRevision) return false;
@@ -93,6 +99,8 @@ describe('CIT-3: recording the verifier results', () => {
   it('a decisive result still lands when only a failed read moved the row since its check started', async () => {
     let row = unverified('c1', 'on_event');
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map(row.version ? [['c1', row]] : []),
       recordVerification: async (_o, r, read) => {
         if (read.version !== row.version) return false;
@@ -112,6 +120,8 @@ describe('CIT-3: recording the verifier results', () => {
     try {
       const written: string[] = [];
       const writer: CitationVerificationWriter = {
+        listVerifications: async () => [],
+        deleteVerifications: async () => 0,
         getVerifications: async () => new Map<string, CitationVerification>(),
         recordVerification: async (_o, r) => {
           if (r.citationId === 'c2') throw new Error('driver said: host db-7 secret-value');

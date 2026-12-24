@@ -3,6 +3,10 @@ import { historyLabel } from '../../../libs/repositories/agent-harness/history-s
 import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
+  checkOnView,
+  citationsOfMessages,
+} from '../services/citation-verification-triggers';
+import {
   CITED_RECORDS_MAX,
   UNFINISHED_RECORDS_MAX,
   READ_RECORD_ROWS_MAX,
@@ -24,6 +28,8 @@ import {
   isOwnersTurn,
   retireMessagesById,
   hasAskUserQuestionTool,
+  classifiedFailureReason,
+  holdsAnswer,
   isClassifiedFailureAnswer,
   staleAskUserQuestionToolCallIds,
   handleRegenerationError,
@@ -167,7 +173,12 @@ import {
   IUserDirectory,
   MongoUserDirectory,
 } from '../../user_management/services/user-directory.service';
-import { AGUI_PROTOCOL, isAGUI, resolveProtocol } from '../utils/agui';
+import {
+  AGUI_PROTOCOL,
+  AGUIEventType,
+  isAGUI,
+  resolveProtocol,
+} from '../utils/agui';
 import {
   accessViewOf,
   conversationGrantOf,
@@ -296,6 +307,7 @@ import { ConversationNotFoundError } from '../services/conversation/domain/error
 import {
   gateTellingLive,
   RunWatchdog,
+  REGENERATE_SHUTDOWN_FRAME,
   SHUTDOWN_FRAME,
   STOPPED_FRAME,
   stoppedAnswer,
@@ -1779,6 +1791,9 @@ export const getConversationById =
         }),
       );
 
+      // MEM-V2-CIT-3b: the page's answer citations are checked after it is served; the page never waits for them.
+      void checkOnView(String(orgId), citationsOfMessages(messages));
+
       await conversationExtensions().content.viewed({
         appConfig,
         conversationId: sessionId,
@@ -2848,11 +2863,34 @@ async function regenerateAnswersInternal(
     if (error instanceof LeaseLostError) return;
     throw error;
   }
+  /**
+   * Ends a run the server gave up on; the user's own Stop never comes here. An answer it was to replace stays, and the
+   * run is recorded as failed; a row that held none takes what streamed. Resolves to whether an answer stayed.
+   */
   const saveStopped = async (
     ending: StreamEnd = { kind: 'abandoned' },
-  ): Promise<void> => {
+    failure: { message: string; type: string } = {
+      message: CHAT_ERROR_MESSAGES.interrupted,
+      type: 'interrupted',
+    },
+  ): Promise<boolean> => {
+    let kept = false;
     try {
-      if (existingConversation) {
+      if (existingConversation && messageId) {
+        kept = await holdsAnswer(existingConversation, messageId);
+      }
+      if (kept && existingConversation && messageId) {
+        await replaceMessageWithError(
+          existingConversation,
+          messageId,
+          failure.message,
+          null,
+          failure.type,
+          undefined,
+          undefined,
+          run,
+        );
+      } else if (existingConversation) {
         const streamed = {
           text: contentAccumulator.getText(),
           parts: contentAccumulator.getParts(),
@@ -2883,7 +2921,10 @@ async function regenerateAnswersInternal(
       // Without its answer, the edited question goes back to what the reader had.
       await live.restoreOriginalQuestion?.();
     }
-    await gate.settle(existingConversation ? 'stopped' : 'unstarted');
+    await gate.settle(
+      kept ? 'failed' : existingConversation ? 'stopped' : 'unstarted',
+    );
+    return kept;
   };
   // Before any await, so a client that leaves during validation still releases the lease.
   const upstreamAbort = attachUpstreamAbort(res, () => {
@@ -2911,6 +2952,7 @@ async function regenerateAnswersInternal(
           fromStream: true,
         }
       : stoppedEnding();
+    let lastFrame = frame;
     if (
       timedOut &&
       !contentAccumulator.hasContent() &&
@@ -2933,11 +2975,16 @@ async function regenerateAnswersInternal(
         streamRun.end({ kind: 'failed', error: err });
       }
       await gate.settle('failed');
-    } else {
-      await saveStopped(ending);
+    } else if (timedOut) {
+      await saveStopped(ending, {
+        message: CHAT_ERROR_MESSAGES.timedOut,
+        type: 'timeout',
+      });
+    } else if (await saveStopped(ending)) {
+      lastFrame = REGENERATE_SHUTDOWN_FRAME;
     }
     await relayed?.written();
-    res.write(frame);
+    res.write(lastFrame);
     endResponse();
   };
 
@@ -3075,6 +3122,9 @@ async function regenerateAnswersInternal(
     errorMessage: string,
     details: string | undefined,
     withConversation: boolean,
+    /** The answer the run was to replace stayed: an earlier run's row, checked for its reader like any other. */
+    kept = false,
+    code?: string,
   ): Promise<void> => {
     let plainConversation: unknown;
     if (withConversation) {
@@ -3094,7 +3144,8 @@ async function regenerateAnswersInternal(
             viewerOf(userId, orgId, connectionLimitOf(req.user)),
             plainConversation as { messages?: unknown },
             {
-              ...(messageId !== undefined && { freshIds: [messageId] }),
+              ...(messageId !== undefined &&
+                !kept && { freshIds: [messageId] }),
               identity: callerIdentityOf(req),
               session: readSessionOf(req),
             },
@@ -3116,6 +3167,7 @@ async function regenerateAnswersInternal(
       details,
       plainConversation,
       protocol,
+      code,
     );
   };
 
@@ -3681,7 +3733,34 @@ async function regenerateAnswersInternal(
         await Promise.all(pendingWrites);
         // Save the AI response to the conversation, replacing the existing message
         // A failed save is handled once, by the catch below: one error frame, one saved reason.
-        if (completeData && existingConversation) {
+        if (
+          completeData &&
+          existingConversation &&
+          messageId &&
+          completeData.status !== 'stopped' &&
+          isClassifiedFailureAnswer(completeData) &&
+          (await holdsAnswer(existingConversation, messageId, session))
+        ) {
+          // An error answer never replaces a real one: the run ends as failed, and the turn stays as it was.
+          const { errorCode } = completeData;
+          const code = errorCode || 'unknown_error';
+          const reason = classifiedFailureReason(completeData);
+          await replaceMessageWithError(
+            existingConversation,
+            messageId,
+            reason,
+            session,
+            code,
+            undefined,
+            new Map([
+              ['type', AGUIEventType.RUN_FINISHED],
+              ['code', code],
+            ]),
+            turnRun,
+          );
+          lastFrame = () =>
+            sendErrorFrame(reason, undefined, true, true, errorCode);
+        } else if (completeData && existingConversation) {
           // A run that ended in an error answer, or in none, did not answer the edited question: it
           // stays as it was, with the rows of its card turn, and only the answer is replaced.
           const answered: IAIResponse = completeData;
@@ -3776,7 +3855,7 @@ async function regenerateAnswersInternal(
             messageId !== undefined &&
             messageId !== ''
           ) {
-            await replaceMessageWithError(
+            const kept = await replaceMessageWithError(
               existingConversation,
               messageId,
               errorMessage,
@@ -3786,7 +3865,8 @@ async function regenerateAnswersInternal(
               undefined,
               turnRun,
             );
-            lastFrame = () => sendErrorFrame(errorMessage, undefined, true);
+            lastFrame = () =>
+              sendErrorFrame(errorMessage, undefined, true, kept);
           } else {
             lastFrame = () => sendErrorFrame(errorMessage, undefined, false);
           }
@@ -3811,6 +3891,7 @@ async function regenerateAnswersInternal(
               ? CHAT_ERROR_MESSAGES.unavailable
               : CHAT_ERROR_MESSAGES.saveFailed;
           let recorded = false;
+          let kept = false;
 
           // Try to replace message with error if we have the message id
           if (
@@ -3819,7 +3900,7 @@ async function regenerateAnswersInternal(
             messageId !== ''
           ) {
             try {
-              await replaceMessageWithError(
+              kept = await replaceMessageWithError(
                 existingConversation,
                 messageId,
                 errorMessage,
@@ -3853,7 +3934,7 @@ async function regenerateAnswersInternal(
                   res.write(STOPPED_FRAME);
                   return Promise.resolve();
                 }
-              : () => sendErrorFrame(errorMessage, dbMessage, recorded);
+              : () => sendErrorFrame(errorMessage, dbMessage, recorded, kept);
         }
       }
 
@@ -7334,6 +7415,9 @@ export const getAgentConversationById =
           filter: rowFilter,
         }),
       );
+
+      // MEM-V2-CIT-3b: the page's answer citations are checked after it is served; the page never waits for them.
+      void checkOnView(String(orgId), citationsOfMessages(messages));
 
       // A recipient may be on the conversation only through a share, so what the owner
       // created since sharing is granted as they read.

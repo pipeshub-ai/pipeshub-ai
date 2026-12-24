@@ -87,6 +87,7 @@ from app.services.vector_db.interface.vector_db import (
 from app.services.vector_db.layout_autotune.model import (
     BALANCED_HNSW_MEMORY,
     BALANCED_QUANTIZATION,
+    PLACEABLE_QUANTIZATION,
     LayoutSnapshot,
 )
 from app.services.vector_db.models import (
@@ -285,8 +286,21 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
         and not config.quantization_always_ram
         and not config.tiers.configured()
     )
-    if not unchosen or version is None or version < _BALANCED_DEFAULT_SINCE:
+    if version is None or version < _BALANCED_DEFAULT_SINCE:
         return config
+    if not unchosen:
+        # A chosen quantization says nothing about memory. Left without a tier, Qdrant puts the copy where the
+        # on-disk originals are (cold) and the graph on disk, so every query reads both from disk: pin the copy
+        # and cache the graph unless the operator placed them. Only a copy the layout autotuner can move back out is
+        # pinned; an int8 or product copy is cached, so growing past the budget slows search instead of being killed.
+        tiers = config.tiers
+        quantized = config.quantization != QuantizationType.NONE and not config.quantization_always_ram
+        copy = BALANCED_QUANTIZATION.memory if config.quantization in PLACEABLE_QUANTIZATION else MemoryTier.CACHED
+        return replace(config, tiers=replace(
+            tiers,
+            quantized=tiers.quantized or (copy if quantized else None),
+            hnsw=tiers.hnsw or BALANCED_HNSW_MEMORY,
+        ))
     return replace(
         config,
         quantization=BALANCED_QUANTIZATION.kind,
@@ -1096,6 +1110,7 @@ class QdrantService(IVectorDBService):
         infos = dict(zip(names, await asyncio.gather(*(_info(n) for n in names))))
 
         host_ram_bytes = None
+        resident_bytes = None
         cores = None
         stored: dict[str, int] = {}
         try:
@@ -1104,6 +1119,8 @@ class QdrantService(IVectorDBService):
             system = (telemetry.get("app") or {}).get("system") or {}
             ram_kib = system.get("ram_size")
             host_ram_bytes = int(ram_kib) * 1024 if ram_kib else None
+            resident = (telemetry.get("memory") or {}).get("resident_bytes")
+            resident_bytes = int(resident) if resident else None
             cores = int(system["cores"]) if system.get("cores") else None
             stored = _stored_dense_vectors(telemetry, infos)
         except Exception as e:
@@ -1131,6 +1148,7 @@ class QdrantService(IVectorDBService):
             host_ram_bytes=host_ram_bytes,
             nodes=nodes,
             reported_is_container_limit=version is not None and version >= _CONTAINER_AWARE_RAM_SIZE,
+            process_resident_bytes=resident_bytes,
             cores=cores,
             stored_vectors=stored,
         )
@@ -1610,6 +1628,7 @@ class QdrantService(IVectorDBService):
         must_not: Optional[Dict[str, FilterValue]] = None,
         min_should_match: Optional[int] = None,
         max_values: Optional[Dict[str, int]] = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **kwargs: FilterValue,
     ) -> FilterExpression:
         from app.services.vector_db.filters import build_filter_expression
@@ -1620,7 +1639,7 @@ class QdrantService(IVectorDBService):
             should=should,
             must_not=must_not,
             min_should_match=min_should_match,
-            max_values=max_values,
+            max_values=max_values, ranges=ranges,
             extra_kwargs=kwargs or None,
             build_conditions=QdrantUtils.build_conditions_generic,
         )

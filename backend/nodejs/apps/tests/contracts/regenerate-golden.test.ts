@@ -61,6 +61,12 @@ const askerReadsAll = (ai: FakeAIBackend): void => {
   }))
 }
 
+/**
+ * A run that ends in an error answer: the legacy regenerate keeps the answer it was to replace, so it ends in a
+ * `RUN_ERROR` with that answer; the durable one has already taken it away, and ends in the stored error row.
+ */
+const ENDS_IN_ERROR_ANSWER = ['chat_llm_rejected']
+
 const regenerated = SCENARIOS.filter((s) => DURABLE_SCENARIOS.includes(s.name)).map((s) => ({
   name: s.name,
   flow: regenerateFlow(s.flow.agent, (s.flow.prepare({} as never).body as { chatMode?: string }).chatMode),
@@ -92,6 +98,9 @@ describe('contract: the legacy regenerate routes’ frames, and the durable rege
       expect(legacyFirst).to.deep.equal({ type: 'CUSTOM', name: 'conversation_created', value: { message: 'SSE connection established' } })
       expect(durableFirst).to.deep.include({ type: 'CUSTOM', name: 'conversation_created' })
       expect(durableFirst?.value).to.have.property('conversationId')
+      if (ENDS_IN_ERROR_ANSWER.includes(scenario.name)) {
+        expect([rest.pop()?.type, durable.pop()?.type]).to.deep.equal(['RUN_ERROR', 'RUN_FINISHED'])
+      }
       expect(withoutPartsLeftOut(durable, rest)).to.deep.equal(rest)
     })
   }
