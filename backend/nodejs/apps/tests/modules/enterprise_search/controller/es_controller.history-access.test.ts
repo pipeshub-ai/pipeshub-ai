@@ -275,6 +275,46 @@ describe('the history a turn sends the AI service follows what its asker can ope
     }
   }
 
+
+  for (const base of ['streamChat', 'addMessageStream']) {
+    it(`${base}: an answer names a source its run searches that its question does not show`, async () => {
+      const flow = flowNamed(base)
+      const prepare = (store: InMemoryChatStore): Prepared => {
+        const prepared = flow.prepare(store)
+        const body = {
+          ...prepared.body,
+          appliedFilters: { apps: [], kb: [] },
+          filters: { apps: [], kb: ['kb-sent', 'kb-closed'] },
+          recordIds: ['rec-closed'],
+        }
+        return { ...prepared, body }
+      }
+      const { run } = await send({ ...flow, prepare }, ['kb-sent'])
+      expect(run.answer()?.sourcesGiven).to.deep.include({ picked: ['kb-sent'], unopened: ['kb-closed', 'rec-closed'] })
+    })
+  }
+
+  it('a regenerated answer names the sources it searches that its question is not stored with', async () => {
+    const pick = (id: string) => ({ id, name: id, nodeType: 'kb' })
+    for (const [stored, expected] of [
+      [['kb-stored', 'kb-both'], ['kb-sent']],
+      [[], ['kb-both', 'kb-sent']],
+    ] as const) {
+      const flow = withHistory(flowNamed('regenerateAnswers'), {}, { filters: { apps: [], kb: ['kb-both'] }, recordIds: ['kb-sent'] })
+      const prepare = (store: InMemoryChatStore): Prepared => {
+        const prepared = flow.prepare(store)
+        if (stored.length > 0) store.messages.at(-2)?.set('appliedFilters', { kb: stored.map(pick) })
+        return prepared
+      }
+      const { run } = await send({ ...flow, prepare }, [PLAN, 'kb-stored', 'kb-both', 'kb-sent'])
+      expect((run.answer()?.sourcesGiven as { picked?: string[] }).picked).to.deep.equal(expected)
+      sinon.restore()
+      sinon.stub(ProjectsFeature, 'isEnabled').resolves(false)
+      guardedProject({ _id: PROJECT, orgId: ORG, userId: OWNER }, [])
+      sinon.stub(RedactedRecord, 'find').returns({ lean: async () => [] } as never)
+    }
+  })
+
   it('an old chat that never recorded what its answers read: while nothing is lost, their text goes and their results do not', async () => {
     const base = flowNamed('addMessageStream')
     const { sent } = await send(
