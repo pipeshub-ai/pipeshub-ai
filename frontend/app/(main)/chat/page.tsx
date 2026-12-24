@@ -8,6 +8,7 @@ import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } fro
 import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
+import { SourcesSettingUpNotice } from './components/sources-setting-up-notice';
 import { AgentChatHeader, chatSlots, chatExtension } from '@/config';
 import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
@@ -1739,6 +1740,10 @@ function ChatContent() {
       )}
       {showChatInput && <ChatInputWrapper />}
       {showComposerSkeleton && <ComposerSkeleton />}
+      {/* A new chat shows it under the greeting; a phone keeps the room for the conversation. */}
+      {!showNewChatView && showChatInput && !isMobile && (
+        <SourcesSettingUpNotice style={{ marginTop: 'var(--space-2)' }} />
+      )}
       {conversationAccess.readOnlyNote && (
         <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
       )}
@@ -2016,6 +2021,7 @@ function ChatContent() {
                   // switch: others may still show it, and its sample accounts can sign in.
                   <DemoDataRemovalNotice isAdmin={isAdmin} style={{ marginTop: 'var(--space-5)' }} />
                 )}
+                {showChatInput && <SourcesSettingUpNotice style={{ marginTop: 'var(--space-3)' }} />}
                 {demoDataActive && showChatInput && !demoHidden && (
                   <DemoSuggestions isAdmin={isAdmin} isMobile={isMobile} onPick={handleSuggestionClick} />
                 )}

@@ -580,7 +580,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         await self.run_sync()
 
     def full_sync_coverage(self) -> FullSyncCoverage:
-        return FullSyncCoverage(complete=self._walked_all and not self._incomplete)
+        return FullSyncCoverage(complete=self._walked_all and not self._incomplete, read_failed=self._incomplete)
 
     def _note(self, problem: str) -> None:
         self._incomplete = True
