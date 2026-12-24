@@ -140,24 +140,26 @@ async def test_a_database_another_loop_opens_after_the_switch_is_refused(owner) 
     # a worker thread's loop gets a database of its own (acquire_db is keyed per loop): it must not pin the new epoch
     cfg = DbConfig(service=SERVICE, dsn=URL, pooler="none")
     await acquire_db(cfg)
-    n = await epoch(owner)
-    assert await switch(owner, n) == n + 1
     seen: list[BaseException] = []
+    try:
+        n = await epoch(owner)
+        assert await switch(owner, n) == n + 1
 
-    def worker() -> None:
-        async def go() -> None:
-            try:
-                await acquire_db(cfg)
-            except ProfileEpochMismatch as e:
-                seen.append(e)
-            else:
-                await release_db(cfg)
-        asyncio.run(go())
+        def worker() -> None:
+            async def go() -> None:
+                try:
+                    await acquire_db(cfg)
+                except ProfileEpochMismatch as e:
+                    seen.append(e)
+                else:
+                    await release_db(cfg)
+            asyncio.run(go())
 
-    t = threading.Thread(target=worker)
-    t.start()
-    t.join()
-    await release_db(cfg)
+        t = threading.Thread(target=worker)
+        t.start()
+        t.join()
+    finally:                                           # the shared database must not outlive a failed assertion
+        await release_db(cfg)
     assert len(seen) == 1
 
 
