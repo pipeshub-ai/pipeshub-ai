@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import { createServer, Socket } from 'node:net'
 import { PassThrough } from 'node:stream'
-import { Stop, readWord, takeDocsHold, trapSignals, waitForWord } from '../../../src/scripts/docstore-migrate/hold'
+import { ForcedStop, Stop, forcedEscape, readWord, takeDocsHold, trapSignals, waitForWord } from '../../../src/scripts/docstore-migrate/hold'
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime'
 
 describe('docstore-migrate: the words of a held cut-over', () => {
@@ -82,6 +82,33 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     } finally {
       off()
     }
+  })
+
+  it('the way out tries the unfreeze, then by default fails the cut-over with ForcedStop instead of ending the process', async () => {
+    for (const unfreezeFails of [false, true]) {
+      const calls: string[] = []
+      const f = forcedEscape(async () => {
+        calls.push('unfreeze')
+        if (unfreezeFails) throw new Error('MongoDB is unreachable')
+        return true
+      })
+      f.escape()
+      const e = await f.forced.then(() => null, (x: unknown) => x)
+      expect(e, `unfreeze fails: ${String(unfreezeFails)}`).to.be.instanceOf(ForcedStop)
+      expect(calls).to.deep.equal(['unfreeze'])
+    }
+  })
+
+  it('a caller that passes onForced gets it called after the unfreeze attempt, and the cut-over is not failed for it', async () => {
+    const calls: string[] = []
+    const f = forcedEscape(
+      async () => void calls.push('unfreeze'),
+      (() => void calls.push('onForced')) as () => never,
+    )
+    f.escape()
+    const settled = await Promise.race([f.forced.then(() => 'settled', () => 'settled'), new Promise((r) => setTimeout(() => r('pending'), 100))])
+    expect(calls).to.deep.equal(['unfreeze', 'onForced'])
+    expect(settled).to.equal('pending')
   })
 
   it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => {
