@@ -626,7 +626,8 @@ Invariants:
   conversation, so a replay stays true; it goes when that conversation is deleted. Delete and delete all say so.
 - The export holds what the person's Memories page shows them, in a documented machine-readable format. It says how
   many memories it leaves out because the person can no longer open their sources; it is not a copy of everything
-  stored.
+  stored. This count and the delete prompt's below are the only withheld counts that ADR-MEM-06 (E10)
+  allows.
 - A memory is held by the conversations it was learned in (D3). Deleting a conversation forgets exactly the memories
   whose set is that conversation alone, unless the person keeps them, and removes it from every other set, in one
   step per memory. A memory another remaining conversation also taught stays, as a fact stored twice stays today. A
@@ -885,3 +886,8 @@ None yet.
 
 **Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions and again after an independent design review
 (Amendments). Draft for the owner's review. Nothing here is built.
+
+**Superseded in part by [ADR-MEM-06](./ADR-MEM-06-the-record-is-the-memory.md)** (see its table "What happens to
+ADR-MEM-05"): D8, D12 and three "Not doing" entries are superseded; D5 (its place in the context), D7, D10, D11, the serving rule and the "no new
+model call" consequence are amended; everything else stands. D11's withheld counts in the
+export and the delete prompt stand unchanged, as the one exception to ADR-MEM-06 E10.
