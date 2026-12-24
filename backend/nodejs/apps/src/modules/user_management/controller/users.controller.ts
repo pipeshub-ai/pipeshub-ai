@@ -2051,7 +2051,7 @@ export class UserController {
         if (status < 500 && status !== 408) taken.pop();
         throw error;
       });
-      if (took === false) taken.pop();
+      if (!took) taken.pop();
     }
   }
 

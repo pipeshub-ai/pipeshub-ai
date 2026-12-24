@@ -8,7 +8,7 @@ const loadTarget = async (
   req: AuthenticatedUserRequest,
   next: NextFunction,
   find: 'getLive' | 'getAny',
-) => {
+): Promise<void> => {
   try {
     const org = await getOrgRepository().getLive(req.user?.orgId as string);
 
@@ -48,11 +48,11 @@ export const userExists = (
   req: AuthenticatedUserRequest,
   _res: Response,
   next: NextFunction,
-) => loadTarget(req, next, 'getLive');
+): Promise<void> => loadTarget(req, next, 'getLive');
 
 /** For a delete, which may finish the clean-up of a person it removed; the handler refuses any other removed one. */
 export const userExistsOrRemoved = (
   req: AuthenticatedUserRequest,
   _res: Response,
   next: NextFunction,
-) => loadTarget(req, next, 'getAny');
+): Promise<void> => loadTarget(req, next, 'getAny');
