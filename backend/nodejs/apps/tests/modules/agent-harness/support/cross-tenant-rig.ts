@@ -14,6 +14,7 @@
  * repository (each org has one GitHub connection), the artifact service and
  * the object store.
  */
+import { broughtWithQuestion } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { HarnessChatTitles, HarnessMemberProfiles } from '../../../../src/libs/repositories/agent-harness/audit-names/mongo';
 import { FakeChatAttachments } from './chat-attachments';
 import { ChainWorkspaceDownloadAudit } from '../../../../src/modules/agent-harness/adapters/chain-workspace-download-audit';
@@ -251,6 +252,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
     history: new HarnessHistorySource(),
+    questionSources: broughtWithQuestion,
     agentAccess: {
       authorizeRun: async ({ orgId, agentKey }: { orgId: string; agentKey: string }) => (agents.get(orgId) === agentKey ? definition(agentKey) : null),
     },
