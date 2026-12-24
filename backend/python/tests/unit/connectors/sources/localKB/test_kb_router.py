@@ -547,6 +547,39 @@ def test_a_change_is_the_projects_only_when_it_says_so(method, path, body, servi
     assert called.await_args.kwargs["by_project"] is by_project
 
 
+class TestProjectFilesTeamLevel:
+    """What the stored project gives teams that already have access to its files, set by the project service itself."""
+
+    BODY = {"teamIds": ["t1"], "role": "WRITER"}
+    SERVICE = {"orgId": "org1", "token_type": "scoped", "scopes": ["project-files:level"]}
+
+    def _post(self, user: dict, body: dict) -> tuple:
+        app, kb_svc, _k = _make_app(user=user)
+        kb_svc.set_project_files_team_level = AsyncMock(return_value={"success": True, "changedTeams": ["t1"]})
+        return TestClient(app).post("/api/v1/kb/kb1/internal/team-level", json=body), kb_svc.set_project_files_team_level
+
+    def test_the_organization_is_the_tokens(self) -> None:
+        resp, called = self._post(self.SERVICE, self.BODY)
+        assert (resp.status_code, resp.json()) == (200, {"changedTeams": ["t1"]})
+        called.assert_awaited_once_with("kb1", "org1", ["t1"], "WRITER")
+
+    @pytest.mark.parametrize("user", [
+        {"orgId": "org1", "userId": "u1"},
+        {**SERVICE, "scopes": ["entity:user:write"]},
+        {"orgId": "org1", "userId": "u1", "isOAuth": True, "oauthScopes": ["project-files:level", "kb:write", "project:write"]},
+    ])
+    def test_nobodys_own_sign_in_reaches_it(self, user: dict) -> None:
+        resp, called = self._post(user, self.BODY)
+        assert resp.status_code == 403
+        called.assert_not_awaited()
+
+    @pytest.mark.parametrize("change", [{"role": "OWNER"}, {"teamIds": []}, {"orgId": "org2"}])
+    def test_takes_nothing_else(self, change: dict) -> None:
+        resp, called = self._post(self.SERVICE, {**self.BODY, **change})
+        assert resp.status_code in (400, 422)
+        called.assert_not_awaited()
+
+
 class TestCreateFolderInKbRoot:
     def test_success(self):
         app, kb_svc, _ = _make_app()

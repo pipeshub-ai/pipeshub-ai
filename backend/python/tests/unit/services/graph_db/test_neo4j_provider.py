@@ -5067,7 +5067,7 @@ class TestGetAppPermissionRoleCypher:
         assert "PERMISSION {type: 'USER'}" in cypher
         assert "PERMISSION {type: 'TEAM'}" in cypher
         assert 'team:Teams' in cypher
-        assert cypher_team_grant_role("team_grant", "team_member") in cypher
+        assert cypher_team_grant_role("team_grant", "team_member", "node") in cypher
 
         # Check for team KB role variable
         assert 'team_kb_role' in cypher

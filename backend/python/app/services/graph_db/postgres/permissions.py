@@ -13,8 +13,10 @@ from app.models.permission import ORG_SHARE_PERMISSION_TYPES, RETIRED_ROLES
 from app.models.source_dates import DATED_ONLY_TIME_RANGE_KEY, upload_times_undated
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.team_grant_role import (
+    PROJECT_FILES_TEAM_ROLE,
     TEAM_GRANT_ROLE_CAP,
     TEAM_GRANT_ROLES,
+    sql_is_project_files,
 )
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
@@ -202,6 +204,12 @@ def _ctx_perms(role: str, *, admin: bool | None = None) -> dict[str, Any]:
 _INHERIT_HOPS = 8     # the longest INHERIT_PERMISSIONS chain the walk to a node's grantees follows, as on the other stores
 
 
+# In a role walk: a member's role in the team ``p`` grants for, which counts where the grant names none; READER on a project's files, as in
+# ``get_user_kb_permission``, also when the app can't be read.
+_MEMBER_ROLE = f"""CASE WHEN t.coll = 'apps' AND coalesce((SELECT {sql_is_project_files('tk.doc')} FROM graph.nodes tk
+                WHERE tk.org_id = $1 AND tk.coll = 'apps' AND tk.id = t.id), true) THEN '{PROJECT_FILES_TEAM_ROLE}' ELSE m.doc->>'role' END"""
+
+
 def _best_role(rows: Any, coll: str, node_id: str, ranks: dict[str, int]) -> tuple[str, str] | None:  # noqa: ANN401
     """The highest role of the grant rows of ``_role_on`` (or ``_roles_on``) for the node ``(coll, node_id)``, with its source."""
     best: tuple[str, str] | None = None
@@ -238,14 +246,14 @@ class PermissionsMixin(PgBase):
 
     async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None) -> str | None:
         """The user's effective role on a collection: the highest of the direct grant and what each team the collection is shared with gives its members.
-        A team's grant gives the role on its own edge, else the member's role in the team, and never more than ``TEAM_GRANT_ROLE_CAP``: a team owner
+        A team's grant gives the role on its own edge, else the member's role in the team (READER on a project's files), and never more than ``TEAM_GRANT_ROLE_CAP``: a team owner
         does not own what the team is shared with. A retired role reads as READER; a role that is none of the grant roles gives nothing, the direct grant's too."""
         org = current_org_id()
         if org_id is not None and org_id != org:        # a request of another org than the one the read is bound to: nothing
             return None
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_user_kb_permission */
             WITH me AS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2),
-            kb AS (SELECT k.id FROM graph.nodes k WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $3 AND k.doc->>'type' = 'KB')
+            kb AS (SELECT k.id, __PROJECT_FILES__ AS project_files FROM graph.nodes k WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $3 AND k.doc->>'type' = 'KB')
             SELECT CASE WHEN d.doc->>'role' = ANY($5::text[]) THEN 'READER' WHEN d.doc->>'role' = ANY($6::text[]) THEN d.doc->>'role' END AS role FROM me, kb JOIN graph.edges d ON d.org_id = $1 AND d.coll = 'permission' AND d.from_coll = 'users' AND d.from_id = $2
               AND d.to_coll = 'apps' AND d.to_id = kb.id AND d.doc->>'type' = 'USER'
             UNION ALL
@@ -253,8 +261,9 @@ class PermissionsMixin(PgBase):
             FROM me, kb JOIN graph.edges ut ON ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2 AND ut.to_coll = 'teams' AND ut.doc->>'type' = 'USER'
               JOIN graph.nodes t ON t.org_id = $1 AND t.coll = 'teams' AND t.id = ut.to_id
               JOIN graph.edges tg ON tg.org_id = $1 AND tg.coll = 'permission' AND tg.from_coll = 'teams' AND tg.from_id = t.id AND tg.to_coll = 'apps' AND tg.to_id = kb.id AND tg.doc->>'type' = 'TEAM',
-              LATERAL (SELECT CASE WHEN tg.doc->>'role' IS NOT NULL AND tg.doc->>'role' <> '' THEN tg.doc->>'role' ELSE ut.doc->>'role' END AS role) b""",
-                                                  org, user_id, kb_id, TEAM_GRANT_ROLE_CAP, sorted(RETIRED_ROLES), list(TEAM_GRANT_ROLES)), transaction)
+              LATERAL (SELECT CASE WHEN tg.doc->>'role' IS NOT NULL AND tg.doc->>'role' <> '' THEN tg.doc->>'role' WHEN kb.project_files THEN $7 ELSE ut.doc->>'role' END AS role) b""".replace(
+                                                      "__PROJECT_FILES__", sql_is_project_files("k.doc")),
+                                                  org, user_id, kb_id, TEAM_GRANT_ROLE_CAP, sorted(RETIRED_ROLES), list(TEAM_GRANT_ROLES), PROJECT_FILES_TEAM_ROLE), transaction)
         # Fail closed: only a grant role (a retired one already read as READER in the statement) counts; any other stored role gives nothing, so it
         # can neither be ranked nor handed back as a role.
         roles = [r["role"] for r in rows if r["role"] in _ROLE_RANK]
@@ -758,7 +767,7 @@ class PermissionsMixin(PgBase):
               WHERE EXISTS (SELECT 1 FROM principals pr JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id
                 AND m.to_coll = p.from_coll AND m.to_id = p.from_id AND m.doc->>'type' = 'USER' WHERE pr.cid IS NULL OR pr.cid = t.cid)
             UNION ALL
-            SELECT 'team', t.coll, t.id, p.doc->>'role', m.doc->>'role', NULL FROM targets t
+            SELECT 'team', t.coll, t.id, p.doc->>'role', __MEMBER_ROLE__, NULL FROM targets t
               JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'teams' AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'TEAM'
               JOIN graph.nodes g ON g.org_id = $1 AND g.coll = 'teams' AND g.id = p.from_id
               JOIN principals pr ON pr.cid IS NULL OR pr.cid = t.cid
@@ -769,7 +778,7 @@ class PermissionsMixin(PgBase):
               JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.from_id = pr.id AND b.to_coll = 'organizations' AND b.doc->>'entityType' = 'ORGANIZATION'
               JOIN graph.nodes o ON o.org_id = $1 AND o.coll = 'organizations' AND o.id = b.to_id
               JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'organizations' AND p.from_id = o.id AND p.to_coll = t.coll AND p.to_id = t.id
-                AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> ''""", org, coll, node_id, user_key)
+                AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> ''""".replace("__MEMBER_ROLE__", _MEMBER_ROLE), org, coll, node_id, user_key)
         return _best_role(rows, coll, node_id, ranks)
 
     async def _roles_on(self, tx: Tx, org: str, user_key: str, coll: str, node_ids: list[str], ranks: dict[str, int] = _CTX_RANK) -> dict[str, tuple[str, str] | None]:
@@ -809,7 +818,7 @@ class PermissionsMixin(PgBase):
               WHERE EXISTS (SELECT 1 FROM principals pr JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id
                 AND m.to_coll = p.from_coll AND m.to_id = p.from_id AND m.doc->>'type' = 'USER' WHERE pr.origin = t.origin AND (pr.cid IS NULL OR pr.cid = t.cid))
             UNION ALL
-            SELECT t.origin, 'team', t.coll, t.id, p.doc->>'role', m.doc->>'role', NULL FROM targets t
+            SELECT t.origin, 'team', t.coll, t.id, p.doc->>'role', __MEMBER_ROLE__, NULL FROM targets t
               JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'teams' AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'TEAM'
               JOIN graph.nodes g ON g.org_id = $1 AND g.coll = 'teams' AND g.id = p.from_id
               JOIN principals pr ON pr.origin = t.origin AND (pr.cid IS NULL OR pr.cid = t.cid)
@@ -820,7 +829,7 @@ class PermissionsMixin(PgBase):
               JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.from_id = pr.id AND b.to_coll = 'organizations' AND b.doc->>'entityType' = 'ORGANIZATION'
               JOIN graph.nodes o2 ON o2.org_id = $1 AND o2.coll = 'organizations' AND o2.id = b.to_id
               JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'organizations' AND p.from_id = o2.id AND p.to_coll = t.coll AND p.to_id = t.id
-                AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> ''""", org, coll, ids, user_key)
+                AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> ''""".replace("__MEMBER_ROLE__", _MEMBER_ROLE), org, coll, ids, user_key)
         by_origin: dict[str, list] = {i: [] for i in ids}
         for r in rows:
             by_origin[r["origin"]].append(r)
@@ -853,7 +862,7 @@ class PermissionsMixin(PgBase):
         team_roles = set()
         for r in rows:
             if r["kind"] == "team_grant":
-                base = r["role"] if r["role"] else r["member_role"]
+                base = r["role"] or (PROJECT_FILES_TEAM_ROLE if a.get("isHidden") not in (None, False) else r["member_role"])
                 team_roles.add(TEAM_GRANT_ROLE_CAP if base == "OWNER" else "READER" if base in RETIRED_ROLES else base if base in TEAM_GRANT_ROLES else None)
         team_role = "WRITER" if "WRITER" in team_roles else "READER" if "READER" in team_roles else None      # a team never gives OWNER
         direct_role = _direct_app_role(direct, a.get("type"))

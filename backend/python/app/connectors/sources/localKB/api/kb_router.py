@@ -2,12 +2,12 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, Dict, List, NoReturn, Optional, Union
+from typing import Any, Dict, List, Literal, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
 from app.api.connection_limit import (
@@ -19,10 +19,15 @@ from app.api.connection_limit import (
     keep_path_inside_connection,
     refuse_outside_connection,
 )
-from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.middlewares.auth import (
+    connection_limit,
+    require_scopes,
+    require_service_token,
+    service_token_org,
+)
 from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
-from app.config.constants.service import OAuthScopes
+from app.config.constants.service import OAuthScopes, TokenScopes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -253,7 +258,8 @@ async def create_knowledge_base(
         writer_user_ids = _parse_string_id_list(body.get("writerUserIds"), "writerUserIds")
         reader_user_ids = _parse_string_id_list(body.get("readerUserIds"), "readerUserIds")
         team_ids = _parse_string_id_list(body.get("teamIds"), "teamIds")
-        if (writer_user_ids or reader_user_ids or team_ids) and not is_hidden:
+        writer_team_ids = _parse_string_id_list(body.get("writerTeamIds"), "writerTeamIds")
+        if (writer_user_ids or reader_user_ids or team_ids or writer_team_ids) and not is_hidden:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Initial member grants are only valid when isHidden is true",
@@ -270,6 +276,7 @@ async def create_knowledge_base(
             writer_user_ids=writer_user_ids,
             reader_user_ids=reader_user_ids,
             team_ids=team_ids,
+            writer_team_ids=writer_team_ids,
         )
 
         if not result or result.get("success") is False:
@@ -1160,7 +1167,7 @@ async def create_kb_permissions(
     try:
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
-        # Role is required for users, but optional for teams (teams don't have roles)
+        # Role is required for users, but optional for teams (teams don't have roles, except on a project's files)
         role = body.get("role")
         user_ids = body.get("userIds") or []
         team_ids = body.get("teamIds") or []
@@ -1193,6 +1200,33 @@ async def create_kb_permissions(
             status_code=500,
             detail=action_failed("share this knowledge base")
         )
+
+
+class ProjectFilesTeamLevelRequest(BaseModel):
+    """Teams that already hold a grant on a project's files, and what the stored project gives them."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    teamIds: list[str] = Field(min_length=1, max_length=500)
+    role: Literal["READER", "WRITER"]
+
+
+@kb_router.post(
+    "/{kb_id}/internal/team-level",
+    dependencies=[Depends(require_service_token(TokenScopes.PROJECT_FILES_LEVEL))],
+)
+async def set_project_files_team_level(
+    kb_id: str,
+    body: ProjectFilesTeamLevelRequest,
+    request: Request,
+    kb_service: KnowledgeBaseService = Depends(get_kb_service),
+) -> dict[str, list[str]]:
+    """Node calls it when a project is opened, for the project it has stored; the org is the token's, never the body's."""
+    org_id = service_token_org(request.state.user)
+    result = await kb_service.set_project_files_team_level(kb_id, org_id, body.teamIds, body.role)
+    if result.get("success") is False:
+        _raise_refusal(result)
+    return {"changedTeams": result["changedTeams"]}
 
 
 @kb_router.put(

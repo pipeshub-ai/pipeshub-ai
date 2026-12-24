@@ -97,6 +97,8 @@ class TokenScopes(Enum):
     ENTITY_USER_WRITE = "entity:user:write"
     # Node user and org deletion -> connectors: erase the principal's personal toolset and MCP instances (C-14).
     PRINCIPAL_ERASE = "principal:erase"
+    # Node -> connectors: what an existing team grant on a project's files gives, as the stored project says.
+    PROJECT_FILES_LEVEL = "project-files:level"
     # query -> connectors: write a brand-new caller's graph user before its userAdded event arrives.
     USER_NODE_ENSURE = "entity:user:ensure"
     # connectors' abandoned-upload sweep -> Node: which chat attachments a message carries. Never accepted here.

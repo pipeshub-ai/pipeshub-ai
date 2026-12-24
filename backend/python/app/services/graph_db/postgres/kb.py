@@ -20,6 +20,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLE_CAP,
     TEAM_GRANT_ROLES,
+    team_level,
 )
 from app.services.graph_db.common.utils import (
     CONTAINMENT_MAX_DEPTH,
@@ -101,8 +102,8 @@ class KbMixin(PgBase):
 
     # ---- who holds a role on a knowledge base --------------------------------------------------------------------
     async def create_kb_permissions(self, kb_id: str, requester_id: str, user_ids: list[str], team_ids: list[str], role: str,
-                                    transaction: str | None = None) -> dict:
-        """Grant the users ``role`` and the teams access (a team's grant has no role); all or none."""
+                                    transaction: str | None = None, *, team_roles: dict[str, str] | None = None) -> dict:
+        """Grant the users ``role`` and the teams access (a team's grant has no role, except ``team_roles`` on a project's files); all or none."""
         org = current_org_id()
         try:
             now = get_epoch_timestamp_in_ms()
@@ -117,7 +118,7 @@ class KbMixin(PgBase):
             edges = [{"from_id": u, "from_collection": "users", "to_id": kb_id, "to_collection": "apps", "type": "USER", "role": role,
                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for u in users]
             edges += [{"from_id": t, "from_collection": "teams", "to_id": kb_id, "to_collection": "apps", "type": "TEAM",
-                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
+                       **({"role": team_roles[t]} if team_roles else {}), "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
             await self.batch_create_edges(edges, "permission", transaction=transaction)
             return {"success": True, "grantedCount": len(edges), "grantedUsers": users, "grantedTeams": teams, "role": role, "kbId": kb_id, "details": {}}
         except SchemaValidationError:
@@ -155,6 +156,22 @@ class KbMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_kb_permission")
             return {"success": False, "reason": str(e), "code": "500"}
 
+    async def set_project_files_team_level(self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool) -> list[str]:
+        """See the interface. An edge changed at the same moment is judged again on its new row (READ COMMITTED), so its level stays."""
+        org = current_org_id()
+        if org_id != org:
+            return []
+        _VALIDATOR.validate_edge_update("permission", {"role": role})
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.set_project_files_team_level */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
+            FROM graph.nodes k, graph.nodes t
+            WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'teams' AND e.from_id = ANY($2::text[]) AND e.to_coll = 'apps' AND e.to_id = $3 AND e.doc->>'type' = 'TEAM'
+              AND k.org_id = $1 AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $4 AND k.doc->'isHidden' = 'true'::jsonb
+              AND t.org_id = $1 AND t.coll = 'teams' AND t.id = e.from_id
+              AND (coalesce(e.doc->>'role', '') = '' OR (NOT $6::boolean AND e.doc->>'role' <> $7))
+            RETURNING e.from_id""", org, list(dict.fromkeys(team_ids)), kb_id, _KB, _j({"role": role, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}),
+                                                 only_missing, role), None, write=True)
+        return [r["from_id"] for r in rows]
+
     async def remove_kb_permission(self, kb_id: str, user_ids: list[str], team_ids: list[str], transaction: str | None = None) -> dict:
         org = current_org_id()
         try:
@@ -186,7 +203,7 @@ class KbMixin(PgBase):
             out.append({"id": ent.get("id"), "type": g.get("type", "USER" if user else "TEAM"), "createdAtTimestamp": g.get("createdAtTimestamp", 0),
                         "updatedAtTimestamp": g.get("updatedAtTimestamp", 0), "userId": ent.get("userId") if user else None, "email": ent.get("email") if user else None,
                         "name": (ent.get("fullName") or ent.get("name") or ent.get("userName")) if user else ent.get("name"),
-                        "role": read_role(g.get("role")) if user else None})
+                        "role": read_role(g.get("role")) if user else None, **({} if user else {"teamRole": team_level(g.get("role"))})})
         return out
 
     async def get_kb_permissions(self, kb_id: str, user_ids: list[str] | None = None, team_ids: list[str] | None = None,

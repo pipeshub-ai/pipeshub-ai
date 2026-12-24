@@ -313,6 +313,13 @@ class TestCreateKnowledgeBase:
         assert service.create_kb_permissions.await_args_list[2].args[3] == ["team-1"]
 
     @pytest.mark.asyncio
+    async def test_hidden_create_names_the_teams_that_may_change_the_files(self, service) -> None:
+        service.create_kb_permissions = AsyncMock(return_value={"success": True})
+        assert await service._share_hidden_kb_as_owner("kb1", "owner-1", [], [], ["views", "edits"], ["edits"]) is None
+        assert [(c.args[3], c.args[4], c.kwargs) for c in service.create_kb_permissions.await_args_list] == [
+            (["views"], "READER", {"by_project": True}), (["edits"], "WRITER", {"by_project": True})]
+
+    @pytest.mark.asyncio
     async def test_hidden_create_does_not_demote_the_requester_via_reader_grants(
         self, service,
     ) -> None:
@@ -2217,6 +2224,48 @@ class TestCreateKbPermissions:
         })
         result = await service.create_kb_permissions("kb1", "requester1", [], ["t1"], "")
         assert result["success"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("role", "by_project", "stored"), [
+        ("WRITER", True, {"t1": "WRITER", "all_org1": "READER"}),
+        ("READER", True, {"t1": "READER", "all_org1": "READER"}),
+        # An older caller names none.
+        ("", True, {"t1": "READER", "all_org1": "READER"}),
+        (None, True, {"t1": "READER", "all_org1": "READER"}),
+        ("WRITER", False, None),
+    ])
+    async def test_a_teams_level_is_stored_for_project_files_only(
+        self, service, role: str | None, by_project: bool, stored: dict | None,
+    ) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_document = AsyncMock(return_value={"isHidden": by_project, "orgId": "org-1"})
+        service.graph_provider.get_nodes_by_field_in = AsyncMock(side_effect=_teams_in_org({"org-1": ["t1", "all_org1"]}))
+        service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 2})
+
+        result = await service.create_kb_permissions("kb1", "requester1", [], ["t1", "all_org1"], role, by_project=by_project)
+
+        assert result["success"] is True, result
+        assert service.graph_provider.create_kb_permissions.await_args.kwargs.get("team_roles") == stored
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("role", ["OWNER", "ADMIN"])
+    async def test_a_project_gives_a_team_no_other_level(self, service, role: str) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.create_kb_permissions = AsyncMock()
+        result = await service.create_kb_permissions("kb1", "requester1", [], ["t1"], role, by_project=True)
+        assert (result["success"], result["code"]) == (False, 400)
+        service.graph_provider.create_kb_permissions.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_setting_a_level_leaves_the_organizations_team_and_says_when_it_failed(self, service) -> None:
+        change = service.graph_provider.set_project_files_team_level = AsyncMock(return_value=["t1"])
+        assert await service.set_project_files_team_level("kb1", "org1", ["t1", "all_org1", "t1"], "WRITER") == {
+            "success": True, "changedTeams": ["t1"]}
+        change.assert_awaited_once_with("kb1", ["t1"], "WRITER", "org1", only_missing=True)
+        await service.set_project_files_team_level("kb1", "org1", ["t1", "all_org1"], "READER")
+        change.assert_awaited_with("kb1", ["t1", "all_org1"], "READER", "org1", only_missing=False)
+        change.side_effect = RuntimeError("store down")
+        assert (await service.set_project_files_team_level("kb1", "org1", ["t1"], "WRITER"))["success"] is False
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("team_ids", [["t-missing"], ["t1", "t-missing"], ["t-other-org"]])

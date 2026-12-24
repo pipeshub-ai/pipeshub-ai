@@ -104,6 +104,8 @@ _SERVICE_TOKEN_ROUTES = {
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node opening a project: what the stored project gives teams that already have access to its files.
+    ("kb", "POST", "/api/v1/kb/{kb_id}/internal/team-level"): {"project-files:level"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
 # The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).

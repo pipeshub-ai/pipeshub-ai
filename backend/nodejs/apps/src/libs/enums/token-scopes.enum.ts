@@ -42,6 +42,9 @@ export const TokenScopes = Object.freeze({
   // Node user and org deletion -> connectors: erase the principal's personal
   // toolset and MCP instances (C-14); the org is the token's.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Node, when a project is opened -> connectors: what the stored project gives
+  // a team that already has access to its files; the org is the token's.
+  PROJECT_FILES_LEVEL: 'project-files:level',
   // Connectors' abandoned-upload sweep -> Node: which of the org's chat
   // attachments a message carries. Never accepted by the Python services.
   CONVERSATION_ATTACHMENT_REFS: 'conversation:attachment-refs',

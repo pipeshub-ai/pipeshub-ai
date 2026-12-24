@@ -272,6 +272,8 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
+      // Before the answer: the page offers what the project says, so the files must too.
+      await ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, project);
       // The Files area opens with the project. In the background: the owner must
       // not wait for it, and a failure is logged there.
       if (role === 'owner') {

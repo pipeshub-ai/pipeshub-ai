@@ -18,6 +18,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors';
+import { AuthTokenService } from '../../../../src/libs/services/authtoken.service';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
 /** Awaits `promise`, asserts it rejects with an instance of `ErrorType`
@@ -52,7 +53,9 @@ const PROJECT_ID = new mongoose.Types.ObjectId().toString();
 
 const CONNECTOR_BACKEND = 'http://localhost:8088';
 const KB_URL = `${CONNECTOR_BACKEND}/api/v1/kb`;
-const appConfig = { connectorBackend: CONNECTOR_BACKEND } as any;
+const appConfig = {
+  connectorBackend: CONNECTOR_BACKEND, jwtSecret: 'j'.repeat(32), scopedJwtSecret: 's'.repeat(32),
+} as any;
 const HEADERS = { authorization: 'Bearer test-token' };
 
 function permissionsUrl(kbId: string): string {
@@ -202,9 +205,10 @@ describe('ProjectKnowledgeBaseService', () => {
       const editor = userMember('editor');
       const viewer = userMember('viewer');
       const team = teamMember('viewer');
+      const editorTeam = teamMember('editor');
       sinon.stub(Project, 'findOne').resolves(
         makeProject({
-          members: [editor.member, viewer.member, team.member],
+          members: [editor.member, viewer.member, team.member, editorTeam.member],
           visibility: 'org',
         }),
       );
@@ -220,7 +224,8 @@ describe('ProjectKnowledgeBaseService', () => {
           ownerUserId: OWNER_ID,
           writerUserIds: [editor.id],
           readerUserIds: [viewer.id],
-          teamIds: [team.id, `all_${ORG_ID}`],
+          teamIds: [team.id, editorTeam.id, `all_${ORG_ID}`],
+          writerTeamIds: [editorTeam.id],
         },
       ]);
       expect(bodiesSentTo(exec, permissionsUrl('kb-new'), HttpMethod.POST)).to.have.length(0);
@@ -301,7 +306,7 @@ describe('ProjectKnowledgeBaseService', () => {
       await ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID, OWNER_ID);
 
       expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([
-        { userIds: [], teamIds: [`all_${ORG_ID}`], byProject: true },
+        { userIds: [], teamIds: [`all_${ORG_ID}`], role: 'READER', byProject: true },
       ]);
     });
 
@@ -601,8 +606,24 @@ describe('ProjectKnowledgeBaseService', () => {
         users: { [OWNER_ID]: 'OWNER', [editor.id]: 'WRITER', [viewer.id]: 'READER' },
         teams: [team.id, ALL].sort(),
       });
-      // The KB API rejects a team grant that carries a role.
-      expect(writes().find(([, body]) => (body as any).teamIds.length > 0)?.[1]).to.not.have.property('role');
+      // The team as the project says, the organization to read only.
+      const given = writes().map(([, body]) => body as any).filter((body) => body.teamIds.length > 0);
+      expect(Object.fromEntries(given.map((body) => [body.teamIds[0], body.role]))).to.deep.equal({
+        [team.id]: 'WRITER', [ALL]: 'READER',
+      });
+    });
+
+    it("tells the collection whether a team may change the project's files or only read them", async () => {
+      const sent = async (role: 'editor' | 'viewer') => {
+        const id = 'team-1';
+        const members = [{ principalType: 'team', principalId: id, role }];
+        exec.resetHistory();
+        teams.clear();
+        stored = project({ members });
+        await sync();
+        return writes().map(([, body]) => body);
+      };
+      expect(await sent('viewer')).to.not.deep.equal(await sent('editor'));
     });
 
     it('takes away what the project does not give, and logs how many', async () => {
@@ -1117,6 +1138,208 @@ describe('ProjectKnowledgeBaseService', () => {
       it('answers an error when their access could not be taken', async () => {
         exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(500));
         await expectRejection(close('left'), ServiceUnavailableError);
+      });
+    });
+  });
+
+  describe('what a project gives a team on its files', () => {
+    const ALL = `all_${ORG_ID}`;
+    const KB = 'kb-1';
+    let stored: any;
+    /** Each team's grant: the level it names, or null when it was made without one. */
+    let grants: Map<string, string | null>;
+    /** False: a connector service from before levels, which lists none and has no route to set one. */
+    let knowsLevels: boolean;
+    let after: { uri: string; run: () => Promise<void> | void } | undefined;
+
+    const team = (id: string, role: 'editor' | 'viewer') => ({ principalType: 'team', principalId: id, role });
+    const project = (...members: any[]) => makeProject({ linkedKnowledgeBaseId: KB, members });
+    const levelUrl = `${KB_URL}/${KB}/internal/team-level`;
+    const sync = (gives: 'all' | 'members' | 'nothing') =>
+      ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, stored, gives);
+    const open = () => ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, stored);
+    const sent = () => exec.getCalls().filter((c) => c.args[1] !== HttpMethod.GET);
+
+    beforeEach(() => {
+      (ProjectKnowledgeBaseService as any).levelledTeams.clear();
+      stored = project();
+      grants = new Map();
+      knowsLevels = true;
+      after = undefined;
+      sinon.stub(Project, 'findOne').callsFake((async () => stored) as any);
+      exec.callsFake(async (uri: string, method: HttpMethod, _headers: unknown, body: any) => {
+        let answer = respond(200);
+        if (method === HttpMethod.GET) {
+          answer = respond(200, {
+            permissions: [
+              { id: 'key-owner', type: 'USER', userId: OWNER_ID, role: 'OWNER' },
+              ...[...grants].map(([id, teamRole]) => ({
+                id, type: 'TEAM', userId: null, role: null, ...(knowsLevels && { teamRole }),
+              })),
+            ],
+          });
+        } else if (uri === levelUrl) {
+          const changedTeams = body.teamIds.filter((id: string) =>
+            body.role === 'READER' ? grants.has(id) && grants.get(id) !== 'READER' : grants.get(id) === null,
+          );
+          changedTeams.forEach((id: string) => grants.set(id, body.role));
+          answer = knowsLevels ? respond(200, { changedTeams }) : respond(404, { detail: 'Not Found' });
+        } else if (method === HttpMethod.POST) {
+          body.teamIds.forEach((id: string) => grants.set(id, knowsLevels ? body.role : null));
+        } else {
+          body.teamIds.forEach((id: string) => grants.delete(id));
+        }
+        const next = after;
+        if (next?.uri === uri) {
+          after = undefined;
+          await next.run();
+        }
+        return answer;
+      });
+    });
+
+    it('a sharing change moves a team between "Can edit" and "Can view", both ways', async () => {
+      stored = project(team('t', 'editor'));
+      await sync('members');
+      expect(grants.get('t')).to.equal('WRITER');
+      stored = project(team('t', 'viewer'));
+      await sync('members');
+      expect(grants.get('t')).to.equal('READER');
+      stored = project(team('t', 'editor'));
+      await sync('members');
+      expect(grants.get('t')).to.equal('WRITER');
+    });
+
+    it('lowers also when nothing is to be given, and never raises then', async () => {
+      stored = { ...project(team('views', 'viewer'), team('old-view', 'viewer'), team('old-edit', 'editor')), visibility: 'org' };
+      grants = new Map([['views', 'WRITER'], ['old-view', null], ['old-edit', null], [ALL, null]]);
+      await sync('nothing');
+      expect(Object.fromEntries(grants)).to.deep.equal({
+        views: 'READER', 'old-view': 'READER', 'old-edit': null, [ALL]: 'READER',
+      });
+    });
+
+    it('lowers every team before it raises one', async () => {
+      stored = project(team('up', 'editor'), team('down', 'viewer'));
+      grants = new Map([['up', 'READER'], ['down', 'WRITER']]);
+      await sync('all');
+      expect(sent().map((c) => [c.args[3].teamIds[0], c.args[3].role])).to.deep.equal([['down', 'READER'], ['up', 'WRITER']]);
+    });
+
+    it('writes nothing for a level that a connector service from before levels does not list', async () => {
+      knowsLevels = false;
+      stored = project(team('a', 'editor'), team('b', 'viewer'));
+      grants = new Map([['a', null], ['b', null]]);
+      await sync('all');
+      await open();
+      expect(sent().filter((c) => c.args[0] !== levelUrl)).to.deep.equal([]);
+      // It is asked again once that service was updated.
+      knowsLevels = true;
+      await open();
+      expect(Object.fromEntries(grants)).to.deep.equal({ a: 'WRITER', b: null });
+    });
+
+    it('takes a raised level back when the sync cannot finish and the project no longer gives it', async () => {
+      stored = project(team('t', 'editor'));
+      grants = new Map([['t', 'READER']]);
+      after = {
+        uri: permissionsUrl(KB),
+        run: () => {
+          after = {
+            uri: permissionsUrl(KB),
+            run: () => {
+              stored = project(team('t', 'viewer'));
+              exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(respond(500));
+            },
+          };
+        },
+      };
+      await expectRejection(sync('members'), ServiceUnavailableError);
+      expect(grants.get('t')).to.equal('READER');
+    });
+
+    describe('when the project is opened', () => {
+      it('raises only a team that may edit and whose grant names no level, whoever the owner is', async () => {
+        // The owner has left: nobody of that id has a grant, and nothing is asked in their name.
+        stored = {
+          ...project(team('edits', 'editor'), team('views', 'viewer'), team('lowered', 'editor'), team('no-grant', 'editor')),
+          visibility: 'org',
+          userId: 'gone',
+        };
+        grants = new Map([['edits', null], ['views', null], ['lowered', 'READER'], ['removed', null], [ALL, null]]);
+
+        await open();
+
+        expect(Object.fromEntries(grants)).to.deep.equal({
+          edits: 'WRITER', views: null, lowered: 'READER', removed: null, [ALL]: null,
+        });
+        const [call] = sent();
+        expect(call!.args[3]).to.deep.equal({ teamIds: ['edits', 'lowered', 'no-grant'], role: 'WRITER' });
+        // The service's own right for this organization, not the caller's sign-in.
+        const token = (call!.args[2] as Record<string, string>)['authorization']!.replace('Bearer ', '');
+        const claims = await new AuthTokenService(appConfig.jwtSecret, appConfig.scopedJwtSecret)
+          .verifyScopedToken(token, 'project-files:level');
+        expect([claims['orgId'], claims['scopes'], claims['userId']]).to.deep.equal([ORG_ID, ['project-files:level'], undefined]);
+      });
+
+      it('asks once, and again when another team may edit', async () => {
+        stored = project(team('a', 'editor'));
+        await open();
+        await open();
+        expect(sent()).to.have.length(1);
+        stored = project(team('a', 'editor'), team('b', 'editor'));
+        await open();
+        expect(sent()).to.have.length(2);
+      });
+
+      it('asks nothing without files or without a team that may edit', async () => {
+        stored = { ...project(team('a', 'editor')), linkedKnowledgeBaseId: null };
+        await open();
+        stored = { ...project(team('a', 'viewer')), visibility: 'org' };
+        await open();
+        expect(exec.called).to.equal(false);
+      });
+
+      for (const [what, left] of [['lowered', [team('t', 'viewer')]], ['taken off', []]] as const) {
+        it(`does not leave "Can edit" to a team ${what} at the same moment`, async () => {
+          const seen = project(team('t', 'editor'));
+          stored = seen;
+          grants = new Map([['t', null]]);
+          // The change is stored while the raise is under way, and its own sync never gets to the files.
+          after = { uri: levelUrl, run: () => { stored = project(...left); } };
+          await ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, seen);
+          expect(grants.get('t')).to.equal('READER');
+        });
+      }
+
+      it('goes by the project as stored now, not as the page read it', async () => {
+        const seen = project(team('t', 'editor'));
+        stored = project(team('t', 'viewer'));
+        grants = new Map([['t', null]]);
+        await ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, seen);
+        expect(sent()).to.have.length(0);
+      });
+
+      it('never raises what the owner\'s sync has set in between', async () => {
+        const seen = project(team('t', 'editor'));
+        stored = project(team('t', 'viewer'));
+        grants = new Map([['t', null]]);
+        await sync('members');
+        stored = seen;
+        await ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, seen);
+        expect(grants.get('t')).to.equal('READER');
+      });
+
+      it('does not fail when the connector service does, and tries again at the next opening', async () => {
+        stored = project(team('t', 'editor'));
+        grants = new Map([['t', null]]);
+        exec.withArgs(levelUrl).onFirstCall().rejects(new Error('socket hang up'));
+        const warn = sinon.stub(Logger.prototype, 'warn');
+        await open();
+        expect(grants.get('t')).to.equal(null);
+        expect(warn.calledOnce).to.equal(true);
+        await open();
+        expect(grants.get('t')).to.equal('WRITER');
       });
     });
   });

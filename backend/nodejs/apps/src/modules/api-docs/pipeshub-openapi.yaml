@@ -13645,6 +13645,14 @@ components:
                 nullable: true
                 enum: [OWNER, WRITER, READER]
                 description: Permission role (null for team permissions; teams are not assigned roles)
+              teamRole:
+                type: string
+                nullable: true
+                enum: [WRITER, READER]
+                description: |
+                  On a project's file collection, what the project gives the team: `WRITER` may change the
+                  files, `READER` reads them. Null for a user, for a team on any other knowledge base, and
+                  for a team shared with before levels were stored, whose members read the files.
               type:
                 type: string
                 enum: [USER, TEAM]
@@ -55787,7 +55795,8 @@ paths:
 
         Returns every user and team permission on the KB. User entries carry the graph id in
         `id` and the Mongo user id in `userId`. Team entries have `type: TEAM` and `role`,
-        `userId` and `email` all `null` (teams are not assigned roles).
+        `userId` and `email` all `null` (teams are not assigned roles). For a team on a project's
+        file collection, `teamRole` is what the project gives it.
 
         **Request:** `kbId` is only checked to be non-empty (an id that is not a UUID is looked
         up and answered `404`); any query string or body is ignored.
@@ -95187,6 +95196,69 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /kb/{kbId}/internal/team-level:
+    post:
+      tags:
+        - Permissions
+      summary: Set what a project gives teams on its files (internal)
+      description: |
+        Internal service-to-service call from Node when a project is opened. A team that already has
+        access to the project's file collection gets the level the stored project says. `WRITER` is
+        set only where no level is stored yet; `READER` always. A team without access gets none, the
+        organization's team of everybody is never given `WRITER`, and any other knowledge base is left
+        as it is. The service JWT must include `project-files:level`; the org is taken from that token.
+      operationId: setProjectFilesTeamLevel
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: kbId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - teamIds
+                - role
+              properties:
+                teamIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: string
+                role:
+                  type: string
+                  enum: [READER, WRITER]
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - changedTeams
+                properties:
+                  changedTeams:
+                    type: array
+                    items:
+                      type: string
+                    description: The teams whose level changed
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing project-files:level
+        '422':
+          description: The body names no team, or another role
+        '500':
+          description: The level could not be set; nothing was raised
   /connectors/internal/all-scheduled:
     get:
       tags:

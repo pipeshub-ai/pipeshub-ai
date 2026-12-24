@@ -257,6 +257,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
     cypher_team_grant_role,
+    team_level,
 )
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
@@ -570,7 +571,12 @@ _METADATA_FILTERS: tuple[tuple[str, str, str, str, str], ...] = (
 _RETIRED_ROLES_CYPHER = "[" + ", ".join(f"'{r}'" for r in sorted(RETIRED_ROLES)) + "]"
 
 # What a member gets from a team's grant; the matches name the edges team_grant and team_member.
-_TEAM_GRANT_ROLE_CYPHER = cypher_team_grant_role("team_grant", "team_member")
+
+
+def _team_grant_role(target_var: str) -> str:
+    return cypher_team_grant_role("team_grant", "team_member", target_var)
+
+
 
 # The roles a knowledge base grant can carry; any other direct role is no access.
 _KB_ROLES_CYPHER = "[" + ", ".join(f"'{r}'" for r in TEAM_GRANT_ROLES) + "]"
@@ -16522,7 +16528,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                  directAccess + groupAccess + recordGroupAccess + nestedRgAccess + directUserRgAccess + inheritedRgAccess + groupInheritedRgAccess + orgAccess + orgRgAccess + kbDirectAccess + kbTeamAccess AS allAccess
             WHERE size([a IN allAccess WHERE a.source IS NOT NULL]) > 0
             RETURN allAccess, directAccess, groupAccess, recordGroupAccess, nestedRgAccess, directUserRgAccess, inheritedRgAccess, groupInheritedRgAccess, orgAccess, orgRgAccess, kbDirectAccess, kbTeamAccess
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb2")).replace(
                 "__KB_EDGE_OK__", _kb_edge_role_ok("kbPerm"))
 
             access_results = await self.client.execute_query(
@@ -17608,7 +17614,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             ORDER BY priority DESC
             LIMIT 1
             RETURN role AS role
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb")).replace(
                 "__RETIRED_ROLES__", _RETIRED_ROLES_CYPHER).replace("__KB_ROLES__", _KB_ROLES_CYPHER)
 
             results = await self.client.execute_query(
@@ -17734,7 +17740,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 UNION
                 MATCH (u)-[team_member:PERMISSION {{type: "USER"}}]->(team:Teams)-[team_grant:PERMISSION {{type: "TEAM"}}]->(kb:App)
                 WHERE team.orgId = $org_id
-                RETURN kb, {_TEAM_GRANT_ROLE_CYPHER} AS stored_role, false AS is_direct
+                RETURN kb, {_team_grant_role('kb')} AS stored_role, false AS is_direct
             }}
             WITH kb, is_direct,
                  CASE WHEN stored_role IN {_RETIRED_ROLES_CYPHER} THEN 'READER' ELSE stored_role END AS role
@@ -20915,7 +20921,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         user_ids: list[str],
         team_ids: list[str],
         role: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        team_roles: dict[str, str] | None = None,
     ) -> dict:
         """Create permissions for users and teams on a knowledge base"""
         try:
@@ -20953,6 +20961,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "to_id": kb_id,
                     "to_collection": CollectionNames.APPS.value,
                     "type": "TEAM",
+                    **({"role": team_roles[team_id]} if team_roles else {}),
                     "createdAtTimestamp": timestamp,
                     "updatedAtTimestamp": timestamp,
                 }
@@ -20975,6 +20984,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="create_kb_permissions")
             return {"success": False, "reason": str(e)}
+
+    async def set_project_files_team_level(
+        self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool,
+    ) -> list[str]:
+        """See the interface."""
+        # The edge is locked before its role is read: a level written meanwhile is seen, not overwritten.
+        rows = await self.client.execute_query(
+            """
+            MATCH (team:Teams)-[r:PERMISSION {type: "TEAM"}]->(kb:App {id: $kb_id, type: "KB"})
+            WHERE team.id IN $team_ids AND team.orgId = $org_id AND kb.orgId = $org_id AND kb.isHidden = true
+            SET r.matchLock = true
+            WITH team, r, (coalesce(r.role, '') = '' OR (NOT $only_missing AND r.role <> $role)) AS changes
+            SET r.role = CASE WHEN changes THEN $role ELSE r.role END,
+                r.updatedAtTimestamp = CASE WHEN changes THEN $timestamp ELSE r.updatedAtTimestamp END
+            REMOVE r.matchLock
+            WITH team, changes WHERE changes
+            RETURN DISTINCT team.id AS id
+            """,
+            parameters={"kb_id": kb_id, "team_ids": list(team_ids), "org_id": org_id, "role": role,
+                        "only_missing": only_missing, "timestamp": get_epoch_timestamp_in_ms()},
+        )
+        return [r["id"] for r in rows or []]
 
     async def _kb_grantable_team_ids(
         self, kb_id: str, team_ids: list[str], transaction: str | None
@@ -21195,6 +21226,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     # Team permissions
                     permission["name"] = entity_props.get("name")
                     permission["role"] = None  # Teams don't have roles
+                    permission["teamRole"] = team_level(rel_props.get("role"))  # a project's level for the team
                     permission["userId"] = None
                     permission["email"] = None
 
@@ -31657,7 +31689,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
                 WHERE team.orgId = target.orgId
-                WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
+                WITH {_team_grant_role('target')} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
             }}
@@ -31802,7 +31834,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
                 WHERE team.orgId = target.orgId
-                WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
+                WITH {_team_grant_role('target')} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
             }}
@@ -31903,7 +31935,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 collect(DISTINCT CASE WHEN direct_perm.role IN {_RETIRED_ROLES_CYPHER} THEN 'READER'
                                       WHEN {node_var}.type <> 'KB' OR direct_perm.role IN {_KB_ROLES_CYPHER} THEN direct_perm.role
                                       ELSE null END) AS direct_roles,
-                collect(DISTINCT {_TEAM_GRANT_ROLE_CYPHER}) AS team_kb_roles_list
+                collect(DISTINCT {_team_grant_role(node_var)}) AS team_kb_roles_list
 
             WITH {node_var}, {user_var}, has_user_app_rel, has_team_app_rel, has_direct_perm,
                 // The highest of the direct grants (normally one)

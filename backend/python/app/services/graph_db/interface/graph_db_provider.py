@@ -4948,6 +4948,15 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def set_project_files_team_level(
+        self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool,
+    ) -> list[str]:
+        """Set what existing grants of ``team_ids`` on a project's file collection give; the teams changed.
+
+        Creates no grant, and touches no other collection and nothing outside ``org_id``. With ``only_missing``
+        a grant that names a level keeps it, also one written at the same moment. A failure raises."""
+
+    @abstractmethod
     async def remove_kb_permission(
         self,
         kb_id: str,

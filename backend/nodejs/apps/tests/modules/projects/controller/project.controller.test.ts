@@ -274,6 +274,24 @@ describe('project.controller', () => {
       })
     }
 
+    it('answers a member only after the teams of the project got their level on its files', async () => {
+      stubNoTeamMemberships()
+      const project = makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' })
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project })
+      const res = createMockResponse()
+      let answered: boolean | undefined
+      const levels = sinon.stub(ProjectKnowledgeBaseService, 'giveTeamsTheirLevel').callsFake(async () => {
+        await new Promise((resolve) => setImmediate(resolve))
+        answered = res.status.called
+      })
+
+      await getProjectById(createMockAppConfig())(createMockRequest({ params: { projectId: PROJECT_ID } }), res, createMockNext())
+
+      expect(levels.firstCall.args[1]).to.equal(project)
+      expect(answered).to.equal(false)
+      expect(res.status.calledWith(200)).to.be.true
+    })
+
     it('forwards NotFoundError/ForbiddenError from assertAccess to next', async () => {
       stubNoTeamMemberships()
       const error = new Error('Project not found')

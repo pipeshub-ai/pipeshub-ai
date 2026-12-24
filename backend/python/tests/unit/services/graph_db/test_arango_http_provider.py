@@ -13757,7 +13757,7 @@ class TestGetAppPermissionRoleAql:
         assert 'team_member.type == "USER"' in aql
         assert 'STARTS_WITH(team_member._to, "teams/")' in aql
         assert 'team_grant.type == "TEAM"' in aql
-        assert aql_team_grant_role("team_grant", "team_member") in aql
+        assert aql_team_grant_role("team_grant", "team_member", "node") in aql
         
         # Check for team KB role prioritization
         assert 'team_kb_role' in aql

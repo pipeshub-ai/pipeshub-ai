@@ -240,7 +240,7 @@ CLASSIFICATION: dict[str, str] = {
     "create_record_groups_relation": _E, "create_inherit_permissions_relation_record_group": _E,
     "create_kb_permissions": _E, "batch_upsert_record_permissions": _E, "replace_edges_to": _E,
     "replace_record_permissions": _E, "link_record_to_group": _E, "batch_update_team_member_roles": _E,
-    "update_agent_permission": _E, "update_kb_permission": _E, "copy_document_relationships": _E,
+    "update_agent_permission": _E, "update_kb_permission": _E, "set_project_files_team_level": _E, "copy_document_relationships": _E,
     "copy_named_entity_mentions": _E, "add_user_to_all_team": _E, "ensure_all_team_with_users": _E,
     "move_taxonomy_edges": _E, "migrate_legacy_relation_edge": _E, "split_link_edges": _E,
     # ---- exempt
@@ -1068,7 +1068,7 @@ COVERAGE_GAPS: dict[str, str] = {
           "create_inherit_permissions_relation_record_group", "create_kb_permissions",
           "batch_upsert_record_permissions", "replace_edges_to", "replace_record_permissions", "replace_record_entity_relations",
           "link_record_to_group", "batch_update_team_member_roles", "update_agent_permission",
-          "update_kb_permission", "copy_document_relationships", "copy_named_entity_mentions",
+          "update_kb_permission", "set_project_files_team_level", "copy_document_relationships", "copy_named_entity_mentions",
           "add_user_to_all_team", "ensure_all_team_with_users", "move_taxonomy_edges",
           "migrate_legacy_relation_edge", "split_link_edges"),
          "edge writers with provider-built properties or multi-statement; wire them to validate_edge"),
