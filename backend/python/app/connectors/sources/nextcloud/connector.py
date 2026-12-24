@@ -103,6 +103,8 @@ HTTP_STATUS_MULTIPLE_CHOICES = 300
 HTTP_NOT_MODIFIED = 304
 # Runs a page of activity is read again when part of it couldn't be applied, before moving on.
 MAX_HELD_ATTEMPTS = 5
+# Why a folder's contents were not saved: it was no longer at its path when they were read.
+FOLDER_LEFT_ITS_PATH = "the folder left its path while its contents were read"
 # How many of the changes that couldn't be applied a log line names before summarising the rest.
 MAX_NAMED_FAILURES = 20
 RECORD_SCAN_PAGE_SIZE = 1000
@@ -257,27 +259,40 @@ def read_pending_deletes(checkpoint: dict) -> tuple[list[str], dict[str, str]]:
     return ids, dict(zip(ids, paths))
 
 
-def pending_subtree_fields(subtrees: dict[str, str]) -> dict[str, list[str]]:
+# A folder saved without all its contents: (path, its file ID, or "" when not known). One
+# path can owe two folders: one that moved away and another that has taken its place.
+Subtree = tuple[str, str]
+
+
+def pending_subtree_fields(subtrees: set[Subtree]) -> dict[str, list[str]]:
     """The checkpoint fields for folders saved without all their contents: paths and their
     file IDs as parallel lists, as ``pending_delete_fields`` writes deletions."""
-    paths = sorted(subtrees)
-    return {"pending_subtrees": paths, "pending_subtree_ids": [subtrees[p] for p in paths]}
+    ordered = sorted(subtrees)
+    return {"pending_subtrees": [p for p, _ in ordered], "pending_subtree_ids": [i for _, i in ordered]}
 
 
-def pending_subtrees_of(checkpoint: dict) -> dict[str, str]:
-    """The folders ``pending_subtree_fields`` wrote, path -> file ID ("" when not known)."""
+def pending_subtrees_of(checkpoint: dict) -> set[Subtree]:
+    """The folders ``pending_subtree_fields`` wrote."""
     ids = [str(i or "") for i in checkpoint.get("pending_subtree_ids") or []]
     paths = checkpoint.get("pending_subtrees") or []
-    return {str(p): ids[n] if n < len(ids) else "" for n, p in enumerate(paths) if p}
+    return {(str(p), ids[n] if n < len(ids) else "") for n, p in enumerate(paths) if p}
+
+
+def owed_by_path(subtrees: Iterable[Subtree]) -> dict[str, set[str]]:
+    """The file IDs of the folders each path owes its contents to."""
+    owed: dict[str, set[str]] = defaultdict(set)
+    for path, file_id in subtrees:
+        owed[path].add(file_id)
+    return dict(owed)
 
 
 def still_pending_subtrees(
-    pending: dict[str, str], tried: Iterable[str], failed: dict[str, str], unfinished: dict[str, str]
-) -> dict[str, str]:
+    pending: set[Subtree], tried: Iterable[str], failed: dict[str, str], unfinished: set[Subtree]
+) -> set[Subtree]:
     """``pending`` after a try of the paths in ``tried``: a path whose try failed before its
     contents were read stays owed, as does any folder left ``unfinished``."""
     tried = set(tried)
-    return {p: i for p, i in pending.items() if p not in tried or p in failed} | unfinished
+    return {(p, i) for p, i in pending if p not in tried or p in failed} | unfinished
 
 
 def sync_batch_size(sync_config: object) -> int:
@@ -2036,7 +2051,7 @@ class NextcloudConnector(BaseConnector):
         # A folder an earlier attempt saved without all its contents is listed again: its
         # record is stored now, so the activity alone would not have its contents read.
         pending_subtrees = pending_subtrees_of(sync_point_data)
-        unfinished_subtrees: dict[str, str] = {}
+        unfinished_subtrees: set[Subtree] = set()
         if modified_paths:
             self.logger.info(f"📝 [Incremental Sync] Processing {len(modified_paths)} modified/new files")
             failed_paths = await self._process_modified_files(
@@ -2045,8 +2060,9 @@ class NextcloudConnector(BaseConnector):
                 user_email,
                 record_group_id,
                 found_ids,
-                dict.fromkeys(with_contents, "")
-                | {p: i for p, i in pending_subtrees.items() if p in modified_paths},
+                owed_by_path(
+                    [(p, "") for p in with_contents] + [s for s in pending_subtrees if s[0] in modified_paths]
+                ),
                 unfinished_subtrees,
             )
             failures.update(failed_paths)
@@ -2114,10 +2130,10 @@ class NextcloudConnector(BaseConnector):
         if not pending:
             return
         subtrees = pending_subtrees_of(checkpoint)
-        unfinished: dict[str, str] = {}
+        unfinished: set[Subtree] = set()
         failures = await self._process_modified_files(
             pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id,
-            restored_paths={p: i for p, i in subtrees.items() if p in pending}, unfinished_subtrees=unfinished,
+            restored_paths=owed_by_path(s for s in subtrees if s[0] in pending), unfinished_subtrees=unfinished,
         )
         remaining = sorted(failures)
         remaining_subtrees = still_pending_subtrees(subtrees, pending, failures, unfinished)
@@ -2388,8 +2404,8 @@ class NextcloudConnector(BaseConnector):
         user_email: str,
         record_group_id: str,
         found_ids: set[str] | None = None,
-        restored_paths: set[str] | dict[str, str] | None = None,
-        unfinished_subtrees: dict[str, str] | None = None,
+        restored_paths: set[str] | dict[str, set[str]] | None = None,
+        unfinished_subtrees: set[Subtree] | None = None,
         *,
         follow_moves: bool = True,
     ) -> dict[str, str]:
@@ -2399,10 +2415,11 @@ class NextcloudConnector(BaseConnector):
         Returns the paths that could not be fetched or saved, each with the reason; empty when all were.
         Adds the file ID of every entry Nextcloud listed to ``found_ids``. A folder in
         ``restored_paths``, or one with no record yet, is saved with everything below it;
-        one whose contents were not all saved is added to ``unfinished_subtrees`` (path ->
+        one whose contents were not all saved is added to ``unfinished_subtrees`` as (path,
         file ID), since a retry finds its record stored and would not list them again on its
-        own. When ``restored_paths`` maps a path to a file ID and that folder is no longer
-        there, it is looked up by ID and saved with its contents where it now is.
+        own. When ``restored_paths`` maps a path to the file IDs of the folders it owes and
+        one of them is no longer there, it is looked up by ID and saved with its contents
+        where it now is. A path that fails keeps every folder it owes.
         Args:
             file_paths: List of file paths that were modified
             user_id: User ID
@@ -2422,15 +2439,18 @@ class NextcloudConnector(BaseConnector):
             path_to_external_id = {}
 
             failed: dict[str, str] = {}
-            # Folders owed their contents that are no longer where they were: new path -> file ID.
-            moved_away: dict[str, str] = {}
+            # Folders owed their contents that are no longer where they were: new path -> file IDs.
+            moved_away: dict[str, set[str]] = {}
+            # Those found elsewhere or confirmed gone: no longer owed at their old path.
+            resolved: set[str] = set()
+            owed = restored_paths if isinstance(restored_paths, dict) else {}
             # A folder before anything inside it: saved as a missing parent of one of those
             # paths, it would look already stored and its contents would not be listed.
             for path in sorted(file_paths, key=get_path_depth):
                 walking_contents = False
                 folder_id = ""
-                # The folder an earlier attempt saved without all its contents, if this path held it.
-                owed_id = restored_paths.get(path, "") if isinstance(restored_paths, dict) else ""
+                # The folders an earlier attempt saved without all their contents at this path.
+                owed_ids = {i for i in owed.get(path, ()) if i}
                 try:
                     parents_ready = await self._ensure_parent_folders(
                         path,
@@ -2456,8 +2476,8 @@ class NextcloudConnector(BaseConnector):
                     if getattr(response, "status", None) == HttpStatusCode.NOT_FOUND.value:
                         # Gone since the activity was logged; its deletion or move is in the feed too.
                         self.logger.debug(f"{path} no longer exists in Nextcloud")
-                        if owed_id:
-                            await self._follow_moved_folder(path, owed_id, user_id, moved_away, failed, unfinished_subtrees)
+                        for owed_id in owed_ids:
+                            await self._follow_moved_folder(path, owed_id, user_id, moved_away, resolved, failed, unfinished_subtrees)
                         continue
 
                     if not is_response_successful(response):
@@ -2519,26 +2539,31 @@ class NextcloudConnector(BaseConnector):
                     # Nextcloud logs one activity for a restored folder, or one moved in from where
                     # this account couldn't see it, and none for what it holds.
                     restored = bool(restored_paths) and path in restored_paths and entries[0].get('is_collection')
-                    if owed_id and folder_id != owed_id:
-                        # Another folder holds the path now; the one owed its contents moved away.
+                    if owed_ids and folder_id not in owed_ids and "" not in owed.get(path, ()):
+                        # Another folder holds the path now, not one owed its contents.
                         restored = False
-                        await self._follow_moved_folder(path, owed_id, user_id, moved_away, failed, unfinished_subtrees)
+                    for owed_id in owed_ids - {folder_id}:
+                        # This one moved away; it is owed its contents where it now is.
+                        await self._follow_moved_folder(path, owed_id, user_id, moved_away, resolved, failed, unfinished_subtrees)
                     if new_folder or restored:
                         walking_contents = True
                         reason = await self._save_folder_contents(
                             path, user_id, user_email, record_group_id, user_root_path,
                             path_to_external_id, found_ids, folder_id,
                         )
-                        if reason:
+                        if reason == FOLDER_LEFT_ITS_PATH:
+                            await self._follow_moved_folder(
+                                path, folder_id, user_id, moved_away, resolved, failed, unfinished_subtrees)
+                        elif reason:
                             failed[path] = reason
                             if unfinished_subtrees is not None:
-                                unfinished_subtrees[path] = folder_id
+                                unfinished_subtrees.add((path, folder_id))
 
                 except Exception as e:
                     self.logger.error(f"Error processing modified file {path}: {e}", exc_info=True)
                     failed[path] = str(e) or type(e).__name__
                     if walking_contents and unfinished_subtrees is not None:
-                        unfinished_subtrees[path] = folder_id
+                        unfinished_subtrees.add((path, folder_id))
 
             if moved_away:
                 if follow_moves:
@@ -2548,10 +2573,14 @@ class NextcloudConnector(BaseConnector):
                     ))
                 else:
                     # It moved again while this sync ran; the next attempt looks for it again.
-                    for path, file_id in moved_away.items():
+                    for path in moved_away:
                         failed[path] = "it moved again while its contents were being saved"
-                        if unfinished_subtrees is not None:
-                            unfinished_subtrees[path] = file_id
+                    owed = {**owed, **moved_away}
+            if unfinished_subtrees is not None:
+                # A path that failed before its contents were read still owes them.
+                unfinished_subtrees.update(
+                    (p, i) for p, ids in owed.items() if p in failed for i in ids if i not in resolved
+                )
 
             return failed
 
@@ -2564,19 +2593,23 @@ class NextcloudConnector(BaseConnector):
         path: str,
         file_id: str,
         user_id: str,
-        moved_away: dict[str, str],
+        moved_away: dict[str, set[str]],
+        resolved: set[str],
         failed: dict[str, str],
-        unfinished_subtrees: dict[str, str] | None,
+        unfinished_subtrees: set[Subtree] | None,
     ) -> None:
         """Find by ID a folder owed its contents that is no longer at ``path``: where it is now
-        goes in ``moved_away``; one that can't be looked up stays owed. A deleted one is dropped."""
+        goes in ``moved_away``; one that can't be looked up stays owed. A deleted one is dropped.
+        Either way but the last, its ID goes in ``resolved``."""
         found, href = await self._find_in_nextcloud_by_id(file_id)
+        if found is not None:
+            resolved.add(file_id)
         if found:
-            moved_away["/" + path_inside_user_home(href, user_id)] = file_id
+            moved_away.setdefault("/" + path_inside_user_home(href, user_id), set()).add(file_id)
         elif found is None:
             failed[path] = f"the folder (ID {file_id}) left this path and could not be looked up by ID"
             if unfinished_subtrees is not None:
-                unfinished_subtrees[path] = file_id
+                unfinished_subtrees.add((path, file_id))
 
     def _filtered_out(self, entry: dict) -> bool:
         return bool(entry.get('file_id')) and not entry.get('is_collection') and not self._should_include_file(entry)
@@ -2602,12 +2635,14 @@ class NextcloudConnector(BaseConnector):
         """Save everything below the folder at ``path``; returns why it couldn't, or None.
 
         ``folder_id`` is the file ID the folder was saved under: when another folder has
-        taken the path since, its contents are not saved under the first one's record.
+        taken the path since, its contents are not saved under the first one's record, and
+        when the path is gone, ``FOLDER_LEFT_ITS_PATH`` says so.
         """
         try:
             entries, unread = await self._list_tree(user_id, path.strip("/"))
         except FileNotFoundError:
-            return None
+            # Moved or deleted since it was saved; the caller looks it up by ID.
+            return FOLDER_LEFT_ITS_PATH if folder_id else None
         except NextcloudSyncError as e:
             return f"its contents could not be listed: {e}"
         if unread:

@@ -1054,6 +1054,75 @@ class TestIncrementalSync:
         assert not store.checkpoint().get("pending_subtrees")
         assert not store.checkpoint().get("pending_changes")
 
+    @pytest.mark.parametrize("parked", [pytest.param(False, id="page-replay"), pytest.param(True, id="path-retry")])
+    async def test_a_moved_folder_whose_new_path_then_failed_is_still_listed_there(
+            self, server, db, store, parked) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        for _ in range(MAX_HELD_ATTEMPTS if parked else 1):
+            await sync(connector)
+        db.fail_write_for.clear()
+
+        server.move("Handover", "Archive")
+        outage = server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Archive"), lambda: httpx.Response(503))
+        await sync(connector)
+        assert "plan.txt" not in db.names()
+        outage.end()
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Archive/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
+    @pytest.mark.parametrize("then", ["moved", "deleted"])
+    async def test_a_folder_that_leaves_its_path_before_its_contents_are_read_is_followed(
+            self, server, db, store, then) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan"})
+        list_tree = connector._list_tree
+
+        async def gone_before_it_is_listed(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if "Handover" in server.nodes:
+                server.move("Handover", "Archive") if then == "moved" else server.delete("Handover")
+            return await list_tree(*args, **kwargs)
+
+        connector._list_tree = gone_before_it_is_listed
+        read_up_to = server.latest_activity_id
+
+        await sync(connector)
+
+        if then == "moved":
+            assert db.path_of("plan.txt") == "Archive/plan.txt"
+        else:
+            assert "plan.txt" not in db.names()
+            assert store.cursor() == str(read_up_to), "a deletion holds nothing back"
+        assert not store.checkpoint().get("pending_subtrees")
+
+    async def test_a_path_keeps_both_folders_it_owes_when_another_one_takes_it(self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        first = server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        for _ in range(MAX_HELD_ATTEMPTS):
+            await sync(connector)
+
+        server.move("Handover", "Archive")
+        second = server.move_in("Handover", {"other.txt": b"other"})
+        db.fail_write_for.add("other.txt")
+        lookup = server.outage("SEARCH", lambda p: True, lambda: httpx.Response(503))
+        await sync(connector)
+
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert {("/Handover", first.file_id), ("/Handover", second.file_id)} <= owed
+
+        lookup.end()
+        db.fail_write_for.clear()
+        await sync(connector)
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Archive/plan.txt"
+        assert db.path_of("other.txt") == "Handover/other.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
     async def test_a_subfolder_replaced_while_the_tree_is_read_keeps_its_own_contents(
             self, server, db, store) -> None:
         connector = await synced(server, db, store)
