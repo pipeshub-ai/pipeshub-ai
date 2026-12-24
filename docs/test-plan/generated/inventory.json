@@ -3189,7 +3189,9 @@
    "id": "PRJ",
    "name": "Projection, live bus and streaming",
    "status": "built",
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/modules/agent-harness/support/live-frames-http.ts"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
@@ -3265,6 +3267,11 @@
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/live-bus.redis.itest.ts",
      "level": "integration",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/live-frames.http.test.ts",
+     "level": "component",
      "markers": []
     },
     {
@@ -3698,6 +3705,11 @@
      "markers": [
       "integration"
      ]
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_livebus_node.py",
+     "level": "unit",
+     "markers": []
     },
     {
      "path": "backend/python/tests/unit/harness/test_presentation.py",
