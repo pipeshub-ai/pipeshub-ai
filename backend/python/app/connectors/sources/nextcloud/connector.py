@@ -1227,6 +1227,20 @@ class NextcloudConnector(BaseConnector):
             # 1. Capture the Root Path, e.g. /remote.php/dav/files/NC_Admin
             user_root_path = entries[0].get('path', '').rstrip('/')
             entries = entries[1:]
+            # A folder followed by ID to a place whose folder above it this walk did not read would be
+            # saved under the parent the index has there: it and what it holds stay as stored, for now.
+            observed = {user_root_path} | {e.get('path', '').rstrip('/') for e in entries if e.get('is_collection')}
+            unplaced: list[dict] = []
+            for entry in entries:
+                if (entry.get(FOLLOWED_BY_ID) and entry.get('path', '').rstrip('/').rsplit('/', 1)[0] not in observed
+                        and not any(_is_at_or_below(entry, top) for top in unplaced)):
+                    unplaced.append(entry)
+            if unplaced:
+                entries = [e for e in entries if not any(_is_at_or_below(e, top) for top in unplaced)]
+                for top in unplaced:
+                    unreadable["/" + path_inside_user_home(top.get('path', ''), user_id)] = (
+                        "it moved under a folder this listing did not read"
+                    )
             if returned is not None:
                 returned.update(str(e['file_id']) for e in entries if e.get('file_id'))
 
@@ -1235,6 +1249,10 @@ class NextcloudConnector(BaseConnector):
             stored_records = await self._stored_records() if entries or unreadable else {}
             if unreadable:
                 kept = await self._stored_records_below(list(unreadable), record_group_id, stored_records)
+                kept += [
+                    r for r in self._stored_subtrees([str(top.get('file_id') or '') for top in unplaced], stored_records)
+                    if r not in kept
+                ]
                 self.logger.warning(
                     f"⚠️ {len(unreadable)} folder(s) could not be read; their {len(kept)} stored record(s) "
                     f"are kept as they are: {describe_failures(unreadable)}"
@@ -1487,6 +1505,21 @@ class NextcloudConnector(BaseConnector):
                 record = pending.pop()
                 found.append(record)
                 pending.extend(children.get(str(record.external_record_id), []))
+        return found
+
+    @staticmethod
+    def _stored_subtrees(file_ids: list[str], stored: dict[str, Record]) -> list[Record]:
+        """The stored records of these file IDs and of everything stored below them."""
+        children: dict[str, list[Record]] = defaultdict(list)
+        for record in stored.values():
+            if record.parent_external_record_id:
+                children[str(record.parent_external_record_id)].append(record)
+        found: list[Record] = []
+        pending = [stored[i] for i in file_ids if i in stored]
+        while pending:
+            record = pending.pop()
+            found.append(record)
+            pending.extend(children.get(str(record.external_record_id), []))
         return found
 
     async def _stored_records(self) -> dict[str, Record]:
@@ -2554,12 +2587,12 @@ class NextcloudConnector(BaseConnector):
                             # saved under the parent the index has, a deletion of that folder would take
                             # it along. Left owed until the folders above it are read, unless its ID
                             # finds it elsewhere: the follow-up checks the folders above where it is now.
+                            # A miss is not a deletion here: storage that is unavailable drops out of
+                            # the search too, and with the path unread nothing tells them apart.
                             for owed_id in sorted(owed_ids):
                                 found, href = await self._find_in_nextcloud_by_id(owed_id)
                                 now_at = "/" + path_inside_user_home(href, user_id) if found else ""
-                                if found is False:
-                                    resolved.add(owed_id)
-                                elif found and now_at.rstrip("/") != path.rstrip("/"):
+                                if found and now_at.rstrip("/") != path.rstrip("/"):
                                     resolved.add(owed_id)
                                     moved_away.setdefault(now_at, set()).add(owed_id)
                             continue

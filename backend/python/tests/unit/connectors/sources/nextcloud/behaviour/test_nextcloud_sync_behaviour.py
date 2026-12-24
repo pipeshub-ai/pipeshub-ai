@@ -1214,6 +1214,44 @@ class TestIncrementalSync:
         owed = set(zip(store.checkpoint().get("pending_subtrees", []), store.checkpoint().get("pending_subtree_ids", [])))
         assert not {s for s in owed if s[1] == handover.file_id}
 
+    async def test_an_owed_folder_its_id_search_misses_under_an_unread_parent_stays_owed(
+            self, server, db, store) -> None:
+        # Storage that is unavailable drops out of the ID search too: a miss is not a deletion.
+        connector = await synced(server, db, store)
+        handover = server.move_in("Docs/Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+        db.fail_write_for.clear()
+        server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/files/alice/Docs"), lambda: httpx.Response(503))
+        connector._find_in_nextcloud_by_id = AsyncMock(return_value=(False, ""))
+
+        await sync(connector)
+
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert ("/Docs/Handover", handover.file_id) in owed
+
+    async def test_a_full_listing_keeps_a_folder_followed_under_a_folder_it_did_not_read(
+            self, server, db, store) -> None:
+        # Saved there, Reports would go under the parent the index has at that path, not one read now.
+        connector = await synced(server, db, store)
+        reports = db.by_name("Reports")
+        list_tree = connector._list_tree
+
+        async def reports_followed_under_an_unread_folder(user_id: str, path: str) -> Any:  # noqa: ANN401
+            entries, unread = await list_tree(user_id, path)
+            for entry in entries:
+                if entry.get("file_id") == reports.external_record_id:
+                    entry.update(path=server.webdav_url_path("Elsewhere/Reports") + "/", followed_by_id=True)
+                elif "/Docs/Reports/" in entry.get("path", ""):
+                    entry["path"] = entry["path"].replace("/Docs/Reports/", "/Elsewhere/Reports/")
+            return entries, unread
+
+        connector._list_tree = reports_followed_under_an_unread_folder
+        store.checkpoint()["last_full_sync_ms"] -= nextcloud_connector.FULL_SYNC_INTERVAL_MS
+        await sync(connector)
+
+        assert db.path_of("q1.pdf") == "Docs/Reports/q1.pdf", "kept as stored, not saved under an unread parent"
+
     async def test_a_followed_folder_that_moves_again_is_still_owed_where_it_went(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         handover = server.move_in("Handover", {"plan.txt": b"plan"})
