@@ -2434,6 +2434,7 @@ async def get_agent_run_definition(
     from app.harness.assembly.descriptor_pins import ToolDescriptors
     from app.harness.mcp_hub.run_pinning import McpListing, mcp_run_pinning
     from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+    from app.harness.supply_chain.skills import SkillTrust
     from app.services.featureflag.platform_settings import is_actions_enabled
 
     try:
@@ -2495,7 +2496,9 @@ async def get_agent_run_definition(
         definition = await with_offered_skills(
             definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service)
         )
-        definition = await pin_skill_content(definition, GraphSkillSource(graph_provider), org_key)
+        definition = await pin_skill_content(
+            definition, GraphSkillSource(graph_provider), org_key, trust=SkillTrust(config_service)
+        )
         servers = [server for server in agent.get("mcpServers") or [] if server.get("instanceId")]
 
         async def list_servers() -> McpListing:
@@ -2550,6 +2553,7 @@ async def _assistant_run_definition(
         name_first_use_servers,
     )
     from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+    from app.harness.supply_chain.skills import SkillTrust
     from app.services.featureflag.platform_settings import is_actions_enabled
 
     logger = services["logger"]
@@ -2605,7 +2609,9 @@ async def _assistant_run_definition(
         (user_context["userId"], user_doc.get("_key")),
         enabled=await _skills_on(config_service),
     )
-    definition = await pin_skill_content(definition, GraphSkillSource(graph_provider), current_org_id())
+    definition = await pin_skill_content(
+        definition, GraphSkillSource(graph_provider), current_org_id(), trust=SkillTrust(config_service)
+    )
     return await pin_tool_descriptors(definition, descriptors, mcp_approvals=True)
 
 
