@@ -117,6 +117,11 @@ export interface ProjectorContext {
   frames?: FrameVersion;
   /** The clock a held ask's grace is read on (WP115-FU-2); absent: the system's. */
   now?: () => number;
+  /**
+   * Whether the reader may see the run's measurement frames (an org admin or a service account, by the stored
+   * record), decided for whoever reads the stream, not only for whoever admitted the run. Absent: never.
+   */
+  measurementFrames?: () => boolean;
 }
 
 export interface ProjectorObserver {
@@ -183,7 +188,7 @@ const CAPABILITY_WAIT: YieldReason = 'capability_wait';
 export const ENGINE_PROGRESS = 'x.pipeshub.engine.progress';
 const ENGINE_PROGRESS_FRAME = AGUI_CUSTOM.ENGINE_PROGRESS;
 /** `retrieval_context` and `run_usage`, journaled by the worker; owner only (`audiences.ts` admits neither). */
-const TELEMETRY_RECORDED = 'x.pipeshub.telemetry.recorded';
+export const TELEMETRY_RECORDED = 'x.pipeshub.telemetry.recorded';
 
 export const APPROVAL_REQUESTED_FRAME = AGUI_CUSTOM.APPROVAL_REQUESTED;
 export const APPROVAL_RESOLVED_FRAME = AGUI_CUSTOM.APPROVAL_RESOLVED;
@@ -797,6 +802,7 @@ export class RunProjector {
       case TELEMETRY_RECORDED:
         // A run admitted with `includeRetrievalContext` (SYNC2-F1): today's loop's measurement frames, as journaled.
         this.timeline.apply(event);
+        if (this.context.measurementFrames?.() !== true) return index;
         this.start(event.ts, out);
         this.emit(out, 'j', {
           type: AGUI.CUSTOM,

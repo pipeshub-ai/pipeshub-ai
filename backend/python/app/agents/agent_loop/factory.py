@@ -84,6 +84,7 @@ from app.agent_loop_lib.transport.registry import TransportRegistry
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
+from app.agents.agent_loop.agent_call_events import ModelCallRequest, principal_key
 from app.agents.agent_loop.answer_choices import register_answer_choice_guard
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
@@ -638,6 +639,13 @@ class PipesHubAgentFactory:
         # Every agent of this request resolves its model from this registry, so
         # its transports are where each call's usage is counted and logged.
         usage_sink = context.usage_ledger.add
+        # What each model call announces (platform events). One object for both registrations below: a request whose
+        # main calls use both still opens its conversation once.
+        model_calls = ModelCallRequest(
+            conversation_id=context.conversation_id,
+            principal_key=principal_key(context.org_id, context.cache_principal_id or f"user:{context.user_id}"),
+            opening=not context.previous_conversations,
+        )
         # And each call's prompt is observed for the answer's label.
         label_ledger = current_ledger()
         transport_registry = TransportRegistry()
@@ -650,7 +658,7 @@ class PipesHubAgentFactory:
                 lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -696,7 +704,7 @@ class PipesHubAgentFactory:
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
