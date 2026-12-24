@@ -13,7 +13,7 @@ from app.models.entities import FileRecord, LlmTextContent, RecordType
 from app.utils.citation_fields import mark_fetched
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, MutableMapping
+    from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,20 @@ def live_connector_id(state: Mapping[str, Any] | None, tool: str, instance_id: s
         return instance_id
     toolsets = (state or {}).get("tool_to_toolset_map") or {}
     return str(toolsets.get(tool) or "")
+
+
+async def revision_if_unchanged(
+    revision: object, current: Callable[[], Awaitable[object]],
+) -> str | None:
+    """The revision read before a download, kept only while the item still has it after the download: an edit in
+    between would otherwise name the new content by the old revision. A re-read that fails keeps none."""
+    if not revision:
+        return None
+    try:
+        after = await current()
+    except Exception:
+        return None
+    return str(revision) if after == revision else None
 
 
 def live_file_record(

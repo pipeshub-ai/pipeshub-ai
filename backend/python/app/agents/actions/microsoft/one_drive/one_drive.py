@@ -6,7 +6,12 @@ from typing import Any, Dict, List, Optional
 
 from docx import Document  # type: ignore
 
-from app.agents.actions.util.live_record import LiveCitations, live_file_record, toolset_instance_of
+from app.agents.actions.util.live_record import (
+    LiveCitations,
+    live_file_record,
+    revision_if_unchanged,
+    toolset_instance_of,
+)
 from app.agents.actions.util.parse_file import (
     FileContentParser,
 )
@@ -36,7 +41,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.sources.client.microsoft.microsoft import MSGraphClient
-from app.sources.external.microsoft.one_drive.one_drive import OneDriveDataSource
+from app.sources.external.microsoft.one_drive.one_drive import OneDriveDataSource, OneDriveResponse
 from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
@@ -1718,11 +1723,18 @@ class OneDrive:
         item_id: str,
     ) -> tuple[bool, str]:
         try:
-            file_info = await self.client.drives_get_items(
-                drive_id=drive_id,
-                driveItem_id=item_id,
-                select="id,name,size,file,eTag",
-            )
+            async def read_info() -> OneDriveResponse:
+                return await self.client.drives_get_items(
+                    drive_id=drive_id,
+                    driveItem_id=item_id,
+                    select="id,name,size,file,eTag",
+                )
+
+            async def etag_now() -> object:
+                info = await read_info()
+                return json.loads(_response_json(info)).get("data", {}).get("eTag") if info.success else None
+
+            file_info = await read_info()
             if not file_info.success:
                 return False, _response_json(file_info)
 
@@ -1763,7 +1775,7 @@ class OneDrive:
                     mime_type=mime_type,
                     extension=ext,
                     # What the OneDrive connector stores as the record's revision.
-                    revision=data_dict.get("data", {}).get("eTag"),
+                    revision=await revision_if_unchanged(data_dict.get("data", {}).get("eTag"), etag_now),
                 )
 
                 parser = FileContentParser(logger=logger, config_service=configuration_service)

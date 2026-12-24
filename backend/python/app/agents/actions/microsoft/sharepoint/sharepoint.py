@@ -18,6 +18,7 @@ from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.util.live_record import (
     LiveCitations,
     live_file_record,
+    revision_if_unchanged,
     toolset_instance_of,
 )
 from app.agents.actions.util.parse_file import FileContentParser
@@ -1183,6 +1184,12 @@ class SharePoint:
                     "name": file_name,
                 })
 
+            async def etag_now() -> object:
+                after = await self.client.get_drive_item_metadata(
+                    site_id=site_id, drive_id=drive_id, item_id=item_id,
+                )
+                return (after.data or {}).get("eTag") if after.success else None
+
             # 4. Download raw bytes.
             resp = await self.client.get_drive_item_content(
                 site_id=site_id, drive_id=drive_id, item_id=item_id,
@@ -1218,7 +1225,7 @@ class SharePoint:
                 mime_type=mime_type,
                 extension=ext,
                 # What the SharePoint connector stores as the record's revision.
-                revision=raw_meta.get("eTag"),
+                revision=await revision_if_unchanged(raw_meta.get("eTag"), etag_now),
             )
 
             # 7. Parse via shared async parser.

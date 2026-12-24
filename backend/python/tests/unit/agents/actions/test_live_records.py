@@ -283,3 +283,69 @@ class TestLiveRevision:
             await onedrive.get_file_content(drive_id="d", item_id="i")
         assert captured[0].external_revision_id == '"{e},4"'
         assert "eTag" in onedrive.client.drives_get_items.await_args.kwargs["select"].split(",")
+
+
+class TestARevisionThatMovesDuringTheDownloadIsDropped:
+    """An edit between the metadata read and the download would stamp the new content with the old revision."""
+
+    @pytest.mark.asyncio
+    async def test_drive(self) -> None:
+        meta = {"id": "file-1", "name": "notes.txt", "mimeType": "text/plain", "size": "5", "fileExtension": "txt"}
+        drive = GoogleDrive.__new__(GoogleDrive)
+        drive.client = AsyncMock()
+        drive.client.files_get = AsyncMock(side_effect=[{**meta, "headRevisionId": "h-1"}, {**meta, "headRevisionId": "h-2"}])
+        drive._files_get_media_bytes = AsyncMock(return_value=b"hello")
+        drive.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"drive.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch("app.agents.actions.google.drive.drive.FileContentParser", return_value=_parser_capturing(captured)):
+            await drive.get_file_content("file-1")
+        assert captured[0].external_revision_id is None
+
+    @pytest.mark.asyncio
+    async def test_sharepoint(self) -> None:
+        meta = {"name": "doc.txt", "size": 5, "file": {"mimeType": "text/plain"}}
+        sharepoint = SharePoint.__new__(SharePoint)
+        client = MagicMock()
+        client.get_drive_item_metadata = AsyncMock(
+            side_effect=[_response({**meta, "eTag": '"{e},3"'}), _response({**meta, "eTag": '"{e},4"'})]
+        )
+        client.get_drive_item_content = AsyncMock(return_value=_response(b"hello"))
+        sharepoint.client = client
+        sharepoint.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"sharepoint.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch(
+            "app.agents.actions.microsoft.sharepoint.sharepoint.FileContentParser", return_value=_parser_capturing(captured),
+        ):
+            await sharepoint.get_file_content(site_id="s", drive_id="d", item_id="i")
+        assert captured[0].external_revision_id is None
+
+    @pytest.mark.asyncio
+    async def test_onedrive(self) -> None:
+        meta = {"name": "a.txt", "size": 5, "file": {"mimeType": "text/plain", "fileExtension": "txt"}}
+        onedrive = OneDrive.__new__(OneDrive)
+        onedrive.client = AsyncMock()
+        onedrive.client.drives_get_items = AsyncMock(
+            side_effect=[_response({**meta, "eTag": '"{e},4"'}), _response({**meta, "eTag": '"{e},5"'})]
+        )
+        onedrive.client.drives_items_get_content = AsyncMock(return_value=_response(b"hello"))
+        onedrive.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"onedrive.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch(
+            "app.agents.actions.microsoft.one_drive.one_drive.FileContentParser", return_value=_parser_capturing(captured),
+        ):
+            await onedrive.get_file_content(drive_id="d", item_id="i")
+        assert captured[0].external_revision_id is None
+
+    @pytest.mark.asyncio
+    async def test_a_recheck_that_fails_drops_it(self) -> None:
+        from app.agents.actions.util.live_record import revision_if_unchanged
+
+        async def down() -> str:
+            raise RuntimeError("down")
+
+        async def same() -> str:
+            return "r-1"
+
+        assert await revision_if_unchanged("r-1", down) is None
+        assert await revision_if_unchanged("r-1", same) == "r-1"
+        assert await revision_if_unchanged(None, same) is None

@@ -585,7 +585,7 @@ async def resolve_history_attachments(
                 if not record:
                     continue
                 if vrid not in vrmap:
-                    vrmap[vrid] = record
+                    vrmap[vrid] = mark_fetched(record)
                 blocks = _extract_image_urls_from_record(
                     record, image_budget, image_admission=image_admission,
                 )
