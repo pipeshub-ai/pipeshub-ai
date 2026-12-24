@@ -1984,12 +1984,11 @@
       "name": "Governed memory",
       "group": "run-path",
       "owner": "HL",
-      "status": "built, off by default (policy unset)",
+      "status": "built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on",
       "responsibilities": "Memories per actor (and agent), labelled and access-checked; proposals and review; settlement after commit (durable via sweeper); rendering band",
       "interfaces": [
         "MemoryService",
         "MemoryStore",
-        "/api/v1/agent-harness/admin/memory-policy",
         "memory routes"
       ],
       "depends": [
@@ -2723,7 +2722,7 @@
         "vendor_rules.json + .sig",
         "model-account routes",
         "AGENT_HARNESS_OFFERING",
-        "/api/v1/agent-harness/engine-accounts",
+        "/api/v1/agent-harness/engine-accounts/*",
         "vendor_hosts.json + .sig",
         "Redis harness:signin:* (sign-in relay)",
         "ModelPlacementSource (AGENT_HARNESS_MODEL_PLACEMENT)",
@@ -2934,7 +2933,6 @@
         "retention sweeper",
         "erasure-backfill-cli plan|execute|status",
         "session.erased",
-        "/admin/session-retention",
         "snapshots.ttlDays",
         "RegionPort / HarnessEdition.region",
         "RunPlacement (AGENT_HARNESS_RUN_PLACEMENT)",

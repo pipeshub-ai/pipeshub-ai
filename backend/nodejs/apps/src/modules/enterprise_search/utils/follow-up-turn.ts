@@ -161,6 +161,7 @@ export async function appendPlainFollowUp(
       inReplyTo: userRow._id,
       ...sentRunId(body),
     },
+    searched: storedScopeOf({ filters: body.filters }),
   };
 }
 
@@ -216,7 +217,7 @@ export async function plainFollowUpContext(
               ownerId: String(conversation.userId),
               ...(agentChat && { agentChat }),
             }),
-            { agentChat },
+            { agentChat, sent: turn.searched },
           ),
         };
       }),

@@ -2904,13 +2904,13 @@
           "included": "Incluso",
           "notIncluded": "Non incluso",
           "communityHas": {
-            "permissionSync": "Limitato al creatore di ogni connettore dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie",
+            "permissionSync": "Limitato al creatore di ogni connettore",
             "samlSso": "Password, codice monouso via email, Google e Microsoft",
             "scim": "Gestione manuale degli utenti",
             "collaborativeChat": "Condivisione di una chat in sola lettura",
             "groups": "Team",
             "oidc": "Google e Microsoft",
-            "personalConnectors": "Fino a 5 persone per app dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie"
+            "personalConnectors": "Fino a 5 persone per app"
           }
         },
         "faq": {
@@ -7181,7 +7181,6 @@
       },
       "on": "Attiva",
       "off": "Disattivata",
-      "notEnforced": "Questa versione non richiede ancora una chiave di licenza, quindi la sincronizzazione dei permessi resta attiva. L'accesso SAML richiede una chiave che lo includa.",
       "installTitle": "Installa una chiave di licenza",
       "installDescription": "Incolla il contenuto del file della chiave di licenza oppure carica il file. Lo stato in questa pagina mostra quale chiave è in uso.",
       "keyLabel": "Chiave di licenza",
@@ -12064,8 +12063,8 @@
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
-    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. È possibile aggiungere nuovi utenti fino al {{date}}.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti finché non ne rimuovi alcuni o installi una chiave con più utenti.",
+    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. Dal {{date}} non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare.",
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti o installi una chiave con più utenti.",
     "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },

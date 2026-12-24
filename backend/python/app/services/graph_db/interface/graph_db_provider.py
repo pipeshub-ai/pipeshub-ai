@@ -371,6 +371,8 @@ DUPLICATE_RECONCILE_TOKEN_FIELD = "duplicateReconcileToken"
 # The record handler reconciles within seconds of a promotion; only after this
 # is the primary the retry sweep's to take.
 DUPLICATE_RECONCILE_GRACE_MS = 10 * 60 * 1000
+# The connector (app) node property that holds the connector's declaration (``get_connector_declarations``).
+CONNECTOR_DECLARATION_FIELD = "connectorDeclaration"
 
 
 CLASSIFY_OWED_FIELD = "classifyOwed"
@@ -11033,6 +11035,34 @@ class IGraphDBProvider(ABC):
         removes one. Before that, and whenever the stored version is not the
         current one (a connector completed under other edge types), the value
         is None (not known); a connector with no node is left out.
+        """
+        pass
+
+    @abstractmethod
+    async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
+        """The declaration each connector in ``app_ids`` stored on its node, as the JSON text it wrote
+        (``app.connectors.core.interfaces.connector.declaration``), or None for a connector that has stored none. A
+        connector with no node in ``org_id`` is left out. One read for all of them; the text is not parsed here.
+
+        Connector-level metadata only (no record, record id, value or count), readable by every user of the connector;
+        the reader passes only the connector ids already in the asker's scope, never one a client supplied. Filtered
+        by ``orgId`` in the store: another org's connector is left out.
+
+        Raises:
+            GraphQueryError: on any query failure. An outage is never "undeclared": undeclared changes which default
+                answers, so reading a failure as undeclared would give a different exact number.
+        """
+        pass
+
+    @abstractmethod
+    async def set_connector_declaration(self, org_id: str, app_id: str, declaration: str) -> bool | None:
+        """Store ``declaration`` (the canonical JSON text) on the connector's node, in one conditional write.
+
+        Returns True when it was written, False when the node already held exactly this text (nothing is written),
+        and None when ``org_id`` has no connector ``app_id``.
+
+        Raises:
+            Exception: on any query failure.
         """
         pass
 

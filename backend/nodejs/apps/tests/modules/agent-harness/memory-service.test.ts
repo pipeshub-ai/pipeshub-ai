@@ -24,6 +24,7 @@ import { PinnedRunSpec } from '../../../src/modules/agent-harness/domain/run-spe
 import type { ActorRefusal } from '../../../src/modules/agent-harness/ports/schedules';
 import { tombstoneIdOf } from '../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
+  MAX_MEMORY_LIST,
   MemoryEntry,
   PERSONAL_MEMORY,
   recallCandidates,
@@ -658,6 +659,60 @@ describe('P7.3 memory service (SV)', () => {
       expect(await fetched(fetching(), CHILD.runId)).to.deep.equal([fromNoRecord.memoryId]);
       authorize = async () => ({ refused: 'actor_disabled' });
       expect(await fetched(fetching(), CHILD.runId)).to.deep.equal([]);
+    });
+  });
+
+  describe('only memories a run could be given count against the listing limit', () => {
+    const crowd = async (overrides: (i: number) => Partial<MemoryEntry>): Promise<void> => {
+      for (let i = 0; i < MAX_MEMORY_LIST; i += 1) {
+        await seed({ ownerId: 'alice', createdAt: 10_000 + i, ...overrides(i) });
+      }
+    };
+    const recalled = async (sessionId?: string) =>
+      (await service.admission({ orgId: ORG, actorId: 'alice', authorization: 'Bearer alice', ...(sessionId !== undefined ? { sessionId } : {}) }))?.recalled.map(
+        (m) => m.memoryId,
+      ) ?? [];
+    const searched = async (query: string): Promise<string[]> => {
+      subject = {
+        run: { orgId: ORG, runId: 'run-crowd', actorId: 'alice', sessionId: 'ses-here' },
+        agentDefinition: null,
+        via: 'session',
+        pinned: { spec: { extensions: { 'x.pipeshub': { memory: { recalled: [], writeScopes: ['user'] } } } } },
+      } as unknown as typeof subject;
+      const searching = new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+        actors: { authorize: async (_orgId, actorId) => ({ authorization: `Bearer ${actorId}` }) },
+        logger,
+        now: () => 5_000,
+      });
+      return (await searching.searchForRun(ORG, 'run-crowd', query)).map((m) => m.memoryId);
+    };
+
+    it('a memory older than 200 replaced ones is still recalled, searched and listed', async () => {
+      const kept = await seed({ ownerId: 'alice', createdAt: 1_000, content: 'Our fiscal year starts in July.' });
+      await crowd((i) => ({ supersededBy: `mem_fix_${String(i)}`, content: `Old fiscal version ${String(i)}` }));
+      expect(await recalled('ses-here')).to.deep.equal([kept.memoryId]);
+      expect(await searched('fiscal year')).to.deep.equal([kept.memoryId]);
+      expect((await service.listOwn(viewerOf('alice'))).map((m) => m.memoryId)).to.deep.equal([kept.memoryId]);
+    });
+
+    it('a memory older than 200 of another conversation\'s own memories is still recalled and searched here', async () => {
+      const kept = await seed({ ownerId: 'alice', createdAt: 1_000, scope: 'user', content: 'Budget reviews are on Fridays.' });
+      const here = await seed({ ownerId: 'alice', createdAt: 900, scope: 'session', sessionId: 'ses-here', content: 'This budget is draft two.' });
+      await crowd(() => ({ scope: 'session', sessionId: 'ses-elsewhere', content: 'Another budget note.' }));
+      expect((await recalled('ses-here')).sort()).to.deep.equal([kept.memoryId, here.memoryId].sort());
+      expect(await recalled()).to.deep.equal([kept.memoryId]);
+      expect((await searched('budget')).sort()).to.deep.equal([kept.memoryId, here.memoryId].sort());
+    });
+
+    it('an agent memory older than 200 replaced agent memories is still recalled', async () => {
+      const kept = await seed({ ownerId: 'bob', createdAt: 1_000, scope: 'agent', agentKey: 'agent-1' });
+      await crowd((i) => ({ scope: 'agent', agentKey: 'agent-1', supersededBy: `mem_fix_${String(i)}` }));
+      const admitted = await service.admission({ orgId: ORG, actorId: 'alice', authorization: 'Bearer alice', agentKey: 'agent-1' });
+      expect(admitted?.recalled.map((m) => m.memoryId)).to.deep.equal([kept.memoryId]);
     });
   });
 
