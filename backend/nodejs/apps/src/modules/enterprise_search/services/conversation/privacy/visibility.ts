@@ -7627,8 +7627,8 @@ export interface IncludableOptions extends VisibleRowsOptions {
   keptTo?: readonly string[];
   /**
    * `rows` as they were before the history filter (`historyForModel`) emptied any, one for one and in the same order:
-   * the sender's own answers a service agent's run wrote go by their label alone (`unemptiedServiceAnswers`). Left
-   * out, every row goes as the filter left it.
+   * the sender's own answers a service agent's run wrote go by their label alone (`unemptiedServiceAnswers`), and an old
+   * answer is judged by what is stored of it (`oldRowsEveryMemberSaw`). Left out, every row goes as the filter left it.
    */
   unfiltered?: readonly object[];
 }
@@ -8016,6 +8016,7 @@ export async function includableRows<R extends object>(
           return id === undefined ? idlessVerdict(row) : verdicts.get(id);
         },
         judged.switchAt,
+        storedRowsOf(rows, opts.unfiltered),
       )
     : new Set<object>();
   const oldCards = othersReadIt
@@ -8212,6 +8213,22 @@ export async function includableRows<R extends object>(
   });
 }
 
+/** Each of `rows` as it was stored (`unfiltered`), where that is the same row: the filter keeps each row's id and place. */
+const storedRowsOf = (
+  rows: readonly object[],
+  unfiltered: readonly object[] | undefined,
+): ReadonlyMap<object, Plain> =>
+  new Map(
+    unfiltered?.length !== rows.length
+      ? []
+      : rows.flatMap((row, i) => {
+          const stored = unfiltered[i] as Plain;
+          return idOf(stored._id) === idOf((row as Plain)._id)
+            ? [[row, stored] as const]
+            : [];
+        }),
+  );
+
 /**
  * Of `rows`, those `candidate` picks that someone who reads the chat can't see, as `deps.seenByAll` says of each as
  * `stored`, with their runs. None when it can't say: they go as before, and the new answer is kept from whoever can't
@@ -8298,7 +8315,8 @@ const namesASource = (row: Plain): boolean =>
  * (`everyMemberOf`: each way into the chat older than the switch, the answer not written under the rules) whose turn
  * (the question before it in `rows`, and it) names no source, as the per-record view from before the rules would show
  * it to one who can open nothing; and the sender's own cards of a turn whose answer is one (nobody else's card reaches
- * their model). It reads no record and asks no one.
+ * their model). What a row names is read from it as `stored`: the history filter takes sources off a row it leaves the
+ * text of. It reads no record and asks no one.
  */
 function oldRowsEveryMemberSaw(
   sender: Reader,
@@ -8306,7 +8324,9 @@ function oldRowsEveryMemberSaw(
   rows: ReadonlyArray<ReaderRow & Plain>,
   verdictOf: (row: ReaderRow) => RowVerdict | undefined,
   switchAt: number | undefined,
+  stored: ReadonlyMap<object, Plain>,
 ): Set<object> {
+  const names = (row: Plain): boolean => namesASource(stored.get(row) ?? row);
   const ownerId = idOf(session?.userId);
   const everyone = everyMemberOf(sender.orgId);
   const seen = new Set<object>();
@@ -8315,7 +8335,7 @@ function oldRowsEveryMemberSaw(
   let answered = false;
   const close = (): void => {
     if (answered) {
-      for (const card of cards) if (!namesASource(card)) seen.add(card);
+      for (const card of cards) if (!names(card)) seen.add(card);
     }
     cards = [];
     answered = false;
@@ -8336,8 +8356,8 @@ function oldRowsEveryMemberSaw(
     } else if (
       isLabelledType(row) &&
       question !== undefined &&
-      !namesASource(question) &&
-      !namesASource(row) &&
+      !names(question) &&
+      !names(row) &&
       unlabelledShownTo(everyone, session, row, ownerId, switchAt)
     ) {
       seen.add(row);
