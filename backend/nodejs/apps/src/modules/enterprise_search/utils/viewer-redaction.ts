@@ -3461,20 +3461,28 @@ export const sourcesGivenBy = async (
  * they ask (`SourcesGiven.unopened`). One that is published to them, or that the check could not settle, is not among
  * them, so it counts as any picked one.
  * In an agent's chat only what the asker named themself is theirs (`namedByAsker`). It never rejects.
+ * `sent`: what the run searches. A reader sees only the stored `filters` on the question, so a source that is not
+ * among them is named on the answer.
  */
 export const givenWithPicks = async (
   appConfig: AppConfig | undefined,
   viewer: Viewer,
   filters: object | null | undefined,
   given: SourcesGiven | Promise<SourcesGiven>,
-  opts: { agentChat?: boolean; timeoutMs?: number } = {},
+  opts: { agentChat?: boolean; timeoutMs?: number; sent?: object } = {},
 ): Promise<SourcesGiven> => {
+  const idsIn = (scope: object | undefined): string[] =>
+    filterLists(scope).flatMap(([, list]) => list.flatMap(refIds));
+  const pickedIn = (scope: object | undefined): string[] =>
+    idsIn(
+      opts.agentChat === true
+        ? (namedByAsker(scope) as object | undefined)
+        : scope,
+    );
   const asked = filters ?? undefined;
-  const picks = filterLists(
-    opts.agentChat === true
-      ? (namedByAsker(asked) as object | undefined)
-      : asked,
-  ).flatMap(([, list]) => list.flatMap(refIds));
+  const stored = new Set(idsIn(asked));
+  const added = pickedIn(opts.sent).filter((id) => !stored.has(id));
+  const picks = [...pickedIn(asked), ...added];
   if (picks.length === 0) return given;
   const [before, readable] = await Promise.all([
     given,
@@ -3489,16 +3497,23 @@ export const givenWithPicks = async (
           opts.timeoutMs ?? PICKS_CHECK_MS,
         ),
   ]);
+  const closed = picks.filter(
+    (id) =>
+      readable.asked.has(`i:${id}`) &&
+      !readable.ids.has(id) &&
+      readable.published?.has(id) !== true &&
+      readable.publishedUnread?.has(id) !== true,
+  );
+  const open = added.filter((id) => !closed.includes(id));
   return withPicksClosed(
-    before,
+    open.length === 0
+      ? before
+      : joinSourcesGiven([
+          before,
+          { recordIds: [], picked: open, complete: true },
+        ]),
     picks,
-    picks.filter(
-      (id) =>
-        readable.asked.has(`i:${id}`) &&
-        !readable.ids.has(id) &&
-        readable.published?.has(id) !== true &&
-        readable.publishedUnread?.has(id) !== true,
-    ),
+    closed,
   );
 };
 

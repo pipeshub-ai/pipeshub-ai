@@ -11,6 +11,7 @@ import {
 import { rowAuthorOf } from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
 import { answersOnlyTurns } from './earlier-turns';
+import { searchedScopeOf } from './ai-chat-payload';
 import { storedScopeOf } from './stored-scope';
 import { formatPreviousConversations, getMessages } from './utils';
 import {
@@ -79,6 +80,8 @@ export const senderHistoryCheck =
     ): Promise<SourcesGiven> =>
       givenWithPicks(appConfig(), viewer, filters, given, {
         agentChat,
+        // What the turn searches counts, whatever its question shows as picked.
+        sent: searchedScopeOf(picks),
         timeoutMs: HISTORY_CHECK_MS,
       });
     const asked = storedScopeOf(picks ?? {});
@@ -115,12 +118,10 @@ export const senderHistoryCheck =
       (actorId === ownerId &&
         (isBranch || (row.senderId == null && row.copied === true)));
     const through = Math.max(0, ...stored.map((row) => row.seq));
-    // A turn asked again keeps the sources its stored question picked.
     const rows = beforeTurnOf(stored, leaving);
+    // A turn asked again keeps the sources its stored question picked.
     const filters =
-      (rows.length < stored.length
-        ? stored[rows.length]?.appliedFilters
-        : undefined) ?? asked;
+      rows.length < stored.length ? stored[rows.length]?.appliedFilters : asked;
     if (!stored.some(isAnswer))
       return {
         given: await picksGiven(filters, { recordIds: [], complete: true }),
