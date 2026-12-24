@@ -24,7 +24,8 @@ from app.services.vector_db.pgvector.visibility import Scope
 from tests.support.eventually import done_without_waiting
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
+    from contextlib import AbstractAsyncContextManager
 
 T = Tuning()
 N = T.n_e0
@@ -451,11 +452,11 @@ async def test_a_check_stops_taking_samples_after_its_deadline_and_never_sets_th
             assert opts["timeout_ms"] == 60_000                      # per statement, and never above the org's limit
             return await fn(Tx())
 
-        def uow(self, **opts: object):
+        def uow(self, **opts: object) -> AbstractAsyncContextManager[Tx]:
             from contextlib import asynccontextmanager
 
             @asynccontextmanager
-            async def one():
+            async def one() -> AsyncIterator[Tx]:
                 assert opts["timeout_ms"] == 60_000                  # per statement, and never above the org's limit
                 yield Tx()
 
@@ -505,7 +506,7 @@ async def test_a_check_runs_once_and_its_deadline_starts_before_its_setup(monkey
             self.conflict, self.attempts = conflict, 0
 
         @asynccontextmanager
-        async def uow(self, **opts: object):
+        async def uow(self, **opts: object) -> AsyncIterator[Tx]:
             assert opts["timeout_ms"] == validate.CHECK_STATEMENT_MS
             self.attempts += 1
             yield Tx(self.conflict)
