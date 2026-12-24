@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
+from app.connectors.sources.atlassian.jira.custom_attributes import (
+    MAX_FETCHED_ATTRIBUTES,
+)
 from app.models import entities
 from app.models.entities import RecordType, TicketRecord
 from app.modules.attributes import coverage as cov
@@ -16,10 +19,12 @@ from app.services.graph_db import attr_rev
 from tests.unit.connectors.sources import test_jira_cloud_restricted_comments as rc
 from tests.unit.connectors.sources.test_jira_cloud_connector import _make_mock_response
 from tests.unit.connectors.sources.test_jira_cloud_custom_attributes import (
+    _CT,
     FIELD_LIST,
     _connector,
 )
 
+_CT_FLOAT = _CT + "float"
 READ_AT = 1_705_708_800_000  # the `updated` of rc._issue
 
 
@@ -258,3 +263,27 @@ async def test_a_jira_connector_writes_claims_only_when_its_own_records_do() -> 
     assert not connector._writes_claims()
     await connector._write_values_chunk_one([_ticket("t1", {"k": 1})])
     connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_field_new_to_the_fetched_set_on_an_incremental_sync_is_building_and_the_others_stay_indexed() -> None:
+    # One more field than an issue search asks for: removing the first one brings the last into the fetched set.
+    fields = [{"id": f"customfield_{20000 + i}", "name": f"Field {i}", "custom": True,
+               "schema": {"type": "number", "custom": _CT_FLOAT}} for i in range(MAX_FETCHED_ATTRIBUTES + 1)]
+    connector = _connector(_make_mock_response(200, fields))
+    await connector._load_attribute_fields()
+    connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+
+    class _Group:
+        external_group_id = "P1"
+
+    await connector._record_attribute_coverage([(_Group(), None)], {"full_sync_project_ids": {"P1"}, "failed_project_keys": []})
+    connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, fields[1:]))
+    await connector._load_attribute_fields()
+    await connector._record_attribute_coverage([(_Group(), None)], {"full_sync_project_ids": set(), "failed_project_keys": []})
+    stored = await cov.CoverageStore(connector.config_service).load("org-cov-1", "conn-jira-cov")
+    newcomer = f"conn-jira-cov/customfield_{20000 + MAX_FETCHED_ATTRIBUTES}"
+    assert stored.pop(newcomer) == cov.BUILDING
+    assert len(stored) == MAX_FETCHED_ATTRIBUTES - 1
+    assert set(stored.values()) == {cov.INDEXED}
