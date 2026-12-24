@@ -269,4 +269,15 @@ describe('docstore-migrate: the reverse write of one document', () => {
     expect(list.map((e) => e._id && e._id.toHexString())).to.deep.equal([id.toHexString(), undefined]);
     expect(String(list[0]!.userId)).to.equal(String(user));
   });
+
+  it('nulls and empty objects inside a nested object are written back, as at the top', () => {
+    const model = mongoose.model<unknown>(
+      'ReverseOpNestedNulls',
+      new Schema({ top: Number, policy: { mode: String, maxAgeMs: { type: Number }, extra: { type: Schema.Types.Mixed } } }),
+      'reverseOpNestedNulls',
+    );
+    const doc = { top: null, policy: { mode: 'ttl', maxAgeMs: null, extra: {} } };
+    const op = replaceOp(model, { _id: String(new ObjectId()), ...doc });
+    expect(op.replaceOne.replacement).to.deep.equal(doc);
+  });
 });
