@@ -60,6 +60,7 @@ import {
 } from './libs/services/oauth-token-service.provider';
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
+import { pageForItsDataAddress } from './libs/middlewares/page-data-address.middleware';
 import { precompressedStatic } from './libs/middlewares/precompressed-static.middleware';
 import {
   HEADER_CHANNEL,
@@ -714,6 +715,7 @@ export class Application {
       // Serve static frontend files\
       const publicDir = path.join(__dirname, 'public');
       const staticAssetPrefix = `${path.sep}_next${path.sep}static${path.sep}`;
+      this.app.use(pageForItsDataAddress());
       this.app.use(precompressedStatic(publicDir));
       this.app.use(
         express.static(publicDir, {

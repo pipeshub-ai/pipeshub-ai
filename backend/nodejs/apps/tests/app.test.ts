@@ -1287,6 +1287,21 @@ describe('Application', () => {
         }
       });
 
+      it("sends a browser that opens a page's data address to the page", async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/login/index.txt`, {
+            headers: { Accept: 'text/html,application/xhtml+xml' },
+            redirect: 'manual',
+          });
+          expect(res.status).to.equal(302);
+          expect(res.headers.get('location')).to.equal('./');
+        } finally {
+          server.close();
+        }
+      });
+
       for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {
           const res = callFallback(reqPath);
