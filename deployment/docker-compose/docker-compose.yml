@@ -565,6 +565,10 @@ services:
       - SEARCH_DIVERSITY_WINDOW=${SEARCH_DIVERSITY_WINDOW:-}
       - SEARCH_DIVERSITY_PER_SOURCE=${SEARCH_DIVERSITY_PER_SOURCE:-}
       - SEARCH_DIVERSITY_POOL=${SEARCH_DIVERSITY_POOL:-}
+      # on: filter searches by connector and collection (faster at very large scale);
+      # blank keeps the record-scoped path, whose ranking ignores records the user cannot open.
+      # Read at start-up: a change needs the container recreated.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
 
       # Storage config
       - BLOB_STORAGE_COMPRESSION=${BLOB_STORAGE_COMPRESSION:-false}

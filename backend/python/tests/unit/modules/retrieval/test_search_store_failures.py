@@ -368,7 +368,6 @@ async def test_an_empty_partial_answer_flags_the_lexical_search(service, mock_ve
     mock_vector_db_service.get_capabilities = MagicMock(return_value=VectorDBCapabilities(supports_server_side_text_search=True))
     mock_vector_db_service.query_nearest_points = _partial_and_empty()
     service._capabilities = mock_vector_db_service.get_capabilities()
-    service._container_filter_enabled = AsyncMock(return_value=False)
 
     result = await service.search_lexical(["rollback"], user_id="u1", org_id="o1")
 
@@ -378,7 +377,6 @@ async def test_an_empty_partial_answer_flags_the_lexical_search(service, mock_ve
 async def test_a_complete_lexical_search_is_not_flagged(service, mock_vector_db_service, tracked_request) -> None:
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[]])
     service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
-    service._container_filter_enabled = AsyncMock(return_value=False)
 
     assert (await service.search_lexical(["rollback"], user_id="u1", org_id="o1")).degraded is False
 

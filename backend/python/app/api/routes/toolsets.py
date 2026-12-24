@@ -25,6 +25,7 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app.agents import agent_tool_confirmation
 from app.agents import toolset_store
 from app.agents.agent_loop import tool_approvals
 from app.agents.actions.github import repository_picker
@@ -113,6 +114,7 @@ from app.utils.oauth_config import (
 )
 from app.utils import error_class
 from app.utils.credential_refresh_log import token_endpoint_error_class
+from app.utils.logging_fields import log_event
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -3081,14 +3083,26 @@ async def handle_toolset_oauth_callback(
             # state_user_id carries the agentKey for agent OAuth flows
             agent_key_from_state = state_user_id
             auth_storage_path = _get_agent_auth_path(instance_id, agent_key_from_state)
+            # Read before the code is spent and the tokens are written: a role that cannot be read then
+            # fails the callback without leaving new tokens under the previous setByAdmin.
+            setter_is_admin = await credential_setter_is_admin(request)
+            await retire_tool_confirmation(config_service, agent_key_from_state, by_admin=setter_is_admin)
+            # Stored with the tokens, in the provider's one write: the gate reads these fields to decide whether a
+            # confirmation covers the tokens beside them.
+            sign_in_fields = {
+                "setByAdmin": setter_is_admin,
+                agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
+            }
         else:
             auth_storage_path = _get_user_auth_path(instance_id, user_id)
+            sign_in_fields = None
 
         oauth_config_obj = get_oauth_config(oauth_flow_config)
         oauth_provider = OAuthProvider(
             config=oauth_config_obj,
             configuration_service=config_service,
-            credentials_path=auth_storage_path
+            credentials_path=auth_storage_path,
+            sign_in_fields=sign_in_fields,
         )
 
         try:
@@ -3099,6 +3113,12 @@ async def handle_toolset_oauth_callback(
         if not token or not token.access_token:
             failure_class = "upstream_5xx"  # the provider answered without an access token
             raise OAuthConfigError("Failed to exchange authorization code for access token")
+        replayed = oauth_provider.replayed_sign_in if is_agent_flow else None
+        if isinstance(replayed, dict):
+            # The same callback again (its route write failed after the tokens were saved): this one's fields were
+            # never stored, so it completes the sign-in that spent the code, under that sign-in's setter and version.
+            sign_in_fields = replayed
+            setter_is_admin = replayed.get("setByAdmin") is True
 
         # Optional setup validation: reject an unusable, just-authenticated setup (e.g.
         # a multi-site OAuth app) with an actionable error + notification, instead of a
@@ -3121,7 +3141,18 @@ async def handle_toolset_oauth_callback(
 
         # Update auth record (user or agent depending on flow). A failed read or write reaches
         # the outer except: a record without isAuthenticated must not be reported as connected.
+        superseded = False
+
         def apply_callback(current: Any) -> Any:  # noqa: ANN401
+            nonlocal superseded
+            if is_agent_flow and agent_tool_confirmation.credential_account(current).version != str(
+                (sign_in_fields or {}).get(agent_tool_confirmation.CREDENTIAL_VERSION) or ""
+            ):
+                # Another sign-in (or a disconnect) replaced the record since this one's tokens were written: its
+                # setter and version describe the tokens beside them, and this callback's must not be put over them.
+                superseded = True
+                return NO_CHANGE
+            superseded = False
             updated_auth = dict(current) if isinstance(current, dict) else {}
             updated_auth["isAuthenticated"] = True
             updated_auth["authType"] = "OAUTH"
@@ -3144,8 +3175,7 @@ async def handle_toolset_oauth_callback(
             updated_auth["updatedAt"] = get_epoch_timestamp_in_ms()
             if is_agent_flow:
                 updated_auth["agentKey"] = agent_key_from_state
-                # Saved through the agent guard above, admin-only where agent credentials are.
-                updated_auth["setByAdmin"] = agent_credentials_admin_only()
+                updated_auth.update(sign_in_fields or {})
             else:
                 updated_auth["updatedBy"] = user_id
             return updated_auth
@@ -3154,6 +3184,18 @@ async def handle_toolset_oauth_callback(
             "toolset", org_id, instance_id, agent_key_from_state if is_agent_flow else user_id, apply_callback,
             user_id=user_id,
         )
+        if superseded:
+            log_event(logger, "toolset.oauth_callback_superseded", toolset_id=instance_id, agent_key=agent_key_from_state)
+            return {
+                "success": True,
+                "redirect_url": f"{base_url}/tools?oauth_success=true&instance_id={instance_id}"
+            }
+        if is_agent_flow:
+            await retire_stale_tool_confirmation(
+                config_service, agent_key_from_state, instance_id,
+                str((sign_in_fields or {}).get(agent_tool_confirmation.CREDENTIAL_VERSION) or ""),
+                by_admin=setter_is_admin,
+            )
 
         # Schedule token refresh
         try:
@@ -3634,14 +3676,7 @@ async def _build_toolsets_list_response(
             "supportedAuthTypes": meta.get("supported_auth_types", []) if meta else [],
             "documentationLinks": doc_links,
             "toolCount": len(meta.get("tools", [])) if meta else 0,
-            "tools": [
-                {
-                    "name": t.get("name", ""),
-                    "fullName": f"{toolset_type}.{t.get('name', '')}",
-                    "description": t.get("description", ""),
-                }
-                for t in (meta.get("tools", []) if meta else [])
-            ],
+            "tools": [_tool_row(toolset_type, t) for t in (meta.get("tools", []) if meta else [])],
             "isConfigured": True,
             "isAuthenticated": is_authenticated,
             # WP-64: why a sign-in is no longer there and since when (the harness withdrew one its vendor rejected),
@@ -3731,14 +3766,7 @@ async def _build_toolsets_list_response(
                 "supportedAuthTypes": supported_auth_types,
                 "documentationLinks": syn_doc_links,
                 "toolCount": len(raw_tools),
-                "tools": [
-                    {
-                        "name": t.get("name", ""),
-                        "fullName": f"{toolset_type}.{t.get('name', '')}",
-                        "description": t.get("description", ""),
-                    }
-                    for t in raw_tools
-                ],
+                "tools": [_tool_row(toolset_type, t) for t in raw_tools],
                 "isConfigured": False,
                 "isAuthenticated": False,
                 "isFromRegistry": True,
@@ -3858,16 +3886,74 @@ async def _require_agent_edit_access(
             detail=f"Per-agent {feature_name} credentials only apply to service account agents. "
                    f"For regular agents, configure credentials in {settings_path}.",
         )
-    if agent_credentials_admin_only():
-        # Everyone who uses the agent acts with these credentials, so no single editor may choose them.
-        config_service = getattr(request.app.state, "config_service", None)
-        user_id = _get_user_context(request)["user_id"]
-        if config_service is None or not await _check_user_is_admin(user_id, request, config_service):
-            raise HTTPException(
-                status_code=HttpStatusCode.FORBIDDEN.value,
-                detail=f"Only an organization admin can manage {feature_name} credentials for a service account agent.",
-            )
+    # Everyone who uses the agent acts with these credentials, so no single editor may choose them. A role that
+    # cannot be read raises (503): an outage never lets the change through.
+    if agent_credentials_admin_only() and not await credential_setter_is_admin(request):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value,
+            detail=f"Only an organization admin can manage {feature_name} credentials for a service account agent.",
+        )
     return agent
+
+
+_SETTER_IS_ADMIN = "agent_credential_setter_is_admin"
+
+
+async def credential_setter_is_admin(
+    request: Request, check: Callable[[str, Request, ConfigurationService], Awaitable[bool]] | None = None,
+) -> bool:
+    """Whether the caller saving a service account agent's credential administers the org: the live role, read
+    once per request. Stored on the credential as ``setByAdmin``, so a record says who set it, not which build
+    saved it. A role that cannot be read raises (``check_user_is_admin``). ``check`` is the calling route
+    module's own admin check."""
+    known = getattr(request.state, _SETTER_IS_ADMIN, None)
+    if isinstance(known, bool):
+        return known
+    config_service = getattr(request.app.state, "config_service", None)
+    if config_service is None:
+        return False
+    is_admin = bool(await (check or _check_user_is_admin)(_get_user_context(request)["user_id"], request, config_service))
+    setattr(request.state, _SETTER_IS_ADMIN, is_admin)
+    return is_admin
+
+
+async def retire_tool_confirmation(config_service: ConfigurationService, agent_key: str, *, by_admin: bool) -> None:
+    """A service account agent's toolset credential is about to change: unless an org admin sets the new one,
+    its tool confirmation goes, since the admin confirmed what the old account could list. Removing a credential
+    always retires it. Run before the change, so a mark that cannot be dropped (503) leaves the credential as it
+    was. A route that sets a credential runs it again once the credential is written, so a confirmation recorded
+    between the two does not leave the agent off the admin's waiting list. Neither run is what keeps such a
+    confirmation from covering the new account: the record's new ``credentialVersion`` does, which the gate checks
+    against the record the run uses."""
+    if by_admin:
+        return
+    try:
+        await agent_tool_confirmation.forget(config_service, current_org_id(), agent_key)
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("change this agent's credentials"),
+        ) from e
+
+
+async def retire_stale_tool_confirmation(
+    config_service: ConfigurationService, agent_key: str, instance_id: str, version: str, *, by_admin: bool,
+) -> None:
+    """The second retirement, once a sign-in's credential is written: drops a confirmation recorded since the first
+    one unless it already covers this credential version, so an admin's confirmation of the new account survives.
+    The credential is stored by then and the gate checks its version, so a failure here is logged, not answered as a
+    failed sign-in."""
+    if by_admin:
+        return
+    org_id = current_org_id()
+    try:
+        await agent_tool_confirmation.forget_unless_it_admits(
+            config_service, org_id, agent_key, instance_id, agent_tool_confirmation.CredentialAccount(version, False),
+        )
+    except Exception as e:
+        error_class.log_failure(
+            logger, "toolset.route.failed", e, op="retire_tool_confirmation", agent_key=agent_key,
+            include_error_text=False,
+        )
 
 
 @router.get("/agents/{agent_key}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
@@ -3928,6 +4014,154 @@ async def get_agent_toolsets(
     )
 
 
+def _tool_row(toolset_type: str, tool: dict[str, Any]) -> dict[str, Any]:
+    """A tool as the toolset lists show it. Its tags go with it: the agent builder reads the ``people`` class
+    from them to leave listing tools out when a whole toolset is dropped on a service account agent."""
+    tags: list[dict[str, str]] = []
+    for tag in tool.get("tags") or []:
+        key = tag.get("key") if isinstance(tag, dict) else getattr(tag, "key", None)
+        value = tag.get("value") if isinstance(tag, dict) else getattr(tag, "value", None)
+        if isinstance(key, str) and isinstance(value, str):
+            tags.append({"key": key, "value": value})
+    return {
+        "name": tool.get("name", ""),
+        "fullName": f"{toolset_type}.{tool.get('name', '')}",
+        "description": tool.get("description", ""),
+        "tags": tags,
+    }
+
+
+# Bounds the per-agent reads of the admin's waiting list, so a large org does not flood the stores.
+_CONFIRMATION_CHECKS_AT_ONCE = 8
+
+
+def _agent_tool_confirmation_answer(
+    agent: dict[str, Any], confirmation: dict[str, Any] | None, *, credentials_covered: bool = True,
+) -> dict[str, Any]:
+    service_agent = bool(agent.get("isServiceAccount", False))
+    return {
+        "serviceAccount": service_agent,
+        # Only a service agent's tools run with a shared credential; any other agent has nothing to confirm.
+        # A confirmation covers the tools selected when it was given, with the credentials held then; a tool this
+        # agent added since, or a credential someone who is not an admin set since, is unconfirmed.
+        "confirmed": (not service_agent) or (
+            credentials_covered and agent_tool_confirmation.covers(confirmation, agent.get("toolsets"))
+        ),
+        "confirmedAt": (confirmation or {}).get("confirmedAt"),
+        "adminOnly": agent_credentials_admin_only(),
+    }
+
+
+@router.get("/agents/{agent_key}/tool-confirmation", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+async def get_agent_tool_confirmation(agent_key: str, request: Request) -> dict[str, Any]:
+    """Whether an org admin has confirmed a service account agent's tools. Until then its tools that list
+    people, members, groups, sharees, roles or access requests are held. A failed read is a 503."""
+    agent = await _resolve_agent_with_permission(agent_key, request)
+    config_service = request.app.state.config_service
+    try:
+        confirmation = (
+            await agent_tool_confirmation.read_confirmation(config_service, current_org_id(), agent_key)
+            if agent.get("isServiceAccount") else None
+        )
+        credentials_covered = confirmation is None or await agent_tool_confirmation.covers_stored_credentials(
+            config_service, current_org_id(), agent_key, confirmation, agent.get("toolsets"),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("read this agent's confirmation"),
+        ) from e
+    return _agent_tool_confirmation_answer(agent, confirmation, credentials_covered=credentials_covered)
+
+
+@router.post("/agents/{agent_key}/tool-confirmation", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_WRITE))])
+async def confirm_agent_tools(agent_key: str, request: Request) -> dict[str, Any]:
+    """An org admin confirms a service account agent's tools: its tools that list people run from then on with
+    the agent's credentials, for everyone who uses it. The caller's live role decides; a role that cannot be read
+    is a 503, never a confirmation."""
+    agent = await _resolve_agent_with_permission(agent_key, request)
+    if not agent.get("isServiceAccount", False):
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="Only a service account agent's tools need an admin's confirmation.",
+        )
+    if not await credential_setter_is_admin(request):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value,
+            detail="Only an organization admin can confirm a service account agent's tools.",
+        )
+    user_context = _get_user_context(request)
+    try:
+        confirmation = await agent_tool_confirmation.confirm(
+            request.app.state.config_service, current_org_id(), agent_key, user_context["user_id"],
+            toolsets=agent.get("toolsets"), reason="confirm",
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("confirm this agent's tools"),
+        ) from e
+    return _agent_tool_confirmation_answer(agent, confirmation)
+
+
+@router.get("/agents-awaiting-confirmation", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+async def list_agents_awaiting_confirmation(request: Request) -> dict[str, Any]:
+    """For an org admin: the service account agents whose tools no admin has confirmed yet."""
+    if not await credential_setter_is_admin(request):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value,
+            detail="Only an organization admin can list the agents waiting for confirmation.",
+        )
+    user_context = _get_user_context(request)
+    org_id = current_org_id()
+    graph_provider = _get_graph_provider(request)
+    try:
+        user = await get_user_or_503(graph_provider, user_context["user_id"])
+        user_key = (user or {}).get("_key") or (user or {}).get("id")
+        if not user_key:
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
+        agents = await graph_provider.get_all_agents(user_key, org_id, raise_on_error=True)
+        rows = agents.get("agents", []) if isinstance(agents, dict) else agents or []
+        service_agents = {
+            key: agent for agent in rows
+            if isinstance(agent, dict) and agent.get("isServiceAccount")
+            and (key := str(agent.get("_key") or agent.get("id") or ""))
+        }
+        config_service = request.app.state.config_service
+        with_confirmation = await agent_tool_confirmation.confirmed_agent_keys(config_service, org_id)
+        limit = asyncio.Semaphore(_CONFIRMATION_CHECKS_AT_ONCE)
+
+        async def covered(key: str) -> bool:
+            # A confirmation covers the tools selected when it was given: one that predates a tool added since
+            # (an editor's change, or an admin's change whose confirmation was not saved) leaves the agent waiting.
+            async with limit:
+                confirmation = await agent_tool_confirmation.read_confirmation(config_service, org_id, key)
+                if confirmation is None:
+                    return False
+                agent = await get_agent_or_503(graph_provider, key, org_id)
+                if agent is None:
+                    return True
+                # And the credentials held then: one someone who is not an admin set since leaves it waiting, as the
+                # gate holds its listing tools.
+                return agent_tool_confirmation.covers(
+                    confirmation, agent.get("toolsets"),
+                ) and await agent_tool_confirmation.covers_stored_credentials(
+                    config_service, org_id, key, confirmation, agent.get("toolsets"),
+                )
+
+        checked = [key for key in service_agents if key in with_confirmation]
+        done = {key for key, ok in zip(checked, await asyncio.gather(*(covered(k) for k in checked))) if ok}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("list the agents waiting"),
+        ) from e
+    waiting = [
+        {"agentKey": key, "name": agent.get("name") or ""}
+        for key, agent in service_agents.items() if key not in done
+    ]
+    return {"agents": waiting}
+
+
 @router.post("/agents/{agent_key}/instances/{instance_id}/authenticate", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_WRITE))])
 @inject
 async def authenticate_agent_toolset(
@@ -3976,6 +4210,8 @@ async def authenticate_agent_toolset(
     ):
         raise InvalidAuthConfigError("username and password are required for BASIC_AUTH auth type")
 
+    setter_is_admin = await credential_setter_is_admin(request)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
     now = get_epoch_timestamp_in_ms()
     agent_auth = {
         "isAuthenticated": True,
@@ -3986,8 +4222,8 @@ async def authenticate_agent_toolset(
         "credentials": {},
         "updatedAt": now,
         "agentKey": agent_key,
-        # Set through the admin-only guard: an agent's users act with credentials an admin chose.
-        "setByAdmin": agent_credentials_admin_only(),
+        "setByAdmin": setter_is_admin,
+        agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
     }
 
     try:
@@ -3996,6 +4232,7 @@ async def authenticate_agent_toolset(
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save agent credentials.") from e
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     return {"status": "success", "message": "Agent toolset authenticated successfully.", "isAuthenticated": True}
 
@@ -4025,6 +4262,8 @@ async def update_agent_toolset_credentials(
 
     org_id = current_org_id()
     records = legacy_records(config_service)
+    setter_is_admin = await credential_setter_is_admin(request)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     def apply(existing_auth: Any) -> Any:  # noqa: ANN401
         if not existing_auth or not isinstance(existing_auth, dict):
@@ -4041,7 +4280,8 @@ async def update_agent_toolset_credentials(
         # agentKey tracks which agent these creds belong to
         return {
             **existing_auth, "auth": new_auth, "updatedAt": get_epoch_timestamp_in_ms(), "agentKey": agent_key,
-            "setByAdmin": agent_credentials_admin_only(),
+            "setByAdmin": setter_is_admin,
+            agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
         }
 
     try:
@@ -4052,6 +4292,7 @@ async def update_agent_toolset_credentials(
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update agent credentials.") from e
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     return {"status": "success", "message": "Agent credentials updated successfully."}
 
@@ -4079,6 +4320,7 @@ async def remove_agent_toolset_credentials(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to remove agent credentials.",
     )
@@ -4118,6 +4360,7 @@ async def reauthenticate_agent_toolset(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to clear agent credentials.",
     )
