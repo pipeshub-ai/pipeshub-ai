@@ -125,6 +125,7 @@ class TestClientConstruction:
         llm.azure_endpoint = "https://example.openai.azure.com"
         llm.deployment_name = "gpt-5.6-luna"
         llm.openai_api_key = SecretStr("sk-secret")
+        llm.azure_ad_async_token_provider = None
         llm.openai_api_version = "2024-10-01-preview"
 
         t = AzureOpenAITransport.from_langchain_model(llm, model_name="gpt-5.6-luna")
@@ -143,6 +144,7 @@ class TestClientConstruction:
         llm.azure_endpoint = "https://example.openai.azure.com"
         llm.deployment_name = "gpt-5.6-luna"
         llm.openai_api_key = SecretStr("sk-secret")
+        llm.azure_ad_async_token_provider = None
         llm.openai_api_version = "2024-10-01-preview"
 
         AzureOpenAITransport.from_langchain_model(llm)

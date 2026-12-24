@@ -3,6 +3,9 @@
   "ban-create-domain-with-constraint": 1,
   "prefer-bigint-over-int": 5
  },
+ "content/0006_documents_gcs.sql": {
+  "ban-drop-constraint": 1
+ },
  "conversation/0002_tables.sql": {
   "ban-create-domain-with-constraint": 1,
   "prefer-bigint-over-int": 10

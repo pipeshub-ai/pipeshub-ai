@@ -372,7 +372,17 @@
       "credentialsNewPairPartialError": "액세스 키 ID와 비밀 액세스 키를 모두 입력하거나 위에서 IAM 역할을 선택하세요.",
       "credentialsKeptOnlyForSameBucket": "저장된 키 쌍은 저장할 때의 버킷과 리전에서만 유지됩니다. 키를 다시 입력하거나 IAM 역할을 선택하세요.",
       "regionPlaceholder": "예: us-east-1",
-      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요."
+      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "계정 키 사용",
+      "azureUseIdentity": "이 서버의 관리 ID 또는 워크로드 ID 사용(키 없음)",
+      "azureIdentityHint": "PipesHub는 실행 중인 서버의 ID로 로그인합니다. 해당 ID에 스토리지 계정의 Storage Blob Data Contributor 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
+      "azureUploadNote": "Azure Blob Storage에 컬렉션을 업로드하려면 Azure의 blob 유형 헤더를 보내는 PipesHub 버전이 필요합니다(pull request 5598). 이 변경이 없으면 업로드가 실패합니다.",
+      "gcsUseKey": "서비스 계정 키 사용",
+      "gcsUseIdentity": "이 서버의 애플리케이션 기본 사용자 인증 정보 사용(키 없음)",
+      "gcsIdentityHint": "PipesHub는 실행 중인 서버의 서비스 계정으로 로그인합니다. 버킷에 Storage Object Admin 역할을 부여하고, 다운로드 링크에 서명할 수 있도록 자기 자신에 대한 Service Account Token Creator 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
+      "gcsKeyLabel": "서비스 계정 키 파일(JSON)*",
+      "gcsKeyStored": "저장된 키가 있습니다. 교체할 때만 파일을 선택하세요."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3265,6 +3275,7 @@
       "loadError": "에이전트 로그인을 불러오지 못했습니다"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "저장하면 이 모델에 저장된 API 키나 키 파일이 삭제됩니다.",
       "title": "AI 모델",
       "subtitle": "다양한 제공업체의 AI 모델을 구성하고 관리합니다",
       "searchPlaceholder": "검색...",
@@ -7167,7 +7178,9 @@
         "container": "컨테이너",
         "mountName": "마운트 이름",
         "baseUrl": "기본 URL",
-        "accessKeyPair": "액세스 키 쌍(저장됨)"
+        "accessKeyPair": "액세스 키 쌍(저장됨)",
+        "serverIdentity": "서버 ID(키 없음)",
+        "serviceAccountKey": "서비스 계정 키"
       },
       "switchDialog": {
         "title": "파일 저장 위치를 변경할까요?",
@@ -12083,7 +12096,9 @@
         "localNote": "이 서버에 저장. 설정할 것 없음",
         "s3Note": "AWS 계정의 버킷",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Azure 계정의 컨테이너"
+        "azureBlobNote": "Azure 계정의 컨테이너",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Google Cloud 프로젝트의 버킷"
       },
       "app": {
         "question": "어떤 앱부터 읽을까요?",

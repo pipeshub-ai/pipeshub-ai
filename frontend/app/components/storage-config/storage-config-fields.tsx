@@ -7,12 +7,14 @@ import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import {
   canKeepStoredAccountKey,
+  canKeepStoredGcsKey,
+  gcsAuthChoice,
   canKeepStoredS3KeyPair,
   effectiveS3CredentialChoice,
   hasStoredS3KeyPair,
   s3CredentialMode,
 } from './storage-form';
-import type { S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
+import type { AzureAuth, GcsAuth, S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
 
 const selectStyle: React.CSSProperties = {
   backgroundColor: 'var(--gray-2)',
@@ -56,6 +58,47 @@ export interface StorageConfigFieldsProps {
   disabled?: boolean;
 }
 
+/** A labelled either/or choice, used for how a provider signs in. */
+function AuthChoice<T extends string>({
+  labelId,
+  value,
+  options,
+  onChange,
+  disabled,
+}: {
+  labelId: string;
+  value: T;
+  options: ReadonlyArray<[T, string]>;
+  onChange: (value: T) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Flex direction="column" gap="1">
+      <Text as="div" id={labelId} size="2" weight="medium" style={labelStyle}>
+        {t('onboarding.stepStorage.credentialsLabel')}
+      </Text>
+      <RadioGroup.Root
+        aria-labelledby={labelId}
+        value={value}
+        onValueChange={(next) => onChange(next as T)}
+        disabled={disabled}
+      >
+        <Flex direction="column" gap="1">
+          {options.map(([option, label]) => (
+            <Flex asChild key={option} align="center" gap="2" style={{ minHeight: 44, cursor: 'pointer' }}>
+              <label>
+                <RadioGroup.Item value={option} />
+                <Text size="2">{label}</Text>
+              </label>
+            </Flex>
+          ))}
+        </Flex>
+      </RadioGroup.Root>
+    </Flex>
+  );
+}
+
 /** The storage settings form shared by onboarding and Workspace settings. Secret fields are write-only. */
 export function StorageConfigFields({ form, onChange, saved, providers, disabled }: StorageConfigFieldsProps) {
   const { t } = useTranslation();
@@ -68,7 +111,11 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
     local: t('onboarding.stepStorage.providerLocal'),
     s3: t('onboarding.stepStorage.providerS3'),
     azureBlob: t('onboarding.stepStorage.providerAzure'),
+    gcs: t('onboarding.stepStorage.providerGcs'),
   };
+  const azureAuth: AzureAuth = form.azureAuth ?? 'accountKey';
+  const gcsAuth = gcsAuthChoice(form);
+  const gcsKeyKept = canKeepStoredGcsKey(form, saved);
 
   const s3Mode = s3CredentialMode(form, saved);
   const s3PairStored = hasStoredS3KeyPair(saved);
@@ -237,6 +284,9 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
 
       {form.providerType === 'azureBlob' && (
         <>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            {t('onboarding.stepStorage.azureUploadNote')}
+          </Text>
           <Flex direction="column" gap="1">
             <Text as="label" htmlFor={field('azure-account')} size="2" weight="medium" style={labelStyle}>
               {t('onboarding.stepStorage.accountNameLabel')}
@@ -250,6 +300,22 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
               autoComplete="off"
             />
           </Flex>
+          <AuthChoice<AzureAuth>
+            labelId={field('azure-auth')}
+            value={azureAuth}
+            options={[
+              ['accountKey', t('onboarding.stepStorage.azureUseAccountKey')],
+              ['identity', t('onboarding.stepStorage.azureUseIdentity')],
+            ]}
+            onChange={(value) => onChange('azureAuth', value)}
+            disabled={disabled}
+          />
+          {azureAuth === 'identity' && (
+            <Text size="1" style={{ color: 'var(--gray-11)', marginTop: '-12px' }}>
+              {t('onboarding.stepStorage.azureIdentityHint')}
+            </Text>
+          )}
+          {azureAuth === 'accountKey' && (
           <Flex direction="column" gap="1">
             <Text as="label" htmlFor={field('azure-key')} size="2" weight="medium" style={labelStyle}>
               {t('onboarding.stepStorage.accountKeyLabel')}
@@ -271,6 +337,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
               </TextField.Slot>
             </SecretTextField>
           </Flex>
+          )}
           <Flex direction="column" gap="1">
             <Text as="label" htmlFor={field('azure-container')} size="2" weight="medium" style={labelStyle}>
               {t('onboarding.stepStorage.containerLabel')}
@@ -283,6 +350,65 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
               disabled={disabled}
             />
           </Flex>
+        </>
+      )}
+
+      {form.providerType === 'gcs' && (
+        <>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('gcs-bucket')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.bucketLabel')}
+            </Text>
+            <TextField.Root
+              id={field('gcs-bucket')}
+              placeholder={t('onboarding.stepStorage.bucketPlaceholder')}
+              value={form.gcsBucketName ?? ''}
+              onChange={(e) => onChange('gcsBucketName', e.target.value)}
+              disabled={disabled}
+              autoComplete="off"
+            />
+          </Flex>
+          <AuthChoice<GcsAuth>
+            labelId={field('gcs-auth')}
+            value={gcsAuth}
+            options={[
+              ['serviceAccountKey', t('onboarding.stepStorage.gcsUseKey')],
+              ['applicationDefault', t('onboarding.stepStorage.gcsUseIdentity')],
+            ]}
+            onChange={(value) => onChange('gcsAuth', value)}
+            disabled={disabled}
+          />
+          {gcsAuth === 'applicationDefault' ? (
+            <Text size="1" style={{ color: 'var(--gray-11)', marginTop: '-12px' }}>
+              {t('onboarding.stepStorage.gcsIdentityHint')}
+            </Text>
+          ) : (
+            <Flex direction="column" gap="1">
+              <Text as="label" htmlFor={field('gcs-key')} size="2" weight="medium" style={labelStyle}>
+                {t('onboarding.stepStorage.gcsKeyLabel')}
+              </Text>
+              <input
+                id={field('gcs-key')}
+                type="file"
+                accept=".json,application/json"
+                disabled={disabled}
+                style={{ minHeight: 44 }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) {
+                    onChange('gcsServiceAccountKey', '');
+                    return;
+                  }
+                  void file.text().then((text) => onChange('gcsServiceAccountKey', text));
+                }}
+              />
+              {gcsKeyKept && !form.gcsServiceAccountKey && (
+                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                  {t('onboarding.stepStorage.gcsKeyStored')}
+                </Text>
+              )}
+            </Flex>
+          )}
         </>
       )}
 

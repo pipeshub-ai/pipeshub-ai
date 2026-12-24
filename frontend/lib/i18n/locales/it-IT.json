@@ -381,7 +381,17 @@
       "credentialsNewPairPartialError": "Inserisci l'ID della chiave di accesso e la chiave di accesso segreta, oppure scegli il ruolo IAM qui sopra.",
       "credentialsKeptOnlyForSameBucket": "La coppia di chiavi salvata resta valida solo per il bucket e la regione con cui è stata salvata. Inserisci di nuovo le chiavi o scegli il ruolo IAM.",
       "regionPlaceholder": "ad es. us-east-1",
-      "reloadFailed": "Non è stato possibile leggere le impostazioni salvate dopo il salvataggio. Ricarica la pagina prima di salvare di nuovo."
+      "reloadFailed": "Non è stato possibile leggere le impostazioni salvate dopo il salvataggio. Ricarica la pagina prima di salvare di nuovo.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Usa una chiave dell'account",
+      "azureUseIdentity": "Usa l'identità gestita o del carico di lavoro di questo server (senza chiave)",
+      "azureIdentityHint": "PipesHub accede con l'identità del server su cui è in esecuzione. Assegna a questa identità il ruolo Storage Blob Data Contributor sull'account di archiviazione. Salvando si rimuove la chiave salvata in precedenza.",
+      "azureUploadNote": "I caricamenti nelle raccolte su Azure Blob Storage richiedono una versione di PipesHub che invia l'intestazione del tipo di blob di Azure (pull request 5598). Senza questa modifica non riescono.",
+      "gcsUseKey": "Usa una chiave dell'account di servizio",
+      "gcsUseIdentity": "Usa le credenziali predefinite dell'applicazione di questo server (senza chiave)",
+      "gcsIdentityHint": "PipesHub accede con l'account di servizio del server su cui è in esecuzione. Assegnagli il ruolo Storage Object Admin sul bucket e il ruolo Service Account Token Creator su se stesso per poter firmare i link di download. Salvando si rimuove la chiave salvata in precedenza.",
+      "gcsKeyLabel": "File della chiave dell'account di servizio (JSON)*",
+      "gcsKeyStored": "Una chiave è già memorizzata. Scegli un file solo per sostituirla."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3366,6 +3376,7 @@
       "loadError": "Impossibile caricare gli accessi dei tuoi agenti"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Salvando si rimuove qualsiasi chiave API o file di chiave salvato per questo modello.",
       "title": "Modelli AI",
       "subtitle": "Configura e gestisci modelli AI di diversi provider",
       "searchPlaceholder": "Cerca...",
@@ -7309,7 +7320,9 @@
         "container": "Container",
         "mountName": "Nome del mount",
         "baseUrl": "URL di base",
-        "accessKeyPair": "Coppia di chiavi di accesso (salvata)"
+        "accessKeyPair": "Coppia di chiavi di accesso (salvata)",
+        "serverIdentity": "Identità del server (senza chiave)",
+        "serviceAccountKey": "Chiave dell'account di servizio"
       },
       "switchDialog": {
         "title": "Cambiare dove vengono archiviati i file?",
@@ -12413,7 +12426,9 @@
         "localNote": "Su questo server. Niente da configurare",
         "s3Note": "Un bucket nel tuo account AWS",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Un contenitore nel tuo account Azure"
+        "azureBlobNote": "Un contenitore nel tuo account Azure",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Un bucket nel tuo progetto Google Cloud"
       },
       "app": {
         "question": "Quale app devo leggere per prima?",

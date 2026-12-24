@@ -46,14 +46,14 @@ export function localStorageReplicaProblem(
     return (
       `Local storage is on a volume all ${replicas} app replicas share, so each sees the same files. ` +
       `Moving or deleting a folder is not coordinated across replicas, though: two replicas doing it at once ` +
-      `can leave records pointing at files that are no longer there. Use S3 or Azure Blob storage, ` +
+      `can leave records pointing at files that are no longer there. Use S3, Azure Blob or Google Cloud Storage, ` +
       `or run a single replica.`
     );
   }
   return (
     `Local storage keeps files on each server's own disk, and this deployment runs up to ` +
     `${replicas} app replicas: each would see different files, and files are lost when a ` +
-    `replica restarts. Use S3 or Azure Blob storage, or run a single replica.`
+    `replica restarts. Use S3, Azure Blob or Google Cloud Storage, or run a single replica.`
   );
 }
 

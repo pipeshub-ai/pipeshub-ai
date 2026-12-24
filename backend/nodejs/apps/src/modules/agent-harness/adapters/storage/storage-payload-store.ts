@@ -5,7 +5,7 @@ import { Document } from '../../../storage/types/storage.service.types';
 import { PayloadStoreUnavailableError } from '../../domain/errors';
 import { PayloadStore } from '../../ports/payload-store';
 
-export type StorageVendorKey = 'local' | 's3' | 'azureBlob';
+export type StorageVendorKey = 'local' | 's3' | 'azureBlob' | 'gcs';
 
 const pathFor = (orgId: string, hash: string): string =>
   `agent-harness/journal/${orgId}/${hash.replace(/^sha256:/, '')}.bin`;

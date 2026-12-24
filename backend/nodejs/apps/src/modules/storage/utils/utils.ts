@@ -216,6 +216,7 @@ export function isValidStorageVendor(vendor: string): vendor is StorageVendor {
   const validStorageTypes = [
     StorageVendor.S3,
     StorageVendor.AzureBlob,
+    StorageVendor.Gcs,
     StorageVendor.Local,
   ];
   return validStorageTypes.includes(vendor as StorageVendor);
@@ -332,10 +333,16 @@ export function storedCopies(document: Document): Document[] {
       ? (document as unknown as { toObject: () => Document }).toObject()
       : document;
   const locations = [
-    { s3: base.s3, azureBlob: base.azureBlob, local: base.local },
+    {
+      s3: base.s3,
+      azureBlob: base.azureBlob,
+      gcs: base.gcs,
+      local: base.local,
+    },
     ...(base.versionHistory ?? []).map((version) => ({
       s3: version.s3,
       azureBlob: version.azureBlob,
+      gcs: version.gcs,
       local: version.local,
     })),
   ];
@@ -345,6 +352,7 @@ export function storedCopies(document: Document): Document[] {
     const key =
       location.s3?.url ??
       location.azureBlob?.url ??
+      location.gcs?.url ??
       location.local?.localPath ??
       location.local?.url;
     if (key === undefined || key === '' || seen.has(key)) {
@@ -527,6 +535,8 @@ export function getStorageVendor(storageType: string): StorageVendor {
       return StorageVendor.S3;
     case 'azureBlob':
       return StorageVendor.AzureBlob;
+    case 'gcs':
+      return StorageVendor.Gcs;
     case 'local':
       return StorageVendor.Local;
     default:

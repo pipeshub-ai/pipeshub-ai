@@ -44,6 +44,12 @@ import {
   type AiModelsSave,
   type AiModelsSaver,
 } from '../utils/ai-models-save';
+import {
+  KEYLESS_TAKES_NO_KEY,
+  sendsUnusedSecret,
+  signsInWithServerIdentity,
+  withoutUnusedSecret,
+} from '../utils/model-sign-in';
 import { EXTRA_AI_PUBLIC_CONFIG_KEYS } from '../../../edition';
 import { correctedEndpoint, healthCheckModel } from '../utils/ai-model-health';
 import {
@@ -67,7 +73,9 @@ type BatchModel = {
 /** Settings a model may set for itself; credentials and the endpoint stay shared by the connection. */
 const PER_MODEL_CONFIG_KEYS: ReadonlySet<string> = new Set(
   [...AI_PUBLIC_CONFIG_KEYS, ...EXTRA_AI_PUBLIC_CONFIG_KEYS].filter(
-    (key) => key !== 'model' && key !== 'modelFriendlyName',
+    // How a connection signs in is shared by its models, as its credentials are.
+    (key) =>
+      key !== 'model' && key !== 'modelFriendlyName' && key !== 'authMethod',
   ),
 );
 
@@ -194,6 +202,12 @@ export function batchAddAIModels(
         connectionId?: string;
         locality?: 'local';
       };
+      if (sendsUnusedSecret(configuration)) {
+        res
+          .status(400)
+          .json({ status: 'error', message: KEYLESS_TAKES_NO_KEY });
+        return;
+      }
       if (!isAIModelType(modelType)) {
         res.status(400).json({
           status: 'error',
@@ -280,7 +294,7 @@ export function batchAddAIModels(
       });
 
       const connectionId = requestedConnectionId ?? randomUUID();
-      const shared = { ...configuration };
+      const shared = withoutUnusedSecret({ ...configuration });
       delete shared.model;
       delete shared.modelFriendlyName;
       let saved = 0;
@@ -463,6 +477,10 @@ export function batchAddAIModels(
   };
 }
 
+const KEYLESS_ROTATION_REFUSED =
+  "These models sign in with this server's identity, so a new key would not be used. " +
+  'Edit a model and choose a key as its authentication method first.';
+
 export function rotateConnectionCredentials(
   keyValueStoreService: KeyValueStoreService,
   appConfig: AppConfig,
@@ -494,6 +512,19 @@ export function rotateConnectionCredentials(
       const sample = members[0];
       if (!sample) {
         res.status(404).json({ status: 'error', message: 'Connection not found' });
+        return;
+      }
+      // A key saved beside a keyless sign-in would never be used.
+      if (
+        members.some(({ entry }) =>
+          signsInWithServerIdentity(
+            entry.configuration as Record<string, unknown>,
+          ),
+        )
+      ) {
+        res
+          .status(400)
+          .json({ status: 'error', message: KEYLESS_ROTATION_REFUSED });
         return;
       }
       // One key for every member, checked against one endpoint: refuse before it is sent anywhere.

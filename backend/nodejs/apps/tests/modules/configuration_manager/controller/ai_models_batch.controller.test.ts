@@ -547,6 +547,26 @@ describe('ai model discover, batch, and rotate', () => {
     expect(llm.filter((entry) => entry.isDefault)).to.have.length(1);
   });
 
+  for (const authMethod of ['entraId', 'applicationDefault']) {
+    it(`refuses a new key for models that sign in with ${authMethod}`, async () => {
+      const initial = seedConfig();
+      for (const entry of initial.llm ?? []) {
+        entry.configuration = { ...entry.configuration, authMethod };
+      }
+      const store = memoryStore(initial);
+      execute.resolves({ statusCode: 200, data: {} });
+      const { res } = sseResponse();
+      await rotateConnectionCredentials(store as any, appConfig)(
+        { params: { connectionId: 'conn-1' }, body: { configuration: { apiKey: 'sk-new' } }, headers: {} } as any,
+        res as any,
+        () => undefined,
+      );
+      expect(res.statusCode).to.equal(400);
+      expect(execute.called).to.equal(false);
+      expect((store.snapshot()?.llm ?? []).every((entry) => entry.configuration.apiKey === 'sk-stored')).to.equal(true);
+    });
+  }
+
   it('does not write credentials when the health check fails', async () => {
     const store = memoryStore(seedConfig());
     execute.resolves({ statusCode: 400, data: { message: 'bad key' } });

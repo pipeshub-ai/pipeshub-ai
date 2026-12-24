@@ -1,6 +1,6 @@
 import { CONFIG_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import { resolveS3Credentials } from './s3-credentials';
-import type { S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
+import type { GcsAuth, S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
 
 /** What the API stores when a local save leaves the mount name blank (`createStorageConfig`). */
 export const DEFAULT_LOCAL_MOUNT_NAME = 'PipesHub';
@@ -22,6 +22,10 @@ export function formFromSaved(
     s3SecretAccessKey: '',
     s3Region: saved.s3Region,
     s3BucketName: saved.s3BucketName,
+    azureAuth: saved.usesAzureIdentity ? 'identity' : undefined,
+    gcsBucketName: saved.gcsBucketName,
+    gcsAuth: saved.gcsAuth,
+    gcsServiceAccountKey: '',
     accountName: saved.accountName,
     accountKey: '',
     containerName: saved.containerName,
@@ -53,6 +57,20 @@ export function canKeepStoredAccountKey(form: StorageFormData, saved: SavedStora
       (trimmed(saved.endpointSuffix) || DEFAULT_AZURE_ENDPOINT_SUFFIX) &&
     (form.endpointProtocol ?? 'https') === (saved.endpointProtocol ?? 'https')
   );
+}
+
+/** Whether the stored Google Cloud key can stand in for a blank key field: only for its own bucket, as the API requires. */
+export function canKeepStoredGcsKey(form: StorageFormData, saved: SavedStorage | null): boolean {
+  return (
+    saved?.providerType === 'gcs' &&
+    saved.hasGcsKey === true &&
+    trimmed(form.gcsBucketName) === trimmed(saved.gcsBucketName)
+  );
+}
+
+/** A key unless the admin chose the server's identity. */
+export function gcsAuthChoice(form: StorageFormData): GcsAuth {
+  return form.gcsAuth ?? 'serviceAccountKey';
 }
 
 /**
@@ -110,8 +128,17 @@ export function isStorageFormValid(form: StorageFormData, saved: SavedStorage | 
     case 'azureBlob':
       return (
         trimmed(form.accountName) !== '' &&
-        (trimmed(form.accountKey) !== '' || canKeepStoredAccountKey(form, saved)) &&
+        (form.azureAuth === 'identity' ||
+          trimmed(form.accountKey) !== '' ||
+          canKeepStoredAccountKey(form, saved)) &&
         trimmed(form.containerName) !== ''
+      );
+    case 'gcs':
+      return (
+        trimmed(form.gcsBucketName) !== '' &&
+        (gcsAuthChoice(form) === 'applicationDefault' ||
+          trimmed(form.gcsServiceAccountKey) !== '' ||
+          canKeepStoredGcsKey(form, saved))
       );
     default:
       return false;
@@ -137,13 +164,27 @@ export function storageConfigBody(form: StorageFormData, saved: SavedStorage | n
   } else if (form.providerType === 'azureBlob') {
     // The values compared to keep a stored key are the values sent: trimmed.
     body.accountName = trimmed(form.accountName);
-    body.accountKey =
-      trimmed(form.accountKey) === '' && canKeepStoredAccountKey(form, saved)
-        ? CONFIG_SECRET_PLACEHOLDER
-        : trimmed(form.accountKey);
+    if (form.azureAuth === 'identity') {
+      // Nothing typed into the key field is sent: the API refuses a key beside an identity.
+      body.azureAuthMethod = 'identity';
+    } else {
+      body.accountKey =
+        trimmed(form.accountKey) === '' && canKeepStoredAccountKey(form, saved)
+          ? CONFIG_SECRET_PLACEHOLDER
+          : trimmed(form.accountKey);
+    }
     body.containerName = trimmed(form.containerName);
     if (form.endpointProtocol) body.endpointProtocol = form.endpointProtocol;
     if (trimmed(form.endpointSuffix)) body.endpointSuffix = trimmed(form.endpointSuffix);
+  } else if (form.providerType === 'gcs') {
+    body.gcsBucketName = trimmed(form.gcsBucketName);
+    body.gcsAuthMethod = gcsAuthChoice(form);
+    if (gcsAuthChoice(form) === 'serviceAccountKey') {
+      body.gcsServiceAccountKey =
+        trimmed(form.gcsServiceAccountKey) === '' && canKeepStoredGcsKey(form, saved)
+          ? CONFIG_SECRET_PLACEHOLDER
+          : trimmed(form.gcsServiceAccountKey);
+    }
   } else {
     if (form.mountName) body.mountName = form.mountName;
     if (form.baseUrl) body.baseUrl = form.baseUrl;
@@ -173,6 +214,8 @@ export function storageLocationChanged(saved: SavedStorage | null, form: Storage
         (trimmed(form.endpointSuffix) || DEFAULT_AZURE_ENDPOINT_SUFFIX) !==
           (trimmed(saved.endpointSuffix) || DEFAULT_AZURE_ENDPOINT_SUFFIX)
       );
+    case 'gcs':
+      return trimmed(form.gcsBucketName) !== trimmed(saved.gcsBucketName);
     case 'local':
       return (
         (trimmed(form.mountName) || DEFAULT_LOCAL_MOUNT_NAME) !==

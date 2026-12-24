@@ -102,7 +102,7 @@ describe('storage/utils/utils', () => {
     })
 
     it('should return false for unknown vendor', () => {
-      expect(isValidStorageVendor('gcs')).to.be.false
+      expect(isValidStorageVendor('gcp')).to.be.false
     })
 
     it('should return false for empty string', () => {

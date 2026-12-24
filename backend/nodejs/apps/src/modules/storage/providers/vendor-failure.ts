@@ -8,15 +8,16 @@ interface VendorStatus {
   code?: string;
 }
 
-/** The status and code a vendor error carries (AWS SDK v3, Azure RestError, Node fs); never its text. */
+/** The status and code a vendor error carries (AWS SDK v3, Azure RestError, Google GaxiosError, Node fs); never its text. */
 const statusAndCode = (error: unknown): VendorStatus => {
   const e = (error ?? {}) as {
     name?: unknown;
     code?: unknown;
     statusCode?: unknown;
+    status?: unknown;
     $metadata?: { httpStatusCode?: unknown };
   };
-  const status = e.$metadata?.httpStatusCode ?? e.statusCode;
+  const status = e.$metadata?.httpStatusCode ?? e.statusCode ?? e.status;
   const code = typeof e.code === 'string' ? e.code : e.name;
   return {
     ...(Number.isInteger(status) && { statusCode: status as number }),

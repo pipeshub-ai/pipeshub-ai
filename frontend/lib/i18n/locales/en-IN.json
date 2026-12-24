@@ -355,7 +355,17 @@
       "credentialsNewPairPartialError": "Enter both the access key ID and the secret access key, or choose the IAM role above.",
       "credentialsKeptOnlyForSameBucket": "The stored key pair is kept only for the bucket and region it was saved with. Enter the keys again, or choose the IAM role.",
       "regionPlaceholder": "e.g. us-east-1",
-      "reloadFailed": "The saved settings could not be read after the save. Reload the page before saving again."
+      "reloadFailed": "The saved settings could not be read after the save. Reload the page before saving again.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Use an account key",
+      "azureUseIdentity": "Use this server's managed or workload identity (no key)",
+      "azureIdentityHint": "PipesHub signs in as the identity of the server it runs on. Give that identity the Storage Blob Data Contributor role on the storage account. Saving removes a key saved before.",
+      "azureUploadNote": "Collections uploads to Azure Blob Storage need a PipesHub version that sends Azure's blob type header (pull request 5598). Without that change they fail.",
+      "gcsUseKey": "Use a service account key",
+      "gcsUseIdentity": "Use this server's application default credentials (no key)",
+      "gcsIdentityHint": "PipesHub signs in as the service account of the server it runs on. Give it the Storage Object Admin role on the bucket, and the Service Account Token Creator role on itself so it can sign download links. Saving removes a key saved before.",
+      "gcsKeyLabel": "Service account key file (JSON)*",
+      "gcsKeyStored": "A key is stored. Choose a file only to replace it."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3188,6 +3198,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Saving removes any API key or key file saved for this model.",
       "title": "AI models",
       "subtitle": "Configure and manage AI models from different providers",
       "searchPlaceholder": "Search...",
@@ -7197,7 +7208,9 @@
         "container": "Container",
         "mountName": "Mount name",
         "baseUrl": "Base URL",
-        "accessKeyPair": "Access key pair (stored)"
+        "accessKeyPair": "Access key pair (stored)",
+        "serverIdentity": "Server identity (no key)",
+        "serviceAccountKey": "Service account key"
       },
       "switchDialog": {
         "title": "Change where files are stored?",
@@ -12199,7 +12212,9 @@
         "localNote": "Kept on this server. Nothing to set up",
         "s3Note": "A bucket in your AWS account",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "A container in your Azure account"
+        "azureBlobNote": "A container in your Azure account",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "A bucket in your Google Cloud project"
       },
       "app": {
         "question": "Which app should I read first?",

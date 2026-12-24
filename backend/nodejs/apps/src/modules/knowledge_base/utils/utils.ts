@@ -9,6 +9,7 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import {
   BUFFER_WRITE_MAX_BYTES,
   STORAGE_WRITE_FAILED_MESSAGE,
+  AZURE_DIRECT_UPLOAD_HEADER_MESSAGE,
 } from '../../storage/constants/constants';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
@@ -288,8 +289,15 @@ export const createPlaceholderDocument = async (
               logger,
             );
             // uploadFileToSignedUrl logged the refusal's status.
+            const azureHeaderMissing =
+              (uploadError as { cause?: { vendorCode?: unknown } }).cause
+                ?.vendorCode === 'MissingRequiredHeader';
             throw withCause(
-              new Error(STORAGE_WRITE_FAILED_MESSAGE),
+              new Error(
+                azureHeaderMissing
+                  ? AZURE_DIRECT_UPLOAD_HEADER_MESSAGE
+                  : STORAGE_WRITE_FAILED_MESSAGE,
+              ),
               uploadError,
             );
           }
@@ -353,9 +361,12 @@ export const uploadFileToSignedUrl = async (
     status = response.status;
     if (!response.ok) {
       // The vendor's body quotes the signed request (bucket path, file name): it is never read.
+      const vendorCode = response.headers.get('x-ms-error-code');
       await response.body?.cancel();
       throw withCause(new Error('Upload to the signed URL was refused'), {
         status,
+        // Azure's short error code, never its message.
+        ...(vendorCode !== null && { vendorCode }),
       });
     }
     logger.debug('File uploaded to storage successfully', {

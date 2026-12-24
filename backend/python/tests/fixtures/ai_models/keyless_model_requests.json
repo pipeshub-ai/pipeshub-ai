@@ -1,0 +1,52 @@
+[
+  {
+    "modelType": "llm",
+    "provider": "azureOpenAI",
+    "configuration": {
+      "model": "gpt-4o",
+      "deploymentName": "gpt-4o",
+      "endpoint": "https://contoso.openai.azure.com/",
+      "authMethod": "entraId"
+    }
+  },
+  {
+    "modelType": "embedding",
+    "provider": "azureOpenAI",
+    "configuration": {
+      "model": "text-embedding-3-small",
+      "deploymentName": "embed",
+      "endpoint": "https://contoso.openai.azure.com/",
+      "authMethod": "entraId"
+    }
+  },
+  {
+    "modelType": "decision",
+    "provider": "azureOpenAI",
+    "configuration": {
+      "model": "Microsoft-Decision-1",
+      "deploymentName": "decide",
+      "endpoint": "https://contoso.openai.azure.com/",
+      "authMethod": "entraId"
+    }
+  },
+  {
+    "modelType": "llm",
+    "provider": "vertexAI",
+    "configuration": {
+      "model": "gemini-2.5-flash",
+      "project": "example-project",
+      "location": "us-central1",
+      "authMethod": "applicationDefault"
+    }
+  },
+  {
+    "modelType": "embedding",
+    "provider": "vertexAI",
+    "configuration": {
+      "model": "text-embedding-004",
+      "project": "example-project",
+      "location": "us-central1",
+      "authMethod": "applicationDefault"
+    }
+  }
+]

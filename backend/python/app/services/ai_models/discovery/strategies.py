@@ -27,6 +27,11 @@ from app.services.ai_models.discovery.types import (
     DiscoveryHttpError,
     RawModel,
 )
+from app.utils.cloud_identity import (
+    CloudIdentityError,
+    azure_async_token_provider,
+    uses_server_identity,
+)
 
 _SHOW_TTL_S = 300
 # us-east-1, us-gov-west-1, us-isob-east-1, eusc-de-east-1. Anything else ("us", "us-east") is not
@@ -854,7 +859,15 @@ class AzureOpenAIStrategy(DiscoveryStrategy):
     async def list_models(self, configuration, http, query):
         base = _endpoint(configuration)
         url = f"{base}/openai/models?api-version=2024-10-21"
-        headers = {"api-key": str(configuration.get("apiKey") or "")}
+        if uses_server_identity("azureOpenAI", configuration):
+            from app.edition_services import ambient_cloud_credentials_allowed
+
+            if not ambient_cloud_credentials_allowed({"provider": "azureOpenAI", "configuration": configuration}):
+                raise CloudIdentityError("This model cannot use the server's identity. Save a key for it.")
+            token = await azure_async_token_provider(base)()
+            headers = {"Authorization": f"Bearer {token}"}
+        else:
+            headers = {"api-key": str(configuration.get("apiKey") or "")}
         payload = await http.get_json(url, headers)
         models: list[RawModel] = []
         for row in _rows(payload):

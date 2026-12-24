@@ -355,7 +355,17 @@
       "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
       "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
       "regionPlaceholder": "z. B. us-east-1",
-      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Kontoschlüssel verwenden",
+      "azureUseIdentity": "Verwaltete Identität oder Workload-Identität dieses Servers verwenden (ohne Schlüssel)",
+      "azureIdentityHint": "PipesHub meldet sich mit der Identität des Servers an, auf dem es läuft. Weisen Sie dieser Identität für das Speicherkonto die Rolle Storage Blob Data Contributor zu. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "azureUploadNote": "Uploads in Sammlungen auf Azure Blob Storage benötigen eine PipesHub-Version, die den Blob-Typ-Header von Azure sendet (Pull Request 5598). Ohne diese Änderung schlagen sie fehl.",
+      "gcsUseKey": "Dienstkontoschlüssel verwenden",
+      "gcsUseIdentity": "Standardanmeldedaten dieses Servers verwenden (ohne Schlüssel)",
+      "gcsIdentityHint": "PipesHub meldet sich mit dem Dienstkonto des Servers an, auf dem es läuft. Weisen Sie ihm die Rolle Storage Object Admin für den Bucket und die Rolle Service Account Token Creator für sich selbst zu, damit es Download-Links signieren kann. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "gcsKeyLabel": "Schlüsseldatei des Dienstkontos (JSON)*",
+      "gcsKeyStored": "Ein Schlüssel ist gespeichert. Wählen Sie nur dann eine Datei, wenn Sie ihn ersetzen möchten."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3188,6 +3198,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Beim Speichern werden für dieses Modell gespeicherte API-Schlüssel oder Schlüsseldateien entfernt.",
       "title": "KI-Modelle",
       "subtitle": "KI-Modelle verschiedener Anbieter konfigurieren und verwalten",
       "searchPlaceholder": "Suchen...",
@@ -7197,7 +7208,9 @@
         "container": "Container",
         "mountName": "Mount-Name",
         "baseUrl": "Basis-URL",
-        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)",
+        "serverIdentity": "Serveridentität (ohne Schlüssel)",
+        "serviceAccountKey": "Dienstkontoschlüssel"
       },
       "switchDialog": {
         "title": "Speicherort für Dateien ändern?",
@@ -12199,7 +12212,9 @@
         "localNote": "Auf diesem Server. Nichts einzurichten",
         "s3Note": "Ein Bucket in Ihrem AWS-Konto",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Ein Container in Ihrem Azure-Konto"
+        "azureBlobNote": "Ein Container in Ihrem Azure-Konto",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Ein Bucket in Ihrem Google-Cloud-Projekt"
       },
       "app": {
         "question": "Welche App soll ich zuerst lesen?",

@@ -115,7 +115,9 @@ export class UploadDocumentService {
       (size > maxFileSizeForPipesHubService &&
         this.storageVendor === StorageVendor.S3) ||
       (size > maxFileSizeForPipesHubService &&
-        this.storageVendor === StorageVendor.AzureBlob)
+        this.storageVendor === StorageVendor.AzureBlob) ||
+      (size > maxFileSizeForPipesHubService &&
+        this.storageVendor === StorageVendor.Gcs)
     ) {
       const placeholderDocument = await createPlaceholderDocument(
         req,
@@ -229,6 +231,8 @@ export class UploadDocumentService {
       patch.s3 = { url: baseUrl };
     } else if (this.storageVendor === StorageVendor.AzureBlob) {
       patch.azureBlob = { url: baseUrl };
+    } else if (this.storageVendor === StorageVendor.Gcs) {
+      patch.gcs = { url: baseUrl };
     }
     // Path, flag, vendor URL and the sequence in one write: the link can change this document's bytes from now on.
     const marked = await getDocumentRepository().markAwaitingDirectUpload(

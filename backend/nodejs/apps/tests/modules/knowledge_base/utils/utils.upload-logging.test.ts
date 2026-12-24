@@ -171,6 +171,35 @@ describe('knowledge base upload logging', () => {
       process.env.NODE_ENV = nodeEnv
     })
 
+    it('names the missing header, not the storage settings, when Azure refuses a direct upload for it', async () => {
+      nock(STORAGE_SERVICE)
+        .post('/api/v1/document/internal/upload')
+        .reply(301, '', { location: `${STORAGE}/org/upload?${SIGNATURE}`, 'x-document-id': 'doc-9' })
+      nock(STORAGE).put('/org/upload').query(true).reply(400, VENDOR_XML, { 'x-ms-error-code': 'MissingRequiredHeader' })
+      nock(STORAGE_SERVICE).post('/api/v1/document/internal/doc-9/abortDirectUpload').reply(200, {})
+      const kv = { get: sinon.stub().resolves(JSON.stringify({ storage: { endpoint: STORAGE_SERVICE } })) }
+
+      const placeholderDoc = await run(() =>
+        createPlaceholderDocument(
+          { user: { userId: 'user-1' }, headers: {} } as any,
+          { buffer: Buffer.from('x'), originalname: FILE_NAME, mimetype: 'application/pdf', size: 1 } as any,
+          FILE_NAME,
+          false,
+          kv as any,
+          { storageType: 'azureBlob', endpoint: STORAGE_SERVICE } as any,
+          'storage-token',
+        ),
+      )
+      const error = await run(() => placeholderDoc.upload!()).then(
+        () => expect.fail('a refused PUT must reject'),
+        (e: Error) => e,
+      )
+
+      expect(error.message).to.include('Azure Blob Storage refused this upload')
+      expect(error.message).to.include('storage settings are not the cause')
+      expect(error.message).not.to.include(VENDOR_MARKER)
+    })
+
     it('fails with the plain storage message, carrying the refusal as its cause; the signed URL is in no line', async () => {
       // Development mode is where the signed URL used to be logged.
       process.env.NODE_ENV = 'development'

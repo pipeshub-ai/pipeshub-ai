@@ -27,9 +27,9 @@ const ACTION_ICON: Record<SetupStepId, string> = {
 };
 
 type StorageChoice = Exclude<StorageProviderType, ''>;
-const STORAGE_CHOICES: StorageChoice[] = ['local', 's3', 'azureBlob'];
+const STORAGE_CHOICES: StorageChoice[] = ['local', 's3', 'azureBlob', 'gcs'];
 
-const STORAGE_ICON: Record<StorageChoice, string> = { local: 'dns', s3: 'cloud', azureBlob: 'cloud' };
+const STORAGE_ICON: Record<StorageChoice, string> = { local: 'dns', s3: 'cloud', azureBlob: 'cloud', gcs: 'cloud' };
 
 // A digit meant for a field, a shortcut or an open dialog is not a pick.
 const typingElsewhere = (e: KeyboardEvent): boolean =>

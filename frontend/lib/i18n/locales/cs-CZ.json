@@ -390,7 +390,17 @@
       "credentialsNewPairPartialError": "Zadejte ID přístupového klíče i tajný přístupový klíč, nebo výše zvolte roli IAM.",
       "credentialsKeptOnlyForSameBucket": "Uložený pár klíčů zůstává jen pro bucket a oblast, se kterými byl uložen. Zadejte klíče znovu, nebo zvolte roli IAM.",
       "regionPlaceholder": "např. us-east-1",
-      "reloadFailed": "Uložené nastavení se po uložení nepodařilo načíst. Před dalším uložením stránku znovu načtěte."
+      "reloadFailed": "Uložené nastavení se po uložení nepodařilo načíst. Před dalším uložením stránku znovu načtěte.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Použít klíč účtu",
+      "azureUseIdentity": "Použít spravovanou identitu nebo identitu úlohy tohoto serveru (bez klíče)",
+      "azureIdentityHint": "PipesHub se přihlašuje identitou serveru, na kterém běží. Přidělte této identitě u účtu úložiště roli Storage Blob Data Contributor. Uložením se odstraní dříve uložený klíč.",
+      "azureUploadNote": "Nahrávání do kolekcí v Azure Blob Storage vyžaduje verzi PipesHub, která posílá hlavičku typu blobu (pull request 5598). Bez této změny selže.",
+      "gcsUseKey": "Použít klíč servisního účtu",
+      "gcsUseIdentity": "Použít výchozí přihlašovací údaje aplikace na tomto serveru (bez klíče)",
+      "gcsIdentityHint": "PipesHub se přihlašuje jako servisní účet serveru, na kterém běží. Přidělte mu u bucketu roli Storage Object Admin a u něj samotného roli Service Account Token Creator, aby mohl podepisovat odkazy ke stažení. Uložením se odstraní dříve uložený klíč.",
+      "gcsKeyLabel": "Soubor s klíčem servisního účtu (JSON)*",
+      "gcsKeyStored": "Klíč je uložen. Soubor vyberte jen v případě, že ho chcete nahradit."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3430,6 +3440,7 @@
       "loadError": "Přihlášení agentů se nepodařilo načíst"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Uložením se odstraní klíč API nebo soubor s klíčem uložený pro tento model.",
       "title": "Modely AI",
       "subtitle": "Nakonfigurujte a spravujte modely AI od různých poskytovatelů",
       "searchPlaceholder": "Hledat...",
@@ -7399,7 +7410,9 @@
         "container": "Kontejner",
         "mountName": "Název připojení",
         "baseUrl": "Základní URL",
-        "accessKeyPair": "Pár přístupových klíčů (uložen)"
+        "accessKeyPair": "Pár přístupových klíčů (uložen)",
+        "serverIdentity": "Identita serveru (bez klíče)",
+        "serviceAccountKey": "Klíč servisního účtu"
       },
       "switchDialog": {
         "title": "Změnit, kam se ukládají soubory?",
@@ -12627,7 +12640,9 @@
         "localNote": "Na tomto serveru. Není co nastavovat",
         "s3Note": "Bucket ve vašem účtu AWS",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Kontejner ve vašem účtu Azure"
+        "azureBlobNote": "Kontejner ve vašem účtu Azure",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Bucket ve vašem projektu Google Cloud"
       },
       "app": {
         "question": "Kterou aplikaci mám číst jako první?",

@@ -5,7 +5,7 @@ import type { SavedStorage, StorageConfigResponse, StorageFormData } from './typ
 
 const STORAGE_CONFIG_URL = '/api/v1/configurationManager/storageConfig';
 
-const PROVIDERS: ReadonlyArray<SavedStorage['providerType']> = ['local', 's3', 'azureBlob'];
+const PROVIDERS: ReadonlyArray<SavedStorage['providerType']> = ['local', 's3', 'azureBlob', 'gcs'];
 
 const hasSecret = (value: string | undefined): boolean =>
   typeof value === 'string' && value.trim() !== '';
@@ -36,6 +36,10 @@ export async function getStorageConfig(): Promise<SavedStorage | null> {
     containerName: legacy.containerName,
     endpointProtocol: legacy.endpointProtocol,
     endpointSuffix: legacy.endpointSuffix,
+    usesAzureIdentity: legacy.azureAuthMethod === 'identity',
+    gcsBucketName: legacy.gcsBucketName,
+    gcsAuth: legacy.gcsAuthMethod,
+    hasGcsKey: hasSecret(legacy.gcsServiceAccountKey),
     mountName: legacy.mountName,
     baseUrl: legacy.baseUrl,
     hasS3KeyPair:

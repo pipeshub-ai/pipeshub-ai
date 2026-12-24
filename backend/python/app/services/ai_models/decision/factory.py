@@ -11,7 +11,13 @@ from app.services.ai_models.decision.clients import (
     OpenRouterDecisionModel,
     TypeSafeDecisionModel,
 )
-from app.utils.aimodels import require_allowed_endpoint, select_model_name
+from app.utils.aimodels import (
+    CredentialsRequiredError,
+    _ambient_cloud_credentials_allowed,
+    require_allowed_endpoint,
+    select_model_name,
+)
+from app.utils.cloud_identity import azure_async_token_provider, uses_server_identity
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -37,6 +43,12 @@ def _azure_openai(configuration: Mapping[str, Any], model_name: str) -> Decision
         raise ValueError("Azure OpenAI decision models need an endpoint")
     # Azure addresses the deployment, which may be named differently from the model.
     deployment = (configuration.get("deploymentName") or "").strip() or model_name
+    if uses_server_identity("azureOpenAI", configuration):
+        if not _ambient_cloud_credentials_allowed({"provider": "azureOpenAI", "configuration": dict(configuration)}):
+            raise CredentialsRequiredError("This model cannot use the server's identity. Save a key for it.")
+        return AzureOpenAIDecisionModel(
+            deployment, api_key="", endpoint=endpoint, token_provider=azure_async_token_provider(endpoint),
+        )
     return AzureOpenAIDecisionModel(deployment, api_key=configuration["apiKey"], endpoint=endpoint)
 
 

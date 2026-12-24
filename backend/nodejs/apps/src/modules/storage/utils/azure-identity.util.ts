@@ -1,0 +1,66 @@
+import { DefaultAzureCredential } from '@azure/identity';
+import { BlobServiceClient, StoragePipelineOptions } from '@azure/storage-blob';
+import type { TokenCredential } from '@azure/core-auth';
+
+/**
+ * Keyless (Microsoft Entra ID) access to Azure Blob Storage. Used only when the saved settings say `authMethod:
+ * 'identity'`: never as a fallback for a key that is missing or refused.
+ */
+
+/** The value of the stored `authMethod` that selects workload or managed identity. */
+export const AZURE_IDENTITY_AUTH = 'identity';
+
+/**
+ * The only hosts a token for this server's identity is sent to. The endpoint comes from the settings, so anything
+ * else would hand the token to whoever the settings name.
+ */
+export const AZURE_IDENTITY_ENDPOINT_SUFFIXES: readonly string[] = [
+  'core.windows.net',
+  'core.usgovcloudapi.net',
+  'core.chinacloudapi.cn',
+];
+
+const ACCOUNT_NAME = /^[a-z0-9]{3,24}$/;
+
+export const AZURE_IDENTITY_ENDPOINT_MESSAGE =
+  'Signing in with a managed identity needs a storage account name (3-24 lowercase letters and digits), https, and an Azure endpoint suffix (core.windows.net, core.usgovcloudapi.net or core.chinacloudapi.cn).';
+
+export function isAzureIdentityEndpoint(settings: {
+  accountName?: string;
+  endpointProtocol?: string;
+  endpointSuffix?: string;
+}): boolean {
+  return (
+    ACCOUNT_NAME.test(settings.accountName ?? '') &&
+    (settings.endpointProtocol ?? 'https') === 'https' &&
+    AZURE_IDENTITY_ENDPOINT_SUFFIXES.includes(
+      settings.endpointSuffix ?? 'core.windows.net',
+    )
+  );
+}
+
+let credential: TokenCredential | undefined;
+
+/** One credential per process, so its token cache outlives the per-request adapters. */
+export function azureCredential(): TokenCredential {
+  credential ??= new DefaultAzureCredential();
+  return credential;
+}
+
+export function createIdentityBlobServiceClient(
+  url: string,
+  token: TokenCredential = azureCredential(),
+  options?: StoragePipelineOptions,
+): BlobServiceClient {
+  return new BlobServiceClient(url, token, options);
+}
+
+/** A failure to get a token at all, as opposed to the storage service refusing one. */
+export function isAzureCredentialUnavailable(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  return (
+    name === 'CredentialUnavailableError' ||
+    name === 'AuthenticationError' ||
+    name === 'AggregateAuthenticationError'
+  );
+}

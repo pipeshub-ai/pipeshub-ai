@@ -372,7 +372,17 @@
       "credentialsNewPairPartialError": "請同時輸入存取金鑰 ID 與私密存取金鑰，或在上方選擇 IAM 角色。",
       "credentialsKeptOnlyForSameBucket": "已儲存的金鑰組僅適用於儲存時的儲存貯體與區域。請重新輸入金鑰，或選擇 IAM 角色。",
       "regionPlaceholder": "例如 us-east-1",
-      "reloadFailed": "儲存後無法讀取已儲存的設定。請先重新載入頁面，再次儲存。"
+      "reloadFailed": "儲存後無法讀取已儲存的設定。請先重新載入頁面，再次儲存。",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "使用帳戶金鑰",
+      "azureUseIdentity": "使用此伺服器的受控身分識別或工作負載身分識別（不需金鑰）",
+      "azureIdentityHint": "PipesHub 會以其所在伺服器的身分登入。請在儲存體帳戶上將 Storage Blob Data Contributor 角色指派給該身分。儲存後將刪除先前儲存的金鑰。",
+      "azureUploadNote": "將集合檔案上傳到 Azure Blob Storage，需要會傳送 Azure blob 類型標頭的 PipesHub 版本（pull request 5598）。沒有這項變更時上傳會失敗。",
+      "gcsUseKey": "使用服務帳戶金鑰",
+      "gcsUseIdentity": "使用此伺服器的應用程式預設憑證（不需金鑰）",
+      "gcsIdentityHint": "PipesHub 會以其所在伺服器的服務帳戶登入。請在值區上授予 Storage Object Admin 角色，並在該服務帳戶本身授予 Service Account Token Creator 角色，以便簽署下載連結。儲存後將刪除先前儲存的金鑰。",
+      "gcsKeyLabel": "服務帳戶金鑰檔案（JSON）*",
+      "gcsKeyStored": "已儲存金鑰。僅在需要取代時選擇檔案。"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3265,6 +3275,7 @@
       "loadError": "無法載入代理登入"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "儲存後將刪除為此模型儲存的 API 金鑰或金鑰檔案。",
       "title": "AI 模型",
       "subtitle": "設定並管理來自不同供應商的 AI 模型",
       "searchPlaceholder": "搜尋...",
@@ -7167,7 +7178,9 @@
         "container": "容器",
         "mountName": "掛載名稱",
         "baseUrl": "基礎 URL",
-        "accessKeyPair": "存取金鑰組（已儲存）"
+        "accessKeyPair": "存取金鑰組（已儲存）",
+        "serverIdentity": "伺服器身分（不需金鑰）",
+        "serviceAccountKey": "服務帳戶金鑰"
       },
       "switchDialog": {
         "title": "變更檔案的儲存位置？",
@@ -12083,7 +12096,9 @@
         "localNote": "儲存在本伺服器，無需設定",
         "s3Note": "您 AWS 帳戶中的儲存貯體",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "您 Azure 帳戶中的容器"
+        "azureBlobNote": "您 Azure 帳戶中的容器",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "您 Google Cloud 專案中的值區"
       },
       "app": {
         "question": "我先讀取哪個應用程式？",

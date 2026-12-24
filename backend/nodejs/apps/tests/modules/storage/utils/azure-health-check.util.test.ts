@@ -1,8 +1,9 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { ContainerClient } from '@azure/storage-blob'
+import { BlobServiceClient, BlockBlobClient, ContainerClient } from '@azure/storage-blob'
 import { checkAzureBlobAccess } from '../../../../src/modules/storage/utils/azure-health-check.util'
+import * as azureIdentity from '../../../../src/modules/storage/utils/azure-identity.util'
 import { Logger } from '../../../../src/libs/services/logger.service'
 
 const PARAMS = {
@@ -64,5 +65,80 @@ describe('checkAzureBlobAccess', () => {
     sinon.stub(Logger.prototype, 'warn')
 
     expect(await checkAzureBlobAccess({ azureBlobConnectionString: 'not a connection string', containerName: 'files' })).to.equal('refused')
+  })
+})
+
+describe('checkAzureBlobAccess with the server identity', () => {
+  const IDENTITY = {
+    authMethod: 'identity' as const,
+    accountName: 'acct',
+    endpointProtocol: 'https',
+    endpointSuffix: 'core.windows.net',
+    containerName: 'files',
+  }
+  let upload: sinon.SinonStub
+  let remove: sinon.SinonStub
+  let create: sinon.SinonStub
+  let read: sinon.SinonStub
+  let delegate: sinon.SinonStub
+
+  beforeEach(() => {
+    sinon.stub(Logger.prototype, 'warn')
+    read = sinon.stub(ContainerClient.prototype, 'getProperties').resolves({} as never)
+    create = sinon.stub(ContainerClient.prototype, 'createIfNotExists').resolves({} as never)
+    upload = sinon.stub(BlockBlobClient.prototype, 'uploadData').resolves({} as never)
+    remove = sinon.stub(BlockBlobClient.prototype, 'deleteIfExists').resolves({} as never)
+    delegate = sinon
+      .stub(BlobServiceClient.prototype, 'getUserDelegationKey')
+      .resolves({} as never)
+  })
+  afterEach(() => sinon.restore())
+
+  const refusedWrite = () => vendorError('This request is not authorized.', 403, 'AuthorizationPermissionMismatch')
+
+  it('writes a blob and removes the one it wrote', async () => {
+    expect(await checkAzureBlobAccess(IDENTITY)).to.equal('accepted')
+    expect(upload.calledOnce).to.equal(true)
+    expect(remove.calledOnce).to.equal(true)
+    expect(remove.firstCall.thisValue.name).to.equal(upload.firstCall.thisValue.name)
+  })
+
+  it('refuses an identity that can read but not write (Storage Blob Data Reader)', async () => {
+    upload.rejects(refusedWrite())
+
+    expect(await checkAzureBlobAccess(IDENTITY)).to.equal('refused')
+  })
+
+  it('refuses an identity that can write but not delete', async () => {
+    remove.rejects(refusedWrite())
+
+    expect(await checkAzureBlobAccess(IDENTITY)).to.equal('refused')
+  })
+
+  it('refuses an identity that may write but not get the key links are signed with', async () => {
+    delegate.rejects(refusedWrite())
+
+    expect(await checkAzureBlobAccess(IDENTITY)).to.equal('refused')
+  })
+
+  it('sends the identity\'s token to no host but Azure\'s', async () => {
+    const client = sinon.spy(azureIdentity, 'createIdentityBlobServiceClient')
+
+    expect(await checkAzureBlobAccess({ ...IDENTITY, endpointSuffix: 'attacker.example' })).to.equal('refused')
+    expect(client.called).to.equal(false)
+    expect(read.called).to.equal(false)
+  })
+
+  it('creates a missing container, then writes to it', async () => {
+    read.rejects(vendorError('The specified container does not exist.', 404, 'ContainerNotFound'))
+
+    expect(await checkAzureBlobAccess(IDENTITY)).to.equal('accepted')
+    expect(create.calledOnce).to.equal(true)
+    expect(upload.calledAfter(create)).to.equal(true)
+  })
+
+  it('writes nothing with an account key: the key already grants everything', async () => {
+    expect(await checkAzureBlobAccess(PARAMS)).to.equal('accepted')
+    expect(upload.called).to.equal(false)
   })
 })

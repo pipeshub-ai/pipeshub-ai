@@ -9890,7 +9890,7 @@ components:
           example: ["finance", "quarterly", "report"]
         storageVendor:
           type: string
-          enum: [s3, azureBlob, local]
+          enum: [s3, azureBlob, gcs, local]
           description: Storage backend where the file is stored
           example: "s3"
         s3:
@@ -9909,6 +9909,14 @@ components:
               type: string
               description: Azure Blob URL
               example: "https://account.blob.core.windows.net/container/path/file.pdf"
+        gcs:
+          type: object
+          description: Google Cloud Storage-specific information (if storageVendor is gcs)
+          properties:
+            url:
+              type: string
+              description: Google Cloud Storage object URL
+              example: "https://storage.googleapis.com/bucket-name/path/file.pdf"
         local:
           type: object
           description: Local storage-specific information (if storageVendor is local)
@@ -9974,6 +9982,12 @@ components:
         azureBlob:
           type: object
           description: Azure Blob storage URL for this version
+          properties:
+            url:
+              type: string
+        gcs:
+          type: object
+          description: Google Cloud Storage URL for this version
           properties:
             url:
               type: string
@@ -24979,6 +24993,15 @@ components:
           type: string
         isSecret:
           type: boolean
+        showWhen:
+          type: object
+          description: The field is shown, and required, only while the named field holds this value.
+          required: [field, equals]
+          properties:
+            field:
+              type: string
+            equals:
+              type: string
         options:
           type: array
           description: Available options when fieldType is SELECT
@@ -26193,7 +26216,7 @@ components:
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `authMethod`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -26221,6 +26244,14 @@ components:
           description: |
             Display name for the model. Only allowed when `model` is a single name
             (not comma-separated).
+        authMethod:
+          type: string
+          enum: [apiKey, entraId, serviceAccount, applicationDefault]
+          description: |
+            How the model signs in. Azure OpenAI takes `apiKey` (default) or `entraId`; Vertex AI takes
+            `serviceAccount` (default) or `applicationDefault`. `entraId` and `applicationDefault` use the
+            server's own cloud identity: such a model has no key, a request that sends one is refused, and
+            switching a saved model to them removes its stored key.
         apiKey:
           type: string
           description: API key for the provider
@@ -87940,10 +87971,10 @@ paths:
         - Storage Configuration
       summary: Get current storage configuration
       description: |
-        Returns the active storage backend (Local, S3 or Azure Blob) and its settings, under
+        Returns the active storage backend (Local, S3, Azure Blob or Google Cloud Storage) and its settings, under
         the field names the save takes, so an admin can see and change them. A stored
         credential is never returned: the S3 access key ID and secret access key, the Azure
-        account key and an Azure connection string are each replaced by the placeholder
+        account key, an Azure connection string and a Google Cloud service account key are each replaced by the placeholder
         `****************` when one is stored, whatever the server's secret-hiding setting.
         Send that placeholder back on a save to keep the stored credential.
 
@@ -88006,6 +88037,25 @@ paths:
                         type: string
                         enum: ['****************']
                         description: The placeholder, present when the settings were saved as a connection string (with `containerName`).
+                      azureAuthMethod:
+                        type: string
+                        enum: [identity]
+                        description: Present when the server signs in with its managed or workload identity; no key is stored.
+                  - type: object
+                    required: [storageType]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [gcs]
+                      gcsBucketName:
+                        type: string
+                      gcsAuthMethod:
+                        type: string
+                        enum: [applicationDefault, serviceAccountKey]
+                      gcsServiceAccountKey:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when a service account key is stored.
                   - type: object
                     required: [storageType]
                     properties:
@@ -88078,9 +88128,9 @@ paths:
         - Storage Configuration
       summary: Create or update storage configuration
       description: |
-        Save the storage backend configuration. Supported types: Local, S3, Azure Blob.
+        Save the storage backend configuration. Supported types: Local, S3, Azure Blob, Google Cloud Storage.
         `storageType` selects the shape of the body and is case-sensitive (`local`, `s3`,
-        `azureBlob`). A request with no body at all is treated as an empty object, and
+        `azureBlob`, `gcs`). A request with no body at all is treated as an empty object, and
         fields the selected shape does not list are dropped.
 
         For S3 storage, a live health check is performed before saving. The health check
@@ -88096,7 +88146,8 @@ paths:
         - `accountKey` keeps the stored key when `accountName`, `endpointSuffix`,
           `endpointProtocol` and `containerName` are the stored ones;
         - `azureBlobConnectionString` keeps a stored connection string when `containerName`
-          is the stored one.
+          is the stored one;
+        - `gcsServiceAccountKey` keeps the stored key when `gcsBucketName` is the stored one.
         Otherwise the save is refused with `400` and the message says what to enter again. The
         placeholder in any other field is refused too. A save that keeps a stored credential is
         written only if the stored settings did not change while it was checked; otherwise it is
@@ -88111,6 +88162,19 @@ paths:
           a connection string no client can be built from, is refused with `400`;
         - a check that gets no answer at all (the host cannot be reached, or it times out) is `503`.
         A refused or unanswered check saves nothing.
+
+        Signing in without a key is always an explicit choice (`azureAuthMethod: identity`,
+        `gcsAuthMethod: applicationDefault`): a missing or refused key never falls back to the
+        server's identity. With `azureAuthMethod: identity` the save also writes and deletes one
+        small blob and asks Azure for a user delegation key, which download links are signed with,
+        and only Azure's own blob endpoints over `https` are accepted.
+
+        Collections uploads that go straight to Azure Blob Storage need the change of pull request
+        5598, which sends Azure's blob type header; without it they fail after the settings save.
+
+        A Google Cloud Storage save is checked by writing, signing a link to and deleting one object
+        under `paid-results-conditional-probe/`. Settings Google refuses, a server with no identity
+        and an identity that cannot sign are `400`; no answer at all is `503`.
 
         Files already stored are not moved: after a change of storage type or location, files
         saved before it are not served from the new location.
@@ -88172,6 +88236,12 @@ paths:
                     azureBlobConnectionString:
                       type: string
                       description: Full connection string (alternative to individual fields)
+                    azureAuthMethod:
+                      type: string
+                      enum: [identity, accountKey]
+                      description: >-
+                        `identity` signs in with the server's managed or workload identity and takes
+                        `accountName` and `containerName` but no key or connection string. Absent means a key.
                     endpointProtocol:
                       type: string
                       enum: [http, https]
@@ -88193,6 +88263,25 @@ paths:
                       type: string
                       minLength: 1
                       pattern: '\S'
+                - type: object
+                  required: [storageType, gcsBucketName, gcsAuthMethod]
+                  properties:
+                    storageType:
+                      type: string
+                      enum: [gcs]
+                    gcsBucketName:
+                      type: string
+                      pattern: '^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
+                    gcsAuthMethod:
+                      type: string
+                      enum: [applicationDefault, serviceAccountKey]
+                      description: >-
+                        `applicationDefault` signs in as the server's own service account and takes no key.
+                    gcsServiceAccountKey:
+                      type: string
+                      description: >-
+                        The text of a service account JSON key file. Required with `serviceAccountKey`,
+                        refused with `applicationDefault`.
                 - type: object
                   required: [storageType]
                   properties:
@@ -88238,6 +88327,19 @@ paths:
                   accountName: mystorageaccount
                   accountKey: base64-encoded-key
                   containerName: pipeshub
+              azureBlobIdentity:
+                summary: Azure Blob Storage with a managed or workload identity
+                value:
+                  storageType: azureBlob
+                  azureAuthMethod: identity
+                  accountName: mystorageaccount
+                  containerName: pipeshub
+              gcs:
+                summary: Google Cloud Storage with application default credentials
+                value:
+                  storageType: gcs
+                  gcsBucketName: my-pipeshub-bucket
+                  gcsAuthMethod: applicationDefault
               local:
                 summary: Local Storage
                 value:
@@ -88294,6 +88396,12 @@ paths:
                     azureBlobConnectionString:
                       type: string
                       description: Full connection string (alternative to individual fields)
+                    azureAuthMethod:
+                      type: string
+                      enum: [identity, accountKey]
+                      description: >-
+                        `identity` signs in with the server's managed or workload identity and takes
+                        `accountName` and `containerName` but no key or connection string. Absent means a key.
                     endpointProtocol:
                       type: string
                       enum: [http, https]
@@ -88315,6 +88423,25 @@ paths:
                       type: string
                       minLength: 1
                       pattern: '\S'
+                - type: object
+                  required: [storageType, gcsBucketName, gcsAuthMethod]
+                  properties:
+                    storageType:
+                      type: string
+                      enum: [gcs]
+                    gcsBucketName:
+                      type: string
+                      pattern: '^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
+                    gcsAuthMethod:
+                      type: string
+                      enum: [applicationDefault, serviceAccountKey]
+                      description: >-
+                        `applicationDefault` signs in as the server's own service account and takes no key.
+                    gcsServiceAccountKey:
+                      type: string
+                      description: >-
+                        The text of a service account JSON key file. Required with `serviceAccountKey`,
+                        refused with `applicationDefault`.
                 - type: object
                   required: [storageType]
                   properties:
@@ -88351,7 +88478,7 @@ paths:
                     example: Storage configuration saved successfully
         '400':
           description: |
-            An Azure Blob save whose check Azure refuses (`HTTP_BAD_REQUEST`, "Azure Blob Storage did not accept these settings. Check the account name, account key, endpoint and container, then save again."); a container Azure reports as `ContainerNotFound` is not refused.
+            An Azure Blob save whose check Azure refuses (`HTTP_BAD_REQUEST`, "Azure Blob Storage did not accept these settings. Check the account name, account key, endpoint and container, then save again."); with `azureAuthMethod: identity`, the message names the identity or role that is missing; a container Azure reports as `ContainerNotFound` is not refused.
 
             Validation error or S3 health-check failure. When storageType is s3, a live
             capability check runs before saving. If any check fails, `message` names each
@@ -88361,7 +88488,10 @@ paths:
             (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused unless every replica shares the one folder
             (`PIPESHUB_LOCAL_STORAGE_SHARED` is `true` and `PIPESHUB_LOCAL_STORAGE_DIR` is set)
             (`HTTP_BAD_REQUEST`, `Local storage keeps files on each server's own disk, and this deployment
-            runs up to <n> app replicas: ... Use S3 or Azure Blob storage, or run a single replica.`).
+            runs up to <n> app replicas: ... Use S3, Azure Blob or Google Cloud Storage, or run a single replica.`).
+
+            A Google Cloud Storage save whose check Google refuses is `HTTP_BAD_REQUEST`; the message
+            says whether the bucket role, the server's identity or the signing permission is missing.
 
             A local storage `mountName` that is not one folder name is refused (`VALIDATION_ERROR`,
             `A mount name is one folder name of at most 255 bytes: no /, \ or :, no control characters, not
@@ -90030,6 +90160,8 @@ paths:
         model of the connection. When the connection's models do not all share one endpoint and baseUrl
         (a model was moved to another endpoint), the request is refused with 400
         `credential_reentry_required` before any health check, and nothing is stored.
+        A connection whose models sign in with the server's identity (`authMethod` `entraId` or
+        `applicationDefault`) takes no key: the request is refused with 400 and nothing is stored.
       operationId: rotateConnectionCredentials
       security:
         - bearerAuth: []

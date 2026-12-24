@@ -355,7 +355,17 @@
       "credentialsNewPairPartialError": "एक्सेस की ID और सीक्रेट एक्सेस की दोनों दर्ज करें, या ऊपर IAM रोल चुनें।",
       "credentialsKeptOnlyForSameBucket": "सहेजी गई की जोड़ी केवल उसी बकेट और क्षेत्र के लिए रखी जाती है जिनके साथ वह सहेजी गई थी। की फिर से दर्ज करें, या IAM रोल चुनें।",
       "regionPlaceholder": "जैसे us-east-1",
-      "reloadFailed": "सहेजने के बाद सहेजी गई सेटिंग्स पढ़ी नहीं जा सकीं। फिर से सहेजने से पहले पेज फिर से लोड करें।"
+      "reloadFailed": "सहेजने के बाद सहेजी गई सेटिंग्स पढ़ी नहीं जा सकीं। फिर से सहेजने से पहले पेज फिर से लोड करें।",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "अकाउंट कुंजी का उपयोग करें",
+      "azureUseIdentity": "इस सर्वर की मैनेज्ड या वर्कलोड पहचान का उपयोग करें (बिना कुंजी)",
+      "azureIdentityHint": "PipesHub उस सर्वर की पहचान से साइन इन करता है जिस पर वह चलता है। उस पहचान को स्टोरेज अकाउंट पर Storage Blob Data Contributor भूमिका दें। सहेजने पर पहले सहेजी गई कुंजी हटा दी जाती है।",
+      "azureUploadNote": "Azure Blob Storage में कलेक्शन अपलोड के लिए PipesHub का ऐसा वर्शन चाहिए जो Azure का blob type हेडर भेजता हो (pull request 5598)। उस बदलाव के बिना अपलोड विफल होते हैं।",
+      "gcsUseKey": "सर्विस अकाउंट कुंजी का उपयोग करें",
+      "gcsUseIdentity": "इस सर्वर के एप्लिकेशन डिफ़ॉल्ट क्रेडेंशियल का उपयोग करें (बिना कुंजी)",
+      "gcsIdentityHint": "PipesHub उस सर्वर के सर्विस अकाउंट से साइन इन करता है जिस पर वह चलता है। उसे बकेट पर Storage Object Admin भूमिका और स्वयं पर Service Account Token Creator भूमिका दें ताकि वह डाउनलोड लिंक पर हस्ताक्षर कर सके। सहेजने पर पहले सहेजी गई कुंजी हटा दी जाती है।",
+      "gcsKeyLabel": "सर्विस अकाउंट कुंजी फ़ाइल (JSON)*",
+      "gcsKeyStored": "एक कुंजी सहेजी गई है। उसे बदलने के लिए ही फ़ाइल चुनें।"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3188,6 +3198,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "सहेजने पर इस मॉडल के लिए सहेजी गई API कुंजी या कुंजी फ़ाइल हटा दी जाती है।",
       "title": "AI मॉडल",
       "subtitle": "विभिन्न प्रदाताओं से AI मॉडल कॉन्फ़िगर और प्रबंधित करें",
       "searchPlaceholder": "खोजें...",
@@ -7197,7 +7208,9 @@
         "container": "कंटेनर",
         "mountName": "माउंट नाम",
         "baseUrl": "बेस URL",
-        "accessKeyPair": "एक्सेस की जोड़ी (सहेजी गई)"
+        "accessKeyPair": "एक्सेस की जोड़ी (सहेजी गई)",
+        "serverIdentity": "सर्वर की पहचान (बिना कुंजी)",
+        "serviceAccountKey": "सर्विस अकाउंट कुंजी"
       },
       "switchDialog": {
         "title": "फ़ाइलें कहाँ रखी जाती हैं, यह बदलें?",
@@ -12199,7 +12212,9 @@
         "localNote": "इसी सर्वर पर। कुछ सेट नहीं करना",
         "s3Note": "आपके AWS खाते में एक bucket",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "आपके Azure खाते में एक container"
+        "azureBlobNote": "आपके Azure खाते में एक container",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "आपके Google Cloud प्रोजेक्ट का एक बकेट"
       },
       "app": {
         "question": "मैं पहले कौन-सा ऐप पढ़ूँ?",

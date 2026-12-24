@@ -36,7 +36,7 @@ from harness_core.models.transports.openai import (  # pyright: ignore[reportPri
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from harness_core.models.transports.prompt_cache import OpenAICachePlan
 
@@ -46,6 +46,24 @@ logger = logging.getLogger(__name__)
 # transport started needing it too. Kept importable from here because that is
 # where it was introduced and callers already import it from this module.
 __all__ = ["AzureOpenAITransport", "RequestDefaults"]
+
+def only_own_credentials(client: Any, api_key: str) -> Any:
+    """Make an Azure OpenAI SDK client send only ``api_key``, or only its token provider's token when that is "".
+
+    The SDK fills a key and an Entra token it was not given from this process's ``AZURE_OPENAI_API_KEY`` and
+    ``AZURE_OPENAI_AD_TOKEN``, and sends them to the endpoint. LangChain also drops a model's own key when that token
+    variable is set. No constructor argument turns either off.
+    """
+    client._azure_ad_token = None
+    client.api_key = api_key
+    return client
+
+
+def _azure_client(**client_kwargs: Any) -> Any:
+    import openai
+
+    return only_own_credentials(openai.AsyncAzureOpenAI(**client_kwargs), client_kwargs.get("api_key") or "")
+
 
 class AzureOpenAITransport(OpenAITransport):
     """Azure OpenAI via AsyncAzureOpenAI.
@@ -69,7 +87,9 @@ class AzureOpenAITransport(OpenAITransport):
         cache_plan: OpenAICachePlan | None = None,
         on_cache_rejected: Callable[[frozenset[str]], None] | None = None,
         http_client: Any | None = None,
+        azure_ad_token_provider: Callable[[], Awaitable[str]] | None = None,
     ) -> None:
+        """``azure_ad_token_provider``: a Microsoft Entra ID token per request, in place of ``api_key``."""
         # Skip OpenAITransport.__init__ (it builds AsyncOpenAI) but keep the
         # LLMTransport base contract and the cumulative counters its callers read.
         super(OpenAITransport, self).__init__()
@@ -91,11 +111,14 @@ class AzureOpenAITransport(OpenAITransport):
         # persistence half, exactly as it does for LangChainTransport.
         self._model_key = model_key
         client_kwargs: dict[str, Any] = {
-            "api_key": api_key,
             "azure_endpoint": azure_endpoint,
             "api_version": api_version,
             "azure_deployment": deployment,
         }
+        if azure_ad_token_provider is not None:
+            client_kwargs["azure_ad_token_provider"] = azure_ad_token_provider
+        else:
+            client_kwargs["api_key"] = api_key
         # Left unset the SDK applies its own (longer) default; LangChain pins
         # DEFAULT_LLM_TIMEOUT, so a slow turn must fail at the same point.
         if timeout is not None:
@@ -104,7 +127,7 @@ class AzureOpenAITransport(OpenAITransport):
             client_kwargs["max_retries"] = max_retries
         if http_client is not None:
             client_kwargs["http_client"] = http_client
-        self._client = shared_client(_openai.AsyncAzureOpenAI, **client_kwargs)
+        self._client = shared_client(_azure_client, **client_kwargs)
         self._init_prompt_cache(cache_plan, on_cache_rejected)
         self.total_input_tokens: int = 0
         self.total_output_tokens: int = 0
@@ -145,12 +168,14 @@ class AzureOpenAITransport(OpenAITransport):
 
         endpoint = _setting("azure_endpoint")
         deployment = _setting("deployment_name")
-        api_key = _secret("openai_api_key")
+        token_provider = getattr(llm, "azure_ad_async_token_provider", None)
+        # The SDK model also reads a key from the environment; a model that signs in with a token never sends it.
+        api_key = "" if token_provider else _secret("openai_api_key")
         api_version = _setting("openai_api_version")
         missing = [
             n for n, v in (
                 ("azure_endpoint", endpoint), ("deployment_name", deployment),
-                ("openai_api_key", api_key), ("openai_api_version", api_version),
+                ("openai_api_key", api_key or token_provider), ("openai_api_version", api_version),
             ) if not v
         ]
         if missing:
@@ -181,6 +206,7 @@ class AzureOpenAITransport(OpenAITransport):
             cache_plan=cache_plan,
             on_cache_rejected=on_cache_rejected,
             http_client=http_client,
+            azure_ad_token_provider=token_provider,
         )
 
     @property

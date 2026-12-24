@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, cast
 from app.harness.credentials.sources import MODEL_KIND, configured_llm_entries
 from app.harness.credentials.vault import VAULT_KIND
 from app.harness.placement import deployment_region, model_regions
+from app.utils.cloud_identity import uses_server_identity
 from harness_core.access.errors import (
     AccessPolicyUnavailable,
     AccountNotPermitted,
@@ -385,6 +386,12 @@ class ConfiguredModelAccess:
         kind = ACCOUNT_KINDS.get(provider)
         if kind is None:
             raise ProviderUnsupported("the gateway has no transport for this provider")
+        # A model signed in with the server's identity has no org key: it is the server's cloud account.
+        if uses_server_identity(provider, _configuration(entry)):
+            raise AccountNotPermitted(
+                "This model signs in with the server's identity, which agent runs through the model gateway cannot "
+                "use. Choose a model that has an API key."
+            )
         if kind is not AccountKind.ORG_API_KEY:
             raise AccountNotPermitted("the gateway route reaches this provider only through an org API key")
         public = without_secrets(entry)
