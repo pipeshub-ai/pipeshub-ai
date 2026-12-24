@@ -134,6 +134,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('indexing_main.py', 'dict', 'None'): 1,  # the stranded sweep releases a manual connector's parked records (clears CONNECTOR_OFF)
     ('indexing_main.py', 'dict', 'RECOVERY_REQUEUED'): 2,
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
+    ('indexing_main.py', 'dict', 'verdict.reason'): 1,  # a log field: why stored-record retention paused (untagged, stale); never a record's
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
     ('migrations/code_path_scope_migration.py', 'dict', "'rows remain that the backfill cannot fill'"): 1,
     # The GitLab re-index migration's skip and failure log lines; never a record's reason.
