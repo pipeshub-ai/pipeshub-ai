@@ -28,7 +28,7 @@ import aiohttp
 
 from app.core.org_context import spawn_detached
 from app.edition import DEFAULT_METRICS_PUSH_URL
-from app.plugins.telemetry.backend import METRICS_BACKEND
+from app.plugins.telemetry.backend import LOCAL_ONLY_PREFIXES, METRICS_BACKEND
 from app.plugins.telemetry.event_buffer import event_buffer
 from app.plugins.telemetry.flag import (
     COLLECTION_NEEDS_CONSENT,
@@ -121,6 +121,17 @@ def _interval_s(raw_value: object) -> float:
 # `service` is a constant, so without this the collector receives N conflicting
 # registries under one identity and cannot tell them apart.
 _PROCESS_ID = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+def without_local_only(metrics_text: str) -> str:
+    """The exposition text without the families that stay on the install (``LOCAL_ONLY_PREFIXES``)."""
+    kept = []
+    for line in metrics_text.splitlines(keepends=True):
+        words = line.split()
+        name = words[2] if line.startswith("#") and len(words) > 2 else line.split("{", 1)[0].split(" ", 1)[0]
+        if not name.startswith(LOCAL_ONLY_PREFIXES):
+            kept.append(line)
+    return "".join(kept)
 
 
 class MetricsPusher:
@@ -266,7 +277,7 @@ class MetricsPusher:
         )
 
     async def _push(self, cfg: dict) -> None:
-        metrics_text = METRICS_BACKEND.serialize()
+        metrics_text = without_local_only(METRICS_BACKEND.serialize())
         if not self._has_samples(metrics_text):
             return
         payload = {
