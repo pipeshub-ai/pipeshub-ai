@@ -4,6 +4,7 @@ import ssl
 from typing import TYPE_CHECKING
 
 import aiohttp  # type: ignore
+from arango.exceptions import ServerVersionError  # type: ignore
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
@@ -16,6 +17,7 @@ from app.config.providers.etcd.etcd_env import etcd_store_config
 from app.services.messaging.kafka.config.kafka_config import kafka_security_kwargs
 from app.services.redis.config import RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 from app.utils.http_client_events import aiohttp_tracing
 
 if TYPE_CHECKING:
@@ -31,19 +33,31 @@ def _redis_error() -> type[Exception]:
     return RedisError
 
 
+def arango_server_version(client: object, config: dict) -> str:
+    """ArangoDB's version, asked through the app's own database (config ``db``): the app's own login has no access to
+    _system. Before that database exists (root creates it at the first start) the question goes to _system."""
+    name = config.get("db") or "_system"
+    try:
+        return client.db(name, username=config["username"], password=config["password"]).version()
+    except ServerVersionError as e:
+        if e.http_code != HttpStatusCode.NOT_FOUND.value or name == "_system":
+            raise
+        return client.db("_system", username=config["username"], password=config["password"]).version()
+
+
 class Health:
 
     @staticmethod
     async def system_health_check(container) -> None:
         """Health check method that verifies external services health"""
         logger = container.logger()
-        logger.info("🔍 Starting system health check...")
+        logger.info("Starting system health check...")
         await Health.health_check_kv_store(container)
         await Health.health_check_arango(container)
         await Health.health_check_kafka(container)
         await Health.health_check_redis(container)
         await Health.health_check_vector_db(container)
-        logger.info("✅ External services health check passed")
+        logger.info("External services health check passed")
 
     @staticmethod
     async def health_check_connector_service(container) -> None:
@@ -53,7 +67,7 @@ class Health:
         before raising an exception.
         """
         logger = container.logger()
-        logger.info("🔍 Starting Connector service health check...")
+        logger.info("Starting Connector service health check...")
 
         # Get connector endpoint from config service
         config_service: ConfigurationService = container.config_service()
@@ -78,7 +92,7 @@ class Health:
                 async with aiohttp.ClientSession(**aiohttp_tracing("health_probe")) as session:
                     async with session.get(connector_url) as response:
                         if response.status == HttpStatusCode.SUCCESS.value:
-                            logger.info("✅ Connector service health check passed")
+                            logger.info("Connector service health check passed")
                             return
                         else:
                             error_body = await response.text()
@@ -86,7 +100,7 @@ class Health:
                                 f"Connector service health check failed with status "
                                 f"{response.status}: {error_body}"
                             )
-                            logger.warning(f"❌ {last_error_msg}")
+                            logger.warning(f"{last_error_msg}")
 
             except aiohttp.ClientError as e:
                 last_error_msg = (
@@ -94,19 +108,19 @@ class Health:
                 )
                 # One attempt of the start-up wait for the connector service: retried below,
                 # and logged at ERROR after the loop when every attempt has failed.
-                logger.info(f"⚠️ {last_error_msg}")
+                logger.info(f"{last_error_msg}")
             except Exception as e:
                 last_error_msg = f"Connector service health check failed: {str(e)}"
-                logger.error(f"❌ {last_error_msg}")
+                logger.error(f"{last_error_msg}")
 
             # If not the last attempt, wait before retrying
             if attempt < max_retries:
-                logger.info(f"⏳ Retrying connector service health check in {retry_interval} seconds...")
+                logger.info(f"Retrying connector service health check in {retry_interval} seconds...")
                 await asyncio.sleep(retry_interval)
 
         # All attempts failed
         final_msg = last_error_msg or "Connector service health check failed after retries"
-        logger.error(f"❌ {final_msg}")
+        logger.error(f"{final_msg}")
         raise Exception(final_msg)
 
     @staticmethod
@@ -117,7 +131,7 @@ class Health:
         """
         logger = container.logger()
         kv_store_type = os.getenv("KV_STORE_TYPE", "redis").lower()
-        logger.info(f"🔍 Starting KV store health check (type: {kv_store_type})...")
+        logger.info(f"Starting KV store health check (type: {kv_store_type})...")
 
         if kv_store_type == "postgres":
             await Health._health_check_postgres_kv_store(container)
@@ -137,7 +151,7 @@ class Health:
         timeout = HealthCheckConfig.CONNECTOR_HEALTH_CHECK_MAX_RETRIES.value * 2.0
         if not await store.wait_for_connection(timeout=timeout):
             raise Exception("PostgreSQL KV store health check failed: platform.kv_entries is not reachable")
-        logger.info("✅ PostgreSQL KV store is healthy")
+        logger.info("PostgreSQL KV store is healthy")
 
     @staticmethod
     async def _health_check_redis_kv_store(container) -> None:
@@ -149,7 +163,7 @@ class Health:
         Retries connection with linear 1 second backoff before failing.
         """
         logger = container.logger()
-        logger.info("🔍 Starting Redis KV store health check...")
+        logger.info("Starting Redis KV store health check...")
 
         redis_host = os.getenv("REDIS_HOST", "localhost")
         redis_port = int(os.getenv("REDIS_PORT", "6379"))
@@ -177,24 +191,24 @@ class Health:
                 # of the connection error an operator needs.
                 if not await provider.get_client().ping():
                     raise _redis_error()("Redis PING returned a falsy reply")
-                logger.info("✅ Redis KV store health check passed")
+                logger.info("Redis KV store health check passed")
                 return
 
             except _redis_error() as re:
                 last_error_msg = f"Failed to connect to Redis KV store: {str(re)}"
-                logger.warning(f"⚠️ {last_error_msg}")
+                logger.warning(f"{last_error_msg}")
             except Exception as e:
                 last_error_msg = f"Redis KV store health check failed: {str(e)}"
-                logger.warning(f"⚠️ {last_error_msg}")
+                logger.warning(f"{last_error_msg}")
 
             # If not the last attempt, wait before retrying with linear backoff
             if attempt < max_retries:
-                logger.info("⏳ Retrying Redis KV store health check in 1 second...")
+                logger.info("Retrying Redis KV store health check in 1 second...")
                 await asyncio.sleep(1)
 
         # All attempts failed
         final_msg = last_error_msg or "Redis KV store health check failed after retries"
-        logger.error(f"❌ {final_msg}")
+        logger.error(f"{final_msg}")
         raise Exception(final_msg)
 
     @staticmethod
@@ -204,12 +218,12 @@ class Health:
         TODO: Remove this method when all deployments migrate to Redis KV store.
         """
         logger = container.logger()
-        logger.info("🔍 Starting etcd health check...")
+        logger.info("Starting etcd health check...")
 
         etcd_url = os.getenv("ETCD_URL")
         if not etcd_url:
             error_msg = "ETCD_URL environment variable is not set"
-            logger.error(f"❌ {error_msg}")
+            logger.error(f"{error_msg}")
             raise Exception(error_msg)
 
         # SEC-D-06: the bundled etcd accepts only TLS clients with this component's certificate.
@@ -236,30 +250,30 @@ class Health:
                     ) as response:
                         if response.status == HttpStatusCode.SUCCESS.value:
                             response_text = await response.text()
-                            logger.info("✅ etcd health check passed")
+                            logger.info("etcd health check passed")
                             logger.debug(f"etcd health response: {response_text}")
                             return
                         else:
                             last_error_msg = (
                                 f"etcd health check failed with status {response.status}"
                             )
-                            logger.warning(f"⚠️ {last_error_msg}")
+                            logger.warning(f"{last_error_msg}")
 
             except aiohttp.ClientError as e:
                 last_error_msg = f"Connection error during etcd health check: {str(e)}"
-                logger.warning(f"⚠️ {last_error_msg}")
+                logger.warning(f"{last_error_msg}")
             except Exception as e:
                 last_error_msg = f"etcd health check failed: {str(e)}"
-                logger.warning(f"⚠️ {last_error_msg}")
+                logger.warning(f"{last_error_msg}")
 
             # If not the last attempt, wait before retrying with linear backoff
             if attempt < max_retries:
-                logger.info("⏳ Retrying etcd health check in 1 second...")
+                logger.info("Retrying etcd health check in 1 second...")
                 await asyncio.sleep(1)
 
         # All attempts failed
         final_msg = last_error_msg or "etcd health check failed after retries"
-        logger.error(f"❌ {final_msg}")
+        logger.error(f"{final_msg}")
         raise Exception(final_msg)
 
     @staticmethod
@@ -270,19 +284,16 @@ class Health:
         # Skip ArangoDB health check if using a different graph database
         data_store = os.getenv("DATA_STORE", "arangodb").lower()
         if data_store != "arangodb":
-            logger.info(f"⏭️ Skipping ArangoDB health check (DATA_STORE={data_store})")
+            logger.info(f"Skipping ArangoDB health check (DATA_STORE={data_store})")
             return
 
-        logger.info("🔍 Starting ArangoDB health check...")
+        logger.info("Starting ArangoDB health check...")
         try:
             # Get the config_service instance first, then call get_config
             config_service = container.config_service()
             arangodb_config = await config_service.get_config(
                 config_node_constants.ARANGODB.value
             )
-            username = arangodb_config["username"]
-            password = arangodb_config["password"]
-
             logger.debug("Checking ArangoDB connection using ArangoClient")
 
             # Get the ArangoClient from the container
@@ -290,16 +301,13 @@ class Health:
 
             # python-arango is a synchronous library; offload blocking calls
             # so the event loop stays responsive during startup health checks.
-            sys_db = await asyncio.to_thread(
-                client.db, "_system", username=username, password=password
-            )
-            server_version = await asyncio.to_thread(sys_db.version)
-            logger.info("✅ ArangoDB health check passed")
+            server_version = await asyncio.to_thread(arango_server_version, client, arangodb_config)
+            logger.info("ArangoDB health check passed")
             logger.debug(f"ArangoDB server version: {server_version}")
 
         except Exception as e:
             error_msg = f"ArangoDB health check failed: {str(e)}"
-            logger.error(f"❌ {error_msg}")
+            logger.error(f"{error_msg}")
             raise Exception(error_msg)
 
     @staticmethod
@@ -311,7 +319,7 @@ class Health:
         )
         logger = container.logger()
         broker_type = get_message_broker_type()
-        logger.info(f"🔍 Starting message broker health check (type: {broker_type.value})...")
+        logger.info(f"Starting message broker health check (type: {broker_type.value})...")
 
         if broker_type == MessageBrokerType.REDIS:
             await Health._health_check_redis_streams(container)
@@ -333,7 +341,7 @@ class Health:
                 db = await rt.db()
                 async with db.runtime_uow() as tx:
                     await tx.fetchval("/* pipeshub:health.broker */ SELECT count(*) FROM (SELECT 1 FROM platform.queue_deliveries LIMIT 1) q")
-                logger.info("✅ PostgreSQL message broker is healthy")
+                logger.info("PostgreSQL message broker is healthy")
                 return
             except Exception as e:
                 if asyncio.get_running_loop().time() > deadline:
@@ -359,10 +367,10 @@ class Health:
             )
             if not await provider.get_client().ping():
                 raise _redis_error()("Redis PING returned a falsy reply")
-            logger.info("✅ Redis Streams message broker health check passed")
+            logger.info("Redis Streams message broker health check passed")
         except Exception as e:
             error_msg = f"Redis Streams health check failed: {str(e)}"
-            logger.error(f"❌ {error_msg}")
+            logger.error(f"{error_msg}")
             raise Exception(error_msg)
 
     @staticmethod
@@ -401,19 +409,19 @@ class Health:
                     available_topics = list(cluster_metadata.topics())
                     logger.debug(f"Available Kafka topics: {available_topics}")
                 except Exception as e:
-                    logger.warning(f"Error getting Kafka cluster metadata: {str(e)}")
+                    logger.warning(f"Error getting Kafka cluster metadata: {error_text(e)}")
                     logger.debug("Basic Kafka connection test passed")
 
-                logger.info("✅ Kafka health check passed")
+                logger.info("Kafka health check passed")
 
             except Exception as e:
                 error_msg = f"Failed to connect to Kafka: {str(e)}"
-                logger.error(f"❌ {error_msg}")
+                logger.error(f"{error_msg}")
                 raise Exception(error_msg)
 
         except Exception as e:
             error_msg = f"Kafka health check failed: {str(e)}"
-            logger.error(f"❌ {error_msg}")
+            logger.error(f"{error_msg}")
             raise
         finally:
             if consumer:
@@ -421,7 +429,7 @@ class Health:
                     await consumer.stop()
                     logger.debug("Health check consumer stopped")
                 except Exception as e:
-                    logger.warning(f"Error stopping health check consumer: {e}")
+                    logger.warning(f"Error stopping health check consumer: {error_text(e)}")
 
     @staticmethod
     async def health_check_redis(container) -> None:
@@ -430,9 +438,9 @@ class Health:
         from app.services.redis.connection_provider_factory import default_redis_mode
 
         if default_redis_mode() in ("postgres", "inprocess"):
-            logger.info("⏭️ Skipping Redis health check (REDIS_MODE=%s: no Redis server)", default_redis_mode())
+            logger.info("Skipping Redis health check (REDIS_MODE=%s: no Redis server)", default_redis_mode())
             return
-        logger.info("🔍 Starting Redis health check...")
+        logger.info("Starting Redis health check...")
 
         max_retries = HealthCheckConfig.CONNECTOR_HEALTH_CHECK_MAX_RETRIES.value
         last_error_msg = None
@@ -457,35 +465,35 @@ class Health:
                 )
                 if not await provider.get_client().ping():
                     raise _redis_error()("Redis PING returned a falsy reply")
-                logger.info("✅ Redis health check passed")
+                logger.info("Redis health check passed")
                 return
 
             except _redis_error() as re:
                 last_error_msg = f"Failed to connect to Redis: {str(re)}"
-                logger.warning(f"⚠️ {last_error_msg}")
+                logger.warning(f"{last_error_msg}")
             except Exception as e:
                 last_error_msg = f"Redis health check failed: {str(e)}"
-                logger.warning(f"⚠️ {last_error_msg}")
+                logger.warning(f"{last_error_msg}")
 
             # If not the last attempt, wait before retrying with linear backoff
             if attempt < max_retries:
-                logger.info("⏳ Retrying Redis health check in 1 second...")
+                logger.info("Retrying Redis health check in 1 second...")
                 await asyncio.sleep(1)
 
         # All attempts failed
         final_msg = last_error_msg or "Redis health check failed after retries"
-        logger.error(f"❌ {final_msg}")
+        logger.error(f"{final_msg}")
         raise Exception(final_msg)
 
     @staticmethod
     async def health_check_vector_db(container) -> None:
         """Health check method that verifies vector db service health using provider health_check()."""
         logger = container.logger()
-        logger.info("🔍 Starting vector db service health check...")
+        logger.info("Starting vector db service health check...")
         try:
             if not hasattr(container, "vector_db_service"):
                 logger.info(
-                    "⚠️ vector_db_service not available in this container, skipping health check"
+                    "vector_db_service not available in this container, skipping health check"
                 )
                 return
 
@@ -497,7 +505,7 @@ class Health:
 
             if result.status == HealthStatus.HEALTHY:
                 logger.info(
-                    f"✅ Vector DB ({provider_name}) is healthy! "
+                    f"Vector DB ({provider_name}) is healthy! "
                     f"version={result.server_version}, latency={result.latency_ms}ms, "
                     f"message={result.message}"
                 )
@@ -506,9 +514,9 @@ class Health:
                     f"Vector DB ({provider_name}) health check returned "
                     f"status={result.status.value}: {result.message}"
                 )
-                logger.error(f"❌ {error_msg}")
+                logger.error(f"{error_msg}")
                 raise Exception(error_msg)
         except Exception as e:
             error_msg = f"Vector DB health check failed: {str(e)}"
-            logger.error(f"❌ {error_msg}")
+            logger.error(f"{error_msg}")
             raise

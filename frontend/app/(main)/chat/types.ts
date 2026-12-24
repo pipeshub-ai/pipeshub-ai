@@ -410,6 +410,8 @@ export interface AppliedFilterNode {
    * An empty name without this flag means the check could not answer.
    */
   unavailable?: boolean;
+  /** The source was deleted since the question was asked. */
+  deleted?: boolean;
 }
 
 export interface AppliedFilters {
@@ -470,6 +472,8 @@ export interface ChatCollectionAttachment {
 export interface AgentCapabilities {
   internalSearch: boolean;
   webSearch: boolean;
+  /** The agent's attached actions (toolsets and MCP servers) for this chat; absent means on. The server enforces it. */
+  actions?: boolean;
 }
 
 /** Default capabilities — both search modes enabled. */
@@ -1409,7 +1413,7 @@ export interface SandboxCommandRequest {
   modelProvider?: string;
   modelFriendlyName?: string;
   tools?: string[];
-  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean };
+  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean; actions?: boolean };
 }
 
 /** What `/sandbox` shows (SLASH3 §3.6): composed by the server without starting a sandbox. */
@@ -1813,6 +1817,7 @@ export interface MessagePart {
    * `TEXT_MESSAGE_END` alone does NOT settle the part — at that point it's
    * still ambiguous whether narration (tool call/reasoning follows) or the
    * final answer (`RUN_FINISHED` follows) is next.
+   * A `reasoning` part is `settled` at `REASONING_MESSAGE_END`.
    */
   settled?: boolean;
 }
@@ -2257,6 +2262,8 @@ export interface ChatSlot {
    * Not the same as `isTemp` (which only means the server has not assigned an id yet).
    */
   isTemporaryChat: boolean;
+  /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
+  temporaryChatDeleted?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */

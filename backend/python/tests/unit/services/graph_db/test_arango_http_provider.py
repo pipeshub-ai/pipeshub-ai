@@ -320,10 +320,11 @@ class TestTransactionManagement:
         client = connected_provider.http_client
         client.has_collection = AsyncMock(side_effect=lambda name, **_: name != "notYetCreated")
         client.begin_transaction = AsyncMock(return_value="txn-1")
+        connected_provider.__dict__["_deletion_log_ready"] = True
 
         assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
 
-        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge"])
+        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge", "deletionLog", "recordValues"])
 
     @pytest.mark.asyncio
     async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
@@ -338,6 +339,22 @@ class TestTransactionManagement:
 
         client.begin_transaction.assert_awaited_once_with(["a"], ["b"])
         client.has_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("logged", ["records", "recordGroups", "apps"])
+    async def test_a_transaction_that_writes_a_logged_collection_declares_the_deletion_log(self, connected_provider, monkeypatch, logged) -> None:
+        """A delete in the caller's transaction writes its row there: ArangoDB refuses a write to a collection not declared."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        client = connected_provider.http_client
+        client.collection_exists = AsyncMock(return_value=True)
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction([], [logged, "permission"])
+
+        client.begin_transaction.assert_awaited_once_with([], [logged, "permission", "deletionLog", "recordValues"])
+        assert client.ensure_persistent_index.await_count == 2  # the log's index and the record values' index
 
     @pytest.mark.asyncio
     async def test_begin_transaction_forgets_an_added_collection_that_was_dropped_and_begins_again(self, connected_provider, monkeypatch) -> None:
@@ -355,12 +372,13 @@ class TestTransactionManagement:
             return "txn-1"
 
         client.begin_transaction = AsyncMock(side_effect=begin)
+        connected_provider.__dict__["_deletion_log_ready"] = True
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"  # seen
         exists["extraEdge"] = False  # dropped
 
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
 
-        assert client.begin_transaction.await_args.args == ([], ["records"])
+        assert client.begin_transaction.await_args.args == ([], ["records", "deletionLog", "recordValues"])
         assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
 
     @pytest.mark.asyncio
@@ -3768,7 +3786,7 @@ class TestBatchUpsertRecordsError:
         record.to_arango_record.return_value = {"id": "r1"}
 
         with patch.object(
-            connected_provider, "batch_upsert_nodes",
+            connected_provider, "_upsert_nodes",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
             with pytest.raises(Exception):
@@ -4986,8 +5004,7 @@ class TestReindexSingleRecord:
             return_value=AccessCheck()
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
-            assert result["success"] is False
-            assert result["code"] == 403
+            assert result == {"success": False, "code": 404, "reason": "Record not found: r1"}
 
     @pytest.mark.asyncio
     async def test_connector_disabled(self, connected_provider):
@@ -5127,8 +5144,7 @@ class TestReindexSingleRecord:
             new_callable=AsyncMock, return_value=None
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
-            assert result["success"] is False
-            assert result["code"] == 403
+            assert result == {"success": False, "code": 404, "reason": "Record not found: r1"}
 
     @pytest.mark.asyncio
     async def test_upload_origin_with_depth_routes_to_sync_events(self, connected_provider):
@@ -7735,7 +7751,7 @@ class TestBatchUpsertRecords:
         record.to_arango_record.return_value = {"_key": "rec1"}
 
         with patch.object(
-            connected_provider, "batch_upsert_nodes",
+            connected_provider, "_upsert_nodes",
             new_callable=AsyncMock, side_effect=Exception("db fail")
         ):
             with pytest.raises(Exception, match="db fail"):
@@ -19329,7 +19345,7 @@ class TestGetConnectorStatsKB:
         assert "doc.isDeleted != true" in query
         for dropped in ("orgId", "origin"):
             assert dropped not in query
-        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to", "@stage_states"}
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "reasoned_statuses", "@belongs_to", "@stage_states"}
         assert bind_vars["app_handle"] == f"{CollectionNames.APPS.value}/kb1"
         for name in bind_vars:
             assert "@" + name in query
@@ -19345,7 +19361,7 @@ class TestGetConnectorStatsKB:
         query, bind_vars = call_args[0][0], call_args[1]["bind_vars"]
         assert "DOCUMENT(" not in query and "@@stage_states" not in query
         assert "LET entitiesStatus = null" in query
-        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to"}
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "reasoned_statuses", "@belongs_to"}
 
 
 class TestArangoPersonMigrationAndReaper:

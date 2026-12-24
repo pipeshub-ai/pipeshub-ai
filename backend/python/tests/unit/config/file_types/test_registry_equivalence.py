@@ -32,6 +32,8 @@ _MAIN: dict[str, Any] = json.loads(PINNED_LISTS.read_text())
 
 _NEW = ("msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
 _GRAMMARS = ("pyi", "mts", "cts", "scala", "groovy", "gradle", "lua")
+# Cython, read with the Python grammar (extensions of the pyi type, registry version 6).
+_CYTHON = ("pyx", "pxd")
 # Source with no grammar, read as line spans (reason line-span-code): repository code with the code parser's format.
 _LINE_SPAN = ("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp")
 _RTF = ("application/rtf", "text/rtf", "application/x-rtf")
@@ -43,31 +45,37 @@ _NEW_MIMES = (
 )
 _TEMPLATE_MIMES = _NEW_MIMES[-2:]
 _TEXT_MIMES = ("text/x-log", "text/x-cfg")
+# Raster images read by the image route (reason raster-images): GIF, BMP and TIFF, each format its own key.
+_RASTER = {"gif": "gif", "bmp": "bmp", "tiff": "tiff", "tif": "tiff"}
+_RASTER_MIMES = {"image/gif": "gif", "image/bmp": "bmp", "image/tiff": "tiff"}
 # The macro-enabled deck, read as the pptx it is; its mime keeps main's ppt hint.
 _PPTM_MIME = "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
 # What each list gains: the new types, the code grammars, the xlsm hint, the reconciled spreadsheets.
 _ADDED: dict[str, object] = {
-    "gate_mimes": (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME),
-    "gate_extensions": (*_NEW, *_GRAMMARS, "markdown"),
+    "gate_mimes": (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME, *_RASTER_MIMES),
+    "gate_extensions": (*_NEW, *_GRAMMARS, "markdown", *_CYTHON, *_RASTER),
     "_MIME_TO_FORMAT": {
         "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsx",
         "application/vnd.ms-word.document.macroEnabled.12": "docm",
         _TEMPLATE_MIMES[0]: "dotx", _TEMPLATE_MIMES[1]: "potx", "text/x-log": "log", "text/x-cfg": "cfg",
-        _PPTM_MIME: "pptx",
+        _PPTM_MIME: "pptx", **_RASTER_MIMES,
     },
     "_EXT_TO_FORMAT": {
         **{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx", "code_lines": "code", "markdown": "md", **dict.fromkeys(_LINE_SPAN, "txt"),
+        **dict.fromkeys(_CYTHON, "code"), **_RASTER,
     },
-    "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown"),
-    "FILE_MIME_TYPES": {".markdown": "text/markdown"},
+    "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown", *_CYTHON),
+    "CODE_FILE_EXTENSION_VALUES": _CYTHON,
+    "FILE_MIME_TYPES": {".markdown": "text/markdown", ".bmp": "image/bmp", ".tiff": "image/tiff", ".tif": "image/tiff"},
     "docling_name_ext": {"markdown": ".md"},
-    "legacy_parser_extensions": ("markdown",),
+    "legacy_parser_extensions": ("markdown", *_RASTER),
     "mime_to_extension": {
         "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsm",
         "application/vnd.ms-word.document.macroEnabled.12": "docm",
         _TEMPLATE_MIMES[0]: "dotx", _TEMPLATE_MIMES[1]: "potx", "text/x-log": "log", "text/x-cfg": "cfg",
+        **_RASTER_MIMES,
     },
     "libreoffice_probe_inputs": ("odt", "rtf"),
     # Spreadsheets are reconciled block by block (delta reason sheets-reconciled).
@@ -131,14 +139,14 @@ def _main_value_for_spelling(table: dict[str, str], mime: str) -> str | None:
 
 def test_the_tier_lists_are_reproduced_by_the_fall_through() -> None:
     by_ext = {e: file_types.by_extension(e).tier for e in file_types._BY_EXTENSION}  # type: ignore[union-attr]
-    heavy_new = {"odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm"}
+    heavy_new = {"odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm", *_RASTER}
     light_new = {"msg", "log", "cfg", "markdown"}
     assert _sorted(e for e, t in by_ext.items() if t == "heavy") == sorted({*_MAIN["HEAVY_EXTENSIONS"], *heavy_new})
     assert _sorted(e for e, t in by_ext.items() if t == "light") == sorted({*_MAIN["LIGHT_EXTENSIONS"], *light_new})
     main_by_mime = {
         **dict.fromkeys(_MAIN["HEAVY_MIME_TYPES"], "heavy"), **dict.fromkeys(_MAIN["LIGHT_MIME_TYPES"], "light"),
     }
-    new_mimes = {m.lower() for m in (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME)}
+    new_mimes = {m.lower() for m in (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME, *_RASTER_MIMES)}
     for mime, ft in file_types._TIER_BY_MIME.items():
         expected = ft.mime_tier if mime in new_mimes else _main_value_for_spelling(main_by_mime, mime)
         assert ft.mime_tier == expected, mime
@@ -167,6 +175,7 @@ def test_the_node_table_is_main_s_without_the_upper_case_duplicates() -> None:
         "patch": "text/plain", "diff": "text/plain",
         # A signed envelope is uploaded as it is and indexed as the file it holds.
         "p7m": "application/pkcs7-mime",
+        "tif": "image/tiff",
     }
     assert file_types.node_upload_table() == dict(sorted({**main, **added}.items()))
     dropped = {k for k in _MAIN["node_extension_to_mime"] if k != k.lower()}

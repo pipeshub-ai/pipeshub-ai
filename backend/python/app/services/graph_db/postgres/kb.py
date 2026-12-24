@@ -26,7 +26,7 @@ from app.services.graph_db.common.utils import (
     KB_LIST_FOLDERS_CAP,
     uploaded_document_id,
 )
-from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _doc, _j
+from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.records import _vis
 from app.utils import error_class
@@ -138,7 +138,7 @@ class KbMixin(PgBase):
             return {"success": False, "reason": f"Invalid role. Must be one of: {', '.join(_ROLES)}", "code": "400"}
         now = get_epoch_timestamp_in_ms()
         # Outside the try below: it answers every error with a 500 result, and a schema rejection must not become one.
-        _VALIDATOR.validate_edge_update("permission", {"role": new_role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now})
+        self._validator.validate_edge_update("permission", {"role": new_role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now})
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_kb_permission */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
                 FROM graph.edges o, graph.nodes k, graph.nodes u
@@ -375,7 +375,7 @@ class KbMixin(PgBase):
             return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
         user_key = user.get("id") or user.get("_key")
         if not user_key:
-            self.logger.error(f"❌ User record for {user_id} has no 'id' or '_key' field — keys present: {list(user.keys())}")
+            self.logger.error(f"User record for {user_id} has no 'id' or '_key' field — keys present: {list(user.keys())}")
             return {"valid": False, "success": False, "code": 500, "reason": "Internal error: user record is malformed"}
         if not await self.kb_exists(kb_id):
             return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}

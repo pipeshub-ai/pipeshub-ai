@@ -89,6 +89,6 @@ done
 # Without a password the overlay does not render at all (no app with an empty login).
 grep -v '^PG_KV_PASSWORD=' "$work/env" > "$work/env-nokv"; env_file="$work/env-nokv"
 out="$(dc config 2>&1 || true)"
-check "an empty PG_KV_PASSWORD stops the overlay from rendering" "$(echo "$out" | grep -q 'PG_KV_PASSWORD is empty or unset' && echo refused)" refused
+check "an empty PG_KV_PASSWORD stops the overlay from rendering" "$(echo "$out" | grep 'PG_KV_PASSWORD is empty or unset' >/dev/null && echo refused)" refused
 proj=""
 exit $fail

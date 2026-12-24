@@ -61,8 +61,16 @@ async def test_gate_and_dispatch_decisions_are_unchanged(shard: int) -> None:
     assert not mismatches, f"{len(mismatches)} decisions changed:\n" + "\n".join(mismatches[:40])
 
 
+def _expected_per_extension(row: list[Any]) -> list[Any]:
+    """A raster image's extension maps to its own mime where main had none (reason raster-images)."""
+    ext, *_ = row
+    mime = delta_rules.raster_extension_mime(ext)
+    return [ext, mime, mime, *row[3:]] if mime else row
+
+
 def test_per_extension_and_per_mime_decisions_are_unchanged() -> None:
-    assert [[e, *gen.per_extension(e)] for e, *_ in _PINNED["extensions"]] == _PINNED["extensions"]
+    expected = [_expected_per_extension(row) for row in _PINNED["extensions"]]
+    assert [[e, *gen.per_extension(e)] for e, *_ in _PINNED["extensions"]] == expected
     expected = [[m, ALLOWED_MIME_DELTAS.get(m, {}).get("extension", e)] for m, e in _PINNED["mimes"]]
     assert [[m, *gen.per_mime(m)] for m, *_ in _PINNED["mimes"]] == expected
 
@@ -102,17 +110,21 @@ def test_every_allowed_delta_follows_its_reviewed_rule() -> None:
 def test_the_changed_lists_change_only_by_the_new_types() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     new = ["msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"]
-    with_markdown = [e for x in pinned["ExtensionTypes"] for e in ((x, "markdown") if x == "md" else (x,))]
-    assert now["ExtensionTypes"] == [*with_markdown, *new]
+    raster = ("gif", "bmp", "tiff", "tif")  # the image route's (reason raster-images), listed after svg
+    gained = {"md": ("md", "markdown"), "pyi": ("pyi", "pyx", "pxd"), "svg": ("svg", *raster)}
+    grown = [e for x in pinned["ExtensionTypes"] for e in gained.get(x, (x,))]
+    assert now["ExtensionTypes"] == [*grown, *new]
     assert {k: v for k, v in now["MimeTypes"].items() if k not in pinned["MimeTypes"]}.keys() == {
-        "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM",
+        "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM", "BMP", "TIFF",
     }
     assert {k: now["MimeTypes"][k] for k in pinned["MimeTypes"]} == pinned["MimeTypes"]
     assert now["EXCLUDABLE_FILE_EXTENSIONS"] == [e for e in pinned["EXCLUDABLE_FILE_EXTENSIONS"] if e != "log"]
     offered = [e for x in pinned["file_extension_filter"] if x not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]
-               for e in ((x, "markdown") if x == "md" else (x,))]
+               for e in gained.get(x, (x,))]
     assert now["file_extension_filter"] == [*offered, *new, *now["EXCLUDABLE_FILE_EXTENSIONS"]]
     assert now["libreoffice_probe_inputs"] == sorted([*pinned["libreoffice_probe_inputs"], "odt", "rtf"])
+    # A crawl stores every image the image route reads, so its file-type filter offers them.
+    assert now["WEB_FILE_TYPES"] == [*pinned["WEB_FILE_TYPES"], *raster]
     assert "OOXML_EXTENSIONS" not in now and "OOXML_MIME_TYPES" not in now
 
 
@@ -158,7 +170,7 @@ def test_a_tier_or_kind_its_reader_does_not_have_is_refused_by_every_rule() -> N
         and delta_rules.classify_cell(_ORACLE, row, column, "<any other value>") is not None
     ]
     assert not accepted, "\n".join(accepted[:40])
-    assert sum(_ORACLE.reader_value(r, "tier")[0] for r in _PINNED["rows"]) == 4923
+    assert sum(_ORACLE.reader_value(r, "tier")[0] for r in _PINNED["rows"]) == 4997
 
 
 def test_every_tier_and_kind_is_the_one_its_reader_has() -> None:

@@ -1,3 +1,5 @@
+import type { ReasonGroup } from './utils/connector-progress';
+
 // ========================================
 // Connector page types
 // ========================================
@@ -45,7 +47,9 @@ export interface Connector {
   /** When the last sync run started and ended, and how it ended. Absent until a run finishes. */
   lastSyncStartedAtTimestamp?: number | null;
   lastSyncFinishedAtTimestamp?: number | null;
-  lastSyncOutcome?: 'succeeded' | 'failed' | 'stopped' | 'skipped' | null;
+  lastSyncOutcome?: 'succeeded' | 'partial' | 'failed' | 'stopped' | 'skipped' | null;
+  /** Its first sync has not finished making its content searchable; search and chat say so. */
+  awaitingFirstSync?: boolean;
   /** What the last run did, in the connector's own terms (see LastSyncSummary for the web connector's). */
   lastSyncSummary?: LastSyncSummary | null;
   /** What the connector's admin has to do; shown as an action-needed badge until it is done. */
@@ -54,6 +58,8 @@ export interface Connector {
   updatedBy?: string;
   /** Set when only some people may open this connector (CREATOR or ORG); a member never gets one they cannot open. */
   accessLimit?: string | null;
+  /** While the connector is off: `keep` serves its records, `hide` hides them (see the settings tab). */
+  recordsWhenOff?: RecordsWhenOff;
   authType?: string;
   connectorInfo?: string | Record<string, unknown> | null;
   /**
@@ -83,6 +89,7 @@ export interface Connector {
 export interface ConnectorListResponse {
   success: boolean;
   connectors: Connector[];
+  pagination?: { hasNext?: boolean };
 }
 
 // ========================================
@@ -517,6 +524,9 @@ export type InstanceSyncStatus =
   | 'auth_incomplete'
   | 'sync_disabled';
 
+/** What an off connector's records do: `keep` stays searchable, `hide` is hidden. */
+export type RecordsWhenOff = 'keep' | 'hide';
+
 /** Instance card data (enriched connector with sync info) */
 export interface ConnectorInstance extends Connector {
   /** Sync status */
@@ -531,13 +541,6 @@ export interface ConnectorInstance extends Connector {
   enabledBy?: { name: string; avatar?: string };
   /** Last synced timestamp */
   lastSynced?: string | null;
-  /** Sync progress info */
-  syncProgress?: {
-    total?: number;
-    synced?: number;
-    percentage?: number;
-    label?: string;
-  };
 }
 
 /** Electron local-folder watcher state per connector instance */
@@ -634,6 +637,8 @@ export interface ConnectorStatsResponse {
       entitiesStatus?: ExtractionStatusCounts;
     };
     byRecordType: RecordTypeStats[];
+    /** Why records are not searchable, by status and stored reason (largest first). */
+    byReason?: ReasonGroup[];
   };
 }
 
@@ -680,6 +685,8 @@ export interface LastSyncSummary {
   sitemapUrls?: number;
   stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | 'graph_busy' | null;
   resumed?: boolean;
+  /** Records that still owe a read of their source version time, the reads in the last hour, and the estimated days until none are owed. */
+  versionTimes?: { pending: number; readsLastHour: number; /** ms until none is owed at the last hour's read rate */ etaMs: number | null } | null;
 }
 
 /** A container in an access explanation; a null name is one the admin asking cannot read. */
@@ -722,7 +729,7 @@ export interface PermissionStatus {
   serving: { current: boolean; served: boolean };
   lastPermissionSync: {
     finishedAt: string | null;
-    outcome: 'succeeded' | 'failed' | 'stopped' | 'skipped' | 'never' | 'running';
+    outcome: 'succeeded' | 'partial' | 'failed' | 'stopped' | 'skipped' | 'never' | 'running';
   };
   pending: { roots: number; unreadable: boolean; oldestChangesAgo: number | null };
   coverage: { records: number | null; stale: number } | null;

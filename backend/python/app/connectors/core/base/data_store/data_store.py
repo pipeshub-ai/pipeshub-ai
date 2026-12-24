@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -17,6 +17,8 @@ from app.models.entities import (
     UserGroup,
 )
 from app.models.permission import Permission
+from app.modules.attributes.claims import ClaimWriteOutcome
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 
 
@@ -67,6 +69,17 @@ class DataStoreProvider(ABC):
         read and write in one statement and be visible immediately.
         """
         pass
+
+    async def write_claim_chunk(
+        self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
+    ) -> ClaimWriteOutcome:
+        """Write one values-pass chunk of the connector's records as connector claims (``values_pass.write_chunk``):
+        read-merge-CAS per record on ``attrRev``, each round one statement.
+
+        Deliberately not transactional, like ``compare_and_set_indexing_status``: a CAS round must see writes other
+        processes committed, so it runs after the transaction that upserted the records has committed, never inside one.
+        """
+        raise NotImplementedError
 
     @abstractmethod
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
@@ -567,6 +580,14 @@ class BaseDataStore(ABC):
         ``to_collections`` with ``edges``, atomically; see
         ``IGraphDBProvider.replace_record_entity_relations``."""
         pass
+
+    async def replace_records_entity_relations(
+        self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        """``replace_record_entity_relations`` for each record; see ``IGraphDBProvider.replace_records_entity_relations``."""
+        for record_id, edges in edges_by_record.items():
+            await self.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
 
     @abstractmethod
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:

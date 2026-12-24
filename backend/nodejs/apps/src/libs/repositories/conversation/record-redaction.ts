@@ -9,6 +9,7 @@
  * (`rowWithoutRecords`).
  */
 import { labelContentHash } from '../../../modules/enterprise_search/services/conversation/privacy/label';
+import { citationSourceKind, isChatCitation } from './citation-fields';
 import { isObj, type Obj } from './stored-shapes';
 
 /**
@@ -99,7 +100,11 @@ export function namesGraphRecord(citationType: unknown, m: unknown): boolean {
   if (typeof citationType === 'string' && citationType.startsWith('web'))
     return false;
   if (m.origin === 'WEB_SEARCH' || m.origin === 'REPOSITORY') return false;
-  if (m.sourceKind === 'web' || m.sourceKind === 'live') return false;
+  // Trimmed and lowercased, as the Python verifier reads it (contracts/harness/vectors/citation-graph-record.json).
+  const kind = citationSourceKind(m.sourceKind);
+  if (kind === 'web' || kind === 'live') return false;
+  // A chat citation names a conversation, not a graph record: the sweep would read it as deleted.
+  if (isChatCitation(m)) return false;
   return !m.recordId.startsWith('live:');
 }
 

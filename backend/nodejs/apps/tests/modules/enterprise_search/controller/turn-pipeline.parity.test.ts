@@ -66,7 +66,8 @@ describe('by default a follow-up behaves as before', () => {
         expect(row).to.not.have.any.keys('clientMessageId', 'filesShared', 'shareToolResults')
       }
       // The answer keeps the run the AI backend ran under (the body's), so a file that run wrote finds it.
-      expect(question).to.not.have.property('runId')
+      // The question names it too: until the answer is stored, it is what a reloaded page can stop the run by.
+      expect(question!.runId).to.equal('client-run-1')
       expect(answer!.runId).to.equal('client-run-1')
       expect(w.session(kind).activeRun ?? null).to.equal(null)
       expect(w.session(kind).status).to.equal('Complete')

@@ -26,7 +26,10 @@ from app.core.org_context import (
     for_org,
     system,
 )
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.permissions.pending import (
     MAX_PENDING_ROOTS,
     PendingOverflow,
@@ -544,7 +547,7 @@ async def note_structure_change(graph_provider: Any, connector_id: str | None, l
     """`mark_scope_dirty` for a caller that must not fail on it (its structural write is done): only while the scope fields are on, and a
     connector it cannot record is logged at error (`mark_scope_dirty` has already tried the unsafe mark). Returns False when the change
     could not be recorded, so a caller that must not finish without it (a migration) can stay pending."""
-    if not scope_fields_enabled():
+    if not scope_fields_enabled() or not graph_serves_scope_fields(graph_provider):
         return True
     try:
         await mark_scope_dirty(graph_provider, connector_id)
@@ -558,7 +561,7 @@ async def note_org_structure_change(graph_provider: Any, org_id: str | None, log
     """The same for a write that touched an unknown set of the organisation's connectors (a node purge, a migration): every connector of
     the organisation, or of every organisation when ``org_id`` is None. Returns False when the organisations or their connectors could not
     be listed, or a connector could not be recorded: the change is then not recorded everywhere (logged), and a migration stays pending."""
-    if not scope_fields_enabled():
+    if not scope_fields_enabled() or not graph_serves_scope_fields(graph_provider):
         return True
     log = logger or logging.getLogger(__name__)
     try:

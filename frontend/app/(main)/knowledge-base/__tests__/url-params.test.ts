@@ -2,13 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_AUTHOR_IDS,
   authorIdsOverCap,
+  listsFewerThanOverview,
   modifierIdsOverCap,
+  parseOverviewCount,
   parseAllRecordsParams,
   parseCollectionsParams,
   serializeAllRecordsParams,
   serializeCollectionsParams,
 } from '../url-params';
-import { buildAllRecordsFilterParams, buildFilterParams, hasKnowledgeHubFlatteningFilters } from '../utils';
+import { buildAllRecordsFilterParams, buildFilterParams, hasKnowledgeHubFlatteningFilters, withCollectionsInFront } from '../utils';
+import { hubNode, hubResponse } from './kb-page-harness';
 
 const PAGE = { cursor: null, limit: 50 };
 
@@ -89,6 +92,30 @@ describe('authorIds from a pasted link (fix round 1)', () => {
   });
 });
 
+describe("the Overview's count", () => {
+  const opened = new URLSearchParams('view=all-records&connectorIds=c1&indexingStatus=EMPTY,FILE_TYPE_NOT_SUPPORTED&expected=2');
+  const filter = { connectorIds: ['c1'], indexingStatus: ['EMPTY', 'FILE_TYPE_NOT_SUPPORTED'] } as Parameters<typeof listsFewerThanOverview>[1];
+
+  it('notices when the list holds fewer records than the Overview counted', () => {
+    const expected = parseOverviewCount(opened);
+    expect(listsFewerThanOverview(expected, filter, '', { totalItems: 1 })).toBe(true);
+    expect(listsFewerThanOverview(expected, filter, '', { totalItems: 2 })).toBe(false);
+  });
+
+  it('says nothing once the reader changes the filter or searches, or the total is not exact', () => {
+    const expected = parseOverviewCount(opened);
+    expect(listsFewerThanOverview(expected, { ...filter, indexingStatus: ['EMPTY'] }, '', { totalItems: 1 })).toBe(false);
+    expect(listsFewerThanOverview(expected, { ...filter, recordTypes: ['FILE'] }, '', { totalItems: 1 })).toBe(false);
+    expect(listsFewerThanOverview(expected, filter, 'calc', { totalItems: 1 })).toBe(false);
+    expect(listsFewerThanOverview(expected, filter, '', { totalItems: 1, totalCapped: true })).toBe(false);
+  });
+
+  it('reads no count from a link the Overview did not make', () => {
+    expect(parseOverviewCount(new URLSearchParams('view=all-records&expected=abc'))).toBeNull();
+    expect(parseOverviewCount(new URLSearchParams('view=all-records'))).toBeNull();
+  });
+});
+
 describe('modifierIds in the URL and the listing request', () => {
   const PAGER = { ...PAGE, totalItems: 0, startIndex: 0, endIndex: 0, hasNext: false, hasPrev: false, nextCursor: null, prevCursor: null };
 
@@ -137,5 +164,28 @@ describe('modifierIds in the URL and the listing request', () => {
   it('a last-editor filter lists records, not collection folders', () => {
     expect(hasKnowledgeHubFlatteningFilters({ modifierIds: ['u-priya'] })).toBe(true);
     expect(hasKnowledgeHubFlatteningFilters({ modifierIds: [] })).toBe(false);
+  });
+});
+
+describe('collections of the searched name, in front of the results', () => {
+  const page = (hasPrev: boolean, startIndex: number, endIndex: number) =>
+    hubResponse([hubNode({ id: `r${startIndex}`, name: 'a.pdf' })], {
+      pagination: { limit: 50, totalItems: 70, hasNext: !hasPrev, hasPrev, startIndex, endIndex },
+    });
+  const named = [hubNode({ id: 'kb-1', name: 'A', nodeType: 'app' }), hubNode({ id: 'kb-2', name: 'Aa', nodeType: 'app' })];
+
+  it('are listed on the first page only and counted on every page', () => {
+    const first = withCollectionsInFront(page(false, 1, 50), named);
+    expect(first.items.map((i) => i.id)).toEqual(['kb-1', 'kb-2', 'r1']);
+    expect(first.pagination).toMatchObject({ totalItems: 72, startIndex: 1, endIndex: 52 });
+
+    const second = withCollectionsInFront(page(true, 51, 70), named);
+    expect(second.items.map((i) => i.id)).toEqual(['r51']);
+    expect(second.pagination).toMatchObject({ totalItems: 72, startIndex: 53, endIndex: 72 });
+  });
+
+  it('leave a page alone when there are none', () => {
+    const only = page(false, 1, 50);
+    expect(withCollectionsInFront(only, [])).toBe(only);
   });
 });

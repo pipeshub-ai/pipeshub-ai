@@ -26,6 +26,7 @@ import type {
   UserAccessRoster,
   UserAccessInviteResult,
   UserAccessLinkInfo,
+  RecordsWhenOff,
 } from './types';
 import { CONNECTOR_INSTANCE_STATUS } from './constants';
 import { trimConnectorConfig } from './utils/trim-config';
@@ -33,6 +34,7 @@ import { expandRelativeDatetimeFiltersForSave } from './utils/expand-relative-da
 import { pruneInactiveFilterValues } from './utils/prune-inactive-filter-values';
 import { isDesktopOfflineError } from './utils/local-fs-helpers';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
+import type { ConnectorProgress } from './utils/connector-progress';
 const BASE_URL = '/api/v1/connectors';
 
 /** Normalized DELETE /connectors/:id body for optimistic UI merge. */
@@ -200,6 +202,17 @@ export const ConnectorsApi = {
     const { data } = await apiClient.put(
       `${BASE_URL}/${connectorId}/name`,
       { instanceName },
+      { suppressErrorToast: true }
+    );
+    revalidateSwrNamespace(SWR_NS.teamConnectorLists);
+    return data;
+  },
+
+  /** What the connector's records do while it is off. The settings tab words a refusal itself, so no toast. */
+  async updateRecordsWhenOff(connectorId: string, recordsWhenOff: RecordsWhenOff) {
+    const { data } = await apiClient.put<{ success: boolean; connector: { _key: string; recordsWhenOff: RecordsWhenOff } }>(
+      `${BASE_URL}/${connectorId}/records-when-off`,
+      { recordsWhenOff },
       { suppressErrorToast: true }
     );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
@@ -390,16 +403,18 @@ export const ConnectorsApi = {
    * info toast; every other failure keeps the generic error toast and its
    * backend message. `device` is the desktop enabling a Local FS connector;
    * the backend claims it as owner on first enable and refuses any other.
+   * `forConfigSave` marks an off made only to save a configuration change: it hides the records only after 30 minutes.
    */
   async toggleConnector(
     connectorId: string,
     type: 'sync' | 'agent',
     enabled: boolean,
-    device?: { deviceId: string; deviceName: string }
+    device?: { deviceId: string; deviceName: string },
+    options?: { forConfigSave?: boolean }
   ) {
     const { data } = await apiClient.post(
       `${BASE_URL}/${connectorId}/toggle`,
-      { type, enabled, ...device },
+      { type, enabled, ...device, ...(options?.forConfigSave ? { forConfigSave: true } : {}) },
       { suppressErrorToast: isDesktopOfflineError }
     );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
@@ -540,12 +555,27 @@ export const ConnectorsApi = {
 
   /** Fetch indexing stats for a connector instance */
   async getConnectorStats(
-    connectorId: string
+    connectorId: string,
+    options?: { suppressErrorToast?: boolean }
   ): Promise<ConnectorStatsResponse> {
     const { data } = await apiClient.get<ConnectorStatsResponse>(
-      `${BASE_URL}/${connectorId}/stats`
+      `${BASE_URL}/${connectorId}/stats`,
+      { suppressErrorToast: options?.suppressErrorToast }
     );
     return data;
+  },
+
+  /** What a connector (or collection) is doing now; `full` adds recent runs and stats by reason. */
+  async getConnectorProgress(
+    connectorId: string,
+    detail: 'summary' | 'full' = 'summary',
+    options?: { suppressErrorToast?: boolean }
+  ): Promise<ConnectorProgress> {
+    const { data } = await apiClient.get<{ data: ConnectorProgress }>(
+      `${BASE_URL}/${connectorId}/progress`,
+      { params: { detail }, ...options }
+    );
+    return data.data;
   },
 
   /** Why a person can or cannot read a record. Org admins only. The caller words every failure. */
