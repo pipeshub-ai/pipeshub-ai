@@ -25496,7 +25496,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         seed = f"({c}.id IN $grantedIds AND coalesce({c}.accessRule, 'OPEN') = 'OPEN')"
         declared_p = (f"({p}:RecordGroup AND coalesce({p}.permissionModel, '') = 'RECORD_GROUP_LEVEL'"
                       f" AND coalesce({p}.connectorId, '') = app.id)")
-        member_p = f"({p}:Record AND EXISTS {{ ({p})-[:BELONGS_TO]->(kh_mg:RecordGroup) WHERE kh_mg.id IN $declaredScope }})"
+        # An empty declared scope has no member: its size is asked first, so that the walk reads no group edge of any node for it.
+        member_p = (f"({p}:Record AND size($declaredScope) > 0"
+                    f" AND EXISTS {{ ({p})-[:BELONGS_TO]->(kh_mg:RecordGroup) WHERE kh_mg.id IN $declaredScope }})")
         walk = f"(NOT {declared_p} OR {seed})"
         below_member = f"(NOT {member_p} OR {p}.id IN $grantedIds OR {seed})"
         # Below a node the walk from the App does not reach (admitted by the check as a seed, or by a declaration) only a seed lists on: a group
@@ -25523,7 +25525,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 OR (NOT {deleted(c, state=state)}
                   AND NOT {hides(p, state=state)}
                   AND ({c}.id IN $declaredScope
-                       OR ({c}:Record AND EXISTS {{
+                       OR ({c}:Record AND size($declaredScope) > 0 AND EXISTS {{
                            ({c})-[:BELONGS_TO]->(sg:RecordGroup) WHERE sg.id IN $declaredScope
                        }}))))
                 AND {visible}))"""
@@ -27362,10 +27364,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             placed_below_start = f"""{placed_nodes}
             UNWIND rawNodes + kh_placed + [null] AS kh_n
             WITH app, start, collect(DISTINCT kh_n) AS rawNodes""" if not flatten else ""
+            # A flatten from a seed knows that each parent it meets lies below a seed (`_kh_v3_below_a_seed`), so it does not climb back up from
+            # that parent for every child. With no declared scope, in an App that does not open everything, every step below such a start passes the
+            # seed hop, and a parent is at most 49 steps below the start: the climb would always find the start. Anywhere else it is still made.
+            below_seed_start = "($kh_start_is_seed AND NOT coalesce(appOpensEverything, true))" if flatten else "false"
+
             def child_rule(c: str, p: str) -> str:
                 """What lists ``c`` under ``p`` below the start: the same test for the walk and for keeping the stubs it lists out of `reached_stubs`."""
                 return self._kh_v3_child_rule(c, p, from_app="fromApp", opens="appOpensEverything", state=state, grant_once=grant_once,
-                                              inline_seeds=probe is not None)
+                                              parent_reached=below_seed_start, inline_seeds=probe is not None)
 
             # Beside what the rules select, a browse lists every child of the start the batch check admits: the statement hands back the
             # children the rules leave undecided, and the page is read again with those the check admits (`_kh_v3_browse_undecided`).
@@ -27533,6 +27540,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "admittedAncestors": admitted_ancestors,
             "declaredScope": declared_scope,
             "seedIds": seed_ids,
+            "kh_start_is_seed": start_id in seed_ids and not declared_scope,
             "seedScope": seed_scope,
             "kh_placed": placed_ids,
             "kh_candidates": name_matches or [],
