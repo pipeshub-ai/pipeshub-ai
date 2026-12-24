@@ -997,6 +997,12 @@ def _names_called(node: ast.AST) -> set[str]:
                 # Another object's method that shares a name with a function here
                 # (graph_provider.get_agent vs the get_agent route) is not that function.
                 called.add(func.attr)
+            elif isinstance(func, (ast.BoolOp, ast.IfExp)):
+                # A call of whichever check is given: ``(check or _check_user_is_admin)(...)``.
+                called.update(
+                    part.id for part in ast.walk(func)
+                    if isinstance(part, ast.Name) and part.id in PYTHON_ADMIN_CHECKS
+                )
     return called
 
 

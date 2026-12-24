@@ -196,6 +196,23 @@ describe('a new conversation, start to finish', () => {
     expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual(['conv-real']);
   });
 
+  it('keeps the empty scope of a project question asked with every source off on the question, for the next one', async () => {
+    const appliedOf = (id: string) =>
+      (slot(id).messages.find((m) => m.role === 'user')?.metadata?.custom as { appliedFilters?: unknown } | undefined)?.appliedFilters;
+    const empty = { apps: [], kb: [] };
+    respondWith([frame('RUN_FINISHED', { result: { conversation: finishedConversation('Revenue was $4.2M.') } })]);
+    const off = newSlot();
+    const run = streamMessageForSlot(off, Q, { ...request(), filters: empty, noSources: true, appliedFilters: empty });
+    expect(appliedOf(off)).toEqual(empty);
+    await run;
+
+    respondWith([frame('RUN_FINISHED', { result: { conversation: finishedConversation('Revenue was $4.2M.') } })]);
+    const plain = newSlot();
+    const plainRun = streamMessageForSlot(plain, Q, { ...request(), filters: empty });
+    expect(appliedOf(plain)).toBeUndefined();
+    await plainRun;
+  });
+
   it("keeps an answer that finishes after sign-out out of the next person's Recents", async () => {
     const slotId = newSlot();
     let release!: () => void;

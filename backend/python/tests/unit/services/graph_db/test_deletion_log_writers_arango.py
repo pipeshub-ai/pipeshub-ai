@@ -198,6 +198,8 @@ REPLACES: dict[tuple[str, str], str] = {
     ("services/graph_db/arango/arango_http_provider.py", "migrate_legacy_relation_edge"):
         "folds one edge collection into another: edges, never records",
     ("modules/named_entities/graph_ops.py", "*"): "named-entity value documents, never records",
+    ("services/graph_db/arango/arango_http_provider.py", "<module>"):
+        "the grant lock (_SAME_AGAIN) replaces app and org documents by themselves, never records",
 }
 
 

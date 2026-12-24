@@ -4120,7 +4120,8 @@ def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppConta
             store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
             interval_s=interval_s,
             should_run=lambda: _is_reporting_worker(app),
-            # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
+            # Each report moves the layout one step toward the tier QDRANT_MEMORY_LIMIT holds
+            # (docs/deployment/vector-storage-autotune.md).
             # The rebuild claim is shared, since every indexing pod runs this.
             observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
         ),
@@ -4217,6 +4218,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         init_accessible_records_invalidator(logger, cache, graph_provider)
     except Exception as e:
         logger.warning(f"Failed to register accessible-records invalidator: {error_text(e)}")
+    # Node re-checks the memory citations of a record once it is indexed (MEM-V2-CIT-3b).
+    from app.modules.citation_verifier.indexed_events import (
+        install_record_indexed_events,
+        lazy_producer,
+    )
+
+    install_record_indexed_events(lazy_producer(app_container.config_service(), logger))
 
     from app.services.permissions.wiring import register_viewer_scope_version
 

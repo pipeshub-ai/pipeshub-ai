@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "retrieval_0013"
-down_revision = "retrieval_0012"
+revision = "retrieval_0015"
+down_revision = "retrieval_0014"
 branch_labels = None
 depends_on = None
 older_code_compatible = ("adds a new table that older code never names; nothing that exists is changed, so older writers and readers "

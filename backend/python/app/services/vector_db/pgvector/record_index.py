@@ -1,6 +1,6 @@
 """The record index on PostgreSQL: document v2's fenced writer (``app.services.vector_db.record_index.IndexWriterV2``).
 
-One row per record in ``retrieval.record_index_v2`` (``backend/db/versions/retrieval/0013_record_index_v2.sql``). The
+One row per record in ``retrieval.record_index_v2`` (``backend/db/versions/retrieval/0015_record_index_v2.sql``). The
 attribute part is spread over columns a reader filters on (``fence``, ``doc_hash``, ``tombstone``, ``deleted_at``,
 ``attr_kw``, ``attr_present``), ``attrs`` (the typed values by key, for path queries over numbers and dates) and
 ``part`` (the rest of the closed attribute field set, as written). The scope part is ``scope``: set when the row is
