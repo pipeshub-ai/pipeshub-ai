@@ -1,0 +1,82 @@
+# PipesHub-AI: OPENSHIFT preset (OpenShift / OKD 4.x). Not yet tested on a live platform.
+#
+# Platform settings only, for a new install: sizes and replica counts stay the chart's
+# (2 app replicas, so persistence needs a ReadWriteMany class; or add
+# --set replicaCount=1 --set 'persistence.accessModes={ReadWriteOnce}').
+# Do not layer it over values-cloud.yaml, which sets fixed user ids again.
+# Guide: docs/deployment/openshift.md
+#
+# The data stores run under restricted-v2 with no grant. The app image needs uid 1000,
+# so its service account alone needs nonroot-v2 (release name "pipeshub-ai"):
+#   oc adm policy add-scc-to-user nonroot-v2 -z pipeshub-ai -n <namespace>
+
+hardened: true
+
+global:
+  compatibility:
+    openshift:
+      # The bundled MongoDB and Redis charts leave their user and group ids to OpenShift.
+      adaptSecurityContext: force
+
+config:
+  # The code sandbox needs a Docker daemon (a privileged pod) or an off-cluster service.
+  sandboxMode: "off"
+
+# The stores name no user or group id: OpenShift assigns them from the namespace's range.
+qdrant:
+  podSecurityContext:
+    runAsNonRoot: true
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+neo4j:
+  podSecurityContext:
+    runAsUser: null
+    fsGroup: null
+arango:
+  podSecurityContext:
+    runAsUser: null
+    fsGroup: null
+etcd:
+  podSecurityContext:
+    runAsUser: null
+    fsGroup: null
+zookeeper:
+  podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+kafka:
+  podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+
+# OpenShift's DNS pods listen on 5353 in openshift-dns; its routers are in the namespaces
+# labelled for ingress policy.
+networkPolicy:
+  dnsPorts: [5353]
+  dns:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: openshift-dns
+      podSelector:
+        matchLabels:
+          dns.operator.openshift.io/daemonset-dns: default
+  ingressControllers:
+    - namespaceSelector:
+        matchLabels:
+          policy-group.network.openshift.io/ingress: ""
+
+# OpenShift turns this Ingress into a Route. Set ingress.hosts, config.frontendPublicUrl
+# and config.allowedOrigins.
+ingress:
+  enabled: true
+  className: openshift-default
+  annotations:
+    route.openshift.io/termination: edge
+    # The router's default is 30s, which cuts long requests.
+    haproxy.router.openshift.io/timeout: 10m
+  # An empty entry: the router's default certificate.
+  tls:
+    - {}

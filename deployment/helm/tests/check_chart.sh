@@ -84,6 +84,8 @@ VARIANTS=(
   "dind-run-cap|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set config.sandboxMaxRunTimeoutS=900"
   "dind-live-off|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.enabled=false"
   "dind-live-tuned|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.85 --set sandbox.dind.liveLimit.cpuThrottle=0.3 --set sandbox.capacity.memoryOvercommit=2"
+  "openshift|-f values-openshift.yaml ${INGRESS[*]}"
+  "k3s|-f values-k3s.yaml ${INGRESS[*]}"
   "cloud|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b ${INGRESS[*]}"
   "cloud-kafka|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b --set messageBroker.type=kafka ${INGRESS[*]}"
   "external-daemon-2-pods|${EXTERNAL[*]} --set replicaCount=2"

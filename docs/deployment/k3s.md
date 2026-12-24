@@ -1,0 +1,115 @@
+# PipesHub on k3s
+
+**Status: not yet tested on a live platform.** The preset renders and passes schema checks.
+
+`deployment/helm/pipeshub-ai/values-k3s.yaml` is for one server: Traefik, the `local-path` storage class and one
+replica of everything, with the hardened profile and code execution off. It is not highly available, and its volumes
+live on that server's disk, so back them up. Plan for at least 16 GB of memory.
+
+Several servers need storage that moves between nodes (for example Longhorn or NFS); this preset does not cover that.
+
+## Install
+
+Use the release name `pipeshub-ai`, and a namespace of its own. The hostname must resolve to the server.
+
+**1. Create the secrets once.** Keep the file safe and out of version control, and pass it on every upgrade: the data
+cannot be read without `secretKey`. The command refuses to overwrite an existing file; do not delete it to run it again.
+
+```bash
+(
+umask 077
+set -C
+cat > pipeshub-secrets.yaml <<EOF
+secretKey: "$(openssl rand -hex 32)"
+mongodb:
+  auth:
+    rootPassword: "$(openssl rand -hex 16)"
+redis:
+  auth:
+    password: "$(openssl rand -hex 16)"
+neo4j:
+  auth:
+    password: "$(openssl rand -hex 16)"
+qdrant:
+  apiKey: "$(openssl rand -hex 32)"
+EOF
+)
+```
+
+**2. Save your settings** as `pipeshub-k3s.yaml`:
+
+```yaml
+image:
+  tag: "1.3.0-slim"
+  # What releases up to 1.3.0 cannot do: see below.
+  capabilities: "none"
+securityContext:
+  readOnlyRootFilesystem: false
+ingress:
+  hosts:
+    - host: pipeshub.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+config:
+  frontendPublicUrl: https://pipeshub.example.com
+  allowedOrigins: https://pipeshub.example.com
+```
+
+Releases up to 1.3.0 need the `image` and `securityContext` lines: they cannot read the secret key from a file, and
+they stop at start on a read-only root filesystem. The network policies stay on. The first release after 1.3.0 has both
+changes: then set its tag and delete `capabilities` and `securityContext`.
+
+**3. Install with no public address**, because **the first person who signs up becomes the administrator**:
+
+```bash
+helm dependency build ./deployment/helm/pipeshub-ai
+helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n pipeshub --create-namespace \
+  -f ./deployment/helm/pipeshub-ai/values-k3s.yaml -f pipeshub-k3s.yaml -f pipeshub-secrets.yaml \
+  --set ingress.enabled=false
+```
+
+**4. Create the admin account** through a port-forward: open `http://localhost:3001` and sign up.
+Choose S3 or Azure Blob on the Storage step, not Local: in this release the chart writes Local uploads to a
+temporary disk, and they are lost when the app pod is replaced.
+
+```bash
+kubectl port-forward -n pipeshub svc/pipeshub-ai 3001:3001
+```
+
+**5. Publish it:** run the command of step 3 again without `--set ingress.enabled=false`. Upgrades use that same command.
+
+For TLS, create a `kubernetes.io/tls` Secret (or use cert-manager) before step 5 and add to the settings file, under
+`ingress`: `tls: [{secretName: pipeshub-tls, hosts: [pipeshub.example.com]}]`.
+
+## Large uploads
+
+Traefik 3 stops reading a request after 60 seconds by default, which cuts large or slow uploads. Raise it with a
+[HelmChartConfig](https://docs.k3s.io/networking/networking-services) for Traefik:
+
+```yaml
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        externalTrafficPolicy: Local   # keeps the visitor's address for the sign-in limits
+    ports:
+      web:
+        transport:
+          respondingTimeouts:
+            readTimeout: 600s
+      websecure:
+        transport:
+          respondingTimeouts:
+            readTimeout: 600s
+```
+
+## If the site does not answer
+
+The hardened profile admits only Traefik in `kube-system`. With another ingress controller, set
+`networkPolicy.ingressControllers` to its namespace.

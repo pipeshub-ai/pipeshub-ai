@@ -92,10 +92,13 @@ The DNS egress rule every pod gets.
 - to:
     {{- toYaml .Values.networkPolicy.dns | nindent 4 }}
   ports:
+    {{- /* The fallback keeps a `helm upgrade --reuse-values` from an older chart rendering port 53. */}}
+    {{- range .Values.networkPolicy.dnsPorts | default (list 53) }}
     - protocol: UDP
-      port: 53
+      port: {{ . }}
     - protocol: TCP
-      port: 53
+      port: {{ . }}
+    {{- end }}
 {{- end }}
 
 {{/*

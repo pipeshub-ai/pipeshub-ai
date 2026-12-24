@@ -1,0 +1,62 @@
+# Overlay for rootful Podman 5 or later, driven by Docker Compose 2.24.4 or later (`!override`).
+# Not yet tested on a real host. Guide: docs/deployment/podman.md
+#
+#   docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai up -d
+#
+# Docker installs do not use this file. In .env:
+#   DOCKER_SOCKET   the Podman API socket on the host (default /run/podman/podman.sock)
+#   DOCKER_GID      that socket's group (`stat -c %g /run/podman/podman.sock`)
+#   LOG_DRIVER      k8s-file (default) or journald; Podman has no `local` driver
+
+x-logging: &logging
+  driver: ${LOG_DRIVER:-k8s-file}
+  options:
+    max-size: "${LOG_MAX_SIZE:-20m}"
+
+services:
+  pipeshub-ai:
+    logging: !override
+      <<: *logging
+    # :z relabels the repository's own folders so SELinux lets the container use them.
+    volumes:
+      - ./updates/inbox:/pipeshub-updates/inbox:z
+      - ./updates/outbox:/pipeshub-updates/outbox:ro,z
+
+  docker-socket-proxy:
+    logging: !override
+      <<: *logging
+    environment:
+      # What the proxy gives a sandbox that names no log driver (Podman reads json-file as k8s-file).
+      DOCKER_PROXY_LOG_DRIVER: ${DOCKER_PROXY_LOG_DRIVER:-json-file}
+    volumes:
+      # Replaces the base file's mount of the same target. Never add :z here: it would relabel the host's socket.
+      - ${DOCKER_SOCKET:-/run/podman/podman.sock}:/var/run/docker.sock
+
+  sandbox-broker:
+    logging: !override
+      <<: *logging
+    environment:
+      # Podman reports runsc from its configuration whether or not it is installed.
+      SANDBOX_WITHHOLD_RUNTIMES: ${SANDBOX_WITHHOLD_RUNTIMES:-runsc}
+
+  egress-proxy:
+    logging: !override
+      <<: *logging
+
+  # Without the seccomp file: Podman before 6.2 reads the value Docker Compose sends as a path. Qdrant then reads
+  # with mmap instead of io_uring.
+  qdrant:
+    security_opt: !override
+      - no-new-privileges:true
+
+  neo4j:
+    volumes:
+      - ./neo4j/memory-entrypoint.sh:/pipeshub/memory-entrypoint.sh:ro,z
+
+  web-readers-gateway:
+    volumes:
+      - ./web-readers-gateway/nginx.conf:/etc/nginx/nginx.conf:ro,z
+
+  searxng:
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro,z

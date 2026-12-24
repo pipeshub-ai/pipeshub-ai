@@ -1,0 +1,93 @@
+# PipesHub-AI: K3S preset (one k3s server: Traefik, local-path, one replica of everything).
+# Not yet tested on a live platform. Not highly available: local-path volumes stay on one node.
+# For a new install. Guide: docs/deployment/k3s.md
+# Install with the steps in the guide: they keep the secret key across upgrades and create the admin account first.
+
+hardened: true
+
+global:
+  storageClass: local-path
+
+replicaCount: 1
+podDisruptionBudget:
+  enabled: false
+
+# Requests sized for one server (16 GB or more); limits are the chart's.
+resources:
+  requests:
+    cpu: 1
+    memory: 4Gi
+
+persistence:
+  enabled: true
+  accessModes:
+    - ReadWriteOnce
+  storageClass: local-path
+
+config:
+  # The code sandbox needs a privileged Docker daemon pod or an off-cluster service.
+  sandboxMode: "off"
+
+mongodb:
+  architecture: replicaset
+  replicaSetName: rs0
+  replicaCount: 1
+  arbiter:
+    enabled: false
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: 1
+      memory: 2Gi
+
+redis:
+  architecture: standalone
+  replica:
+    replicaCount: 0
+
+kafka:
+  replicaCount: 1
+  config:
+    offsetsTopicReplicationFactor: "1"
+    transactionStateLogMinIsr: "1"
+    transactionStateLogReplicationFactor: "1"
+    defaultReplicationFactor: "1"
+    minInsyncReplicas: "1"
+zookeeper:
+  replicaCount: 1
+
+qdrant:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: 2
+      memory: 4Gi
+
+neo4j:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: 2
+      memory: 4Gi
+
+# k3s enforces network policies, and its Traefik runs in kube-system.
+networkPolicy:
+  ingressControllers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+
+ingress:
+  enabled: true
+  className: traefik
