@@ -220,17 +220,22 @@ def kubectl():
     if args[0] == "get" and "secret" in args:
         held = list(state.get("k8s_more", []))
         if state["k8s"] is not None:
-            held.insert(0, dict(ns="pipeshub", name="pipeshub-ai-secrets", key=state["k8s"]["secret-key"]))
+            owner = state.get("k8s_annotations", {}).get("meta.helm.sh/release-name", "-")
+            held.insert(0, dict(ns="pipeshub", name="pipeshub-ai-secrets", key=state["k8s"]["secret-key"], owner=owner))
         namespace = opt("-n")
-        if any(a.startswith("go-template=") for a in args):
+        template = next((a for a in args if a.startswith("go-template=")), "")
+        notes = state.get("k8s_annotations", {})
+        if template and "range .items" not in template:
+            finish("%s %s" % (notes.get("meta.helm.sh/release-name", "-"), notes.get("helm.sh/resource-policy", "-"))
+                   if notes else "")
+        if template:
             if state.get("list_error"):
                 finish(code=1, err="Error from server (Forbidden): secrets is forbidden")
             if state.get("hang"):
                 open(STATE + ".hanging", "w").close()
                 signal.signal(signal.SIGINT, signal.SIG_DFL)
                 time.sleep(300)
-            finish("\n".join("%s %s %s %s" % (x["ns"], x["name"], "rotating" if x.get("rotating") else "-",
-                                              x.get("owner", "<no value>"))
+            finish("\n".join("%s %s %s %s" % (x["ns"], x["name"], x.get("rotating") or "-", x.get("owner", "-"))
                              for x in held if "--all-namespaces" in args or x["ns"] == namespace))
         rest = args[args.index("secret") + 1:]
         name = rest[2] if rest[0] == "-n" else rest[0]
@@ -243,6 +248,10 @@ def kubectl():
             finish("secret/" + name)
         sys.stdout.write(base64.b64encode(match[0]["key"].encode()).decode())
         finish()
+    if args[0] == "annotate":
+        key, value = args[-1].split("=", 1)
+        state.setdefault("k8s_annotations", {})[key] = value
+        finish("secret annotated")
     if args[:2] == ["get", "ingress"]:
         finish(state["alb"] if state["release"] and "-o" in args else "")
     if args[:2] == ["get", "storageclass"]:
@@ -260,6 +269,8 @@ def helm():
     if args[0] == "version":
         finish("v4.3.2")
     if args[0] == "list":
+        if state.get("bad_release_table"):
+            finish("WARNING: something else")
         releases = state.get("releases", [["pipeshub-ai", "pipeshub"]] if state["release"] else [])
         finish("\n".join(["NAME\tNAMESPACE\tREVISION\tUPDATED\tSTATUS\tCHART\tAPP VERSION"] + [
             "%s\t%s\t1\t2026-01-01 00:00:00 +0000 UTC\tdeployed\tpipeshub-ai-0.2.1\t1.0.0" % (n, ns)
@@ -267,6 +278,11 @@ def helm():
     if args[0] == "status":
         finish() if state["release"] else finish(code=1, err="Error: release: not found")
     if args[0] == "upgrade":
+        # A Secret the release made and the new render leaves out is deleted, unless it is annotated keep.
+        notes = state.get("k8s_annotations", {})
+        if state["release"] and notes.get("meta.helm.sh/release-name") == "pipeshub-ai" \
+                and notes.get("helm.sh/resource-policy") != "keep":
+            state["k8s"] = None
         state["release"] = True
         state["alb"] = state.get("alb_after_upgrade", state["alb"])
     if args[0] == "uninstall":
@@ -650,10 +666,32 @@ class OwnClusterDestroy(EksCase):
         self.state["secrets"][SAVED] = KEY_A
         self.assert_stopped(self.destroy())
 
+    def test_a_key_that_is_still_being_rotated_out_stops_it(self):
+        self.state["release"] = True
+        self.state["k8s_more"] = [{"ns": "pipeshub", "name": "pipeshub-ai-secrets", "key": KEY_A,
+                                   "rotating": "previous"}]
+        self.state["secrets"][SAVED] = KEY_A
+        result = self.destroy()
+        self.assert_stopped(result)
+        self.assertIn("secret-key-previous", self.output)
+
+    def test_an_unreadable_release_table_stops_it(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["bad_release_table"] = True
+        self.assert_stopped(self.destroy())
+
+    def test_all_releases_are_listed(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        self.assert_ok(self.destroy())
+        listing = next(c for c in self.calls if c[:2] == ["helm", "list"])
+        self.assertEqual(listing[listing.index("--max") + 1], "0")
+
     def test_a_rotation_in_progress_is_pointed_out(self):
         self.installed(KEY_A)
         self.state["k8s"] = None
-        self.state["k8s_more"] = [{"ns": "pipeshub", "name": "pipeshub-ai-secrets", "key": KEY_A, "rotating": True}]
+        self.state["k8s_more"] = [{"ns": "pipeshub", "name": "pipeshub-ai-secrets", "key": KEY_A, "rotating": "next"}]
         self.state["secrets"][SAVED] = KEY_A
         self.assert_ok(self.destroy())
         self.assertIn("secret-key-next", self.output)
@@ -687,10 +725,12 @@ class OwnClusterDestroy(EksCase):
 
     def test_purge_names_the_key_copies_it_leaves(self):
         self.installed(KEY_A)
-        self.state["secrets"] = {SAVED: KEY_A, SAVED + "-replaced-20260101000000": KEY_B}
+        copies = [SAVED + "-replaced-20260101000000", SAVED + "-other-team-secrets"]
+        self.state["secrets"] = {SAVED: KEY_A, copies[0]: KEY_B, copies[1]: KEY_B}
         self.assert_ok(self.destroy("--purge"))
-        self.assertEqual(list(self.state["secrets"]), [SAVED + "-replaced-20260101000000"])
-        self.assertIn("delete-secret --region us-east-1 --secret-id " + SAVED + "-replaced-20260101000000", self.output)
+        self.assertEqual(sorted(self.state["secrets"]), sorted(copies))
+        for copy in copies:
+            self.assertIn("delete-secret --region us-east-1 --secret-id " + copy, self.output)
 
     def test_the_flag_is_refused_where_it_means_nothing(self):
         for args in (("--discard-unsaved-key",), ("--purge", "--discard-unsaved-key")):
@@ -723,6 +763,55 @@ class ExistingClusterDestroy(EksCase):
         result = self.destroy()
         self.assertNotEqual(result.returncode, 0, self.output)
         self.assertTrue(self.state["release"])
+
+
+    def test_the_uninstall_listing_says_which_secret_goes(self):
+        self.state["release"] = True
+        self.state["secrets"][SAVED] = KEY_A
+        self.state["k8s_more"] = [{"ns": "pipeshub", "name": "pipeshub-ai-secrets", "key": KEY_A,
+                                   "owner": "pipeshub-ai"}]
+        self.assertNotEqual(self.deploy("--destroy", yes=False, stdin="n\n").returncode, 0)
+        deleted, left = self.output.split("Will leave:")
+        self.assertIn("Secret pipeshub/pipeshub-ai-secrets", deleted)
+        self.assertNotIn("Secret pipeshub-ai-secrets", left)
+
+
+class InstalledWithPlainHelm(EksCase):
+    """`helm install` with the chart's own Secret, then deploy.sh: its upgrade no longer renders that Secret."""
+
+    def setUp(self):
+        super().setUp()
+        self.installed(KEY_A)
+        self.state["k8s_annotations"] = {"meta.helm.sh/release-name": "pipeshub-ai"}
+
+    def test_the_upgrade_that_would_delete_the_secret_does_not_run(self):
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertEqual(self.state["k8s"], {"secret-key": KEY_A})
+        self.assertEqual(self.state["bucket_writes"], [])
+        self.assertIn("helm.sh/resource-policy=keep", self.output)
+
+    def test_after_the_printed_command_the_upgrade_keeps_and_saves_the_key(self):
+        self.deploy()
+        command = next((line for line in self.output.splitlines() if " annotate secret " in line), "false")
+        self.state_file.write_text(json.dumps(self.state))
+        env = {"PATH": str(self.bin), "STUB_STATE": str(self.state_file), "STUB_LOG": str(self.log_file)}
+        subprocess.run(["/bin/bash", "-c", command], env=env, check=True, capture_output=True, timeout=300)
+        self.state = json.loads(self.state_file.read_text())
+        self.assert_ok(self.deploy())
+        self.assertEqual(self.state["k8s"], {"secret-key": KEY_A})
+        self.assertEqual(self.state["secrets"][SAVED], KEY_A)
+
+    def test_the_keep_annotation_does_not_stop_a_destroy_from_deleting_the_secret(self):
+        # helm uninstall reads the policy from the stored manifest, not from the live Secret.
+        self.state["k8s_annotations"]["helm.sh/resource-policy"] = "keep"
+        self.assertNotEqual(self.deploy("--destroy").returncode, 0, self.output)
+        self.assertFalse(any(c[:2] == ["helm", "uninstall"] for c in self.calls), "the only copy of the key")
+
+    def test_a_secret_of_another_release_is_left_to_helm(self):
+        self.state["k8s_annotations"] = {"meta.helm.sh/release-name": "other"}
+        self.assert_ok(self.deploy())
 
 
 class UsersKubeconfig(EksCase):

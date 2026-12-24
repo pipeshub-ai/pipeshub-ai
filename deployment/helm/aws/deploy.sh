@@ -465,9 +465,9 @@ purge_cluster_data() {
   list_key_copies
 }
 
-# Copies the repair command made. Purge does not delete them: one may be the only key for a backup kept elsewhere.
+# Copies the printed commands made (-replaced-<time>, -<namespace>-<name>). Purge does not delete them: one may be the only key for a backup kept elsewhere.
 list_key_copies() {
-  local prefix="${CLUSTER}/secret-key-replaced-" names name
+  local prefix="${CLUSTER}/secret-key-" names name
   if ! names="$(trap - ERR; aws secretsmanager list-secrets --filters "Key=name,Values=${prefix}" \
       --query 'SecretList[].Name' --output text 2>/dev/null)"; then
     note "Could not list secrets. Check Secrets Manager for ${prefix}* copies of the key."
@@ -715,6 +715,21 @@ stop_on_unsaved_key() {
   die "secret-key not saved"
 }
 
+# A release installed with the chart's own Secret owns it. The values used here no longer render that Secret, so the
+# upgrade would delete it, with the secret-key and the database passwords, unless it is annotated to be kept.
+stop_if_upgrade_would_delete_secret() {
+  local notes
+  notes="$(kubectl get secret -n "$NAMESPACE" "$SECRET_NAME" \
+    -o go-template='{{if .metadata.annotations}}{{or (index .metadata.annotations "meta.helm.sh/release-name") "-"}} {{or (index .metadata.annotations "helm.sh/resource-policy") "-"}}{{end}}')"
+  [[ "${notes%% *}" == "$RELEASE" && "${notes##* }" != keep ]] || return 0
+  printf '%s\n' \
+    "Release ${RELEASE} created Secret ${NAMESPACE}/${SECRET_NAME} itself. This upgrade would delete it, and with it the" \
+    "secret-key and the database passwords. Nothing was changed. Tell Helm to keep it, then re-run this command:" \
+    "$(kubeconfig_hint)" \
+    "  $(kubectl_here) annotate secret -n ${NAMESPACE} ${SECRET_NAME} helm.sh/resource-policy=keep" >&2
+  die "the upgrade would delete Secret ${SECRET_NAME}"
+}
+
 # Runs in the plan, before anything is changed, and again just before the install, which makes a new random key
 # when the cluster has no Secret.
 KEY_REUSE_AGREED=false
@@ -735,6 +750,7 @@ check_secret_key() {
     else
       stop_on_key_mismatch
     fi
+    stop_if_upgrade_would_delete_secret
   elif $cluster_up && err="$(trap - ERR; helm status "$RELEASE" -n "$NAMESPACE" 2>&1 >/dev/null)"; then
     die "release ${RELEASE} exists but Secret ${NAMESPACE}/${SECRET_NAME} does not. Restore the whole Secret: secret-key (saved as ${id}, if you have it) and the database passwords. A new Secret would hold passwords the databases refuse"
   elif $cluster_up && [[ "$err" != *"release: not found"* ]]; then
@@ -756,9 +772,9 @@ check_secret_key() {
   SAVED_KEY="" LIVE_KEY=""
 }
 
-# One line per Secret holding a secret-key: namespace, name, whether a rotation is under way, the owning release.
+# One line per Secret holding a secret-key: namespace, name, rotation entry, owning release.
 # The template prints no values.
-KEY_SECRETS_TEMPLATE='{{range .items}}{{if .data}}{{if index .data "secret-key"}}{{.metadata.namespace}} {{.metadata.name}} {{if or (index .data "secret-key-next") (index .data "secret-key-previous")}}rotating{{else}}-{{end}} {{if .metadata.annotations}}{{index .metadata.annotations "meta.helm.sh/release-name"}}{{else}}-{{end}}{{"\n"}}{{end}}{{end}}{{end}}'
+KEY_SECRETS_TEMPLATE='{{range .items}}{{if .data}}{{if index .data "secret-key"}}{{.metadata.namespace}} {{.metadata.name}} {{if index .data "secret-key-previous"}}previous{{else if index .data "secret-key-next"}}next{{else}}-{{end}} {{if .metadata.annotations}}{{or (index .metadata.annotations "meta.helm.sh/release-name") "-"}}{{else}}-{{end}}{{"\n"}}{{end}}{{end}}{{end}}'
 NOTHING_DELETED="Nothing was deleted. Fix this and re-run, or add --discard-unsaved-key to delete without the check"
 
 stop_on_several_keys() { # "namespace name" of each Secret whose key would be lost
@@ -779,7 +795,7 @@ stop_on_several_keys() { # "namespace name" of each Secret whose key would be lo
 
 # Deleting a cluster, or a Secret that helm uninstall owns, can delete the only live copy of a key. Stops unless every
 # such key is shown to be the saved one. Sets KEY_STATUS, the one thing the listing and the summary may say about it.
-KEY_STATUS=""
+KEY_STATUS="" UNINSTALL_DELETES=""
 check_destroy_key() {
   local id="${CLUSTER}/secret-key" rows releases err ns name rotating owner key saved_ok=true
   local first="" several=false held="" kept_unsaved="" all="" lost_ns="" lost_name=""
@@ -798,18 +814,24 @@ check_destroy_key() {
   read_saved_key || saved_ok=false
   rows="$(kubectl get secret "${scope[@]}" -o go-template="$KEY_SECRETS_TEMPLATE")" \
     || die "cannot list the Secrets, so it cannot be shown that every secret-key is saved. ${NOTHING_DELETED}"
+  UNINSTALL_DELETES=""
   while read -r ns name rotating owner; do
     [[ -n "$ns" ]] || continue
     key="$(kubectl get secret -n "$ns" "$name" -o jsonpath='{.data.secret-key}' | base64 -d)" \
       || die "cannot read Secret ${ns}/${name}. ${NOTHING_DELETED}"
     held="${held} ${ns}/"
     all="${all:+${all}, }${ns}/${name}"
-    [[ "$rotating" != rotating ]] \
-      || note "WARNING Secret ${ns}/${name} is in a key rotation: secret-key-next and secret-key-previous are not saved"
+    [[ "$rotating" != next ]] \
+      || note "WARNING Secret ${ns}/${name} is in a key rotation: secret-key-next is not saved"
+    # A keep annotation changes nothing here: helm uninstall reads the policy from the stored manifest, not from the
+    # live Secret.
     if $EXISTING_CLUSTER && [[ "$owner" != "$RELEASE" ]]; then
       [[ -n "$SAVED_KEY" && "$key" == "$SAVED_KEY" ]] || kept_unsaved="${ns}/${name}"
       continue
     fi
+    [[ "$rotating" != previous ]] \
+      || die "Secret ${ns}/${name} holds secret-key-previous, which is not saved and may still be needed to read some values. Finish the rotation first. ${NOTHING_DELETED}"
+    ! $EXISTING_CLUSTER || UNINSTALL_DELETES="${UNINSTALL_DELETES:+${UNINSTALL_DELETES}, }${ns}/${name}"
     $saved_ok || die "${SAVED_ERROR}. Secret ${ns}/${name} would be deleted. ${NOTHING_DELETED}"
     [[ -n "$first" ]] || first="$key"
     [[ "$key" == "$first" ]] || several=true
@@ -821,7 +843,8 @@ check_destroy_key() {
 
   # Every install must have shown its key above.
   if ! $EXISTING_CLUSTER; then
-    releases="$(helm list --all-namespaces)" || die "cannot list the Helm releases. ${NOTHING_DELETED}"
+    releases="$(helm list --all-namespaces --max 0)" || die "cannot list the Helm releases. ${NOTHING_DELETED}"
+    [[ "$releases" == NAME*CHART* ]] || die "helm list printed something unexpected, so the releases are unknown. ${NOTHING_DELETED}"
     releases="$(awk -F '\t' 'NR > 1 && $6 ~ /^pipeshub-ai-[0-9]/ {gsub(/ /, "", $2); print $2}' <<<"$releases")"
     if err="$(trap - ERR; helm status "$RELEASE" -n "$NAMESPACE" 2>&1 >/dev/null)"; then
       releases="${releases} ${NAMESPACE}"
@@ -1006,6 +1029,9 @@ list_destroy_targets() {
   note "Will delete:"
   if $EXISTING_CLUSTER; then
     note "  - Helm release ${RELEASE} in namespace ${NAMESPACE}, and its load balancer"
+    if [[ -n "${UNINSTALL_DELETES:-}" ]]; then
+      note "  - Secret ${UNINSTALL_DELETES}, if the release still owns it (its secret-key is saved)"
+    fi
   else
     note "  - Helm release ${RELEASE}, its load balancer, and the volume claims in ${NAMESPACE}"
     note "  - EKS cluster ${CLUSTER} with its nodes and network"
@@ -1022,10 +1048,13 @@ list_destroy_targets() {
   fi
   note "Will leave:"
   if $PURGE; then
-    note "  - any ${CLUSTER}/secret-key-replaced-<time> copies made while repairing a key mismatch"
+    note "  - any ${CLUSTER}/secret-key-<...> copies saved while repairing or separating keys"
   fi
   if $EXISTING_CLUSTER; then
-    note "  - the cluster, namespace ${NAMESPACE}, its database volume claims and Secret ${SECRET_NAME}"
+    note "  - the cluster, namespace ${NAMESPACE} and its database volume claims"
+    if [[ -z "${UNINSTALL_DELETES:-}" ]]; then
+      note "  - Secret ${SECRET_NAME}$($DISCARD_KEY && echo ', unless the release created it itself')"
+    fi
   fi
   if ! $PURGE; then
     note "  - database volumes (EBS), still billed"
