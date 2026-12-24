@@ -2337,7 +2337,8 @@ class TestMeetingGrantsNameTheZoomAccount:
         connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
             return_value=[
                 ZoomParticipant(user_email="Alt@example.com"),
-                ZoomParticipant(user_email="p1@example.com", participant_user_id="zu-p1"),
+                # Signed in as the listed user's own account (the listing gives this address to zu-other).
+                ZoomParticipant(user_email="p1@example.com", participant_user_id="zu-other"),
             ]
         )
         detail = ZoomMeetingDetail.model_validate({"settings": {"alternative_hosts": "zu-alt;zu-other"}})
@@ -2347,7 +2348,7 @@ class TestMeetingGrantsNameTheZoomAccount:
         )
 
         assert sorted((p.email, p.external_id, p.type) for p in perms if p.email != "host@example.com") == [
-            ("alt@example.com", "zu-alt", PermissionType.READ), ("p1@example.com", "zu-p1", PermissionType.READ),
+            ("alt@example.com", "zu-alt", PermissionType.READ), ("p1@example.com", "zu-other", PermissionType.READ),
         ]
 
     @pytest.mark.asyncio
@@ -2489,6 +2490,37 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         assert not accounts.holds("guest@example.org", "zu-guest-new")
         assert not accounts.holds("guest@example.org", "zu-guest-old")
         assert not accounts.holds("guest@example.org", None)
+
+    @pytest.mark.asyncio
+    async def test_another_accounts_participant_with_a_listed_address_is_granted_nothing(self) -> None:
+        """The listing says which Zoom account holds a listed address now. A participant signed in under another account
+        with that address (the one that had it before) is not granted the meeting; the listed user's own entry, a
+        signed-out entry by address, and other participants are."""
+        connector = _make_connector()
+        connector.data_entities_processor.source_accounts = MagicMock(return_value=MagicMock(
+            before_grants=AsyncMock(return_value=True)))
+        listing = SourceUserListing(includes_inactive=False)
+        for email, uid in (("host@example.com", "zu-host"), ("ana@example.com", "zu-ana"), ("ben@example.com", "zu-ben")):
+            listing.add_row(email, uid)
+        listing.finish()
+        connector._user_listing = listing
+        connector._user_emails = {"zu-host": "host@example.com", "zu-ana": "ana@example.com", "zu-ben": "ben@example.com"}
+        connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
+            return_value=[
+                ZoomParticipant(user_email="Ana@example.com", participant_user_id="zu-ana-earlier"),
+                ZoomParticipant(user_email="ben@example.com", participant_user_id="zu-ben"),
+                ZoomParticipant(user_email="cal@example.com"),
+                ZoomParticipant(user_email="dee@example.org", participant_user_id="zu-dee"),
+            ]
+        )
+
+        perms, _ = await connector._build_meeting_permissions(
+            meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host",
+        )
+
+        assert sorted((p.email, p.external_id) for p in perms if p.email != "host@example.com") == [
+            ("ben@example.com", "zu-ben"), ("cal@example.com", None), ("dee@example.org", "zu-dee"),
+        ]
 
 class TestMeetingHostIsOwner:
     """The host becomes the meeting's owner, so record_people writes OWNED_BY to them."""

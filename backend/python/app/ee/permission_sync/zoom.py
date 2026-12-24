@@ -105,6 +105,14 @@ class ZoomPermissionsMixin:
                      and p.user_email.strip().lower() not in listed]
         if outsiders and not await self.data_entities_processor.source_accounts(self.connector_id).before_grants(outsiders):
             raise RuntimeError("The stored users could not be read; the meeting's grants are not written this run")
+        # A signed-in participant whose address a listed user holds, under another Zoom account than that user's, is
+        # not that user: the listing says who holds the address now, so the other account's meeting is granted to no one.
+        ids_by_email: dict[str, set[str]] = {}
+        for user_id, email in self._user_emails.items():
+            ids_by_email.setdefault(email, set()).add(user_id)
+        participants = [p for p in participants if not (
+            p.participant_user_id and (ids := ids_by_email.get(p.user_email.strip().lower()))
+            and p.participant_user_id not in ids)]
         self._add_participant_permissions(perms, participants, seen_emails)
 
         # 3 — alt-hosts → READ
