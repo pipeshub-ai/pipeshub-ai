@@ -5478,6 +5478,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_security_profile.py` deployment
 - `deployment/helm/tests/test_store_auth.py` deployment
 - `deployment/helm/tests/test_store_readonly_root.py` deployment
+- `deployment/helm/tests/test_workload_selectors.py` deployment
 - `integration-tests/harness/e2e/test_assist1_assistant_agent.py` fault
 - `integration-tests/harness/e2e/test_knowledge_e2e.py` fault `mcp_hub`
 - `integration-tests/harness/e2e/test_mcp_changes.py` fault `mcp_hub,slow`

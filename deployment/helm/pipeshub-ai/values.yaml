@@ -68,7 +68,7 @@ secretManagement:
   externalSecrets:
     enabled: false
     apiVersion: "v1"  # Use "v1" for ESO v0.17+ (recommended), "v1beta1" for older versions
-    targetSecretName: ""  # Defaults to <release>-pipeshub-ai-secrets
+    targetSecretName: ""  # Defaults to <release fullname>-secrets
     secretStoreRef:
       name: ""
       kind: "ClusterSecretStore"  # Or "SecretStore" for namespaced
