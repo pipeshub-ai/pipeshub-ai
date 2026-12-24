@@ -88,13 +88,18 @@ class ContentUnavailable(Exception):
     """The record's stored content cannot be read as blocks: unread, never empty."""
 
 
+class ContentMoved(ContentUnavailable):
+    """The stored blocks read are not, or no longer, the content the record's state described."""
+
+
 class RecordSource(Protocol):
     async def state(self, record_id: str) -> RecordState | None:
         """The record in the bound org; None when it is not there. Raises when the read fails."""
         ...
 
     async def blocks(self, record_id: str) -> list[SourceBlock]:
-        """The record's indexed blocks. Raises when they cannot be read, never answers empty for a failed read."""
+        """The record's indexed blocks, of the content `state` described. Raises when they cannot be read or are
+        another revision's (`ContentMoved`), never answers empty for a failed read."""
         ...
 
 
@@ -248,9 +253,10 @@ class _Reads:
             try:
                 memo[record_id] = await read(record_id)
             except ContentUnavailable as exc:
-                # Expected for a record whose stored copy is gone or of another shape: no stack, no alarm.
+                # Expected of a stored copy gone, of another shape or being re-indexed: no stack, no alarm.
                 error_class.log_failure(
-                    logger, event, exc, level=logging.WARNING, error_class="unavailable", include_error_text=False,
+                    logger, event, exc, level=logging.WARNING, include_error_text=False,
+                    error_class="conflict" if isinstance(exc, ContentMoved) else "unavailable",
                     record_id=record_id,
                 )
                 memo[record_id] = exc
@@ -436,6 +442,7 @@ __all__ = [
     "STATUSES",
     "STEPS",
     "TERMINAL",
+    "ContentMoved",
     "ContentUnavailable",
     "RecordSource",
     "RecordState",

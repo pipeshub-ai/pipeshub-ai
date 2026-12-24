@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+from typing import TYPE_CHECKING
 
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from app.modules.citation_verifier.record_source import GraphRecordSource
@@ -11,6 +12,9 @@ from app.modules.citation_verifier.verifier import verify_citations
 from app.modules.reconciliation.block_identity import BlockIdentity
 from app.modules.reconciliation.service import ReconciliationService
 from app.utils.citation_fields import block_hash
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 TEXT = "The quarterly budget review moved to the third week of March for every team."
 SHA = hashlib.sha256(TEXT.encode()).hexdigest()
@@ -35,16 +39,26 @@ class FakeGraph:
 
 
 class FakeReader:
-    def __init__(self, stored: dict[str, dict | None], *, down: bool = False) -> None:
+    def __init__(
+        self, stored: dict[str, dict | None], *, down: bool = False, mappings: dict[str, dict] | None = None,
+        on_read: Callable[[], None] | None = None,
+    ) -> None:
         self.stored = stored
         self.down = down
+        self.mappings = mappings or {}
+        self.on_read = on_read
         self.reads: list[tuple[str, str]] = []
 
     async def read_record(self, virtual_record_id: str, org_id: str, **_kw: object) -> dict | None:
         self.reads.append((virtual_record_id, org_id))
         if self.down:
             raise TimeoutError("storage down")
+        if self.on_read is not None:
+            self.on_read()
         return self.stored.get(virtual_record_id)
+
+    async def lookup_many(self, virtual_record_ids: list[str]) -> dict[str, dict]:
+        return {v: self.mappings[v] for v in virtual_record_ids if v in self.mappings}
 
 
 def node(**fields) -> dict:
@@ -174,3 +188,47 @@ async def test_a_block_group_is_citable_by_its_hash() -> None:
     source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), reader, "org-a")
     [result] = await verify_citations([{**CITATION, "blockId": "g1"}], source)
     assert result.status == "verified"
+
+
+class TestTheBlocksAreOfTheRevisionTheStateNamed:
+    """Storage and the graph are written apart: an index run stores its blocks under the same virtual record id
+    before the graph says COMPLETED at its revision. A check that read the old state must not label the new blocks'
+    decision with the old token."""
+
+    OLD = stored({"id": "b1", "type": "text", "data": TEXT, "content_hash": SHA})
+    NEW = stored({"id": "b2", "type": "text", "data": "The review is cancelled.", "content_hash": None})
+
+    async def test_content_replaced_between_the_state_and_the_block_read_is_checked_again_later(self) -> None:
+        graph = FakeGraph({"rec-1": node(contentRev="rev-1")})
+        reader = FakeReader({"vr-1": self.OLD}, mappings={"vr-1": {"storedRev": "rev-1"}})
+
+        def reindexed() -> None:
+            # A sync names etag-2 and an index run stores its blocks; its graph update lands at once or later.
+            reader.stored["vr-1"] = self.NEW
+            reader.mappings["vr-1"] = {"storedRev": "rev-2"}
+            graph.nodes["rec-1"] = node(externalRevisionId="etag-2", contentRev="rev-2")
+
+        reader.on_read = reindexed
+        [result] = await verify_citations([{**CITATION, "externalRevisionId": "etag-1"}], GraphRecordSource(graph, reader, "org-a"))
+        assert (result.status, result.verified_revision) == ("unreachable", None)
+
+    async def test_blocks_of_another_revision_under_a_completed_state_are_not_checked(self) -> None:
+        # The run has stored its blocks; the graph still says COMPLETED at the old revision and token.
+        graph = FakeGraph({"rec-1": node(contentRev="rev-1")})
+        reader = FakeReader({"vr-1": self.NEW}, mappings={"vr-1": {"storedRev": "rev-2"}})
+        [result] = await verify_citations([CITATION], GraphRecordSource(graph, reader, "org-a"))
+        assert result.status == "unreachable"
+
+    async def test_a_state_that_moved_while_the_blocks_were_read_is_checked_again_later(self) -> None:
+        # An older indexing member writes in place without stored revisions: only the graph shows the run.
+        graph = FakeGraph({"rec-1": node()})
+        reader = FakeReader({"vr-1": self.OLD})
+        reader.on_read = lambda: graph.nodes.update({"rec-1": node(indexingStatus="IN_PROGRESS")})
+        [result] = await verify_citations([CITATION], GraphRecordSource(graph, reader, "org-a"))
+        assert result.status == "unreachable"
+
+    async def test_blocks_of_the_revision_the_state_named_are_checked(self) -> None:
+        graph = FakeGraph({"rec-1": node(contentRev="rev-1")})
+        reader = FakeReader({"vr-1": self.OLD}, mappings={"vr-1": {"storedRev": "rev-1"}})
+        [result] = await verify_citations([CITATION], GraphRecordSource(graph, reader, "org-a"))
+        assert (result.status, result.verified_revision) == ("verified", "etag-1")
