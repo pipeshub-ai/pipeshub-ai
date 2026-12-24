@@ -30,8 +30,17 @@ case "$1" in
       norevision) printf 'NAME: pipeshub-ai\nSTATUS: deployed\n' ;;
       *) printf 'NAME: pipeshub-ai\nSTATUS: %s\nREVISION: 3\n' "$FAKE_STATUS" ;;
     esac ;;
-  get)
-    [[ "$2" == manifest && "$FAKE_MANIFEST" != error ]] || { echo "Error: cluster unreachable" >&2; exit 1; }
+  history)
+    [[ "$FAKE_HISTORY" != error ]] || { echo "Error: cluster unreachable" >&2; exit 1; }
+    printf 'REVISION\tUPDATED\tSTATUS\n'; for r in $FAKE_HISTORY; do printf '%s\tnow\tany\n' "$r"; done ;;
+  get|upgrade)
+    if [[ "$1" == upgrade ]]; then
+      [[ " $* " == *" --dry-run=server "* && "$FAKE_PLANNED" != error ]] || exit 1
+      FAKE_RECORDED="$FAKE_PLANNED"
+    elif [[ " $* " == *" --revision "* ]]; then
+      FAKE_RECORDED="$FAKE_EARLIER"
+    fi
+    [[ ( "$1" == upgrade || "$2" == manifest ) && "$FAKE_MANIFEST" != error ]] || { echo "Error: cluster unreachable" >&2; exit 1; }
     [[ "$FAKE_MANIFEST" != nokey ]] || { echo "kind: Service"; exit 0; }
     # As the chart renders it: the Secret, unless it is managed elsewhere, and the volume that names it.
     [[ "$FAKE_MANIFEST" == external ]] || cat <<YAML
@@ -55,26 +64,32 @@ spec:
         - name: config
           configMap:
             name: something-else
-        - name: root-key
+        - name: aux
+          valueFrom:
+            secretKeyRef:
+              key: secret-key
+              name: aux-secret
+        - name: secret-key
           secret:
             secretName: $FAKE_NAME
             items:
               - key: secret-key
 YAML
     ;;
-  upgrade) exit 1 ;;
 esac
 STUB_END
 cat >"$STUB/kubectl" <<'STUB_END'
 #!/usr/bin/env bash
 echo "kubectl $*" >>"$CALLS"
 case " $* " in
+  *" get secret sh.helm.release."*|*" get configmap sh.helm.release."*) printf '%s' "$FAKE_RECORD_VERSION" ;;
   *" get secret "*)
     # Any other name is a Secret that does not exist.
     [[ " $* " == *" secret $FAKE_NAME "* || " $* " == *-mongodb\ * ]] || exit 0
     [[ "$FAKE_SECRET" != error ]] || { echo "Unable to connect to the server" >&2; exit 1; }
     case " $* " in
       *jsonpath*"$FAKE_FIELD}"*) [[ "$FAKE_FIELD_MODE" == empty ]] || { echo "Unable to connect to the server" >&2; exit 1; } ;;
+      *resourceVersion*) [[ "$FAKE_SECRET" != present ]] || printf 41 ;;
       *jsonpath*) printf 'YWJj' ;;
       *) if [[ "$FAKE_SECRET" == present ]]; then echo "secret/$FAKE_NAME"
          elif [[ " $* " != *--ignore-not-found* ]]; then exit 1; fi ;;
@@ -101,12 +116,14 @@ run() {
   env -i HOME="$TMP" PATH="$STUB:/usr/bin:/bin" CALLS="$CALLS" \
     FAKE_STATUS="$1" FAKE_SECRET="${2:-present}" FAKE_CLAIMS="${3-Bound}" \
     FAKE_MANIFEST="${MANIFEST:-chart}" FAKE_NAME="${NAME:-pipeshub-ai-secrets}" FAKE_RECORDED="${RECORDED:-YWJj}" \
-    FAKE_FIELD="${FIELD:-none}" FAKE_FIELD_MODE="${FIELD_MODE:-error}" ${TARGET[@]+"${TARGET[@]}"} \
+    FAKE_FIELD="${FIELD:-none}" FAKE_FIELD_MODE="${FIELD_MODE:-error}" \
+    FAKE_HISTORY="${HISTORY-2 3}" FAKE_EARLIER="${EARLIER:-YWJj}" FAKE_PLANNED="${PLANNED:-YWJj}" \
+    FAKE_RECORD_VERSION="${RECORD_VERSION-77}" HELM_DRIVER="${DRIVER:-}" ${TARGET[@]+"${TARGET[@]}"} \
     FORCE_FRESH="${FORCE_FRESH:-0}" bash "$SCRIPT" >"$TMP/out" 2>&1
   echo $? >"$TMP/rc"
 }
 deletes() { grep -E '^(helm (uninstall|delete)|kubectl .*delete (namespace|secret|pvc))' "$CALLS"; }
-installs() { grep -q '^helm upgrade' "$CALLS"; }
+installs() { grep '^helm upgrade' "$CALLS" | grep -qv -- --dry-run; }
 # name: the script stopped, deleted nothing and installed nothing
 stops() {
   check "$1: nothing is deleted" '! deletes >/dev/null'
@@ -117,10 +134,14 @@ says() {
   check "$1: it prints '$text'" 'grep -qxF -- "  $text" "$TMP/out"'
 }
 
-rollback() { # release, namespace, cluster
-  echo "helm status $1 -n $2 --kube-context kind-$3 | grep -qx 'REVISION: 3' && helm rollback $1 3 -n $2 --kube-context kind-$3"
+unchanged() { # kind, object, version, namespace, cluster
+  echo "V=\"\$(kubectl --context kind-$5 -n $4 get $1 $2 --ignore-not-found -o jsonpath='{.metadata.resourceVersion}')\" && [ \"\$V\" = '$3' ] && "
 }
-restore="$(rollback pipeshub-ai pipeshub-local pipeshub)"
+rollback() { # release, namespace, cluster, Secret, its version
+  echo "$(unchanged secret "$4" "$5" "$2" "$3")helm status $1 -n $2 --kube-context kind-$3 | grep -qx 'REVISION: 3' && helm rollback $1 3 -n $2 --kube-context kind-$3"
+}
+restore="$(rollback pipeshub-ai pipeshub-local pipeshub pipeshub-ai-secrets 41)"
+restore_gone="$(rollback pipeshub-ai pipeshub-local pipeshub pipeshub-ai-secrets "")"
 fresh="NAMESPACE=pipeshub-local RELEASE_NAME=pipeshub-ai FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"
 
 echo "== an interrupted first install with nothing to lose is cleaned up =="
@@ -133,7 +154,7 @@ done
 echo "== a stuck release with data is never deleted =="
 run pending-install present ""; stops "pending-install with the app Secret"
 run pending-install absent Bound; stops "pending-install with a bound claim"
-says "pending-install with a bound claim" "$restore"
+says "pending-install with a bound claim" "$restore_gone"
 run pending-install absent $'Pending\nBound'; stops "pending-install with one bound claim"
 run pending-install absent Lost; stops "pending-install with a lost claim"
 for state in pending-install pending-upgrade pending-rollback uninstalling; do
@@ -146,7 +167,7 @@ for state in pending-install pending-upgrade pending-rollback uninstalling; do
 done
 TARGET=(CLUSTER_NAME=two NAMESPACE=other RELEASE_NAME=mine)
 NAME=mine-pipeshub-ai-secrets run pending-upgrade; stops "another cluster and namespace"
-says "another cluster and namespace" "$(rollback mine other two)"
+says "another cluster and namespace" "$(rollback mine other two mine-pipeshub-ai-secrets 41)"
 says "another cluster and namespace" "CLUSTER_NAME=two NAMESPACE=other RELEASE_NAME=mine FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"
 
 echo "== the Secret is found by the name the release uses =="
@@ -167,10 +188,46 @@ for state in pending-install deployed; do
 done
 
 echo "== a rollback is offered only where it brings the right key =="
-forget="kubectl --context kind-pipeshub -n pipeshub-local delete secret,configmap -l owner=helm,name=pipeshub-ai,version=3,status=pending-upgrade"
+record=sh.helm.release.v1.pipeshub-ai.v3
+forget() { echo "$(unchanged "$1" "$record" 77 pipeshub-local pipeshub)kubectl --context kind-pipeshub -n pipeshub-local delete $1 $record"; }
 RECORDED=b3RoZXI= run pending-upgrade; stops "the interrupted revision has another key"
 check "the interrupted revision has another key: no rollback" '! grep -q "helm rollback" "$TMP/out"'
-says "the interrupted revision has another key" "$forget"
+says "the interrupted revision has another key" "$(forget secret)"
+check "the interrupted revision has another key: it says to correct EXTRA_HELM_ARGS" 'grep -q "credentials out of EXTRA_HELM_ARGS" "$TMP/out"'
+DRIVER=configmap RECORDED=b3RoZXI= run pending-upgrade; says "Helm keeps its records in ConfigMaps" "$(forget configmap)"
+DRIVER=sql RECORDED=b3RoZXI= run pending-upgrade; stops "Helm keeps its records in SQL"
+check "Helm keeps its records in SQL: no kubectl command, but the record's name" '! grep -q "kubectl.*delete" "$TMP/out" && grep -q "$record" "$TMP/out"'
+RECORD_VERSION="" RECORDED=b3RoZXI= run pending-upgrade
+check "the record is already gone: no command to delete one" '! grep -q "kubectl.*delete" "$TMP/out"'
+for state in pending-upgrade failed; do
+  RECORDED=b3RoZXI= run "$state" absent Bound; stops "$state, Secret gone, revisions disagree about the key"
+  check "$state, Secret gone, revisions disagree about the key: no rollback" '! grep -q "helm rollback" "$TMP/out" && grep -q "from a backup" "$TMP/out"'
+  HISTORY=3 run "$state" absent Bound
+  check "$state, Secret gone, no earlier revision to compare: no rollback" '! grep -q "helm rollback" "$TMP/out"'
+  HISTORY=error run "$state" absent Bound; stops "$state, Secret gone, the history cannot be read"
+done
+
+echo "== a printed command does nothing once the object has changed =="
+# The printed line itself, against a cluster where the Secret is present (version 41) or gone, or cannot be read.
+replay() { # secret state; runs the last run's rollback line with a helm that succeeds
+  mkdir -p "$TMP/replay"; cp "$STUB/kubectl" "$TMP/replay/"
+  printf '#!/usr/bin/env bash\n[ "$1" = status ] && echo "REVISION: 3"\n[ "$1" = rollback ] && echo ran >"$RAN"\nexit 0\n' >"$TMP/replay/helm"
+  chmod +x "$TMP/replay/helm"; rm -f "$TMP/ran"; grep "helm rollback" "$TMP/out" >"$TMP/line"
+  env PATH="$TMP/replay:/usr/bin:/bin" RAN="$TMP/ran" CALLS="$CALLS" FAKE_NAME=pipeshub-ai-secrets FAKE_FIELD=none \
+    FAKE_FIELD_MODE=error FAKE_SECRET="$1" bash "$TMP/line" >/dev/null 2>&1
+}
+run pending-upgrade
+replay present; check "the Secret is as it was: it rolls back" '[[ -f "$TMP/ran" ]]'
+sed -i.bak "s/= '41'/= '40'/" "$TMP/out"; replay present; check "the Secret was edited: no rollback" '[[ ! -f "$TMP/ran" ]]'
+run pending-upgrade absent Bound
+replay absent; check "the Secret is still gone: it rolls back" '[[ -f "$TMP/ran" ]]'
+replay present; check "the Secret was put back meanwhile: no rollback" '[[ ! -f "$TMP/ran" ]]'
+replay error; check "the Secret cannot be read: no rollback" '[[ ! -f "$TMP/ran" ]]'
+
+echo "== an override that would replace the key is refused =="
+PLANNED=b3RoZXI= run deployed; stops "EXTRA_HELM_ARGS carries another key"
+check "EXTRA_HELM_ARGS carries another key: it says so" 'grep -q "EXTRA_HELM_ARGS sets a key or password that differs" "$TMP/out"'
+PLANNED=error run deployed; stops "Helm cannot render the upgrade"
 MANIFEST=external NAME=my-own run pending-upgrade absent Bound; stops "your own Secret is gone, stuck release"
 check "your own Secret is gone, stuck release: it says to create it again" 'grep -q "Secret my-own is not part of this release" "$TMP/out"'
 MANIFEST=external NAME=my-own run deployed absent Bound; stops "your own Secret is gone"
@@ -205,7 +262,7 @@ check "no release: it installs" installs
 run none absent Bound; stops "claims without the app Secret"
 check "claims without the app Secret or a release: no rollback is offered" '! grep -q "helm rollback" "$TMP/out"'
 run deployed absent Bound; stops "a release whose Secret is gone"
-says "a release whose Secret is gone" "$restore"
+says "a release whose Secret is gone" "$restore_gone"
 
 echo "== FORCE_FRESH=1 deletes =="
 for state in deployed none; do

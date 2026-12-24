@@ -180,9 +180,9 @@ release_status() {
   printf '%s %s\n' "${status}" "${revision}"
 }
 
-release_manifest() {
+release_manifest() { # [revision]
   local manifest
-  if ! manifest="$(helm get manifest "${RELEASE_NAME}" -n "${NAMESPACE}")" || [[ -z "${manifest}" ]]; then
+  if ! manifest="$(helm get manifest "${RELEASE_NAME}" -n "${NAMESPACE}" ${1:+--revision "$1"})" || [[ -z "${manifest}" ]]; then
     echo "Error: could not read the manifest of release ${RELEASE_NAME}; nothing was changed." >&2
     return 1
   fi
@@ -193,7 +193,12 @@ release_manifest() {
 # secretManagement.existingSecrets replaces it with one of your own.
 app_secret_name() { # manifest
   local name
-  name="$(awk '/^ *(- )?(name|secretName): / { n = $NF; gsub(/"/, "", n) } /^ *(- )?key: "?secret-key"?$/ && !found { print n; found = 1 }' <<<"$1")"
+# Only the chart's own SECRET_KEY variable or secret-key volume counts: extraEnv may read an entry of that name
+  # from another Secret.
+  name="$(awk '
+    /^ *- / { item = ($2 == "name:") ? $3 : ""; gsub(/"/, "", item) }
+    !found && ((item == "SECRET_KEY" && $1 == "name:") || (item == "secret-key" && $1 == "secretName:")) {
+      n = $2; gsub(/"/, "", n); print n; found = 1 }' <<<"$1")"
   if [[ -z "${name}" ]]; then
     echo "Error: could not tell which Secret release ${RELEASE_NAME} reads its key from; nothing was changed." >&2
     return 1
@@ -221,25 +226,74 @@ recorded_credentials_differ() { # manifest
   return 1
 }
 
-# The commands below are copied and run later, so they name the cluster, namespace and release themselves.
-print_restore_command() { # revision
+# Do all the revisions Helm still keeps record the same key? When the Secret is gone there is nothing to compare the
+# latest one with, and it may be an upgrade that was given another key and stopped before using it.
+recorded_key_is_certain() { # status, revision, manifest
+  local key history revision manifest earlier=0
+  key="$(recorded_entry "$3" secret-key)"
+  history="$(helm history "${RELEASE_NAME}" -n "${NAMESPACE}" --max 256)" || {
+    echo "Error: could not read the history of release ${RELEASE_NAME}; nothing was changed." >&2
+    exit 1
+  }
+  for revision in $(awk '$1 ~ /^[0-9]+$/ { print $1 }' <<<"${history}"); do
+    [[ "${revision}" != "$2" ]] || continue
+    manifest="$(release_manifest "${revision}")" || exit 1
+    [[ "$(recorded_entry "${manifest}" secret-key)" == "${key}" ]] || return 1
+    earlier=1
+  done
+  [[ "$1" == deployed || "$2" == 1 || "${earlier}" == 1 ]]
+}
+
+# resourceVersion of an object, empty when it does not exist. It changes with every write to the object.
+object_version() { # kind, name
+  query_cluster get "$1" "$2" --ignore-not-found -o 'jsonpath={.metadata.resourceVersion}'
+}
+
+# The commands below are copied and run later, so they name the cluster, namespace and release themselves, and first
+# check that the object the advice was based on has not changed since. A check that fails to run stops them too.
+print_unchanged_check() { # kind, name, resourceVersion (empty: it must still be missing)
+  printf "  V=\"\$(kubectl --context %q -n %q get %s %q --ignore-not-found -o jsonpath='{.metadata.resourceVersion}')\" && [ \"\$V\" = '%s' ] && " \
+    "${KUBECTL_CONTEXT}" "${NAMESPACE}" "$1" "$2" "$3"
+}
+
+print_restore_command() { # revision, resourceVersion of the app Secret
   # Rolling back to the revision that was interrupted applies its own manifest again. Helm then deletes nothing, because
   # it only removes what the target lacks, and it creates what is missing, the app Secret with its original key included.
-  # That holds only while it is still the latest revision, so the command checks that first.
-  printf "  helm status %q -n %q --kube-context %q | grep -qx 'REVISION: %s' && helm rollback %q %s -n %q --kube-context %q\n" \
+  # That holds only while it is still the latest revision, so the command checks that too.
+  print_unchanged_check secret "${APP_SECRET_NAME}" "$2"
+  printf "helm status %q -n %q --kube-context %q | grep -qx 'REVISION: %s' && helm rollback %q %s -n %q --kube-context %q\n" \
     "${RELEASE_NAME}" "${NAMESPACE}" "${KUBECTL_CONTEXT}" "$1" \
     "${RELEASE_NAME}" "$1" "${NAMESPACE}" "${KUBECTL_CONTEXT}"
 }
 
-# Removes Helm's record of the interrupted revision only, whichever kind of object Helm keeps it in.
-print_forget_command() { # status, revision
-  printf '  kubectl --context %q -n %q delete secret,configmap -l owner=helm,name=%q,version=%s,status=%s\n' \
-    "${KUBECTL_CONTEXT}" "${NAMESPACE}" "${RELEASE_NAME}" "$2" "$1"
+# Removes Helm's record of the interrupted revision only, and only the record that was looked at.
+print_forget_command() { # revision
+  local kind record="sh.helm.release.v1.${RELEASE_NAME}.v$1" version
+  case "${HELM_DRIVER:-secret}" in
+    secret|secrets) kind=secret ;;
+    configmap|configmaps) kind=configmap ;;
+    *)
+      echo "  Helm does not keep its records in this cluster (HELM_DRIVER=${HELM_DRIVER}). Where it does, remove the record"
+      echo "  ${record} of namespace ${NAMESPACE}, and no other. With HELM_DRIVER=sql that is one row of releases_v1."
+      return 0 ;;
+  esac
+  version="$(object_version "${kind}" "${record}")" || exit 1
+  if [[ -z "${version}" ]]; then
+    echo "  (none: ${kind} ${record} is already gone)"
+    return 0
+  fi
+  print_unchanged_check "${kind}" "${record}" "${version}"
+  printf 'kubectl --context %q -n %q delete %s %q\n' "${KUBECTL_CONTEXT}" "${NAMESPACE}" "${kind}" "${record}"
 }
 
 print_recreate_secret() {
   echo "Secret ${APP_SECRET_NAME} is not part of this release, so Helm cannot put it back. Create it again from where you"
   echo "keep it, with the original secret-key: a new key cannot read the stored data."
+}
+
+print_uncertain_key() {
+  echo "Secret ${APP_SECRET_NAME} is gone, and nothing shows that the key Helm recorded last is the one the stored data was"
+  echo "written with. Put the Secret back from a backup, with the original secret-key."
 }
 
 print_fresh_command() {
@@ -248,18 +302,23 @@ print_fresh_command() {
 }
 
 stop_for_stuck_release() { # status, revision, manifest, app Secret (empty when it is gone)
+  local version
+  # Read before the comparison: a change made after it must stop the printed command.
+  version="$(object_version secret "${APP_SECRET_NAME}")" || exit 1
   echo "Error: Helm release ${RELEASE_NAME} is in status '$1' and the namespace holds data; nothing was deleted."
   if [[ -z "$4" && -z "$(recorded_entry "$3" secret-key)" ]]; then
     print_recreate_secret
-  fi
-  if [[ -n "$4" ]] && recorded_credentials_differ "$3"; then
+  elif [[ -z "$4" ]] && ! recorded_key_is_certain "$1" "$2" "$3"; then
+    print_uncertain_key
+  elif [[ -n "$4" ]] && recorded_credentials_differ "$3"; then
     echo "The interrupted revision was given other credentials than Secret ${APP_SECRET_NAME} holds. The Secret has the ones"
-    echo "the stored data was written with, so do not roll back to that revision: keep a copy of the Secret, make sure no"
-    echo "other helm command is still working on this release, and remove only Helm's record of the interrupted revision:"
-    print_forget_command "$1" "$2"
+    echo "the stored data was written with, so do not roll back to that revision: keep a copy of the Secret, take the other"
+    echo "credentials out of EXTRA_HELM_ARGS, make sure no other helm command is still working on this release, and remove"
+    echo "only Helm's record of the interrupted revision:"
+    print_forget_command "$2"
   else
     echo "Make sure no other helm command is still working on this release, then run:"
-    print_restore_command "$2"
+    print_restore_command "$2" "${version}"
   fi
   echo "and run this script again."
   echo "To delete the data and start over instead:"
@@ -376,9 +435,11 @@ elif grep -qE 'mongodb|neo4j|redis' <<<"${CLAIMS}"; then
   echo "Reinstalling with new passwords will cause authentication failures."
   if [[ -n "${EXISTING_STATUS}" && -z "$(recorded_entry "${MANIFEST}" secret-key)" ]]; then
     print_recreate_secret
+  elif [[ -n "${EXISTING_STATUS}" ]] && ! recorded_key_is_certain "${EXISTING_STATUS}" "${EXISTING_REVISION}" "${MANIFEST}"; then
+    print_uncertain_key
   elif [[ -n "${EXISTING_STATUS}" ]]; then
     echo "Helm still holds the Secret in its record of the release. To put it back, run this and then this script again:"
-    print_restore_command "${EXISTING_REVISION}"
+    print_restore_command "${EXISTING_REVISION}" ""
   fi
   echo "To delete the data and start over instead:"
   print_fresh_command
@@ -447,6 +508,20 @@ if [[ -n "${EXTRA_HELM_ARGS}" ]]; then
   # shellcheck disable=SC2206
   EXTRA_ARGS_ARR=( ${EXTRA_HELM_ARGS} )
   HELM_BASE_ARGS+=( "${EXTRA_ARGS_ARR[@]}" )
+fi
+
+# EXTRA_HELM_ARGS comes last and wins, so it can carry another key or password than the stored data was written with.
+# Ask Helm what it would apply, and compare that with the Secret.
+if [[ "${REUSE_SECRETS}" == "1" ]]; then
+  PLANNED="$(helm upgrade --install "${RELEASE_NAME}" "${CHART_DIR}" "${HELM_BASE_ARGS[@]}" --set replicaCount=0 --dry-run=server)" || {
+    echo "Error: Helm could not render this upgrade; nothing was changed."
+    exit 1
+  }
+  if recorded_credentials_differ "${PLANNED}"; then
+    echo "Error: EXTRA_HELM_ARGS sets a key or password that differs from Secret ${APP_SECRET_NAME}; nothing was changed."
+    echo "The stored data was written with the ones in the Secret. Take the others out of EXTRA_HELM_ARGS and run this again."
+    exit 1
+  fi
 fi
 
 echo "Deploying infrastructure first (app replicas = 0)..."
