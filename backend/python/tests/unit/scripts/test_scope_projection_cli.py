@@ -12,7 +12,7 @@ from app.services.permissions import scope_fields
 
 
 async def test_run_resolves_the_scope_generation_before_the_first_write(monkeypatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     order: list[str] = []
     container = MagicMock()
     container.graph_provider = AsyncMock(return_value=MagicMock(disconnect=AsyncMock()))
@@ -47,7 +47,7 @@ async def test_run_exits_non_zero_when_the_scope_generation_is_unavailable(monke
     graph = MagicMock(disconnect=AsyncMock())
     container = MagicMock()
     container.graph_provider = AsyncMock(return_value=graph)
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     monkeypatch.setattr("app.containers.indexing.IndexingAppContainer.init", lambda name: container)
     monkeypatch.setattr(
         "app.modules.indexing.vector_membership_backfill._resolve_indexing_pipeline", AsyncMock(return_value=MagicMock())
@@ -85,7 +85,7 @@ def _sweep_env(monkeypatch, rows) -> list:
 
 
 async def test_sweep_refuses_while_the_scope_fields_are_off(monkeypatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS", raising=False)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     monkeypatch.delenv("ACL_FILTER_MODE", raising=False)
     calls = _sweep_env(monkeypatch, [])
     assert await scope_projection._main(["sweep", "--org", "o"]) == 1 and not calls
@@ -94,7 +94,7 @@ async def test_sweep_refuses_while_the_scope_fields_are_off(monkeypatch) -> None
 async def test_sweep_exits_non_zero_only_when_a_connector_failed(monkeypatch) -> None:
     from app.services.vector_db.scope_sweep import SweepRow
 
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     calls = _sweep_env(monkeypatch, [SweepRow("a", "done"), SweepRow("b", "idle")])
     assert await scope_projection._main(["sweep", "--org", "o", "--connector", "a"]) == 0 and calls == [("o", ["a"])]
     _sweep_env(monkeypatch, [SweepRow("a", "done"), SweepRow("b", "failed", "boom")])
@@ -138,7 +138,7 @@ async def test_view_judges_by_the_deployments_generation_and_writes_none(monkeyp
     container.graph_provider = AsyncMock(return_value=MagicMock(disconnect=AsyncMock()))
     monkeypatch.setattr("app.containers.indexing.IndexingAppContainer.init", lambda name: container)
     monkeypatch.setattr("app.modules.indexing.vector_membership_backfill._resolve_indexing_pipeline", AsyncMock(return_value=MagicMock()))
-    monkeypatch.delenv("ACL_SCOPE_FIELDS", raising=False)      # this process's flag is off; the deployment's is on
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)      # this process's flag is off; the deployment's is on
     seen: list[int] = []
 
     async def org_view(*args: object, **kw: object) -> OrgView:
@@ -162,7 +162,7 @@ async def test_sweep_with_an_interval_goes_on_after_a_listing_that_fails(monkeyp
 
     from app.services.vector_db.scope_sweep import SweepRow
 
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     _sweep_env(monkeypatch, [])
     runs: list[int] = []
 
@@ -204,7 +204,7 @@ async def test_a_writing_command_with_the_scope_fields_off_records_nothing(monke
     register = AsyncMock()
     monkeypatch.setattr("app.services.permissions.wiring.register_scope_generation", register)
     # after the patches: importing the container loads a local .env, which could switch the fields back on
-    monkeypatch.delenv("ACL_SCOPE_FIELDS", raising=False)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     monkeypatch.delenv("ACL_FILTER_MODE", raising=False)
     assert await scope_projection._main([command[0], "--org", "o", *command[1:]]) == 1
     register.assert_not_awaited()
@@ -214,7 +214,7 @@ def _rewrite_env(monkeypatch, outcomes: dict) -> list:
     """``outcomes``: connector -> a RewriteResult state, or an exception to raise."""
     from app.services.vector_db.scope_rewrite import RewriteResult
 
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     container = MagicMock()
     container.graph_provider = AsyncMock(return_value=MagicMock(disconnect=AsyncMock()))
     monkeypatch.setattr("app.containers.indexing.IndexingAppContainer.init", lambda name: container)

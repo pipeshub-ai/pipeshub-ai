@@ -18,6 +18,8 @@ describe('chat records are conversation reads only (CHAT-01)', () => {
       '../../../libs/repositories/conversation/types',
       '../domain/chat-records',
       '../domain/memory-parts',
+      // CHAT-4: the org's policy and the owner's switch, as port types only.
+      '../ports/memory-store',
     ]);
     expect(importsOf(read('domain/chat-records.ts'))).to.deep.equal([
       '../../../libs/repositories/conversation/types',

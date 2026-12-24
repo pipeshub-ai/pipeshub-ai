@@ -113,6 +113,17 @@ function linkClass(link: Indexed): ErrorClass | undefined {
         : undefined;
     if (refused === 401 || refused === 403) return 'misconfigured';
   }
+  // A 4xx of ours that carries an upstream's 5xx (cause `{ status: 502 }`): the upstream failed, not the request.
+  if (link instanceof BaseError && status < 500) {
+    const { cause } = link;
+    const failed =
+      typeof cause === 'object' && cause !== null && !(cause instanceof Error)
+        ? (cause as Indexed).status
+        : undefined;
+    if (typeof failed === 'number' && failed >= 500) {
+      return classifyStatus(failed);
+    }
+  }
   return classifyStatus(status);
 }
 
@@ -134,7 +145,8 @@ function classifyChain(error: unknown): ErrorClass {
  * bad_request), 403 forbidden, 404/410 not_found,
  * 408/504 timeout, 409 conflict, 429 rate_limited, other 4xx bad_request, 503
  * unavailable, other 5xx upstream_5xx (our 502 for a refused credential Node
- * minted: misconfigured); anything below 400 internal) or of an error, walking
+ * minted: misconfigured; our 4xx for an upstream's 5xx: that 5xx's class);
+ * anything below 400 internal) or of an error, walking
  * its `cause` chain (outermost first, cycle-safe). Never throws.
  */
 export function classifyError(errorOrStatus: unknown): ErrorClass {

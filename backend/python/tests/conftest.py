@@ -204,6 +204,19 @@ def _telemetry_consent_on() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_app_types_learned() -> Iterator[None]:
+    """The app types the link rule reads (``learn_app_types``) are process-wide: one a test learned must not decide a
+    later test's links. Loaded only when the test module imported the models."""
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
+    yield
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_lane_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
     # The lane maps producers share are process-wide. One a test left behind
     # made every later stale-recovery pass run lane upkeep against a Redis
@@ -758,9 +771,17 @@ def _search_route_is_the_shipped_default(monkeypatch: pytest.MonkeyPatch) -> Non
     """``SEARCH_CONTAINER_FILTER`` is read once at import, from the shell that started pytest. Every test starts on the
     shipped record-scoped route whatever that shell exported, so a developer with the switch on sees the same results as
     CI; ``container_filter_on`` (requested after this runs) turns the container route on."""
+    pin_shipped_search_route(monkeypatch)
+
+
+def pin_shipped_search_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patches the constant when retrieval is imported; otherwise unsets the variable, so a test that imports it later
+    (in its body or a fixture, in a narrow selection) still reads the record-scoped route."""
     module = sys.modules.get("app.modules.retrieval.retrieval_service")
     if module is not None:
         monkeypatch.setattr(module, "SEARCH_CONTAINER_FILTER", False)
+    else:
+        monkeypatch.delenv("SEARCH_CONTAINER_FILTER", raising=False)
 
 
 @pytest.fixture
