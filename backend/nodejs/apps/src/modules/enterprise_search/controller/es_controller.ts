@@ -149,6 +149,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../utils/viewer-redaction';
+import { storedScopeOf } from '../utils/stored-scope';
 import {
   DEFAULT_CHECK_TIMEOUT_MS,
   idOf as idOfValue,
@@ -3223,7 +3224,7 @@ async function regenerateAnswersInternal(
           ownerId: String(existingConversation.userId),
           ...(agentChat && { agentChat }),
         }),
-        { agentChat },
+        { agentChat, sent: storedScopeOf({ filters: req.body.filters }) },
       ),
     };
     run = turnRun;

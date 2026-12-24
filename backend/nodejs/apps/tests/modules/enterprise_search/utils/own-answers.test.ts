@@ -399,6 +399,15 @@ describe("the harness's checks of a person's own answers", () => {
         expect(await given({ leaving: rows[1]!._id })).to.not.have.property('unopened')
       })
 
+      it('a regenerate goes by the sources it is sent with too', async () => {
+        const appliedFilters = { kb: [{ id: 'kb-2', name: 'Plans', nodeType: 'kb' }] }
+        rows = [ask(1, 'budget?', { appliedFilters }), answer(2, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        readable = ['kb-2']
+        expect((await given({ leaving: rows[1]!._id, picks }))?.unopened).to.deep.equal(['kb-1'])
+        readable = ['kb-1', 'kb-2']
+        expect((await given({ leaving: rows[1]!._id, picks }))?.picked).to.deep.equal(['kb-1'])
+      })
+
       it('a check that cannot answer says nothing of them, so they count', async () => {
         accessStatus = 500
         rows = []

@@ -76,9 +76,11 @@ export const senderHistoryCheck =
     const picksGiven = (
       filters: object | undefined,
       given: SourcesGiven | Promise<SourcesGiven>,
+      sent?: object,
     ): Promise<SourcesGiven> =>
       givenWithPicks(appConfig(), viewer, filters, given, {
         agentChat,
+        sent,
         timeoutMs: HISTORY_CHECK_MS,
       });
     const asked = storedScopeOf(picks ?? {});
@@ -111,15 +113,18 @@ export const senderHistoryCheck =
       (actorId === ownerId &&
         (row.senderId == null || session.session.compareOf != null));
     const through = Math.max(0, ...stored.map((row) => row.seq));
-    // A turn asked again keeps the sources its stored question picked.
     const rows = beforeTurnOf(stored, leaving);
-    const filters =
-      (rows.length < stored.length
-        ? stored[rows.length]?.appliedFilters
-        : undefined) ?? asked;
+    // A turn asked again keeps the sources its stored question picked, beside those it is sent with now.
+    const again = rows.length < stored.length;
+    const filters = again ? stored[rows.length]?.appliedFilters : asked;
+    const sent = again ? asked : undefined;
     if (!stored.some(isAnswer))
       return {
-        given: await picksGiven(filters, { recordIds: [], complete: true }),
+        given: await picksGiven(
+          filters,
+          { recordIds: [], complete: true },
+          sent,
+        ),
         through,
       };
 
@@ -184,6 +189,7 @@ export const senderHistoryCheck =
           rows.length === stored.length
             ? given
             : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
+          sent,
         ),
         through,
       };
