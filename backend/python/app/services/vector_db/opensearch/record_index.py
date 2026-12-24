@@ -17,9 +17,10 @@ The document id is ``<org>:<record>``.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
-from opensearchpy.exceptions import NotFoundError, RequestError  # type: ignore
+from opensearchpy.exceptions import ConnectionTimeout, NotFoundError, RequestError  # type: ignore
 
 from app.services.permissions.scope_fields import (
     SCOPE_FENCE_FIELD,
@@ -175,7 +176,7 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
         self._client = client
 
     def capabilities(self) -> WriterCapabilities:
-        return WriterCapabilities(serves_readers=False, conditional_upsert=True)
+        return WriterCapabilities(serves_readers=False, conditional_upsert=True, write_deadline_s=self.write_deadline_s)
 
     async def ensure_collection(self) -> StartupCheck:
         client = self._client()
@@ -195,9 +196,10 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
     async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], *, insert_scope: InsertScope,
                                        repair: bool = False) -> FencedWriteOutcome:
         outcome = FencedWriteOutcome()
+        deadline = time.monotonic() + self.write_deadline_s
         latest = latest_per_record(docs)
         for i in range(0, len(latest), OS_WRITE_BATCH):
-            await self._write(latest[i:i + OS_WRITE_BATCH], insert_scope, outcome, repair=repair)
+            await self._write(latest[i:i + OS_WRITE_BATCH], insert_scope, outcome, repair=repair, deadline=deadline)
         return outcome
 
     async def delete_fenced(self, org_id: str, connector_id: str, record_ids: Sequence[str], *,
@@ -206,7 +208,7 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
         return await self.upsert_attributes_fenced(docs, insert_scope=_no_scope)
 
     async def _write(self, docs: list[IndexDocumentV2], insert_scope: InsertScope, outcome: FencedWriteOutcome, *,
-                     repair: bool) -> None:
+                     repair: bool, deadline: float) -> None:
         client = self._client()
         ids = [doc_id(d.org_id, d.record_id) for d in docs]
         held = await self._held(ids)
@@ -233,7 +235,18 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
                 outcome.unproven.add(d.record_id)
         if not actions:
             return
-        response = await client.bulk(body=actions, refresh=False)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            outcome.unproven.update(d.record_id for d in sent)
+            return
+        try:
+            # The bulk's own timeout bounds its wait on each shard; the client's bounds the call.
+            response = await client.bulk(body=actions, refresh=False, timeout=f"{max(1, int(left * 1000))}ms",
+                                         request_timeout=left)
+        except ConnectionTimeout:
+            outcome.unproven.update(d.record_id for d in sent)
+            logger.info("record_index.v2.write_timed_out", extra={"store": "opensearch", "documents": len(sent)})
+            return
         counts = {"written": 0, "inserted": 0, "superseded": 0, "unproven": 0}
         noop: list[IndexDocumentV2] = []
         for d, item in zip(sent, response.get("items", ()), strict=True):

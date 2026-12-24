@@ -406,11 +406,18 @@ class FencedWriteOutcome:
         return self.written | self.superseded
 
 
+#: The longest one ``upsert_attributes_fenced`` call may take from its start until its last write lands. The store stops a
+#: write that runs past it, and the call answers its documents unproven. The projector's catalog settle rests on this: a
+#: page that checked the catalog before a change has landed or been dropped within this long.
+PROJECTOR_PAGE_WRITE_DEADLINE_S = 60.0
+
+
 @dataclass(frozen=True)
 class WriterCapabilities:
     #: Some reader decides by this store's documents; the projector runs for a store only while one does.
     serves_readers: bool = False
     conditional_upsert: bool = True
+    write_deadline_s: float = PROJECTOR_PAGE_WRITE_DEADLINE_S
 
 
 @dataclass(frozen=True)
@@ -440,7 +447,13 @@ class IndexWriterV2(ABC):
     record moved to that connector (a legacy KB rewritten onto the KB app), so the document is replaced whole with the new
     identity and the new connector's ``insert_scope``. The old connector's scope stamp says nothing about the new one,
     and a document left under the old id is one the new connector never holds (``holds_any``) and the old one's purge
-    would remove. A hard-delete tombstone is still final."""
+    would remove. A hard-delete tombstone is still final.
+
+    A call has ``write_deadline_s`` from its start: a write the store has not finished by then is not applied and its
+    documents answer unproven."""
+
+    #: ``WriterCapabilities.write_deadline_s``; a test lowers it on one writer.
+    write_deadline_s: float = PROJECTOR_PAGE_WRITE_DEADLINE_S
 
     @abstractmethod
     def capabilities(self) -> WriterCapabilities:

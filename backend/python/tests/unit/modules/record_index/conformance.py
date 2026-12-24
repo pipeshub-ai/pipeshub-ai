@@ -12,6 +12,7 @@ writer and that store's own scope write (the scope writers are the only other wr
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
@@ -240,6 +241,23 @@ async def two_documents_of_one_record_in_one_call_write_the_higher_fence_once(
     assert (await _one(writer, org, "r1"))["attr_kw"] == ["a=10"]
 
 
+async def a_write_past_its_deadline_is_not_applied_and_answers_unproven(writer: IndexWriterV2,
+                                                                         write_scope: WriteScope) -> None:
+    org = _org()
+    await writer.upsert_attributes_fenced([doc(org, "r1", rev=1, kw=["a=1"])], insert_scope=stale_marker_scope)
+    writer.write_deadline_s = 0.05
+
+    async def slow_scope(org_id: str, connector_id: str, record_ids: Sequence[str]) -> Mapping[str, Mapping[str, Any]]:
+        await asyncio.sleep(0.3)
+        return await stale_marker_scope(org_id, connector_id, record_ids)
+
+    out = await writer.upsert_attributes_fenced([doc(org, "r1", rev=2, kw=["a=2"]), doc(org, "r2", rev=1, kw=["b=1"])],
+                                                insert_scope=slow_scope)
+    assert out.unproven == {"r1", "r2"} and not out.written and not out.superseded
+    assert (await _one(writer, org, "r1"))["attr_kw"] == ["a=1"] and await _one(writer, org, "r2") is None
+    assert writer.capabilities().write_deadline_s == 0.05
+
+
 def conformance_cases() -> list[Case]:
     return [
         an_absent_document_is_inserted_with_its_scope_part,
@@ -257,4 +275,5 @@ def conformance_cases() -> list[Case]:
         every_write_sets_the_whole_attribute_part,
         a_write_for_another_connector_moves_the_document_there,
         two_documents_of_one_record_in_one_call_write_the_higher_fence_once,
+        a_write_past_its_deadline_is_not_applied_and_answers_unproven,
     ]

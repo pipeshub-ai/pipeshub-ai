@@ -18,9 +18,10 @@ removed since the page was read (unproven). A hard delete is the same statement 
 from __future__ import annotations
 
 import json
+import time
 from typing import TYPE_CHECKING, Any
 
-from app.core.db.errors import LockTimeout, RetryableConflict
+from app.core.db.errors import DbTimeout, RetryableConflict
 from app.services.vector_db.pgvector.scope import catalog_scope, org_scope
 from app.services.vector_db.record_index import (
     ATTR_DATE_FIELD,
@@ -124,6 +125,9 @@ _PURGE = (f"/* pipeshub:record_index_v2.purge */ DELETE FROM {TABLE} WHERE org_i
 _COLLECT = (f"/* pipeshub:record_index_v2.collect */ DELETE FROM {TABLE} WHERE org_id = $1 AND record_id IN "
             f"(SELECT record_id FROM {TABLE} WHERE org_id = $1 AND connector_id = $2 AND tombstone AND fence = $3 "
             "AND deleted_at < $4 ORDER BY deleted_at LIMIT $5)")
+# What is left of the call's write deadline bounds each statement of the write unit and its commit's lock wait (the server
+# turns statement_timeout off for COMMIT, so lock_timeout is the commit's bound).
+_BOUND = "/* pipeshub:record_index_v2.bound */ SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)"
 _EXISTS = "/* pipeshub:record_index_v2.exists */ SELECT to_regclass('retrieval.record_index_v2') IS NOT NULL"
 
 
@@ -201,7 +205,7 @@ class PgRecordIndexWriter(IndexWriterV2):
         self._db = db
 
     def capabilities(self) -> WriterCapabilities:
-        return WriterCapabilities(serves_readers=False, conditional_upsert=True)
+        return WriterCapabilities(serves_readers=False, conditional_upsert=True, write_deadline_s=self.write_deadline_s)
 
     async def ensure_collection(self) -> StartupCheck:
         async def exists(tx: Tx) -> bool:
@@ -216,13 +220,15 @@ class PgRecordIndexWriter(IndexWriterV2):
     async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], *, insert_scope: InsertScope,
                                        repair: bool = False) -> FencedWriteOutcome:
         outcome = FencedWriteOutcome()
+        deadline = time.monotonic() + self.write_deadline_s
         by_org: dict[str, list[IndexDocumentV2]] = {}
         for d in docs:
             by_org.setdefault(d.org_id, []).append(d)
         for org_id, group in by_org.items():
             latest = latest_per_record(group)
             for i in range(0, len(latest), PG_WRITE_BATCH):
-                await self._write(org_id, latest[i:i + PG_WRITE_BATCH], insert_scope, outcome, repair=repair)
+                await self._write(org_id, latest[i:i + PG_WRITE_BATCH], insert_scope, outcome, repair=repair,
+                                  deadline=deadline)
         return outcome
 
     async def delete_fenced(self, org_id: str, connector_id: str, record_ids: Sequence[str], *,
@@ -231,7 +237,7 @@ class PgRecordIndexWriter(IndexWriterV2):
         return await self.upsert_attributes_fenced(docs, insert_scope=_no_scope)
 
     async def _write(self, org_id: str, docs: list[IndexDocumentV2], insert_scope: InsertScope,
-                     outcome: FencedWriteOutcome, *, repair: bool) -> None:
+                     outcome: FencedWriteOutcome, *, repair: bool, deadline: float) -> None:
         ids = [d.record_id for d in docs]
 
         async def present(tx: Tx) -> dict[str, tuple[str, int]]:
@@ -253,9 +259,20 @@ class PgRecordIndexWriter(IndexWriterV2):
 
         by_id = {d.record_id: d for d in docs}
 
+        class _PastDeadline(Exception):
+            pass
+
+        async def bound(tx: Tx) -> None:
+            if (left_ms := int((deadline - time.monotonic()) * 1000)) <= 0:
+                raise _PastDeadline
+            await tx.fetchval(_BOUND, str(left_ms))
+
         async def write(tx: Tx) -> tuple[list[Any], set[str]]:
+            await bound(tx)
             await tx.fetch(_LOCK, org_id, [r["record_id"] for r in rows])
+            await bound(tx)
             applied = await tx.fetch(_WRITE, org_id, payload, repair)
+            await bound(tx)
             done = {r["record_id"] for r in applied}
             missed = [r["record_id"] for r in rows if r["record_id"] not in done]
             stored = await tx.fetch(_PRESENT, org_id, missed) if missed else []
@@ -268,9 +285,9 @@ class PgRecordIndexWriter(IndexWriterV2):
         try:
             with org_scope(org_id):
                 applied, still_present = await self._db.run(write, write=True)
-        except (LockTimeout, RetryableConflict):
-            # Another page held these rows past the lock wait, or deadlock retries ran out: nothing was written, and
-            # the projector writes the page again.
+        except (DbTimeout, RetryableConflict, _PastDeadline):
+            # Another page held these rows past the lock wait, deadlock retries ran out, or the write deadline passed:
+            # nothing was written, and the projector writes the page again.
             outcome.unproven.update(ids)
             logger.info("record_index.v2.write_contended", extra={"store": "pgvector", "org_id": org_id, "documents": len(ids)})
             return

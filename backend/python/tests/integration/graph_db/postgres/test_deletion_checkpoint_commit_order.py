@@ -76,3 +76,6 @@ async def test_a_delete_committed_after_a_later_one_was_read_is_still_tombstoned
 class _NoCatalog:
     async def load(self, org_id: str) -> list[Any]:
         return []
+
+    async def load_scopes(self, org_id: str, scopes: object) -> list[Any]:
+        return []

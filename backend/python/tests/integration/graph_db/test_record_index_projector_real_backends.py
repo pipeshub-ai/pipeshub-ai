@@ -62,6 +62,9 @@ class _NoCatalog:
     async def load(self, org_id: str) -> list[AttributeDefinition]:
         return []
 
+    async def load_scopes(self, org_id: str, scopes: object) -> list[AttributeDefinition]:
+        return []
+
 
 def _ticket(org: str, key: str, **kw: Any) -> TicketRecord:  # noqa: ANN401
     return TicketRecord(

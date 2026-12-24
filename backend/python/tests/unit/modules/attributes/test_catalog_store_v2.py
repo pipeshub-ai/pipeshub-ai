@@ -206,6 +206,18 @@ def test_a_scope_without_a_pointer_is_read_from_v1_and_one_with_a_pointer_never_
     assert keys == ["jira-1/customfield_00000", "jira-9/customfield_00000", "jira-9/customfield_00001"]
 
 
+def test_load_scopes_answers_what_load_answers_for_those_scopes_and_lists_no_other_scope() -> None:
+    config = _Config()
+    config.values[f"{CATALOG_ROOT}/org/jira-9/00000"] = definitions_to_rows(_defs("jira-9", 2))
+    config.values[f"{CATALOG_ROOT}/org/jira-1/00000"] = definitions_to_rows(_defs("jira-1", 9))
+    config.values[f"{CATALOG_ROOT}/org/jira-5/00000"] = definitions_to_rows(_defs("jira-5", 3))
+    asyncio.run(_store(config, write_v1=False).save_scope("org", "jira-1", _defs("jira-1", 1)))
+    store = _store(config)
+    whole = asyncio.run(store.load("org"))
+    some = asyncio.run(store.load_scopes("org", ["jira-1", "jira-9", "jira-1", "*"]))
+    assert sorted(d.key for d in some) == sorted(d.key for d in whole if d.connector_id in ("jira-1", "jira-9"))
+
+
 def test_a_save_also_writes_v1_pages_for_a_release_that_reads_only_v1() -> None:
     config = _Config()
     asyncio.run(_store(config).save_scope("org", "jira-1", _defs("jira-1", 2)))

@@ -215,6 +215,15 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   above that are applied at once and read again next run, skipped through the rows the process applied; connector and
   org rows are remembered in the saved state, so a replay purges once. No store clock, no deletion applied. The bound
   holds only while every stamped graph write commits within the settle; a server-side limit per store is still owed.
+- **A repair is the last write.** There is no lease, so two replicas can write one connector. A page reads the
+  connector's three catalog scopes (its own, `*`, `@org`; `load_scopes`, never the whole org) right before its index
+  write as well as after it, and rebuilds when they moved. Every writer stops a call that runs past
+  `PROJECTOR_PAGE_WRITE_DEADLINE_S` (60 s; `WriterCapabilities.write_deadline_s`: pgvector bounds each statement and
+  the commit's lock wait, OpenSearch the bulk request) and answers it unproven; the projector bounds its `rv` write the
+  same way. A replica that sees a key's epoch move marks the key stale at once, keeps running the feed, and starts the
+  repair only `CATALOG_SETTLE_S` (180 s) later on its own monotonic clock, so a page another replica checked before the
+  change has landed or been dropped first. A restart waits again. Putting catalog generations in the fence was
+  rejected: every catalog change would rewrite every document of the connector on every store.
 - **A trimmed log is a gap, not a loss.** The trimmer (`connectors/services/deletion_log_trim.py`) removes rows by age.
   Before its first delete in an org it raises `PROJECTOR_ROOT/<org>/deletionLogTrimmedBefore` by compare-and-set, never
   lower; a horizon it cannot store trims nothing. When the horizon is above the projector's checkpoint and the index
@@ -258,3 +267,4 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
 | No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |
 | A delete that commits after a later one is applied; a replayed purge runs once; no store clock, no deletion | `tests/unit/modules/record_index/test_projector.py` |
 | A trimmed deletion is found as a gap and swept; the trim horizon is stored before the first delete and never lowered | `test_projector.py`, `tests/unit/connectors/services/test_deletion_log_trim.py` |
+| A repair waits out pages checked before the change; a page rebuilds before writing when its catalog moved; a write past its deadline is unproven | `test_projector.py`, `tests/unit/modules/record_index/conformance.py` |

@@ -82,8 +82,12 @@ STORE_CLOCK_TIMEOUT_S = 5.0
 MAX_GAP_SWEEP_PAGES_PER_RUN = 50
 #: A page built from graph reads older than this is read again before it is written.
 MAX_WRITE_READ_AGE_S = 600
-#: A page whose catalog moved while it was written is rebuilt at most this many times in the run.
+#: A page whose catalog moved while it was built or written is rebuilt at most this many times in the run.
 MAX_PAGE_REBUILDS = 3
+#: How long after a replica first sees a key's epoch move it starts the repair pass for it: past the write deadline of any
+#: page that checked the catalog before the change (``PROJECTOR_PAGE_WRITE_DEADLINE_S`` for its index write, as long again
+#: for its ``rv`` write), so the repair's equal-fence writes are the last. The keys read ``stale`` meanwhile.
+CATALOG_SETTLE_S = 180.0
 PROJECTOR_INTERVAL_S = 5.0
 TOMBSTONE_COLLECT_LIMIT = 5_000
 #: The share of the event loop the full pass may hold beside indexing, and its longest pause.
@@ -109,6 +113,8 @@ def switched_on() -> bool:
 
 class CatalogReader(Protocol):
     async def load(self, org_id: str) -> list[AttributeDefinition]: ...
+
+    async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]: ...
 
 
 class Coverage(Protocol):
@@ -136,6 +142,14 @@ class PageNotFinished(RuntimeError):
     """A page's writes could not all be proven; it is read again later and nothing past it counts as done."""
 
 
+class _CatalogMoved(Exception):
+    """The connector's catalog changed after the page was built and before it was written."""
+
+    def __init__(self, fresh: _Catalog) -> None:
+        super().__init__("the catalog moved before the page was written")
+        self.fresh = fresh
+
+
 @dataclass
 class ProjectReport:
     connector_id: str
@@ -159,10 +173,14 @@ class _Catalog:
     epochs: dict[str, int]
 
 
+def _scopes(connector_id: str) -> tuple[str, str, str]:
+    """The scopes whose keys can sit on the connector's records: its own, and the pack, core and org keys every source
+    shares. Another connector's keys are left out, so their changes start no pass here."""
+    return (connector_id, ANY_SOURCE, ORG_SCOPE)
+
+
 def _connector_epochs(definitions: Iterable[AttributeDefinition], connector_id: str) -> dict[str, int]:
-    """The epochs of every key whose values can sit on the connector's records: its own, and the pack, core and org keys
-    every source shares. Another connector's keys are left out, so their changes start no pass here."""
-    scopes = (connector_id, ANY_SOURCE, ORG_SCOPE)
+    scopes = _scopes(connector_id)
     return {d.key: d.key_epoch for d in definitions if d.connector_id in scopes}
 
 
@@ -195,6 +213,7 @@ class RecordIndexProjector:
         page_size: int = PAGE_SIZE,
         concurrency: asyncio.Semaphore | None = None,
         clock_ms: Callable[[], int] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._graph = graph
         self._writer = writer
@@ -212,6 +231,10 @@ class RecordIndexProjector:
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         #: Per org, the deletion rows this process applied above the checkpoint, by row id, with their time.
         self._applied: dict[str, dict[str, int]] = {}
+        self._monotonic = monotonic
+        #: Per connector, the key epochs whose move this process is waiting out, and when it first saw them. Kept in the
+        #: process: a restart waits again, so a repair starts late, never early.
+        self._settling: dict[tuple[str, str], tuple[dict[str, int], float]] = {}
 
     async def _step(self, step: str, **ids: Any) -> None:  # noqa: ANN401
         if self._steps is not None:
@@ -221,8 +244,17 @@ class RecordIndexProjector:
         return self._locks.setdefault((org_id, connector_id), asyncio.Lock())
 
     async def _load_catalog(self, org_id: str, connector_id: str) -> _Catalog:
+        # Every scope: a record that moved here from another connector still carries that connector's keys.
         definitions = await self._catalog.load(org_id)
         return _Catalog({d.key: d for d in definitions}, _connector_epochs(definitions, connector_id))
+
+    async def _moved_catalog(self, org_id: str, connector_id: str, epochs: Mapping[str, int]) -> _Catalog | None:
+        """The catalog again when the connector's key epochs differ from ``epochs``, else None. A page asks twice, so
+        this reads the connector's three scopes only, not every connector's catalog of the org."""
+        definitions = await self._catalog.load_scopes(org_id, _scopes(connector_id))
+        if _connector_epochs(definitions, connector_id) == epochs:
+            return None
+        return await self._load_catalog(org_id, connector_id)
 
     # one connector -------------------------------------------------------------------------------------------------
 
@@ -246,9 +278,13 @@ class RecordIndexProjector:
             held = {}
         moved_keys = _moved_keys(held.get("key_epochs"), catalog.epochs)
         full = held.get("full")
-        needs_full = (held.get("watermark") is None or held.get("epoch") != epoch or bool(moved_keys)
-                      or (full is not None and not full.get("done")))
-        if needs_full:
+        pass_due = (held.get("watermark") is None or held.get("epoch") != epoch
+                    or (full is not None and not full.get("done")))
+        if moved_keys and not pass_due and await self._settling_on(org_id, connector_id, catalog, moved_keys, cid):
+            report = await self._feed(org_id, connector_id, epoch, catalog, held, cid)
+            report.mode = "settling"
+        elif pass_due or moved_keys:
+            self._settling.pop((org_id, connector_id), None)
             report = await self._full_pass(org_id, connector_id, epoch, catalog, held, moved_keys, cid)
         else:
             report = await self._feed(org_id, connector_id, epoch, catalog, held, cid)
@@ -259,6 +295,21 @@ class RecordIndexProjector:
                   superseded=report.superseded, rv_written=report.rv_written, moved=report.moved,
                   unfinished_pages=report.unfinished_pages, finished=report.finished)
         return report
+
+    async def _settling_on(self, org_id: str, connector_id: str, catalog: _Catalog, moved_keys: Sequence[str],
+                           cid: str) -> bool:
+        """True while the move is younger than ``CATALOG_SETTLE_S`` on this process's clock: a page another replica
+        checked before the change may still land, and a repair written before it would be overwritten by it. The keys
+        are marked stale at once; the feed keeps running with the current catalog. Another move restarts the wait."""
+        now = self._monotonic()
+        seen = self._settling.get((org_id, connector_id))
+        if seen is None or seen[0] != catalog.epochs:
+            seen = (dict(catalog.epochs), now)
+            self._settling[(org_id, connector_id)] = seen
+            await self._hold_coverage(org_id, connector_id, catalog, moved_keys, first=False)
+            log_event(logger, "record_index.project.settling", correlation_id=cid, connector_id=connector_id,
+                      store=self._store, moved_keys=len(moved_keys))
+        return now - seen[1] < CATALOG_SETTLE_S
 
     async def _full_pass(self, org_id: str, connector_id: str, epoch: int, catalog: _Catalog, held: dict[str, Any],
                          moved_keys: Sequence[str], cid: str) -> ProjectReport:
@@ -401,14 +452,22 @@ class RecordIndexProjector:
             # The page's own copy: a page beside it that finds the catalog changed replaces the shared one's epochs, and this
             # page would compare the reload with those instead of the ones it wrote with.
             snapshot = _Catalog(catalog.definitions, catalog.epochs)
-            for attempt in range(MAX_PAGE_REBUILDS + 1):
-                await self._write_page(org_id, connector_id, epoch, snapshot, rows, report,
-                                       repair=repair or attempt > 0, cid=cid)
-                fresh = await self._load_catalog(org_id, connector_id)
-                if fresh.epochs == snapshot.epochs:
-                    return
-                # A definition changed while the page was built: what it wrote may hold a value the key no longer
-                # admits (a key made row-only). Written again at the same fence with the new definitions.
+            wrote = False
+            for _ in range(MAX_PAGE_REBUILDS + 1):
+                try:
+                    await self._write_page(org_id, connector_id, epoch, snapshot, rows, report,
+                                           repair=repair or wrote, cid=cid)
+                except _CatalogMoved as moved:
+                    # Changed while the page was built: rebuilt before anything is written.
+                    fresh = moved.fresh
+                else:
+                    wrote = True
+                    moved = await self._moved_catalog(org_id, connector_id, snapshot.epochs)
+                    if moved is None:
+                        return
+                    fresh = moved
+                    # Changed while the page was written: what it wrote may hold a value the key no longer admits (a
+                    # key made row-only). Written again at the same fence with the new definitions.
                 report.rebuilt_pages += 1
                 snapshot = fresh
                 catalog.definitions, catalog.epochs = fresh.definitions, fresh.epochs
@@ -439,6 +498,10 @@ class RecordIndexProjector:
         if self._clock_ms() - read_at > MAX_WRITE_READ_AGE_S * 1000:
             raise PageNotFinished("the page's graph reads are too old to write")
         await self._org_writable(org_id)
+        # Right before the write: a page then writes with a catalog at most one read old, and lands within the
+        # writer's deadline of that read. The catalog settle rests on both.
+        if (fresh := await self._moved_catalog(org_id, connector_id, catalog.epochs)) is not None:
+            raise _CatalogMoved(fresh)
         outcome = await self._writer.upsert_attributes_fenced([p.document for p in projections],
                                                               insert_scope=self._insert_scope, repair=repair)
         report.written += len(outcome.written)
@@ -478,9 +541,18 @@ class RecordIndexProjector:
         return rows
 
     async def _write_resolved_values(self, org_id: str, rows: Sequence[Any]) -> list[str]:
+        # The same deadline as the index write: the catalog settle counts on the rv write ending within it too.
+        deadline = self._monotonic() + self._writer.capabilities().write_deadline_s
         for attempt in range(1, RV_WRITE_ATTEMPTS + 1):
             try:
-                return await self._graph.write_resolved_values(org_id, rows)
+                left = deadline - self._monotonic()
+                if left <= 0:
+                    raise PageNotFinished("the page's rv write ran past its deadline")
+                return await asyncio.wait_for(self._graph.write_resolved_values(org_id, rows), left)
+            except TimeoutError as exc:
+                raise PageNotFinished("the page's rv write ran past its deadline") from exc
+            except PageNotFinished:
+                raise
             except Exception as exc:
                 if attempt == RV_WRITE_ATTEMPTS or not is_write_conflict(exc):
                     raise

@@ -7,6 +7,7 @@ first, so a store that answers differently from this one is the one to fix.
 from __future__ import annotations
 
 import copy
+import time
 from typing import TYPE_CHECKING, Any
 
 from app.services.vector_db.record_index import (
@@ -28,15 +29,18 @@ from app.services.vector_db.record_index import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 
 class InMemoryIndexWriter(IndexWriterV2):
-    def __init__(self) -> None:
+    def __init__(self, *, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._docs: dict[tuple[str, str], dict[str, Any]] = {}
+        self._monotonic = monotonic
+        #: A test's hold inside a call, after its reads and before its writes land.
+        self.pause: Callable[[], Awaitable[None]] | None = None
 
     def capabilities(self) -> WriterCapabilities:
-        return WriterCapabilities(serves_readers=False, conditional_upsert=True)
+        return WriterCapabilities(serves_readers=False, conditional_upsert=True, write_deadline_s=self.write_deadline_s)
 
     async def ensure_collection(self) -> StartupCheck:
         return StartupCheck(ok=True)
@@ -44,6 +48,7 @@ class InMemoryIndexWriter(IndexWriterV2):
     async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], *, insert_scope: InsertScope,
                                        repair: bool = False) -> FencedWriteOutcome:
         out = FencedWriteOutcome()
+        started = self._monotonic()
         docs = latest_per_record(docs)
         absent = [d for d in docs if self._inserts(d)]
         scopes: dict[str, Mapping[str, Any]] = {}
@@ -53,6 +58,11 @@ class InMemoryIndexWriter(IndexWriterV2):
         for (org_id, connector_id), ids in by_connector.items():
             scopes.update({f"{org_id}\x00{rid}": part
                            for rid, part in (await insert_scope(org_id, connector_id, ids)).items()})
+        if self.pause is not None:
+            await self.pause()
+        if self._monotonic() - started > self.write_deadline_s:
+            out.unproven.update(d.record_id for d in docs)
+            return out
         for d in docs:
             stored = self._docs.get((d.org_id, d.record_id))
             if stored is None or self._inserts(d):

@@ -4,6 +4,7 @@ in-memory graph of ``tests/support/projection_graph.py`` and the reference write
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 from dataclasses import dataclass, field, replace
@@ -14,6 +15,7 @@ import pytest
 from app.core.org_context import bound_org_id, current_or_system
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.attributes import coverage as coverage_module
+from app.modules.attributes.catalog_store import V1_ROOT, GenerationalCatalogStore
 from app.modules.attributes.coverage import BUILDING, INDEXED, STALE, CoverageStore
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.record_index import projector as projector_module
@@ -47,6 +49,12 @@ if TYPE_CHECKING:
 ORG, CONN, STORE = "org-1", "conn-a", "memory"
 
 
+@pytest.fixture(autouse=True)
+def _no_catalog_settle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests here are about what a repair writes, not when it starts; the settle's own tests set it back."""
+    monkeypatch.setattr(projector_module, "CATALOG_SETTLE_S", 0.0)
+
+
 def _def(field_id: str, **kw: Any) -> AttributeDefinition:  # noqa: ANN401
     return AttributeDefinition(key=f"{CONN}/{field_id}", label=field_id, type=AttributeType.KEYWORD,
                                connector_name="JIRA", connector_id=CONN, **kw)
@@ -64,6 +72,10 @@ class Catalog:
     async def load(self, org_id: str) -> list[AttributeDefinition]:
         self.loads += 1
         return list(self.definitions)
+
+    async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]:
+        self.loads += 1
+        return [d for d in self.definitions if d.connector_id in scopes]
 
     def flip(self, key: str, **changes: Any) -> None:  # noqa: ANN401
         self.definitions = [replace(d, **changes, key_epoch=d.key_epoch + 1) if d.key == key else d
@@ -113,7 +125,7 @@ class CountingWriter(InMemoryIndexWriter):
         self.startup = StartupCheck(ok=True)
 
     def capabilities(self) -> WriterCapabilities:
-        return WriterCapabilities(serves_readers=self.reader)
+        return WriterCapabilities(serves_readers=self.reader, write_deadline_s=self.write_deadline_s)
 
     async def ensure_collection(self) -> StartupCheck:
         self.ensured += 1
@@ -1187,3 +1199,150 @@ async def test_the_sweep_resumes_from_its_cursor(monkeypatch: pytest.MonkeyPatch
     assert listed == [None, "r2", "r5"]
     assert (await _docs(writer, "r5"))["r5"]["tombstone"] is True
     assert (await state.load_deletions(ORG, STORE))["gap"] is None
+
+
+# ---- the catalog settle and the write deadline ----------------------------------------------------------------------
+
+
+async def test_a_stale_repair_write_from_a_replica_that_dies_is_repaired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two replicas, no lease. A checks the catalog, then is held inside its write while the key turns row-only; B sees
+    the move. A's write and its rv land after B's run, and A dies before it checks again. The repair B starts only after
+    the settle is the last write, so no document and no rv keeps the key."""
+    monkeypatch.setattr(projector_module, "CATALOG_SETTLE_S", 180.0)
+    coverage = Coverage({TEAM.key: INDEXED})
+    graph, writer, state, catalog = ProjectionGraph(ORG), CountingWriter(), InMemoryProjectorState(), Catalog(TEAM, SEVERITY)
+    mono = [0.0]
+    in_write, release, a_wrote = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def held_once() -> None:
+        writer.pause = None
+        in_write.set()
+        await release.wait()
+
+    async def a_dies_after_its_writes(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "rv.written":
+            a_wrote.set()
+            await asyncio.Event().wait()
+
+    def replica(steps: Any = None) -> RecordIndexProjector:  # noqa: ANN401
+        return RecordIndexProjector(graph, writer, state, catalog, store=STORE, coverage=coverage, steps=steps,
+                                    page_size=3, clock_ms=lambda: graph.now_ms, monotonic=lambda: mono[0])
+
+    a, b = replica(a_dies_after_its_writes), replica()
+    graph.put("r1", CONN, **_claims("secret"))
+    await b.run_connector(ORG, CONN)
+    graph.put("r1", CONN, **_claims("secret-2"))
+    writer.pause = held_once
+    a_run = asyncio.create_task(a.run_connector(ORG, CONN))
+    await asyncio.wait_for(in_write.wait(), 5)
+    catalog.flip(TEAM.key, row_only=True)
+
+    report = await b.run_connector(ORG, CONN)
+    assert report.mode == "settling" and coverage.held[TEAM.key] == STALE
+
+    release.set()
+    await asyncio.wait_for(a_wrote.wait(), 5)
+    a_run.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await a_run
+    assert TEAM.key in str(graph.rv["r1"]), "A's late rv write landed"
+
+    mono[0] += 179.0
+    assert (await b.run_connector(ORG, CONN)).mode == "settling"
+    mono[0] += 1.0
+    report = await b.run_connector(ORG, CONN)
+    assert report.mode == "repair" and report.finished
+    assert TEAM.key not in str((await _docs(writer, "r1"))["r1"]) and TEAM.key not in str(graph.rv["r1"])
+    assert coverage.held[TEAM.key] == INDEXED
+
+
+async def test_a_second_move_during_the_settle_waits_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projector_module, "CATALOG_SETTLE_S", 180.0)
+    mono = [0.0]
+    graph, writer, state, catalog = ProjectionGraph(ORG), CountingWriter(), InMemoryProjectorState(), Catalog(TEAM, SEVERITY)
+    projector = RecordIndexProjector(graph, writer, state, catalog, store=STORE, page_size=3,
+                                     clock_ms=lambda: graph.now_ms, monotonic=lambda: mono[0])
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    catalog.flip(TEAM.key, label="Team")
+    assert (await projector.run_connector(ORG, CONN)).mode == "settling"
+    mono[0] += 100.0
+    catalog.flip(SEVERITY.key, label="Severity")
+    assert (await projector.run_connector(ORG, CONN)).mode == "settling"
+    mono[0] += 100.0
+    assert (await projector.run_connector(ORG, CONN)).mode == "settling", "the wait starts again at the second move"
+    mono[0] += 80.0
+    assert (await projector.run_connector(ORG, CONN)).mode == "repair"
+
+
+async def test_a_page_rebuilds_before_writing_when_the_catalog_moved_since_the_run_began() -> None:
+    flipped: dict[str, bool] = {}
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.read" and not flipped:
+            flipped["on"] = True
+            catalog.flip(TEAM.key, row_only=True)
+
+    graph, writer, _, catalog, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("secret"))
+    report = await projector.run_connector(ORG, CONN)
+    assert report.rebuilt_pages == 1
+    assert writer.written and all(TEAM.key not in str(d.attributes) for d in writer.written), \
+        "the page built with the old catalog was never sent"
+    assert TEAM.key not in str(graph.rv["r1"])
+
+
+class _ReadLog(InMemoryConfigService):
+    def __init__(self) -> None:
+        super().__init__()
+        self.read: list[str] = []
+        self.listed: list[str] = []
+
+    async def get_config(self, key: str, default: Any = None, use_cache: bool = True, **kw: Any) -> Any:  # noqa: ANN401
+        self.read.append(key)
+        return await super().get_config(key, default, use_cache, **kw)
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        self.listed.append(directory)
+        return await super().list_keys_in_directory(directory)
+
+
+async def test_the_page_checks_read_three_scopes_however_many_connectors_the_org_has() -> None:
+    config = _ReadLog()
+    catalog = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    await catalog.save_scope(ORG, CONN, [TEAM, SEVERITY])
+    for i in range(20):
+        other = f"conn-{i:02d}"
+        await catalog.save_scope(ORG, other, [replace(TEAM, key=f"{other}/team", connector_id=other)])
+    graph, writer = ProjectionGraph(ORG), CountingWriter()
+
+    async def after_the_run_began(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.read":
+            config.read.clear()
+            config.listed.clear()
+
+    projector = RecordIndexProjector(graph, writer, InMemoryProjectorState(), catalog, store=STORE,
+                                     steps=after_the_run_began, clock_ms=lambda: graph.now_ms)
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    own = tuple(prefix for scope in (CONN, "any", "@org")
+                for prefix in (f"/services/attributeCatalog/v2/{ORG}/{scope}/", f"{V1_ROOT}/{ORG}/{scope}/"))
+    catalog_reads = [k for k in config.read if k.startswith("/services/attributeCatalog/")]
+    assert catalog_reads and all(k.startswith(own) for k in catalog_reads), catalog_reads
+    assert all(d.startswith(own) for d in config.listed if d.startswith("/services/attributeCatalog/")), config.listed
+    assert TEAM.key in str((await _docs(writer, "r1"))["r1"])
+
+
+async def test_an_rv_write_past_its_deadline_leaves_the_page_unfinished() -> None:
+    graph, writer, _, _, projector = _rig()
+    writer.write_deadline_s = 0.05
+    real = graph.write_resolved_values
+
+    async def slow(org_id: str, rows: Any) -> list[str]:  # noqa: ANN401
+        await asyncio.sleep(1.0)
+        return await real(org_id, rows)
+
+    graph.write_resolved_values = slow  # type: ignore[method-assign]
+    graph.put("r1", CONN, **_claims("a"))
+    report = await projector.run_connector(ORG, CONN)
+    assert report.unfinished_pages == 1 and not report.finished
