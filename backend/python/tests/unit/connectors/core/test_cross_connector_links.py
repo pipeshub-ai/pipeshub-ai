@@ -35,6 +35,7 @@ from app.models.entities import (
     RecordType,
     RelatedExternalRecord,
 )
+from tests.support.log_capture import failure_line
 
 JIRA = "https://acme.atlassian.net/browse/PA-1718"
 PAGE = "https://acme.atlassian.net/wiki/spaces/ENG/pages/4242/Release+plan"
@@ -197,4 +198,4 @@ async def test_phase_two_never_fails_the_save_that_owes_it(caplog: pytest.LogCap
     with caplog.at_level(logging.DEBUG, logger="link-phase2-test"):
         await LinkRunner(provider, logging.getLogger("link-phase2-test")).run(work, trigger="save")
 
-    assert [r.getMessage() for r in caplog.records] == ["link_phase2.deferred"]
+    failure_line(caplog.records, "link_phase2.deferred", "internal", logging.ERROR, "store down", handler="run")

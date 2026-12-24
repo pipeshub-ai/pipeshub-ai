@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from app.connectors.core.base.data_processor.link_phase2 import LinkWork
 from app.connectors.core.base.data_processor.record_refs import (
     SYNC_PART,
+    RecordKeys,
     keys_digest,
     keys_of,
     references_of,
@@ -73,27 +74,43 @@ def prepare_record_links(record: Record, existing: Record | None, *, reads_links
     stored_refs = existing.link_refs_digest if existing is not None else None
     record.link_keys_digest = record.link_refs_digest = None
     facts = _PENDING_LINK_FACTS.get()
-    if facts is None or record.is_placeholder:
+    if facts is None:
+        return
+    # A placeholder lives at no key: one that never had keys owes nothing, and a record turned into one leaves its keys.
+    if record.is_placeholder and stored_keys is None:
         return
     org_id = facts.org_id
     keys = keys_of(org_id, record)
     new_keys = keys_digest(keys)
+    # Compared with what is stored, not with what an earlier save in this transaction queued: a later save of the
+    # same record that puts the stored value back drops the queued write.
     if new_keys != stored_keys:
-        facts.attach[record.id] = {
-            "id": record.id, "keys": [k.as_row() for k in keys.keys], "dependent": keys.dependent,
-            "origin": keys.origin, "digest": new_keys,
-        }
-    if reads_links and record.related_external_records is not None:
-        refs = references_of(org_id, record.related_external_records)
-        new_refs = refs_digest(refs)
-        # A record saved before link keys existed has address-matched edges and no stored reference: its first save that
-        # reads its links owes a materialise even with no reference, which owns those edges from then on.
-        legacy = existing is not None and stored_refs is None
-        if new_refs != stored_refs:
-            facts.refs[record.id] = {
-                "id": record.id, "part": SYNC_PART, "refs": [r.as_row() for r in refs], "ensureState": legacy,
-                "digest": new_refs,
-            }
+        facts.attach[record.id] = _attach_row(record.id, keys, new_keys)
+    else:
+        facts.attach.pop(record.id, None)
+    if record.is_placeholder or not reads_links or record.related_external_records is None:
+        return
+    refs = references_of(org_id, record.related_external_records)
+    new_refs = refs_digest(refs)
+    # A record saved before link keys existed has address-matched edges and no stored reference: its first save that
+    # reads its links owes a materialise even with no reference, which owns those edges from then on.
+    legacy = existing is not None and stored_refs is None
+    if new_refs == stored_refs:
+        facts.refs.pop(record.id, None)
+        return
+    facts.refs[record.id] = {
+        "id": record.id, "part": SYNC_PART, "refs": [r.as_row() for r in refs], "ensureState": legacy,
+        "digest": new_refs,
+    }
+    # The holder's link state may be created by this reference write: the key write after it gives the state the
+    # record's origin, which a bare-key reference is resolved against, even when the record's keys did not change.
+    if keys.origin is not None and record.id not in facts.attach:
+        facts.attach[record.id] = _attach_row(record.id, keys, new_keys)
+
+
+def _attach_row(record_id: str, keys: RecordKeys, digest: str) -> dict:
+    return {"id": record_id, "keys": [k.as_row() for k in keys.keys], "dependent": keys.dependent,
+            "origin": keys.origin, "digest": digest}
 
 
 async def flush_link_facts(facts: PendingLinkFacts, tx_store: object) -> LinkWork:

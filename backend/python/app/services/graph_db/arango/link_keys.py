@@ -17,7 +17,12 @@ import random
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from app.services.graph_db.common.link_marks import note_tokened_keys
+from app.services.graph_db.common.link_marks import (
+    LINK_BACKFILL_HOLDER_URLS,
+    OwedLinkHolder,
+    OwedLinkKey,
+    note_tokened_keys,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -147,9 +152,20 @@ class ArangoLinkKeysMixin:
         if not rows:
             return []
         rows = sorted(rows, key=lambda r: r["id"])
-        keys = sorted({ref["key"] for row in rows for ref in row["refs"]})
 
         async def body(txn: str) -> list[str]:
+            nonlocal rows
+            if any(row.get("expect") is not None for row in rows):
+                # Read in the transaction's snapshot: a save that commits after it conflicts with the writes below.
+                current = set(await self._aql(f"""
+                    FOR row IN @rows
+                        LET r = DOCUMENT('{RECORDS}', row.id)
+                        FILTER r != null AND r.orgId == @org
+                        FILTER row.expect == null OR NOT_NULL(r.linkRefsDigest, '') == NOT_NULL(row.expect.digest, '')
+                        RETURN row.id
+                    """, {"rows": [{"id": r["id"], "expect": r.get("expect")} for r in rows], "org": org_id}, txn))
+                rows = [row for row in rows if row["id"] in current]
+            keys = sorted({ref["key"] for row in rows for ref in row["refs"]})
             await self._aql(f"""
                 FOR k IN @keys
                     INSERT {{_key: k, orgId: @org}} INTO {LINK_KEYS} OPTIONS {{overwriteMode: "ignore"}}
@@ -203,6 +219,7 @@ class ArangoLinkKeysMixin:
                 FOR row IN @rows
                     LET r = DOCUMENT('{RECORDS}', row.id)
                     FILTER r != null AND r.orgId == @org
+                    FILTER row.expect == null OR NOT_NULL(r.linkKeysDigest, '') == NOT_NULL(row.expect.digest, '')
                     LET kind = {_eligible("r")} ? 'LIVES_AT'
                         : (r.isDeleted == true AND r.isPlaceholder != true ? 'LIVED_AT' : null)
                     LET wanted = kind == null ? [] : row.keys
@@ -297,19 +314,32 @@ class ArangoLinkKeysMixin:
                     LET wanted = (
                         FOR ref IN {LINK_REFS}
                             FILTER ref._from == h AND ref.kind == 'REFERS_TO'
-                            LET rows = (
+                            // Three bounded lookups, as on the other stores: a key can have any number of targets.
+                            LET first = FIRST(
                                 FOR l IN {LINK_REFS}
                                     FILTER l._to == ref._to AND l.kind == 'LIVES_AT'
                                     LET t = DOCUMENT(l._from)
                                     FILTER t != null AND t.orgId == @org AND {_eligible("t")}
-                                    SORT l.dependent == true, t._key
-                                    RETURN {{id: t._key, origin: l.origin, dependent: l.dependent == true}}
-                            )
-                            LET free = (FOR x IN rows FILTER NOT x.dependent RETURN x)
-                            LET own = FIRST(FOR x IN free FILTER st.origin != null AND x.origin == st.origin RETURN x.id)
+                                    SORT l.dependent == true, t._key LIMIT 1
+                                    RETURN t._key)
+                            LET own = st.origin == null ? null : FIRST(
+                                FOR l IN {LINK_REFS}
+                                    FILTER l._to == ref._to AND l.kind == 'LIVES_AT' AND l.dependent != true
+                                        AND l.origin == st.origin
+                                    LET t = DOCUMENT(l._from)
+                                    FILTER t != null AND t.orgId == @org AND {_eligible("t")}
+                                    SORT t._key LIMIT 1
+                                    RETURN t._key)
+                            LET free = (
+                                FOR l IN {LINK_REFS}
+                                    FILTER l._to == ref._to AND l.kind == 'LIVES_AT' AND l.dependent != true
+                                    LET t = DOCUMENT(l._from)
+                                    FILTER t != null AND t.orgId == @org AND {_eligible("t")}
+                                    SORT t._key LIMIT 2
+                                    RETURN t._key)
                             LET best = ref.matchedBy == 'key'
-                                ? (own != null ? own : (LENGTH(free) == 1 ? free[0].id : null))
-                                : FIRST(rows).id
+                                ? (own != null ? own : (LENGTH(free) == 1 ? free[0] : null))
+                                : first
                             FILTER best != null AND best != g.id
                             COLLECT target = best, relation = ref.relation INTO by
                             RETURN {{target, relation, matchedBy: MIN(by[*].ref.matchedBy)}}
@@ -404,19 +434,21 @@ class ArangoLinkKeysMixin:
 
         return await self._link_unit(body, transaction)
 
-    async def owed_link_holders(self, before_ms: int, limit: int) -> list[dict]:
-        return await self._aql(f"""
+    async def owed_link_holders(self, before_ms: int, limit: int) -> list[OwedLinkHolder]:
+        rows = await self._aql(f"""
             FOR s IN {LINK_STATES} FILTER s.workAt != null AND s.workAt <= @before AND s.work != null
                 SORT s.workAt, s._key LIMIT @limit
-                RETURN {{orgId: s.orgId, id: s._key, work: s.work}}
+                RETURN [s.orgId, s._key, s.work, s.workAt]
             """, {"before": before_ms, "limit": limit}, None)
+        return [OwedLinkHolder.of(*row) for row in rows]
 
-    async def owed_link_keys(self, before_ms: int, limit: int) -> list[dict]:
-        return await self._aql(f"""
+    async def owed_link_keys(self, before_ms: int, limit: int) -> list[OwedLinkKey]:
+        rows = await self._aql(f"""
             FOR k IN {LINK_KEYS} FILTER k.token != null AND ((k.tokenAt != null AND k.tokenAt <= @before) OR k.cursor != null)
                 SORT k.tokenAt, k._key LIMIT @limit
-                RETURN {{orgId: k.orgId, key: k._key, token: k.token, cursor: k.cursor}}
+                RETURN [k.orgId, k._key, k.token, k.cursor, k.tokenAt]
             """, {"before": before_ms, "limit": limit}, None)
+        return [OwedLinkKey.of(*row) for row in rows]
 
     async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:
         return await self._aql(f"""
@@ -426,8 +458,13 @@ class ArangoLinkKeysMixin:
                     FOR e IN nodeRelations FILTER e._to == r._id AND e.relationshipType == 'PARENT_CHILD'
                         LET h = DOCUMENT(e._from) FILTER h != null AND h.orgId == @org
                         SORT h._key LIMIT 1 RETURN h) : null
+                LET holderUrls = holder != null AND holder.linkRefsDigest == null ? (
+                    FOR c IN nodeRelations FILTER c._from == holder._id AND c.relationshipType == 'PARENT_CHILD'
+                        LET l = DOCUMENT(c._to)
+                        FILTER l != null AND l.recordType == 'LINK' AND l.orgId == @org AND l.webUrl != null
+                        SORT l._key LIMIT @holder_urls RETURN l.webUrl) : []
                 RETURN {{id: r._key, webUrl: r.webUrl, recordType: r.recordType, isDependentNode: r.isDependentNode,
                          isPlaceholder: r.isPlaceholder, isDeleted: r.isDeleted, linkKeysDigest: r.linkKeysDigest,
                          linkRefsDigest: r.linkRefsDigest, holderId: holder._key,
-                         holderRefsDigest: holder.linkRefsDigest}}
-            """, {"org": org_id, "after": after, "limit": limit}, None)
+                         holderRefsDigest: holder.linkRefsDigest, holderUrls}}
+            """, {"org": org_id, "after": after, "limit": limit, "holder_urls": LINK_BACKFILL_HOLDER_URLS}, None)

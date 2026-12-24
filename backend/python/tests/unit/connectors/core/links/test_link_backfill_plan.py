@@ -57,11 +57,15 @@ def _rows() -> list[dict]:
         {"id": "r100", "webUrl": URLS[0], "recordType": RecordType.TICKET.value, "isPlaceholder": True},
         {"id": "r101", "webUrl": URLS[1], "recordType": RecordType.CONFLUENCE_PAGE.value, "isDependentNode": True},
         {"id": "r102", "webUrl": None, "recordType": RecordType.FILE.value},
-        {"id": "r103", "webUrl": URLS[3], "recordType": RecordType.LINK.value, "holderId": "h1"},
-        {"id": "r104", "webUrl": URLS[0], "recordType": RecordType.LINK.value, "holderId": "h1"},
+        # The store gives each LINK row all its holder's children's addresses while the holder has no references.
+        {"id": "r103", "webUrl": URLS[3], "recordType": RecordType.LINK.value, "holderId": "h1",
+         "holderUrls": [URLS[3], URLS[0]]},
+        {"id": "r104", "webUrl": URLS[0], "recordType": RecordType.LINK.value, "holderId": "h1",
+         "holderUrls": [URLS[3], URLS[0]]},
         {"id": "r105", "webUrl": URLS[5], "recordType": RecordType.LINK.value, "holderId": "h2",
-         "holderRefsDigest": "already-referenced"},
-        {"id": "r106", "webUrl": URLS[4], "recordType": RecordType.LINK.value, "holderId": "h3"},
+         "holderRefsDigest": "already-referenced", "holderUrls": []},
+        {"id": "r106", "webUrl": URLS[4], "recordType": RecordType.LINK.value, "holderId": "h3",
+         "holderUrls": [URLS[4]]},
     ]
     # A row whose stored digest is current owes nothing.
     current = keys_digest(keys_at(ORG, URLS[1], RecordType.CONFLUENCE_PAGE.value))
@@ -89,7 +93,7 @@ def _plan_through_records(org_id: str, rows: list[dict]) -> tuple[list[dict], li
         digest = keys_digest(keys)
         if digest != row.get("linkKeysDigest"):
             attach.append({"id": record.id, "keys": [k.as_row() for k in keys.keys], "dependent": keys.dependent,
-                           "origin": keys.origin, "digest": digest})
+                           "origin": keys.origin, "digest": digest, "expect": {"digest": row.get("linkKeysDigest")}})
     for holder_id, urls in holders.items():
         if holder_digest.get(holder_id) is not None:
             continue
@@ -97,7 +101,7 @@ def _plan_through_records(org_id: str, rows: list[dict]) -> tuple[list[dict], li
             RelatedExternalRecord(external_record_id=u, record_type=RecordType.WEBPAGE, weburl=u) for u in urls
         ], count_generic=False)
         refs.append({"id": holder_id, "part": SYNC_PART, "refs": [r.as_row() for r in found], "ensureState": True,
-                     "digest": refs_digest(found)})
+                     "digest": refs_digest(found), "expect": {"digest": None}})
     return attach, refs
 
 
@@ -137,6 +141,32 @@ def test_plan_matches_the_rows_built_through_record_models() -> None:
     assert plan.refs == refs
     assert {r["id"] for r in plan.refs} == {"h1", "h3"}
     assert "r107" not in {r["id"] for r in plan.attach}
+
+
+def test_a_holder_whose_children_span_pages_gets_all_their_references_on_the_first() -> None:
+    """The children of one holder fall on different pages of the org's records (paged by id, not by holder). Its
+    references are written once, so the first page that names it must carry every child's address."""
+    both = [URLS[0], URLS[3]]
+    first = plan_backfill_page(ORG, [
+        {"id": "a1", "webUrl": URLS[0], "recordType": RecordType.LINK.value, "holderId": "msg", "holderUrls": both},
+    ])
+    found = record_refs.address_references(ORG, both, RecordRelations.LINKED_TO.value, count_generic=False)
+    assert [r["refs"] for r in first.refs] == [[r.as_row() for r in found]]
+    assert len(found) == 2
+    # The next page: the holder now has its references, and its other child plans nothing.
+    second = plan_backfill_page(ORG, [
+        {"id": "z9", "webUrl": URLS[3], "recordType": RecordType.LINK.value, "holderId": "msg",
+         "holderRefsDigest": first.refs[0]["digest"], "holderUrls": []},
+    ])
+    assert second.refs == []
+
+
+def test_every_backfill_write_names_the_digest_it_was_planned_from() -> None:
+    """A save between the page read and the write wins: the store skips a row whose digest moved."""
+    plan = plan_backfill_page(ORG, _rows())
+    assert plan.attach and all("expect" in row for row in plan.attach)
+    assert {row["id"]: row["expect"] for row in plan.attach}["r000"] == {"digest": None}
+    assert plan.refs and all(row["expect"] == {"digest": None} for row in plan.refs)
 
 
 def test_address_references_match_references_of_for_addresses() -> None:

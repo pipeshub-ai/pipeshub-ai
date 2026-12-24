@@ -38,6 +38,7 @@ from app.exceptions.graph_db_exceptions import (
 )
 from app.models.entities import Person
 from app.services.graph_db.capture.runtime import install_capture
+from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
 )
@@ -4265,6 +4266,10 @@ class IGraphDBProvider(ABC):
         object when it has a reference or ``ensureState`` is set, and sets its ``work`` to ``token`` and ``workAt`` to
         ``now_ms``. Reads no other record's link facts.
 
+        A row with ``"expect": {"digest": d}`` (a writer that planned from rows read before its transaction, such as
+        the backfill) is written only while the record's ``linkRefsDigest`` is still ``d`` (None: unset), checked under
+        the record's write lock; otherwise it is skipped whole, and a newer save's facts stay.
+
         Returns the holder ids whose work was set. Raises on a failure."""
 
     @abstractmethod
@@ -4280,6 +4285,8 @@ class IGraphDBProvider(ABC):
         placeholder or ``LINK`` record gets none. Sets ``token`` on every key whose ``LIVES_AT`` it adds, removes or
         changes (``dependent``, ``origin``), and clears that key's cursor. Writes ``origin`` on the record's link state
         object when it has one, and sets its ``work`` to ``token`` when its keys or origin changed.
+        A row with ``"expect": {"digest": d}`` is written only while the record's ``linkKeysDigest`` is still ``d``,
+        as for ``replace_record_refs``.
 
         Returns ``{"keys": [...], "holders": [...]}``: the keys given a token and the holders given work."""
 
@@ -4330,20 +4337,22 @@ class IGraphDBProvider(ABC):
         ``token``. Returns whether it wrote."""
 
     @abstractmethod
-    async def owed_link_holders(self, before_ms: int, limit: int) -> list[dict]:
-        """Across orgs, the oldest holders with work set before ``before_ms``: ``[{"orgId", "id", "work"}]``, by
-        ``workAt`` then id. For the reconciler, which repairs each inside its org."""
+    async def owed_link_holders(self, before_ms: int, limit: int) -> list[OwedLinkHolder]:
+        """Across orgs, the oldest holders with work set before ``before_ms``, by ``workAt`` then id. For the
+        reconciler, which repairs each inside its org."""
 
     @abstractmethod
-    async def owed_link_keys(self, before_ms: int, limit: int) -> list[dict]:
-        """Across orgs, the oldest keys with a token set before ``before_ms`` or with a cursor (any age):
-        ``[{"orgId", "key", "token", "cursor"}]``, by ``tokenAt`` then key."""
+    async def owed_link_keys(self, before_ms: int, limit: int) -> list[OwedLinkKey]:
+        """Across orgs, the oldest keys with a token set before ``before_ms`` or with a cursor (any age), by
+        ``tokenAt`` then key."""
 
     @abstractmethod
     async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:
         """One page of the org's records by id, for the link backfill: ``id``, ``webUrl``, ``recordType``,
         ``isDependentNode``, ``isPlaceholder``, ``isDeleted``, ``linkKeysDigest``, ``linkRefsDigest`` and, for a
-        ``LINK`` record, ``holderId`` (its parent record)."""
+        ``LINK`` record, ``holderId`` (its parent record), ``holderRefsDigest`` and, while that is unset,
+        ``holderUrls``: the addresses of all the holder's ``LINK`` children, by id, up to
+        ``LINK_BACKFILL_HOLDER_URLS``, whichever page they fall on."""
 
     @abstractmethod
     async def get_records_by_parent(

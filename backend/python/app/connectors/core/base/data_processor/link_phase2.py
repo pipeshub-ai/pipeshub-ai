@@ -104,6 +104,14 @@ def current_link_work() -> LinkWork | None:
     return _PENDING_LINK_WORK.get()
 
 
+@dataclass(frozen=True)
+class ProbeResult:
+    """How a key probe ended: whether it read the last page, and how many pages it read."""
+
+    finished: bool
+    pages: int
+
+
 class LinkPhase2InTransaction(RuntimeError):
     """Phase 2 was started inside an open transaction: its reads could miss a fact committed beside it."""
 
@@ -140,9 +148,9 @@ class LinkRunner:
         link_events.emit(link_events.MATERIALISE_DONE, trigger=trigger, outcome=outcome)
         return result or {}
 
-    async def probe(self, org_id: str, key: str, *, max_pages: int | None, deadline: float | None, trigger: str) -> bool:
-        """Materialise every referrer of ``key``. Returns whether the probe reached the last page; a probe stopped
-        early leaves the key's token (and, past ``max_pages``, its cursor) for the ``key`` lane."""
+    async def probe(self, org_id: str, key: str, *, max_pages: int | None, deadline: float | None, trigger: str) -> ProbeResult:
+        """Materialise every referrer of ``key``. A probe stopped early leaves the key's token (and, past
+        ``max_pages``, its cursor) for the ``key`` lane."""
         state = (await self.provider.link_key_states(org_id, [key])).get(key) or {}
         token, after = state.get("token"), state.get("cursor")
         pages = 0
@@ -158,10 +166,10 @@ class LinkRunner:
             if last:
                 await seam("before_clear")
                 await self.provider.finish_key_probe(org_id, key, token, None)
-                return True
+                return ProbeResult(finished=True, pages=pages)
             if (max_pages is not None and pages >= max_pages) or (deadline is not None and self.clock() >= deadline):
                 await self.provider.finish_key_probe(org_id, key, token, after)
-                return False
+                return ProbeResult(finished=False, pages=pages)
 
     async def run(self, work: LinkWork, *, trigger: str, connector_id: str | None = None) -> None:
         """Inline phase 2 after a commit: never raises (but cancellation), never runs inside a transaction, stops at

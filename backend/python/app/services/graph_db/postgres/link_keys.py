@@ -16,7 +16,12 @@ import uuid
 from typing import TYPE_CHECKING
 
 from app.core.org_context import system
-from app.services.graph_db.common.link_marks import note_tokened_keys
+from app.services.graph_db.common.link_marks import (
+    LINK_BACKFILL_HOLDER_URLS,
+    OwedLinkHolder,
+    OwedLinkKey,
+    note_tokened_keys,
+)
 from app.services.graph_db.postgres.base import _doc, _j
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -109,11 +114,15 @@ class LinkKeysMixin:
 
         async def body(tx: Tx) -> list[str]:
             await _ensure_keys(tx, org_id, [e["key"] for e in edges])
+            # A row that names the digest it expects is written only while the record still holds it: the UPDATE
+            # re-reads a row a concurrent save changed once that save's lock is released.
             stored = await tx.fetch("""/* pipeshub:graph.link_refs_digest */ UPDATE graph.nodes n
                 SET doc = n.doc || jsonb_build_object('linkRefsDigest', x.digest)
-                FROM jsonb_to_recordset($2::jsonb) AS x(id text, digest text)
-                WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = x.id RETURNING n.id""",
-                org_id, _j([{"id": r["id"], "digest": r["digest"]} for r in rows]))
+                FROM jsonb_to_recordset($2::jsonb) AS x(id text, digest text, conditional boolean, expect text)
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = x.id
+                  AND (NOT x.conditional OR (n.doc->>'linkRefsDigest') IS NOT DISTINCT FROM x.expect) RETURNING n.id""",
+                org_id, _j([{"id": r["id"], "digest": r["digest"], "conditional": r.get("expect") is not None,
+                             "expect": (r.get("expect") or {}).get("digest")} for r in rows]))
             present = {r["id"] for r in stored}
             await tx.execute("""/* pipeshub:graph.link_refs_clear */ DELETE FROM graph.edges e
                 USING jsonb_to_recordset($2::jsonb) AS x(id text, part text)
@@ -149,13 +158,14 @@ class LinkKeysMixin:
 
         async def body(tx: Tx) -> dict[str, list[str]]:
             # The kind is read from the stored record under its row lock: a soft delete of it waits for this unit.
-            stored = await tx.fetch("""/* pipeshub:graph.link_attach_read */ SELECT n.id,
+            stored = await tx.fetch("""/* pipeshub:graph.link_attach_read */ SELECT n.id, n.doc->>'linkKeysDigest' AS digest,
                     CASE WHEN (coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb AND coalesce(n.doc->'isPlaceholder', 'false'::jsonb) <> 'true'::jsonb AND coalesce(n.doc->>'recordType', '') <> 'LINK') THEN 'LIVES_AT'
                          WHEN n.doc->'isDeleted' = 'true'::jsonb AND coalesce(n.doc->'isPlaceholder', 'false'::jsonb) <> 'true'::jsonb THEN 'LIVED_AT'
                     END AS kind
                 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
                 ORDER BY n.id FOR UPDATE""", org_id, [r["id"] for r in rows])
-            kinds = {r["id"]: r["kind"] for r in stored}
+            expected = {r["id"]: r["expect"].get("digest") for r in rows if r.get("expect") is not None}
+            kinds = {r["id"]: r["kind"] for r in stored if r["id"] not in expected or r["digest"] == expected[r["id"]]}
             have_rows = await tx.fetch("""/* pipeshub:graph.link_attach_have */ SELECT e.from_id, e.to_id, e.doc FROM graph.edges e
                 WHERE e.org_id = $1 AND e.coll = 'linkRefs' AND e.from_coll = 'records' AND e.from_id = ANY($2::text[]) AND e.ekey = 'at'""",
                 org_id, list(kinds))
@@ -344,17 +354,17 @@ class LinkKeysMixin:
 
         return await self._q(body, transaction, write=True)
 
-    async def owed_link_holders(self, before_ms: int, limit: int) -> list[dict]:
+    async def owed_link_holders(self, before_ms: int, limit: int) -> list[OwedLinkHolder]:
         rows = await self._system_owed(
-            "/* pipeshub:graph.system_owed_link_states */ SELECT org_id, node_id, work FROM graph.system_owed_link_states($1::jsonb, $2)",
+            "/* pipeshub:graph.system_owed_link_states */ SELECT org_id, node_id, work, at_ms FROM graph.system_owed_link_states($1::jsonb, $2)",
             before_ms, limit)
-        return [{"orgId": r["org_id"], "id": r["node_id"], "work": r["work"]} for r in rows]
+        return [OwedLinkHolder.of(*row) for row in rows]
 
-    async def owed_link_keys(self, before_ms: int, limit: int) -> list[dict]:
+    async def owed_link_keys(self, before_ms: int, limit: int) -> list[OwedLinkKey]:
         rows = await self._system_owed(
-            "/* pipeshub:graph.system_owed_link_keys */ SELECT org_id, node_id, token, cursor_id FROM graph.system_owed_link_keys($1::jsonb, $2)",
+            "/* pipeshub:graph.system_owed_link_keys */ SELECT org_id, node_id, token, cursor_id, at_ms FROM graph.system_owed_link_keys($1::jsonb, $2)",
             before_ms, limit)
-        return [{"orgId": r["org_id"], "key": r["node_id"], "token": r["token"], "cursor": r["cursor_id"]} for r in rows]
+        return [OwedLinkKey.of(*row) for row in rows]
 
     async def _system_owed(self, sql: str, before_ms: int, limit: int) -> list:
         # A cross-org read: the vetted function answers a system-scope unit only.
@@ -366,7 +376,14 @@ class LinkKeysMixin:
                 r.doc->>'recordType' AS "recordType", (r.doc->>'isDependentNode')::boolean AS "isDependentNode",
                 (r.doc->>'isPlaceholder')::boolean AS "isPlaceholder", (r.doc->>'isDeleted')::boolean AS "isDeleted",
                 r.doc->>'linkKeysDigest' AS "linkKeysDigest", r.doc->>'linkRefsDigest' AS "linkRefsDigest",
-                h.id AS "holderId", h.doc->>'linkRefsDigest' AS "holderRefsDigest"
+                h.id AS "holderId", h.doc->>'linkRefsDigest' AS "holderRefsDigest",
+                CASE WHEN h.id IS NOT NULL AND (h.doc->>'linkRefsDigest') IS NULL THEN ARRAY(
+                    SELECT l.doc->>'webUrl' FROM graph.edges c
+                    JOIN graph.nodes l ON l.org_id = $1 AND l.coll = 'records' AND l.id = c.to_id
+                    WHERE c.org_id = $1 AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = h.id
+                      AND c.to_coll = 'records' AND c.doc->>'relationshipType' = 'PARENT_CHILD'
+                      AND l.doc->>'recordType' = 'LINK' AND (l.doc->>'webUrl') IS NOT NULL
+                    ORDER BY l.id LIMIT $4) END AS "holderUrls"
             FROM graph.nodes r
             LEFT JOIN LATERAL (SELECT hn.id, hn.doc FROM graph.edges p
                 JOIN graph.nodes hn ON hn.org_id = $1 AND hn.coll = 'records' AND hn.id = p.from_id
@@ -374,5 +391,5 @@ class LinkKeysMixin:
                   AND p.to_id = r.id AND p.from_coll = 'records' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
                 ORDER BY hn.id LIMIT 1) h ON true
             WHERE r.org_id = $1 AND r.coll = 'records' AND ($2::text IS NULL OR r.id > $2) ORDER BY r.id LIMIT $3""",
-            org_id, after, limit), None)
+            org_id, after, limit, LINK_BACKFILL_HOLDER_URLS), None)
         return [dict(r) for r in rows]

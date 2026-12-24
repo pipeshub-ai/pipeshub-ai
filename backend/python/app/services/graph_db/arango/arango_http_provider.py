@@ -6764,8 +6764,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         """
         if not node_ids:
             return (0, [])
-        prefix = f"{CollectionNames.RECORDS.value}/"
-        await self._link_hard_delete([n[len(prefix):] for n in node_ids if n.startswith(prefix)], transaction)
 
         total_deleted = 0
         failed_collections: list[str] = []
@@ -16144,6 +16142,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             try:
                 if collection in LOGGED_COLLECTIONS:
                     await self._ensure_deletion_log()
+                if collection == CollectionNames.RECORDS.value:
+                    # The records' keys get their token and their link facts go before the records do.
+                    await self._link_hard_delete(batch_keys, transaction)
                 results = await self.http_client.execute_aql(
                     query=query,
                     bind_vars={

@@ -11,7 +11,12 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from app.services.graph_db.common.link_marks import note_tokened_keys
+from app.services.graph_db.common.link_marks import (
+    LINK_BACKFILL_HOLDER_URLS,
+    OwedLinkHolder,
+    OwedLinkKey,
+    note_tokened_keys,
+)
 from app.services.graph_db.common.record_visibility import cypher_live_record
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -20,6 +25,8 @@ LINK_STATE_LABEL = "LinkState"
 _ADDRESS_MATCHED = ["url", "key"]
 # Written and removed at the start of a probe's finish to take the key's write lock before it reads the token.
 _PROBE_LOCK = "probeLock"
+# Written and removed on a record before a conditional link write reads the digest it expects.
+_DIGEST_LOCK = "linkDigestLock"
 
 # The unique ids come with the node registry's constraints; the lanes seek owed work by its age.
 LINK_KEY_SCHEMA = (
@@ -112,6 +119,9 @@ class Neo4jLinkKeysMixin:
         }}
         UNWIND $rows AS row
         MATCH (h:Record {{id: row.id}}) WHERE h.orgId = $org_id
+        SET h.{_DIGEST_LOCK} = true
+        REMOVE h.{_DIGEST_LOCK}
+        WITH h, row WHERE row.expect IS NULL OR coalesce(h.linkRefsDigest, '') = coalesce(row.expect.digest, '')
         SET h.linkRefsDigest = row.digest
         WITH h, row
         CALL (h, row) {{
@@ -148,6 +158,9 @@ class Neo4jLinkKeysMixin:
         query = f"""
         UNWIND $rows AS row
         MATCH (r:Record {{id: row.id}}) WHERE r.orgId = $org_id
+        SET r.{_DIGEST_LOCK} = true
+        REMOVE r.{_DIGEST_LOCK}
+        WITH r, row WHERE row.expect IS NULL OR coalesce(r.linkKeysDigest, '') = coalesce(row.expect.digest, '')
         SET r.linkKeysDigest = row.digest
         WITH r, row, CASE
             WHEN {_eligible("r")} THEN 'LIVES_AT'
@@ -358,17 +371,17 @@ class Neo4jLinkKeysMixin:
         )
         return bool(result)
 
-    async def owed_link_holders(self, before_ms: int, limit: int) -> list[dict]:
+    async def owed_link_holders(self, before_ms: int, limit: int) -> list[OwedLinkHolder]:
         result = await self.client.execute_query(
             f"""
             MATCH (s:{LINK_STATE_LABEL}) WHERE s.workAt <= $before AND s.work IS NOT NULL
-            RETURN s.orgId AS orgId, s.id AS id, s.work AS work ORDER BY s.workAt, s.id LIMIT $limit
+            RETURN [s.orgId, s.id, s.work, s.workAt] AS owed ORDER BY s.workAt, s.id LIMIT $limit
             """,
             parameters={"before": before_ms, "limit": limit}, plain=True,
         )
-        return list(result or [])
+        return [OwedLinkHolder.of(*row.get("owed")) for row in result or []]
 
-    async def owed_link_keys(self, before_ms: int, limit: int) -> list[dict]:
+    async def owed_link_keys(self, before_ms: int, limit: int) -> list[OwedLinkKey]:
         result = await self.client.execute_query(
             f"""
             CALL () {{
@@ -376,12 +389,12 @@ class Neo4jLinkKeysMixin:
                 UNION
                 MATCH (k:{LINK_KEY_LABEL}) WHERE k.cursor IS NOT NULL AND k.token IS NOT NULL RETURN k
             }}
-            RETURN k.orgId AS orgId, k.id AS key, k.token AS token, k.cursor AS cursor
+            RETURN [k.orgId, k.id, k.token, k.cursor, k.tokenAt] AS owed
             ORDER BY k.tokenAt, k.id LIMIT $limit
             """,
             parameters={"before": before_ms, "limit": limit}, plain=True,
         )
-        return list(result or [])
+        return [OwedLinkKey.of(*row.get("owed")) for row in result or []]
 
     async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:
         result = await self.client.execute_query(
@@ -392,15 +405,23 @@ class Neo4jLinkKeysMixin:
                 WITH r WHERE r.recordType = 'LINK'
                 MATCH (h:Record)-[p:NODE_RELATION]->(r)
                 WHERE p.relationshipType = 'PARENT_CHILD' AND h.orgId = $org_id
-                RETURN h.id AS holderId, h.linkRefsDigest AS holderRefsDigest ORDER BY h.id LIMIT 1
+                WITH h ORDER BY h.id LIMIT 1
+                RETURN h.id AS holderId, h.linkRefsDigest AS holderRefsDigest,
+                       CASE WHEN h.linkRefsDigest IS NULL THEN COLLECT {
+                           MATCH (h)-[c:NODE_RELATION]->(l:Record)
+                           WHERE c.relationshipType = 'PARENT_CHILD' AND l.recordType = 'LINK' AND l.orgId = $org_id
+                             AND l.webUrl IS NOT NULL
+                           RETURN l.webUrl ORDER BY l.id LIMIT $holder_urls
+                       } ELSE [] END AS holderUrls
             }
             RETURN r.id AS id, r.webUrl AS webUrl, r.recordType AS recordType,
                    r.isDependentNode AS isDependentNode, r.isPlaceholder AS isPlaceholder, r.isDeleted AS isDeleted,
                    r.linkKeysDigest AS linkKeysDigest, r.linkRefsDigest AS linkRefsDigest,
-                   holderId, holderRefsDigest
+                   holderId, holderRefsDigest, holderUrls
             ORDER BY r.id
             """,
-            parameters={"org_id": org_id, "after": after, "limit": limit}, plain=True,
+            parameters={"org_id": org_id, "after": after, "limit": limit, "holder_urls": LINK_BACKFILL_HOLDER_URLS},
+            plain=True,
         )
         return list(result or [])
 

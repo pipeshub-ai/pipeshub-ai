@@ -29,6 +29,7 @@ from app.connectors.core.base.data_processor import link_events
 from app.connectors.core.base.data_processor.link_phase2 import (
     MAX_MATERIALISE_BATCH,
     LinkRunner,
+    ProbeResult,
 )
 from app.connectors.core.base.data_processor.record_refs import (
     LINK_KEYS_VERSION,
@@ -69,6 +70,14 @@ def cursor_id(org_id: str) -> str:
     return f"reconcile:{org_id}"
 
 
+@dataclass(frozen=True)
+class BackfillStep:
+    """One org's backfill in a tick: whether the org is done, and how many pages it read."""
+
+    done: bool
+    pages: int
+
+
 @dataclass
 class BackfillPlan:
     """One backfill page's writes: the keys to attach and the references to replace, as store rows."""
@@ -81,28 +90,28 @@ def plan_backfill_page(org_id: str, rows: list[dict]) -> BackfillPlan:
     """The writes one page of stored rows owes, from the rows alone: no I/O and no model per row.
 
     The backfill runs it off the event loop (``asyncio.to_thread``), so it reads only state built at import (the
-    address registry) and the rows it is given."""
+    address registry) and the rows it is given. Each write names the digest the row was read with: a save that
+    changed the record since then wins, and the write is dropped. A holder's addresses are its ``LINK`` children's,
+    all of them (``holderUrls``), not those that happen to fall on this page: the children of one holder are spread
+    over the org's pages, and its references are written once."""
     plan = BackfillPlan()
-    holders: dict[str, list[str]] = defaultdict(list)
-    holder_digest: dict[str, str | None] = {}
+    holders: dict[str, list[str]] = {}
     for row in rows:
         if row.get("recordType") == RecordType.LINK.value:
-            if row.get("holderId") and row.get("webUrl"):
-                holders[str(row["holderId"])].append(str(row["webUrl"]))
-                holder_digest[str(row["holderId"])] = row.get("holderRefsDigest")
+            holder_id = row.get("holderId")
+            if holder_id and row.get("holderRefsDigest") is None:
+                holders.setdefault(str(holder_id), [str(u) for u in row.get("holderUrls") or [] if u])
             continue
         keys = keys_at(org_id, row.get("webUrl"), row.get("recordType"),
                        dependent=bool(row.get("isDependentNode")), placeholder=bool(row.get("isPlaceholder")))
         digest = keys_digest(keys)
         if digest != row.get("linkKeysDigest"):
             plan.attach.append({"id": str(row["id"]), "keys": [k.as_row() for k in keys.keys], "dependent": keys.dependent,
-                                "origin": keys.origin, "digest": digest})
+                                "origin": keys.origin, "digest": digest, "expect": {"digest": row.get("linkKeysDigest")}})
     for holder_id, urls in holders.items():
-        if holder_digest.get(holder_id) is not None:
-            continue
         found = address_references(org_id, urls, RecordRelations.LINKED_TO.value, count_generic=False)
         plan.refs.append({"id": holder_id, "part": SYNC_PART, "refs": [r.as_row() for r in found], "ensureState": True,
-                          "digest": refs_digest(found)})
+                          "digest": refs_digest(found), "expect": {"digest": None}})
     return plan
 
 
@@ -132,9 +141,9 @@ class LinkReconciler:
             rows = await self.provider.owed_link_holders(now - grace_ms, LINK_HOLDER_PER_TICK)
         by_org: dict[str, dict[str, str | None]] = defaultdict(dict)
         for row in rows or []:
-            by_org[str(row["orgId"])][str(row["id"])] = row.get("work")
-            if row.get("workAt") is not None:
-                link_events.emit(link_events.RECONCILE_LAG, lane="holder", bucket=link_events.lag_bucket(now - int(row["workAt"])))
+            by_org[row.org_id][row.id] = row.work
+            if row.work_at is not None:
+                link_events.emit(link_events.RECONCILE_LAG, lane="holder", bucket=link_events.lag_bucket(now - row.work_at))
         done = 0
         for org_id, holders in sorted(by_org.items()):
             ids = sorted(holders)
@@ -155,15 +164,19 @@ class LinkReconciler:
         for row in rows or []:
             if pages_left <= 0 or (deadline is not None and self.monotonic() >= deadline):
                 break
-            if row.get("tokenAt") is not None:
-                link_events.emit(link_events.RECONCILE_LAG, lane="key", bucket=link_events.lag_bucket(now - int(row["tokenAt"])))
-            org_id, key = str(row["orgId"]), str(row["key"])
-            outcome = await self._repair("key", org_id, self.runner.probe(
-                org_id, key, max_pages=min(pages_left, LINK_KEY_PAGES_PER_TICK), deadline=deadline, trigger="lane_key",
-            ))
-            pages_left -= 1
+            if row.token_at is not None:
+                link_events.emit(link_events.RECONCILE_LAG, lane="key", bucket=link_events.lag_bucket(now - row.token_at))
+            read: list[ProbeResult] = []
+            outcome = await self._repair("key", row.org_id, self._probe(row.org_id, row.key, pages_left, deadline, read))
+            # The budget is pages for the whole tick: a key whose probe failed is charged one.
+            pages_left -= read[0].pages if read else 1
             done += outcome != "failed"
         return done
+
+    async def _probe(self, org_id: str, key: str, pages: int, deadline: float | None, read: list[ProbeResult]) -> ProbeResult:
+        result = await self.runner.probe(org_id, key, max_pages=pages, deadline=deadline, trigger="lane_key")
+        read.append(result)
+        return result
 
     async def _repair(self, lane: str, org_id: str, step: Awaitable[Any]) -> str:
         try:
@@ -188,13 +201,13 @@ class LinkReconciler:
             grace_ms=grace_ms, deadline=deadline)
 
     # -- backfill ---------------------------------------------------------------------------------------------------------
-    async def backfill_org(self, org_id: str, *, pages: int = LINK_BACKFILL_PAGES_PER_TICK) -> bool:
-        """Key up to ``pages`` pages of the org's records; returns whether the org is done. Inside ``for_org``."""
+    async def backfill_org(self, org_id: str, *, pages: int = LINK_BACKFILL_PAGES_PER_TICK) -> BackfillStep:
+        """Key up to ``pages`` pages of the org's records. Inside ``for_org``."""
         marker = await self.provider.get_document(cursor_id(org_id), "linkStates")
         if marker and marker.get("linkKeysVersion") == LINK_KEYS_VERSION and marker.get("linkKeysBackfilledAt"):
-            return True
+            return BackfillStep(done=True, pages=0)
         after = (marker or {}).get("backfillAfter") if (marker or {}).get("linkKeysVersion") == LINK_KEYS_VERSION else None
-        for _ in range(pages):
+        for read in range(1, pages + 1):
             rows = await self.provider.link_backfill_page(org_id, after, LINK_BACKFILL_PAGE)
             if rows:
                 await self._backfill_page(org_id, rows)
@@ -206,8 +219,8 @@ class LinkReconciler:
                 state["linkKeysBackfilledAt"] = self.clock_ms()
             await self.provider.batch_upsert_nodes([state], "linkStates")
             if done:
-                return True
-        return False
+                return BackfillStep(done=True, pages=read)
+        return BackfillStep(done=False, pages=pages)
 
     async def _backfill_page(self, org_id: str, rows: list[dict]) -> None:
         # A page is hundreds of address parses: off the loop, or every sync on this process waits for it.
@@ -235,16 +248,22 @@ class LinkReconciler:
         out = {"holder": await self.holder_lane(deadline=deadline), "key": await self.key_lane(deadline=deadline)}
         if orgs is not None:
             backfilled = 0
+            # The page budget is the tick's, shared by every org.
+            pages_left = LINK_BACKFILL_PAGES_PER_TICK
             for org_id in await orgs():
-                if self.monotonic() >= deadline:
+                if pages_left <= 0 or self.monotonic() >= deadline:
                     break
                 try:
                     with for_org(org_id, job="link_backfill"):
-                        backfilled += bool(await self.backfill_org(org_id))
+                        step = await self.backfill_org(org_id, pages=pages_left)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     error_class.log_failure(self.logger, "link_backfill.page_failed", exc, include_error_text=False)
+                    pages_left -= 1
+                    continue
+                pages_left -= step.pages
+                backfilled += step.done
             out["backfilled"] = backfilled
         return out
 

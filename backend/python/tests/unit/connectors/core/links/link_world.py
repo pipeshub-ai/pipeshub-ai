@@ -49,6 +49,7 @@ from app.connectors.core.base.data_processor.record_refs import (
     references_of,
 )
 from app.models.entities import Record, RecordType, RelatedExternalRecord
+from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -179,6 +180,10 @@ class Scheduler:
         while True:
             alive = [a for a in self.actors.values() if not a.done]
             if not alive:
+                # An actor's failure fails the run (a Crash is caught in the actor): a check that reads only the
+                # final state would pass over an operation that raised before it wrote.
+                for actor in self.actors.values():
+                    await actor.task
                 return
             runnable = self._runnable(double)
             if not runnable:
@@ -455,10 +460,20 @@ class LinkDouble:
         await unit.put(_RECORDS, rid, None)
         return touched
 
+    async def _still_expected(self, unit: Unit, row: dict, field: str) -> bool:
+        """A row that names the digest it expects is written only while the record holds it, read under its lock."""
+        if row.get("expect") is None:
+            return True
+        await self.lock(unit, (_RECORDS, row["id"]))
+        record = unit.get(_RECORDS, row["id"])
+        return record is not None and record.get(field) == row["expect"].get("digest")
+
     # -- the provider's link methods (transaction store side) ----------------------------------------------------------
     async def replace_record_refs(self, unit: Unit, org_id: str, rows: list[dict], token: str, now: int) -> list[str]:
         holders = []
         for row in sorted(rows, key=lambda r: r["id"]):
+            if not await self._still_expected(unit, row, "linkRefsDigest"):
+                continue
             for ref in sorted(row["refs"], key=lambda r: r["key"]):
                 if unit.get(_KEYS, ref["key"]) is None:
                     await unit.put(_KEYS, ref["key"], {"key": ref["key"], "token": None, "cursor": None})
@@ -483,6 +498,8 @@ class LinkDouble:
         owed_keys: set[str] = set()
         holders = []
         for row in sorted(rows, key=lambda r: r["id"]):
+            if not await self._still_expected(unit, row, "linkKeysDigest"):
+                continue
             record = await unit.update(_RECORDS, row["id"], lambda r, d=row["digest"]: {**r, "linkKeysDigest": d})
             if record is None:
                 continue
@@ -652,20 +669,20 @@ class LinkDouble:
 
         return await self.statement(body, None)
 
-    async def owed_link_holders(self, before_ms: int, limit: int) -> list[dict]:
-        async def body(unit: Unit) -> list[dict]:
-            rows = [{"orgId": ORG, "id": hid, "work": s["work"], "workAt": s.get("workAt") or 0}
+    async def owed_link_holders(self, before_ms: int, limit: int) -> list[OwedLinkHolder]:
+        async def body(unit: Unit) -> list[OwedLinkHolder]:
+            rows = [OwedLinkHolder(ORG, hid, s["work"], s.get("workAt") or 0)
                     for hid, s in unit.scan(_STATES).items() if s.get("work") is not None and (s.get("workAt") or 0) <= before_ms]
-            return sorted(rows, key=lambda r: (r["workAt"], r["id"]))[:limit]
+            return sorted(rows, key=lambda r: (r.work_at, r.id))[:limit]
 
         return await self.statement(body, None)
 
-    async def owed_link_keys(self, before_ms: int, limit: int) -> list[dict]:
-        async def body(unit: Unit) -> list[dict]:
-            rows = [{"orgId": ORG, "key": k, "token": n.get("token"), "cursor": n.get("cursor"), "tokenAt": n.get("tokenAt") or 0}
+    async def owed_link_keys(self, before_ms: int, limit: int) -> list[OwedLinkKey]:
+        async def body(unit: Unit) -> list[OwedLinkKey]:
+            rows = [OwedLinkKey(ORG, k, n.get("token"), n.get("cursor"), n.get("tokenAt") or 0)
                     for k, n in unit.scan(_KEYS).items()
                     if n.get("token") is not None and ((n.get("tokenAt") or 0) <= before_ms or n.get("cursor"))]
-            return sorted(rows, key=lambda r: (r["tokenAt"], r["key"]))[:limit]
+            return sorted(rows, key=lambda r: (r.token_at, r.key))[:limit]
 
         return await self.statement(body, None)
 
@@ -906,7 +923,7 @@ class World:
         from app.connectors.core.base.data_processor.link_jobs import LinkReconciler
 
         reconciler = LinkReconciler(self.double, _QuietLogger(), clock_ms=lambda: 10**15, transaction=self._backfill_unit)
-        while not await reconciler.backfill_org(ORG):
+        while not (await reconciler.backfill_org(ORG)).done:
             pass
 
     @contextlib.asynccontextmanager

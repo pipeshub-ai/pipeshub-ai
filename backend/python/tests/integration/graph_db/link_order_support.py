@@ -187,8 +187,8 @@ class LinkStore:
         reads them: across orgs, from a context with no org bound."""
         holders = await _unbound(self.graph.owed_link_holders(10**15, 10_000))
         keys = await _unbound(self.graph.owed_link_keys(10**15, 10_000))
-        return ([h["id"] for h in holders if h["orgId"] == self.org_id],
-                [k["key"] for k in keys if k["orgId"] == self.org_id])
+        return ([h.id for h in holders if h.org_id == self.org_id],
+                [k.key for k in keys if k.org_id == self.org_id])
 
     async def reconcile(self) -> None:
         reconciler = LinkReconciler(self.graph, logger, clock_ms=get_epoch_timestamp_in_ms)
@@ -339,9 +339,23 @@ async def case_state_removal_races_a_save_that_recreates_it(store: LinkStore) ->
     t_mat = await store.begin()
     removed = await store.graph.materialise_links(store.org_id, dict(_holders(work)), transaction=t_mat)
     assert removed["removed"] == 1 and removed["cleared"] == 1, removed
-    save = asyncio.create_task(store.save("issue-1", f"{SITE}/browse/PA-1", [WIKI_PASTED], phase2=False))
-    await asyncio.sleep(0.5)
-    await store.graph.commit_transaction(t_mat)
+    # The save's reference write is where it meets the open materialise: the commit below runs once the save has
+    # started that write, so the two overlap, instead of after a guessed delay that a slow save outlasts.
+    reached = asyncio.Event()
+    write_refs = store.graph.replace_record_refs
+
+    async def noting(*args: object, **kwargs: object) -> list[str]:
+        reached.set()
+        return await write_refs(*args, **kwargs)
+
+    store.graph.replace_record_refs = noting
+    try:
+        save = asyncio.create_task(store.save("issue-1", f"{SITE}/browse/PA-1", [WIKI_PASTED], phase2=False))
+        await asyncio.wait_for(reached.wait(), 60)
+        assert not save.done()
+        await store.graph.commit_transaction(t_mat)
+    finally:
+        del store.graph.replace_record_refs
     added = await asyncio.wait_for(save, 60)
     assert added.holders, work
     await store.runner.run(added, trigger="save")
