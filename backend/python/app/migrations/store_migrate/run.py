@@ -33,6 +33,7 @@ MAX_PROGRESS = 60_000               # job_checkpoint refuses more than 64 KiB
 HISTORY = 50
 FAILURES = 10
 EX_TEMPFAIL = 75                    # the wrapper resumes a run that ended with this code
+CLOSE_WAIT_S = 5.0                  # how long close() waits for the statement in hand before it ends the session anyway
 
 # A bigint advisory key shows in pg_locks as classid (high half), objid (low half), objsubid 1.
 _HELD = ("EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.granted "
@@ -149,11 +150,22 @@ class JobsRunStore:
         return self._con
 
     async def close(self) -> None:
-        self._closing, self._leads = True, False
-        async with self._io:               # after the statement in hand (the watchdog's too), so nothing reconnects
-            con, self._con = self._con, None
-        if con is not None:
-            await con.close(timeout=5)
+        """Let the run go: after the statement in hand (the watchdog's too), so nothing reconnects. A statement that does not end
+        within ``CLOSE_WAIT_S``, or a cancelled close, ends the session at once: its lock goes with it, and that statement fails."""
+        self._closing = True
+        con = None
+        try:
+            async with asyncio.timeout(CLOSE_WAIT_S):
+                async with self._io:
+                    con, self._con, self._leads = self._con, None, False
+                    if con is not None:
+                        await con.close(timeout=CLOSE_WAIT_S)
+        except BaseException as e:
+            con, self._con, self._leads = con or self._con, None, False
+            if con is not None:
+                con.terminate()
+            if not isinstance(e, TimeoutError):
+                raise
 
     async def attach(self, scope_id: str, *, start: dict[str, Any] | None = None) -> Run:
         """Lead the run in progress, or start one from ``start``; the generation goes up by one either way. ``start`` is ignored

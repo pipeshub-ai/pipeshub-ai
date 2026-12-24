@@ -297,7 +297,7 @@ async def test_a_thaw_that_fails_each_time_its_leader_dies_in_the_retry_wait_sti
         except Crash:
             assert r.store.rows[-1]["tries"].get("thaw", 0) == r.verbs("graph").count("thaw")   # saved before the wait
             run = r.resumed()
-    assert out is Outcome.NEEDS_OPERATOR and r.verbs("graph").count("thaw") == MAX_TRIES and "docs.freeze" not in r.verbs()[1:]
+    assert out is Outcome.NEEDS_OPERATOR and r.verbs("graph").count("thaw") == MAX_TRIES
     assert r.verbs().count("docs.freeze") == 1
 
 

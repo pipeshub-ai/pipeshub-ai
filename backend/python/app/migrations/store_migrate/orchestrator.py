@@ -5,7 +5,8 @@ Each step saves ``entering`` with the position it goes to, runs its act on every
 new position. Acts are idempotent: a resumed run runs the act it was entering again. The document store's flip is the exception: a
 run resumed at it, or in the online window, first asks the document store what happened (``machine.docs_decision``). A failed step
 saves the step that undoes it as ``entering`` with the failure, and a thaw in place first saves the stages still to thaw
-(``to_thaw``), so a run that dies at either point undoes it on resume before it goes forward.
+(``to_thaw``), so a run that dies at either point undoes it on resume before it goes forward. A step's last failed try also
+saves ``block_after``, so a run that dies in that undo still blocks once a resumed run has finished it.
 """
 from __future__ import annotations
 
@@ -162,6 +163,8 @@ def _check_row(g: dict[str, Any], p: Position) -> None:
     thaw = g.get("to_thaw", [])
     if not isinstance(thaw, list) or any(not isinstance(name, str) for name in thaw):
         raise TypeError(f"to_thaw is {thaw!r}, not the names of the stages still to thaw")
+    if not isinstance(g.get("block_after", ""), str):
+        raise TypeError(f"block_after is {g.get('block_after')!r}, not the step that used its tries")
     until = g.get("window_until")
     if until is not None and (isinstance(until, bool) or not isinstance(until, (int, float))):
         raise TypeError(f"window_until is {until!r}, not a time")
@@ -178,7 +181,7 @@ def load_position(run: Run) -> Position:
         return p
     except (KeyError, ValueError, TypeError) as e:
         saved = {k: g.get(k) for k in ("mode", "state", "docs_flipped", "graph_switched", "blocked_at", "docs_epoch", "entering",
-                                       "tries", "window_until", "to_thaw")}
+                                       "tries", "window_until", "to_thaw", "block_after")}
         raise RunCorrupt(
             f"store move job {run.job}: its saved position {saved} is not one a run can be in ({e}); nothing was changed. "
             f"Compare the stores with `status`, then end job {run.job}, or set its position by hand to the one the stores show."
@@ -224,6 +227,8 @@ class Orchestrator:
             self._run.progress["tries"] = {}
             p = await self._commit(p, move(p, cast("State", p.blocked_at), resume=True))
         p = await self._reconcile(p)
+        if "block_after" in self._run.progress and p.state is not S.NEEDS_OPERATOR:   # the undo of a last try, now finished
+            p = await self._commit(p, move(p, S.NEEDS_OPERATOR))
         while True:
             if p.state is S.NEEDS_OPERATOR:
                 return Outcome.NEEDS_OPERATOR
@@ -260,6 +265,8 @@ class Orchestrator:
         return path[path.index(p.state) + 1], {}
 
     async def _commit(self, p: Position, nxt: Position) -> Position:
+        if nxt.state is S.NEEDS_OPERATOR:
+            self._run.progress.pop("block_after", None)
         save_position(self._run, nxt)
         self._run.note("transition", src=str(p.state), dst=str(nxt.state), at=self._now())
         await self._store.save(self._run)
@@ -345,12 +352,12 @@ class Orchestrator:
 
     async def _thaw_listed(self, p: Position) -> Position:
         """Thaw in place, document store first, the stages the row lists in ``to_thaw``, then drop the list. The list is saved
-        before each try, so a run that dies here thaws them on resume before anything freezes again. A failed try counts; the last
-        blocks the run with the list kept."""
+        first and after each failed try, so a run that dies here thaws them on resume before anything freezes again, and its tries
+        add up across leaders. The last blocks the run with the list kept."""
         g = self._run.progress
         tries = g.setdefault("tries", {})
+        await self._store.save(self._run)
         while True:
-            await self._store.save(self._run)
             try:
                 for s in self._stages:
                     if s.name in g["to_thaw"]:
@@ -361,6 +368,7 @@ class Orchestrator:
                 self._run.note("failure", state=str(p.state), dst=_THAW, error=type(e).__name__, at=self._now())
                 if n >= MAX_TRIES:
                     return await self._commit(p, move(p, S.NEEDS_OPERATOR))
+                await self._store.save(self._run)          # the try, and what is still frozen, before the wait
                 await self._sleep(self._retry_every)
                 continue
             del g["to_thaw"]
@@ -371,10 +379,13 @@ class Orchestrator:
         g = self._run.progress
         tries = g.setdefault("tries", {})
         n = tries[key] = tries.get(key, 0) + 1
+        if n >= MAX_TRIES:                                  # saved with the failure: blocks after the undo, whoever finishes it
+            g["block_after"] = key
         self._run.note("failure", state=str(p.state), dst=str(nxt.state), error=type(e).__name__, at=self._now())
         save_position(self._run, p)
         at = p
         if self._flip_sent:                                 # the flip may have committed: the document store says
+            await self._store.save(self._run)               # the try, before any wait on the document store
             p = await self._reconcile_docs(p)
             if p.docs_flipped or p.state is S.NEEDS_OPERATOR:
                 return p
@@ -434,12 +445,16 @@ class Orchestrator:
                     await self._docs.finish_retire()
                 except Exception:  # never thaw after the flip: an operator finishes the retire
                     return await self._commit(p, move(p, S.NEEDS_OPERATOR))
+            self._run.progress.pop("block_after", None)     # the flip committed: the step did not fail
             return await self._commit(p, move(p, S.VERIFIED_FINAL, docs_flipped=True))
         if action in (DocsAction.THAW, DocsAction.NONE):
             if self._in_window(p):
                 return await self._step(p, S.THAWING, {})
             g = self._run.progress
-            if action is DocsAction.THAW and p.mode is Mode.ONLINE:   # frozen by a step that never committed: undo it in place
+            entering = g.get("entering") or {}
+            # Frozen by a step that never committed: undo it in place. A freeze the leader died in may have reached any stage,
+            # even when the document store is not frozen (its cut-over unfroze it), so all are thawed before going on or stopping.
+            if p.mode is Mode.ONLINE and (action is DocsAction.THAW or entering.get("state") == S.FROZEN):
                 g["to_thaw"] = [s.name for s in self._stages]
             if "to_thaw" in g:                              # a thaw left pending runs before anything freezes again
                 p = await self._thaw_listed(p)
