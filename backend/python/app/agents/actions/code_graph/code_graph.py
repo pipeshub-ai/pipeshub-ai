@@ -31,6 +31,7 @@ disclosure alongside connector toolsets. The toolset is only loaded when both
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
@@ -128,6 +129,8 @@ _CONNECTOR_ID_DESC = (
 # chosen after dropping the linked ones from up to _SITES_SCANNED matches.
 _SITES_SHOWN = 15
 _SITES_SCANNED = 5000
+# At most this many outlines (one per site file) run at once to name the sites' callers.
+_SITE_OUTLINES = 4
 # How far up an override's chain of bases its callers are gathered from.
 _DISPATCH_BASES = 3
 # Extensions whose files can call a definition in a file of this one (a `.tsx` view
@@ -414,22 +417,27 @@ class CodeGraph:
         text say where the call is, not who makes it, and the caller is what the question asks
         for: without the name, every site is one more file to open."""
         spans: dict[str, list[tuple[int, int, str]]] = {}
-        for path in {s["file_path"] for s in sites}:
+        gate = asyncio.Semaphore(_SITE_OUTLINES)
+
+        async def span(path: str) -> None:
             try:
-                out = await outline_impl(
-                    graph_provider=self._graph_provider, connector_id=connector_id, blob_store=self._blob_store,
-                    org_id=self._org_id, user_id=self._user_id, file_path=path, include_tests=include_tests,
-                    repo=repo,
-                )
+                async with gate:
+                    out = await outline_impl(
+                        graph_provider=self._graph_provider, connector_id=connector_id, blob_store=self._blob_store,
+                        org_id=self._org_id, user_id=self._user_id, file_path=path, include_tests=include_tests,
+                        repo=repo,
+                    )
             except Exception:
                 self._log.warning("codegraph: outline for call sites unavailable", exc_info=True)
-                continue
+                return
             rows = []
             for sym in (out.get("symbols") or []) if isinstance(out, dict) else []:
                 start, _, end = str(sym.get("lines") or "").partition("-")
                 if start.isdigit() and sym.get("qualified_name"):
                     rows.append((int(start), int(end) if end.isdigit() else int(start), sym["qualified_name"]))
             spans[path] = rows
+
+        await asyncio.gather(*(span(p) for p in dict.fromkeys(s["file_path"] for s in sites)))
         for site in sites:
             holding = [r for r in spans.get(site["file_path"], ()) if r[0] <= (site.get("line") or 0) <= r[1]]
             if holding:

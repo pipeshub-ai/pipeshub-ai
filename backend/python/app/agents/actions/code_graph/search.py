@@ -12,6 +12,7 @@ import asyncio
 import logging
 import re
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -80,6 +81,9 @@ _TEXT_SEARCH_FILES = 1000
 _TEXT_SCAN_LIMIT = 20000
 _IDENTIFIER_ROWS = 400
 _BLOB_CONCURRENCY = 8
+# The line matching of a text search, off the event loop. Its own two threads, not the loop's default pool, which the worker's
+# DNS and storage calls share: a match holds its thread throughout, and more than two add no speed under the GIL.
+_MATCH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="codegraph-grep")
 # A file's lines by (virtual record id, record update time): a repo's text is
 # scanned again and again (every caller list scans it for unlinked call sites),
 # and a blob fetch is the whole cost. Only indexed records go in, so a reindex,
@@ -611,12 +615,24 @@ async def _grep(
         return key, lines
 
     loaded = await asyncio.gather(*(load(k) for k in ordered))
-    found: list[tuple[str, dict[str, Any]]] = []  # (record id, match)
+    # Matching every line of up to _TEXT_SEARCH_FILES files is CPU-bound: off the event loop, so the worker's
+    # other requests are served meanwhile. The lists it reads are not changed while it runs. A cancelled
+    # request's match still runs to its end (bounded by _TEXT_SEARCH_FILES).
+    found, sources = await asyncio.get_running_loop().run_in_executor(
+        _MATCH_POOL, _match_lines, matcher, paths, generated, loaded)
+    unreadable = sum(lines is None for _, lines in loaded)
+    return _Grep([match for _, match in found], [key for key, _ in found], len(loaded) - unreadable,
+                 files_capped, hidden, unreadable, sources - {None})
+
+
+def _match_lines(
+    matcher: re.Pattern[str], paths: dict[str, str], generated: set[str], loaded: list[tuple[str, "_Lines | None"]],
+) -> tuple[list[tuple[str, dict[str, Any]]], set[str | None]]:
+    """``((record id, match) in ``loaded``'s order, text sources)`` for the lines of ``loaded`` that ``matcher`` finds."""
+    found: list[tuple[str, dict[str, Any]]] = []
     sources: set[str | None] = set()
-    unreadable = 0
-    for key, lines in loaded:  # ``ordered``'s order (gather keeps it)
+    for key, lines in loaded:  # ``ordered``'s order (gather keeps it): hand-written files first, then by path
         if lines is None:
-            unreadable += 1
             continue
         head = "\n".join(text for _no, text in list(lines)[:40]).encode() if key in generated else None
         for line_no, text in lines:
@@ -628,8 +644,7 @@ async def _grep(
                     match["source"] = lines.source
                 found.append((key, match))
                 sources.add(getattr(lines, "source", None))
-    return _Grep([match for _, match in found], [key for key, _ in found], len(loaded) - unreadable,
-                 files_capped, hidden, unreadable, sources - {None})
+    return found, sources
 
 
 async def _scoped_files(
@@ -653,8 +668,8 @@ async def _scoped_files(
         candidates.append("/".join(parts[i:]))
     any_capped = False
     for candidate in candidates:
-        paths, capped, commits = await files_by_pattern(graph_provider, org_id, candidate,
-                                                        scan_limit=_TEXT_SCAN_LIMIT)
+        paths, capped, commits = await files_by_pattern(graph_provider, org_id, candidate, scan_limit=_TEXT_SCAN_LIMIT,
+                                                        connector_id=connector_id, repo=repo)
         any_capped = any_capped or capped
         records = await _in_repo(graph_provider, org_id, connector_id, repo, await access.readable(paths))
         if records:
@@ -709,9 +724,10 @@ async def _missing_path_message(
     parts = [p for p in path.split("*", 1)[0].split("/") if p and p != "."]
     for i in range(len(parts) - 1, -1, -1):
         base = "/".join(parts[:i])
-        # As far as the search scans: the scan is org-wide, so at the default 400 rows another
-        # repo's files could fill it and leave this repo's directories out, or unlisted.
-        found, capped, _ = await files_by_pattern(graph_provider, org_id, base, scan_limit=_TEXT_SCAN_LIMIT)
+        # As far as the search scans: the scan reads this connector's (and repo's) files once the org's scope is
+        # filled; before that it is org-wide, and another repo's files can fill it and leave this repo's out.
+        found, capped, _ = await files_by_pattern(graph_provider, org_id, base, scan_limit=_TEXT_SCAN_LIMIT,
+                                                  connector_id=connector_id, repo=repo)
         # Scoped like the search: another repo's names may lie outside a connected app's limit.
         readable = await _in_repo(graph_provider, org_id, connector_id, repo, await access.readable(found))
         if readable:

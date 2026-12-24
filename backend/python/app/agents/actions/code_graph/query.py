@@ -32,8 +32,10 @@ from .ops import (
     SymbolRef,
     _degrees,
     _key_of,
+    _path_scope_ready,
     _readable_blocks,
     _readable_only,
+    _repo_groups,
     _repo_matches,
     _unwrap,
     attach_file_paths,
@@ -142,38 +144,56 @@ def path_matches(path: str, pattern: str) -> bool:
 
 async def files_by_pattern(
     graph_provider: IGraphDBProvider, org_id: str, pattern: str, *, scan_limit: int | None = None,
+    connector_id: str | None = None, repo: str | None = None,
 ) -> tuple[dict[str, str], bool, dict[str, str | None]]:
     """``(record id -> path, scan_capped, record id -> commit)`` for the code files a glob, file or directory
     matches.
 
-    Matched against ``codeFiles``, one row per file. Neither connector nor
-    access is applied here: callers re-apply both, and note the commits of
-    only the files they keep.
+    Matched against ``codeFiles``, one row per file. Once the org's code files carry their scope (the
+    backfill's marker), ``connector_id`` (and ``repo``'s record groups) narrow the scan by the scope's own
+    index, so the cap counts this connector's files, not the org's. The scope only narrows: callers still
+    re-apply the connector, the repo and access, and note the commits of only the files they keep.
     """
     # Anchor the DB-side filter on the pattern's literal prefix so the index does
     # the work; the glob itself is applied in Python.
     prefix = pattern.split("*", 1)[0]
     scan_limit = scan_limit or _SELECT_SCAN_LIMIT
-    files = await graph_provider.get_nodes_by_field_prefix(
-        collection=_CODE_FILES,
-        field_name="filePath",
-        prefix=prefix,
-        filters={"orgId": org_id},
-        limit=scan_limit,
-        raise_on_error=True,
-        return_fields=["_key", "filePath", "commitSha"],
-    )
+
+    async def scan(filters: dict[str, Any], limit: int, fields: list[str]) -> list[dict]:
+        return [_unwrap(row) for row in await graph_provider.get_nodes_by_field_prefix(
+            collection=_CODE_FILES, field_name="filePath", prefix=prefix, filters=filters, limit=limit,
+            raise_on_error=True, return_fields=fields,
+        ) or []]
+
+    fields = ["_key", "filePath", "commitSha"]
+    if not (connector_id and await _path_scope_ready(graph_provider, org_id)):
+        files = await scan({"orgId": org_id}, scan_limit, fields)
+        capped = len(files) >= scan_limit
+    else:
+        # One budget of scan_limit rows per call, as the org-wide scan had: each scope reads what is left of it.
+        files = []
+        for group in await _repo_groups(graph_provider, org_id, repo, connector_id) if repo else [None]:
+            if len(files) >= scan_limit:
+                break
+            files += await scan({"orgId": org_id, "connectorId": connector_id, **({"recordGroupId": group} if group else {})},
+                                scan_limit - len(files), fields)
+        capped = len(files) >= scan_limit
+        if not capped:
+            # A row an older build wrote after the backfill settled has no connectorId, and no index can seek its absence on Neo4j:
+            # the rest of the budget reads the org's rows under the prefix, as the org-wide scan did, and keeps those without the scope.
+            # shortcut: an unscoped row past the budget is not read; a per-store seek (ArangoDB, PostgreSQL) would find it (IMPL-NOTES OQ-1).
+            window = await scan({"orgId": org_id}, scan_limit - len(files), [*fields, "connectorId"])
+            files += [row for row in window if not row.get("connectorId")]
     paths: dict[str, str] = {}
     commits: dict[str, str | None] = {}
-    for raw in files or []:
-        row = _unwrap(raw)
+    for row in files:
         key = row.get("_key") or row.get("id")
         path = row.get("filePath")
         if not key or not path or not path_matches(path, pattern):
             continue
         paths[key] = path
         commits[key] = row.get("commitSha")
-    return paths, len(files or []) >= scan_limit, commits
+    return paths, capped, commits
 
 
 async def _select_by_path(
@@ -189,7 +209,7 @@ async def _select_by_path(
     caller counts what it got and would report a clean ``truncated: false``
     for a prefix that was cut short.
     """
-    paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern)
+    paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern, connector_id=connector_id)
     if not paths:
         return [], False
 
@@ -206,7 +226,7 @@ async def _select_by_path(
     out = []
     for raw in rows or []:
         row = _unwrap(raw)
-        # codeFiles carries no connectorId, so the repo scope is re-applied here.
+        # The scan's scope only narrows (and is absent before the backfill, or on an older build's row), so the connector is re-applied here.
         if row.get("orgId") != org_id or row.get("connectorId") != connector_id:
             continue
         row["filePath"] = paths.get(row.get("recordId"))

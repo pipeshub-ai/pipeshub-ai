@@ -734,3 +734,57 @@ async def test_a_pointer_page_that_ends_on_a_shared_virtual_record_id_holds_ever
         for read in (sys_p.get_switch_pointers, sys_p.get_revision_pointers):
             got = [x for x in await read(vrid[:-1] + chr(ord(vrid[-1]) - 1), 1) if x["virtualRecordId"] == vrid]
             assert sorted(x["orgId"] for x in got) == sorted(orgs)       # a page of one still holds both, so a walk that continues after it misses neither
+
+
+async def test_a_null_prefix_filter_matches_an_absent_or_a_null_field(pg_db) -> None:
+    """CG05: on the code-file path statement and the generic one, a None filter reads a row whose field is absent and one whose field is JSON null."""
+    p = bound(pg_db)
+    rows = [{"_key": "k1", "orgId": p.org, "filePath": "src/a.py", "name": "src/a"}, {"_key": "k2", "orgId": p.org, "filePath": "src/b.py", "name": "src/b", "connectorId": "c"},
+            {"_key": "k3", "orgId": p.org, "filePath": "src/c.py", "name": "src/c", "connectorId": None}]
+    await p.batch_upsert_nodes(rows, "codeFiles")
+    await p.batch_upsert_nodes(rows, "things")
+    for coll, field in (("codeFiles", "filePath"), ("things", "name")):
+        got = await p.get_nodes_by_field_prefix(coll, field, "src/", filters={"orgId": p.org, "connectorId": None}, return_fields=["_key"])
+        assert {r["_key"] for r in got} == {"k1", "k3"}, coll
+        got = await p.get_nodes_by_field_prefix(coll, field, "src/", filters={"orgId": p.org, "connectorId": "c"}, return_fields=["_key"])
+        assert {r["_key"] for r in got} == {"k2"}, coll
+
+
+async def test_a_scoped_code_file_prefix_reads_the_connectors_files_past_another_connectors(pg_db) -> None:
+    """CG05: ``graph.code_files_by_prefix`` (graph_0046) answers a prefix within the connector and record group, however many of another
+    connector's files sort first."""
+    p = bound(pg_db)
+    rows = [{"_key": f"o{i}", "orgId": p.org, "filePath": f"aaa/{i:04d}.py", "connectorId": "o", "recordGroupId": "go"} for i in range(500)]
+    rows += [{"_key": f"c{i}", "orgId": p.org, "filePath": f"src/{i}.py", "connectorId": "c", "recordGroupId": "g1" if i < 2 else "g2"} for i in range(3)]
+    await p.batch_upsert_nodes(rows, "codeFiles")
+
+    async def keys(filters: dict) -> set[str]:
+        return {r["_key"] for r in await p.get_nodes_by_field_prefix("codeFiles", "filePath", "", filters={"orgId": p.org, **filters}, limit=10,
+                                                                     return_fields=["_key", "filePath"])}
+    assert await keys({}) <= {f"o{i}" for i in range(500)}
+    assert await keys({"connectorId": "c"}) == {"c0", "c1", "c2"}
+    assert await keys({"connectorId": "c", "recordGroupId": "g1"}) == {"c0", "c1"}
+    assert await bound(pg_db).get_nodes_by_field_prefix("codeFiles", "filePath", "", filters={"connectorId": "c"}) == []     # another org's
+
+
+async def test_the_scoped_code_file_prefix_reads_the_scope_index() -> None:
+    """CG05: on 30,000 code files of another connector under the prefix, the vetted read's statement is an index scan of the scope's index."""
+    import asyncpg
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'codeFiles', 'f' || lpad(i::text, 6, '0'),
+            jsonb_build_object('filePath', 'src/' || i || '.py', 'connectorId', CASE WHEN i <= 30 THEN 'c' ELSE 'o' END,
+                               'recordGroupId', CASE WHEN i <= 10 THEN 'g1' ELSE 'g2' END) FROM generate_series(1, 30030) i""", org)
+        await con.execute("ANALYZE graph.nodes")
+        for group, index in (("", "nodes_codefile_scope_prefix"), ("g1", "nodes_codefile_repo_prefix")):
+            plan = "\n".join(r[0] for r in await con.fetch("""EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) SELECT n.id, n.doc FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'codeFiles' AND n.doc->>'connectorId' = $2 AND ($3 = '' OR n.doc->>'recordGroupId' = $3)
+                  AND n.doc->>'filePath' ~>=~ $4 AND n.doc->>'filePath' ~<~ ($4 || chr(1114111)) LIMIT 20000""".replace("$3 = ''", f"'{group}' = ''"),
+                org, "c", group, "src/"))
+            assert index in plan and "Seq Scan" not in plan, (group, plan)
+    finally:
+        await con.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await con.close()

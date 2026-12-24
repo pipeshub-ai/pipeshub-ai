@@ -2395,7 +2395,7 @@ class IGraphDBProvider(ABC):
         raise_on_error: bool = False,
         return_fields: list[str] | None = None,
     ) -> list[dict]:
-        """Get nodes whose field starts with a prefix; only *return_fields* when given."""
+        """Get nodes whose field starts with a prefix; only *return_fields* when given. A filter value of None matches a field that is absent or null."""
         pass
 
     @abstractmethod
