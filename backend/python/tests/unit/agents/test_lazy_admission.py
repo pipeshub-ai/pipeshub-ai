@@ -151,3 +151,28 @@ async def test_la7_under_an_approval_gate_all_tools_are_the_approved_ones(monkey
     definition, _ = await _saved(first_use=True, servers=[{**_EVERY, "tools": [{"name": "old", "fullName": "x_old"}]}])
     [server] = definition["mcpServers"]
     assert "atFirstUse" not in server and [t["name"] for t in server["tools"]] == ["approved"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+@pytest.mark.parametrize("first_use", [False, True], ids=["older-worker", "first-use"])
+async def test_la8_a_server_the_agent_may_not_use_is_neither_granted_nor_listed(
+    *, first_use: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unusable = AsyncMock(return_value=frozenset({"mcp-9"}))
+    monkeypatch.setattr("app.edition_config.unusable_agent_mcp_server_ids", unusable)
+    definition, listing = await _saved(first_use=first_use)
+    assert definition["mcpServers"] == []
+    listing.assert_not_awaited()
+    assert unusable.await_args is not None and unusable.await_args.kwargs["agent"]["_key"] == "agent-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la9_a_server_the_agent_may_not_use_is_not_granted_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.edition_config.unusable_agent_mcp_server_ids", AsyncMock(return_value=frozenset({"mcp-all"})),
+    )
+    definition, listing = await _saved(first_use=True, servers=[_CHOSEN, _EVERY])
+    assert [server["instanceId"] for server in definition["mcpServers"]] == ["mcp-9"]
+    listing.assert_not_awaited()

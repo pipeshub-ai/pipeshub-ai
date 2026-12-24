@@ -978,6 +978,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_tool_names.py` unit
 - `backend/python/tests/unit/harness/assembly/test_toolset_misconfigured.py` unit
 - `backend/python/tests/unit/harness/assembly/test_turn_filters_durable.py` unit
+- `backend/python/tests/unit/harness/assembly/test_unusable_mcp_servers.py` unit
 - `backend/python/tests/unit/harness/assembly/test_ux5_run_code_activity.py` unit `followups`
 - `backend/python/tests/unit/harness/assembly/test_uxrb1_deep_plan.py` unit
 - `backend/python/tests/unit/harness/assembly/test_uxrb1_plan_routes.py` unit
@@ -1959,6 +1960,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_r31hot2_handoff_skills.py` unit
 - `backend/python/tests/unit/harness/assembly/test_r42small_deep_sub_agent_pins.py` unit
 - `backend/python/tests/unit/harness/assembly/test_spendcont_parent.py` unit
+- `backend/python/tests/unit/harness/assembly/test_unusable_mcp_servers.py` unit
 - `backend/python/tests/unit/harness/assembly/test_wp99_task_budget.py` unit
 - `backend/python/tests/unit/harness/engines/test_engbudget_replay.py` unit
 - `backend/python/tests/unit/harness/engines/test_lazy_engine_first_use.py` unit
