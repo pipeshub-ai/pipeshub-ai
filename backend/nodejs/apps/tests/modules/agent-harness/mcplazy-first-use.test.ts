@@ -11,6 +11,7 @@ import sinon from 'sinon';
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
 import { HarnessAgentAccessPolicy } from '../../../src/modules/enterprise_search/adapters/harness-agent-access';
 import { AgentAuthorizer, unlistedMcpNotices } from '../../../src/modules/agent-harness/application/admission/policy-steps';
+import { onlyGranted } from '../../../src/modules/agent-harness/application/control-plane-agent-access';
 import { policyContext, SubmitDurableRun } from '../../../src/modules/agent-harness/application/admission/context';
 import { capabilitySnapshot, LEAST_CAPABILITIES } from '../../../src/modules/agent-harness/domain/capabilities';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
@@ -99,5 +100,33 @@ describe('R26-LAZY: admission lists no MCP server for a worker that lists at fir
       .to.include(MCP_FIRST_USE_FEATURE);
     expect(admissionRequirements(run([]), [], 'loop', null, null, false, false, false, true, false, listed).features)
       .to.not.include(MCP_FIRST_USE_FEATURE);
+  });
+
+  const everyTool = agentDefinition({
+    toolsets: [],
+    webSearch: null,
+    mcpServers: [{
+      instanceId: 'mcp-9', name: 'github', typeId: 'github', atFirstUse: true,
+      tools: [{ name: 'list_prs', fullName: 'mcp_github_list_prs' }, { name: 'merge', fullName: 'mcp_github_merge' }],
+    }],
+  });
+  const mcpOf = (tools?: string[]) => {
+    const base = run([MCP_FIRST_USE_FEATURE]);
+    const input = { ...base.input, ...(tools === undefined ? {} : { tools }) };
+    const spec = resolveRunSpec({ run: { ...base, input }, agentDefinition: everyTool, via: 'session' }, DURABLE);
+    const ext = spec.extensions?.['x.pipeshub'] as { mcp: Array<Record<string, unknown>> };
+    return { mcp: ext.mcp.map((server) => [server['instanceId'], server['tools']]), tools: spec.grants.tools.map((t) => t.toolId) };
+  };
+
+  it('an agent with all tools of a server gets it whole; a turn that names tools gets only those', () => {
+    expect(mcpOf()).to.deep.equal({ mcp: [['mcp-9', 'at_first_use']], tools: [] });
+    expect(mcpOf(['mcp_github_list_prs'])).to.deep.equal({ mcp: [['mcp-9', undefined]], tools: ['mcp@mcp-9/list_prs'] });
+    expect(mcpOf([])).to.deep.equal({ mcp: [], tools: [] });
+  });
+
+  it('a set that holds only some tools of a server never leaves it granted whole', () => {
+    const [server] = onlyGranted(everyTool, new Map([['mcp-9', new Set(['list_prs'])]])).mcpServers;
+    expect(server!.atFirstUse).to.equal(undefined);
+    expect(server!.tools.map((tool) => tool.name)).to.deep.equal(['list_prs']);
   });
 });

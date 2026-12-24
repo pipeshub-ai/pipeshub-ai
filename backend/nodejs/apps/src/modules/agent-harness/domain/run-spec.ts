@@ -566,10 +566,11 @@ function grantedTools(
   }
   const mcp: PipeshubRunSpecExtension['mcp'] = [];
   for (const server of actionsOn ? definition.mcpServers : []) {
-    if (server.atFirstUse === true) {
+    if (server.atFirstUse === true && requested === null) {
       // Granted whole (D-LAZY-2): the tools its first listing in the run offers, pinned by the worker then; the run's
-      // tool grants name none of them, and the client's tool list cannot name what nobody has listed yet.
-      if (ID.test(server.instanceId) && requested === null) {
+      // tool grants name none of them. A client's tool list chooses among the tools an agent saved with the server,
+      // below; it cannot name what nobody has listed yet.
+      if (ID.test(server.instanceId)) {
         mcp.push({
           instanceId: server.instanceId,
           manifestDigest: canonicalDigest({

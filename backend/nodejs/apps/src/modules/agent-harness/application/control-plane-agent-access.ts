@@ -73,8 +73,9 @@ export function onlyGranted(
         ? [toolset]
         : held(toolset, toolset.instanceId),
     ),
-    mcpServers: definition.mcpServers.flatMap((server) =>
-      held(server, server.instanceId),
+    // Held tool by tool here, so a server granted whole no longer is.
+    mcpServers: definition.mcpServers.flatMap(
+      ({ atFirstUse: _whole, ...server }) => held(server, server.instanceId),
     ),
     skills: definition.skills.filter((skill) =>
       granted.has(skillInstallationId(skill.name)),

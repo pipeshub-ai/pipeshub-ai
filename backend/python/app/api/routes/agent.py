@@ -235,7 +235,8 @@ from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 from app.web.config import resolve_web_search, web_search_switched_off
 
 if TYPE_CHECKING:
-    pass
+    from app.harness.assembly.descriptor_pins import ToolDescriptors
+    from app.harness.mcp_hub.run_pinning import McpRunPinning
 
 from app.agents.agent_loop.tool_approvals import agent_credentials_admin_only
 from app.modules.agents.chat_extension import get_chat_extension
@@ -2405,8 +2406,8 @@ async def get_agent_run_definition(
     agent has none: a run that ran before versions is never refused for a missing version.
 
     ``mcpFirstUse`` (ADR-OWD-07 D-LAZY-2): Node's claim is for a worker that lists each MCP server at the run's first use
-    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; the default chat's
-    servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
+    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; its ``allTools``
+    servers and the default chat's are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
 
     ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
@@ -2476,6 +2477,9 @@ async def get_agent_run_definition(
             is_actions_enabled(config_service), is_mcp_enabled(config_service), _owner_user_id(agent, graph_provider)
         )
         await _enrich_agent_models(agent, config_service, services["logger"])
+        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
+        if first_use and mcp_enabled:
+            agent = await _with_all_tools_servers(agent, pinning, ToolDescriptors(config_service))
         definition = build_run_definition(
             agent,
             agent_key=agent_id,
@@ -2500,7 +2504,6 @@ async def get_agent_run_definition(
             )
             return McpListing(live, answered, failures)
 
-        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
         listing_due = not first_use and mcp_enabled and bool(servers) and bool(definition.mcp_servers)
         definition = await pinning.agent_definition(
             definition, ToolDescriptors(config_service), list_servers if listing_due else None
@@ -2518,6 +2521,24 @@ async def get_agent_run_definition(
     except Exception as e:
         _log.error(f"Error resolving agent run definition: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this agent")) from e
+
+
+async def _with_all_tools_servers(
+    agent: dict[str, Any], pinning: "McpRunPinning", descriptors: "ToolDescriptors",
+) -> dict[str, Any]:
+    """The agent with each ``allTools`` server granted as the default chat's servers are: whole at first use, or the
+    approved tools under an edition's approval gate. A server granted whole keeps its saved list, which is what a turn
+    that names its tools may choose from."""
+    servers = agent.get("mcpServers") or []
+    every = [server for server in servers if server.get("allTools") is True and server.get("instanceId")]
+    if not every:
+        return agent
+    named, _ = await pinning.assistant_servers(every, descriptors, first_use=True, list_servers=None)
+    granted = {
+        server["instanceId"]: {**server, "tools": saved.get("tools") or []} if server.get("atFirstUse") else server
+        for saved, server in zip(every, named, strict=True)
+    }
+    return {**agent, "mcpServers": [granted.get(server.get("instanceId"), server) for server in servers]}
 
 
 async def _assistant_run_definition(
