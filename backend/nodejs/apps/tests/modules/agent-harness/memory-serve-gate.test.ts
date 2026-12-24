@@ -54,6 +54,8 @@ class Store {
         messageId: id,
         sessionId: c.sessionId,
         contentRev: m.contentRev,
+        content: `words of ${id}`,
+        messageType: 'user_query',
         removed: m.removed,
         session: {
           live: c.live ?? true,

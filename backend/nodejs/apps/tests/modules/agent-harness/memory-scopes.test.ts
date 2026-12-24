@@ -140,6 +140,15 @@ describe('memory scopes: who may be served a memory item', () => {
           expect(mayServe(subject({ path }), place({ agentMemoryOn: true }), item), 'the built-in assistant').to.equal('scope');
         });
 
+        it('agent scope: the audience rule still holds', () => {
+          const saidPrivately = held('agent', { scope: { kind: 'agent', id: 'ag' }, authorId: BOB, holderAudience: privateTo(BOB) });
+          const on = place({ agentMemoryOn: true });
+          expect(mayServe(subject({ path, agentKey: 'ag' }), on, saidPrivately), "Bob's private words into Alice's run").to.equal('audience');
+          expect(mayServe(subject({ path, agentKey: 'ag' }), place({ agentMemoryOn: true, audience: undefined }), saidPrivately), 'no run audience').to.equal('audience');
+          const sharedWithAlice = held('agent', { scope: { kind: 'agent', id: 'ag' }, authorId: BOB, holderAudience: { ...privateTo(BOB), shareUsers: [ALICE] } });
+          expect(mayServe(subject({ path, agentKey: 'ag' }), on, sharedWithAlice)).to.equal(null);
+        });
+
         for (const kind of ['person', 'project'] as const) {
           it(`${kind} scope: own words only, the audience rule, and the agent rule`, () => {
             expect(mayServe(subject({ path }), place(), held(kind))).to.equal(null);
