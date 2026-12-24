@@ -56,6 +56,7 @@ import {
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
+import { askedAgainHere } from './utils/check-sources';
 import { isPlainChat, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
@@ -2451,7 +2452,11 @@ export async function streamRegenerateForSlot(
   if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
     const asked = originalFilters ?? store.settings.filters;
     if (nothingOpenIn(asked, store.collectionMetaCache)) {
-      sayNothingOpen(originalFilters ? 'question' : 'picked');
+      const here = await askedAgainHere(asked, slotId);
+      if (here && !nothingOpenIn(asked, useChatStore.getState().collectionMetaCache)) {
+        return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
+      }
+      if (here) sayNothingOpen(originalFilters ? 'question' : 'picked');
       if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
       return;
     }

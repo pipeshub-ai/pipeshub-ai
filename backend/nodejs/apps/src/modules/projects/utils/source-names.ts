@@ -285,9 +285,13 @@ export async function sourcesToSave(
   const sentIds = [...sourceIdsOf(sent)];
   const handles = new Set(sentIds.filter(isSourceHandle));
   const ids = new Set(sentIds.filter((id) => !isSourceHandle(id)));
+  // One named for removal goes whether or not they can open it, so nothing is asked about it.
+  const staying = [...sourceIdsOf(project)].filter(
+    (id) => !removed.has(sourceHandle(appConfig, project._id, id)),
+  );
   const asked =
     sent.knowledgeScope || sent.appliedFilters
-      ? new Set([...ids, ...sourceIdsOf(project)])
+      ? new Set([...ids, ...staying])
       : new Set<string>();
   const { open, closed } = await sourceVerdicts(
     appConfig,

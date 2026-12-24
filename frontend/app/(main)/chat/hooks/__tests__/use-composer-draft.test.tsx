@@ -509,6 +509,16 @@ describe('useComposerDraft — a message that was just sent', () => {
       expect(box().value).toBe('refused message\ntyped since');
     });
 
+    it.each([[0, 1], [1, 0]])('files two refused texts in the order they were sent, whichever is refused first (%i, %i)', (...order) => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const texts = ['first', 'second'];
+      const from = texts.map(sendFrom);
+      type('typed since');
+      rerender(<Harness draftKey={KEY_B} slotId="s2" />);
+      for (const i of order) refuse(texts[i], from[i]);
+      expect(loadDraft(KEY_A)).toBe('first\nsecond\ntyped since');
+    });
+
     it('follows a new chat that only got its id', () => {
       const { rerender } = render(<Harness draftKey={KEY_NEW} slotId="s1" />);
       const from = sendFrom('refused message');

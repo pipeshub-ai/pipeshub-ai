@@ -2105,6 +2105,34 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(toasts()).toBe(before + 1);
   });
 
+  it('says it in a toast while a panel stands where the line would be', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    const before = useToastStore.getState().toasts.length;
+    fireEvent.click(screen.getAllByTestId('chat-model-selector')[0]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts.length).toBe(before + 1);
+  });
+
+  it('puts two refused questions back in the order they were asked', async () => {
+    const refusals: Array<(ok: boolean) => void> = [];
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
+    renderInput({ onSend });
+    for (const question of ['first', 'second']) {
+      type(question);
+      fireEvent.click(sendButton());
+    }
+    type('typed since');
+    expect(refusals).toHaveLength(2);
+    await act(async () => refusals[0](false));
+    await act(async () => refusals[1](false));
+    expect(composer().value).toBe('first\nsecond\ntyped since');
+  });
+
   it('a source deleted since shows as a chip without its name, and can be removed', () => {
     const gone = { id: 'gone', name: 'Old handbook', nodeType: 'app', connector: 'KB', deleted: true };
     restoreAppliedFilters({ apps: [gone], kb: [] }, false);

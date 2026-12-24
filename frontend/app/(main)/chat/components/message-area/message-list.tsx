@@ -1349,7 +1349,7 @@ export function MessageList({
   // An older page that added little or nothing above (the rest of a turn already shown) leaves the reader near the
   // top with nothing to scroll: ask for the next one. Declared before the init-scroll effect, so opening a chat does
   // not count. A page that failed to load does not change the page number, so it is not asked for again here: the
-  // button at the top of the list does that.
+  // button at the top of the list does that. Another chat opened before the frame runs is not asked for its page.
   useEffect(() => {
     if (!hasPerformedInitialScrollRef.current) return undefined;
     const frame = requestAnimationFrame(() => {
@@ -1359,7 +1359,7 @@ export function MessageList({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [oldestLoadedPage, triggerLoadOlderMessages]);
+  }, [activeSlotId, oldestLoadedPage, triggerLoadOlderMessages]);
 
   // A page that failed ends its load on the same page number: say so to a screen reader, which sees no change.
   const [olderPageFailed, setOlderPageFailed] = useState(false);

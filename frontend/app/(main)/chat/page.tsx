@@ -1243,7 +1243,8 @@ function ChatContent() {
       store.updateSlot(slotId, { projectId });
       // Before the send below, which goes out before this page has read the project.
       if (pending.projectPick) {
-        store.restoreProjectKnowledgeScope(projectId, pending.projectPick.knowledge, pending.projectPick.tools);
+        const { knowledge, tools } = pending.projectPick;
+        store.restoreProjectKnowledgeScope(projectId, knowledge, tools, knowledge !== null);
       }
     }
 

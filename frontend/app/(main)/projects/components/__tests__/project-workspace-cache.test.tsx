@@ -276,6 +276,22 @@ describe('a refused project change', () => {
     expect(h.update.mock.calls[2][1].removeSources).toEqual(['hidden-a']);
   });
 
+  it('keeps a rename saved while the reload was on its way, and shows the lists as they are saved now', async () => {
+    h.update.mockRejectedValue({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    const reader = readCache();
+    await renderWorkspace();
+    let reloaded = (_: object) => {};
+    h.get.mockImplementation(() => new Promise((resolve) => { reloaded = resolve; }));
+    const asked = h.get.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(asked + 1));
+    fireEvent.click(screen.getByRole('button', { name: 'Save rename' }));
+    await act(async () => reloaded({ ...PROJECT, tools: ['slack.send'] }));
+
+    expect(reader.result.current).toMatchObject({ name: 'Renamed plan', tools: ['slack.send'] });
+  });
+
   describe('while a save of the other list is under way', () => {
     const refusal = { type: 'SERVER_ERROR', statusCode: 503, message: "Can't be checked right now." };
     const before = {

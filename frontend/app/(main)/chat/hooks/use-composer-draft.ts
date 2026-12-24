@@ -26,6 +26,15 @@ interface UseComposerDraftOptions {
 interface SentFrom {
   key: string | null;
   userId: string | null;
+  /** Which send of this composer it was, counted from 1. */
+  order: number;
+}
+
+/** A sent text that was put back before `since`: after the ones put back that were sent before it. */
+interface PutBack {
+  key: string | null;
+  order: number;
+  text: string;
 }
 
 interface ComposerDraftControls {
@@ -37,6 +46,8 @@ interface ComposerDraftControls {
    * one's draft, before what was typed there since.
    */
   unmarkSent: (text: string, from?: SentFrom, quote?: DraftQuote) => boolean;
+  /** What the box holds with a refused `text` back in it: before `since`, after refused texts that were sent earlier. */
+  withPutBack: (since: string, text: string, from?: SentFrom) => string;
 }
 
 /**
@@ -79,6 +90,8 @@ export function useComposerDraft({
   // unmounted in that window. A ref, not state, so its last save already sees it.
   const sentRef = useRef(false);
   const sentFromRef = useRef<SentFrom | null>(null);
+  const sentCountRef = useRef(0);
+  const putBackRef = useRef<PutBack[]>([]);
   const canSave = useCallback(() => !pausedRef.current && !sentRef.current, []);
   const lastRef = useRef<{ key: string | null; slotId: string | null } | null>(null);
   // The last user seen, kept across a signed-out gap so A -> signed out -> B is
@@ -100,6 +113,7 @@ export function useComposerDraft({
       clearDraft(leavingKey);
       ownerKeyRef.current = draftKey;
       if (sentFromRef.current?.key === leavingKey) sentFromRef.current.key = draftKey;
+      putBackRef.current = putBackRef.current.map((item) => (item.key === leavingKey ? { ...item, key: draftKey } : item));
       if (canSave()) persist(draftKey, messageRef.current);
       return;
     }
@@ -155,17 +169,33 @@ export function useComposerDraft({
     sentRef.current = true;
     const key = ownerKeyRef.current;
     if (key) clearDraft(key);
-    sentFromRef.current = { key, userId: knownUserRef.current };
+    // What was put back in this box has gone with it.
+    putBackRef.current = putBackRef.current.filter((item) => item.key !== key);
+    sentCountRef.current += 1;
+    sentFromRef.current = { key, userId: knownUserRef.current, order: sentCountRef.current };
     return sentFromRef.current;
+  }, []);
+
+  const withPutBack = useCallback((since: string, text: string, from?: SentFrom) => {
+    const earlier = putBackRef.current
+      .filter((item) => from && item.key === from.key && item.order < from.order)
+      .map((item) => item.text)
+      .join('\n');
+    // Changed in the box since: there is no place after it any more, so the text goes first.
+    const stands = earlier !== '' && (since === earlier || since.startsWith(`${earlier}\n`));
+    return (stands ? [earlier, text, since.slice(earlier.length + 1)] : [text, since]).filter(Boolean).join('\n');
   }, []);
 
   const unmarkSent = useCallback((text: string, from?: SentFrom, quote?: DraftQuote) => {
     const key = ownerKeyRef.current;
+    if (from) {
+      putBackRef.current = [...putBackRef.current, { key: from.key, order: from.order, text }].sort((a, b) => a.order - b.order);
+    }
     if (from?.key && from.key !== key) {
       // Never kept for one person once another is signed in.
       if (from.userId === knownUserRef.current) {
         const since = loadDraftFields(from.key);
-        saveDraft(from.key, [text, since.text].filter(Boolean).join('\n'), {
+        saveDraft(from.key, withPutBack(since.text, text, from), {
           excerpt: quote?.excerpt || since.quotedExcerpt,
           truncated: quote?.excerpt ? quote.truncated : since.quotedExcerptTruncated,
         });
@@ -175,7 +205,7 @@ export function useComposerDraft({
     sentRef.current = false;
     if (key && !pausedRef.current) persist(key, text);
     return !pausedRef.current;
-  }, [persist]);
+  }, [persist, withPutBack]);
 
-  return { markSent, unmarkSent };
+  return { markSent, unmarkSent, withPutBack };
 }

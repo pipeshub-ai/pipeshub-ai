@@ -179,7 +179,7 @@ export function restoreAppliedFilters(
   if (forAgentChat || projectId) {
     const scope = scopeOf(applied, (bucket) => (kept[bucket] ?? []).map((node) => node.id), forAgentChat);
     if (forAgentChat) store.setAgentKnowledgeScope(scope);
-    else if (projectId) store.restoreProjectKnowledgeScope(projectId, scope);
+    else if (projectId) store.restoreProjectKnowledgeScope(projectId, scope, undefined, applied.narrowed === true);
   } else {
     store.setFilters(filtersFromAppliedFilters(kept));
   }

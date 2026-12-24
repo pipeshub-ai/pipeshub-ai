@@ -43,6 +43,7 @@ const { getThreadMessagePlainText } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
 const { toast } = await import('@/lib/store/toast-store');
 const { i18n } = await import('@/lib/i18n');
+const { KnowledgeHubApi } = await import('@/app/(main)/knowledge-base/api');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialState = useChatStore.getState();
@@ -907,7 +908,9 @@ describe('editWasNotTaken', () => {
 });
 
 describe("regenerating in a plain chat whose source the person can't open any more", () => {
+  const lookup = vi.spyOn(KnowledgeHubApi, 'getNodeChildren');
   beforeEach(() => {
+    lookup.mockRejectedValue(new Error('no answer'));
     useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
   });
 
@@ -923,5 +926,12 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     expect(fetchMock).not.toHaveBeenCalled();
     expect(questionOf(slotId)).toBe('Old question');
     expect(slot(slotId)).toMatchObject({ composerRestore: 'New question' });
+  });
+
+  it('asks about it once more first, and goes on when it opens again', async () => {
+    lookup.mockResolvedValue({} as never);
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
+    expect(sentBody().filters).toEqual({ apps: ['lost'], kb: [] });
   });
 });

@@ -213,6 +213,16 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
   };
 }
 
+/** Says that none of the picked sources can be opened. While it is on screen, a refused send needs no toast. */
+function NothingOpenLine() {
+  useEffect(() => nothingOpenLineShown(), []);
+  return (
+    <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
+      {nothingOpenText('picked')}
+    </Text>
+  );
+}
+
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
   a.length === b.length && a.every((file) => b.some((other) => other.recordId === file.recordId));
 
@@ -978,7 +988,6 @@ export function ChatInput({
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
   const nothingOpen = useChatStore((s) => variant !== 'widget' && isPlainChat(s, s.activeSlotId, agentId) && picksAreClosed(s));
   const showsNothingOpen = nothingOpen && !isActionMode;
-  useEffect(() => (showsNothingOpen ? nothingOpenLineShown() : undefined), [showsNothingOpen]);
   const canAcceptDrop = !isRegenerateMode && !isSearchMode && settings.queryMode !== 'web-search';
   const composerFilters = variant === 'widget' ? widgetFilters : settings.filters;
   const selectedKbCount = selectedIds(composerFilters).length;
@@ -2079,7 +2088,7 @@ export function ChatInput({
       setMessage('');
       const putBack = () => {
         const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
-        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => [sentText, typedSince].filter(Boolean).join('\n'));
+        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => draft.withPutBack(typedSince, sentText, sentFrom));
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);
@@ -3481,9 +3490,7 @@ export function ChatInput({
             </Flex>
           ) : null}
           {showsNothingOpen ? (
-            <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
-              {nothingOpenText('picked')}
-            </Text>
+            <NothingOpenLine />
           ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (

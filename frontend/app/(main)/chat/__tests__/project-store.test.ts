@@ -657,6 +657,17 @@ describe("a project with a source the person can't open", () => {
     expect(ask().filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
   });
 
+  it('one taken off that cannot be opened stays off in an old chat, also when it opens later', () => {
+    open([HIDDEN]);
+    takeOff(HIDDEN);
+    const asked = ask();
+    useChatStore.getState().setProjectScope(null);
+    restoreAppliedFilters(asked.appliedFilters, false, 'p1');
+    open([HIDDEN]);
+    open([], { apps: ['app-1'], kb: ['kb-1', 'kb-opened'] });
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
+  });
+
   it('every source off stays off in an old chat, also when none of them can be opened', () => {
     useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: [], kb: [] });
     open([HIDDEN], { apps: [], kb: [] });
