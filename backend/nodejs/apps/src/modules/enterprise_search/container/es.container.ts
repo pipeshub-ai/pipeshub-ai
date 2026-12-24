@@ -78,6 +78,7 @@ import {
   PlatformScheduledRuns,
 } from '../../agent-harness/adapters/configuration/platform-rollout-settings';
 import { ConnectorPersonalInstanceEraser } from '../../agent-harness/adapters/connector-personal-instances';
+import { ConnectorChatNodes } from '../../agent-harness/adapters/connector-chat-nodes';
 import { ConnectorRepositoryToolsets } from '../../agent-harness/adapters/connector-repository-toolsets';
 import { ConnectorToolRuleWriter } from '../../agent-harness/adapters/connector-tool-rule-writer';
 import { QueryPublicationAuthority } from '../../agent-harness/adapters/query-publication-authority';
@@ -112,6 +113,11 @@ import {
 } from '../../agent-harness/config';
 import { sandboxBrokerEndpoint } from '../../agent-harness/adapters/configuration/sandbox-broker-endpoint';
 import { RedisLiveBus } from '../../agent-harness/adapters/redis/redis-live-bus';
+import {
+  ACTIVITY_BUFFER_FRAMES,
+  InMemoryLiveBus,
+} from '../../agent-harness/adapters/in-memory-live-bus';
+import { LiveFrameIngest } from '../../agent-harness/application/live-frame-ingest';
 import {
   ACTIVITY_LIVE_CHANNEL,
   ActivityFrame,
@@ -262,26 +268,44 @@ export class EnterpriseSearchAgentContainer {
       const redis = isAgentHarnessInfrastructureReady()
         ? harnessRedisProvider(configurationManagerConfig.redisConfig)
         : null;
-      const liveBus = redis !== null ? new RedisLiveBus(redis) : null;
+      // Without a Redis server the workers post their frames to this process (`…/internal/runs/{runId}/live`), and
+      // erasure clears them here. Asking a Redis that is not there would fail the erasure for ever; a configured
+      // Redis that is down still fails the step, so the erasure is retried.
+      const redisToErase = redis instanceof NoRedisProvider ? null : redis;
+      const inMemory =
+        redis instanceof NoRedisProvider
+          ? {
+              chat: new InMemoryLiveBus(),
+              activity: new InMemoryLiveBus<ActivityFrame>(
+                ACTIVITY_BUFFER_FRAMES,
+                ACTIVITY_LIVE_CHANNEL,
+              ),
+            }
+          : null;
+      const liveFrames =
+        inMemory !== null
+          ? new LiveFrameIngest(inMemory.chat, inMemory.activity)
+          : null;
+      const liveBus =
+        inMemory?.chat ?? (redis !== null ? new RedisLiveBus(redis) : null);
       const activityBus =
-        redis !== null
+        inMemory?.activity ??
+        (redis !== null
           ? new RedisLiveBus<ActivityFrame>(
               redis,
               undefined,
               ACTIVITY_LIVE_CHANNEL,
             )
-          : null;
-      // Without a Redis server there is nothing in it to erase, and asking it would fail the erasure for ever. A
-      // configured Redis that is down still fails the step, so the erasure is retried.
-      const redisToErase = redis instanceof NoRedisProvider ? null : redis;
+          : null);
       const liveStreams: LiveBusEraser | null =
-        redisToErase !== null && liveBus !== null && activityBus !== null
+        liveFrames ??
+        (liveBus !== null && activityBus !== null
           ? {
               erase: async (runIds) =>
                 (await liveBus.erase(runIds)) +
                 (await activityBus.erase(runIds)),
             }
-          : null;
+          : null);
       const approvalsDocument = createApprovalsStore(keyValueStoreService);
       const personalChoices = createCodingEnginePreferences();
       const approverDirectory = new HarnessApproverDirectory(
@@ -368,6 +392,7 @@ export class EnterpriseSearchAgentContainer {
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
         liveBus: liveBus,
+        liveFrames,
         activity: {
           setting: new PlatformActivityPanel(),
           bus: activityBus,
@@ -470,6 +495,12 @@ export class EnterpriseSearchAgentContainer {
               PART_CONSUMER_TUNING,
             ),
           concurrency: partConsumerCount(),
+          // MEM-V2 CHAT-3: memory's chat-record nodes, in the graph the connectors service holds.
+          chatNodes: new ConnectorChatNodes(() => ({
+            connectorBackend: appConfig.connectorBackend,
+            jwtSecret: appConfig.jwtSecret,
+            scopedJwtSecret: appConfig.scopedJwtSecret,
+          })),
         },
         forks: {
           store: createSessionForkStore(),

@@ -600,14 +600,14 @@ class TestReindexRecords:
     async def test_empty_list_returns_early(self):
         conn = _make_connector()
         await conn.reindex_records([])
-        conn.logger.info.assert_any_call("No records to reindex")
+        conn.logger.debug.assert_any_call("No records to reindex")
 
     @pytest.mark.asyncio
     async def test_non_empty_list(self):
         conn = _make_connector()
         record = _make_webpage_record()
         await conn.reindex_records([record])
-        conn.logger.info.assert_any_call("Starting reindex for 1 Notion records")
+        conn.logger.debug.assert_any_call("Starting reindex for 1 Notion records")
         conn.data_entities_processor.reindex_existing_records.assert_awaited_once_with(
             [record]
         )
@@ -615,7 +615,7 @@ class TestReindexRecords:
     @pytest.mark.asyncio
     async def test_exception_is_raised(self):
         conn = _make_connector()
-        conn.logger.info = MagicMock(side_effect=Exception("boom"))
+        conn.logger.debug = MagicMock(side_effect=Exception("boom"))
         with pytest.raises(Exception):
             await conn.reindex_records([_make_webpage_record()])
 
