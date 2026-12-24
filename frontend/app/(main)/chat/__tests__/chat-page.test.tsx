@@ -625,7 +625,8 @@ describe('Chat page — opening a conversation', () => {
       fireEvent.click(closeButton);
       expect(purgeTemporaryConversation.mock.calls).toEqual([['conv-1']]);
       expect(abortController.signal.aborted).toBe(false);
-      expect(useChatStore.getState().getSlotByConvId('conv-1')?.slot.temporaryChatDeleted).toBe(true);
+      expect(Object.values(useChatStore.getState().slots).find((slot) => slot.convId === 'conv-1')?.temporaryChatDeleted).toBe(true);
+      expect(useChatStore.getState().getSlotByConvId('conv-1'), 'its address opens it anew').toBeNull();
     });
 
     it('is deleted by leaving it when this tab started it', async () => {
