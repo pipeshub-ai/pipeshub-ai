@@ -10,6 +10,8 @@ export const HANDED_OVER = 'handedOver';
 interface HandOver {
   from: string;
   seq: number;
+  /** Filled in later, not kept when it happened: it says whose a row is, and gives nobody a file. Any value counts. */
+  filled?: unknown;
 }
 
 /** A file on a row (`author`: who put it there, where the row says so). */
@@ -35,16 +37,27 @@ export type HandedChat = Pick<FileChat, 'ownerId' | 'handedOver'>;
 const handOversOf = (stored: unknown): HandOver[] =>
   Array.isArray(stored) ? (stored as HandOver[]) : [];
 
+/** The hand-overs by which files are given: those kept when they happened. */
+const givingFiles = (stored: unknown): HandOver[] =>
+  handOversOf(stored).filter((h) => !('filled' in h));
+
 /** Whose chat it was when its row `seq` was written. */
 const ownerAt = (chat: HandedChat, seq: number): string =>
   handOversOf(chat.handedOver).find((h) => seq <= h.seq)?.from ?? chat.ownerId;
 
 /** The earlier owners of sessions read with their hand-overs taken out: beside the session, so no answer carries them. */
-const earlierOwners = new WeakMap<object, readonly string[]>();
+const earlierOwners = new WeakMap<
+  object,
+  { all: readonly string[]; givingFiles: readonly string[] }
+>();
 
 /** Whose chat a session just read was before its owner's; none for a copy of it (`keepEarlierOwners`). */
 export const earlierOwnersOf = (session: object): readonly string[] =>
-  earlierOwners.get(session) ?? [];
+  earlierOwners.get(session)?.all ?? [];
+
+/** Those of `earlierOwnersOf` whose files in the chat are given to its readers. */
+export const earlierFileOwnersOf = (session: object): readonly string[] =>
+  earlierOwners.get(session)?.givingFiles ?? [];
 
 /** `to`, made from `from`, still knows its earlier owners. */
 export function keepEarlierOwners<T extends object>(from: object, to: T): T {
@@ -73,9 +86,13 @@ export function stripHandOvers<T extends object>(session: T): T {
     }),
   };
   const handedOver = entries.find(([key]) => key === HANDED_OVER)?.[1];
-  earlierOwners.set(shown as T, [
-    ...new Set(handOversOf(handedOver).map((h) => h.from)),
-  ]);
+  const owners = (of: HandOver[]): string[] => [
+    ...new Set(of.map((h) => h.from)),
+  ];
+  earlierOwners.set(shown as T, {
+    all: owners(handOversOf(handedOver)),
+    givingFiles: owners(givingFiles(handedOver)),
+  });
   return shown as T;
 }
 
@@ -220,7 +237,12 @@ export function whoPutFiles(
   const noted = new Map(
     putByOf(question.filesPutBy).map((f) => [f.recordId, f]),
   );
-  const writer = writerOf(question) ?? ownerAt(chat, question.seq);
+  const writer =
+    writerOf(question) ??
+    ownerAt(
+      { ...chat, handedOver: givingFiles(chat.handedOver) },
+      question.seq,
+    );
   return [...new Set(recordIdsOf(question.attachments))].map(
     (recordId) =>
       noted.get(recordId) ?? { recordId, userId: writer, assumed: true },
@@ -290,7 +312,7 @@ export function questionAfterEdit(
  * person the row names, else the one whose chat it was when the row was written. So a chat handed over keeps the files
  * its earlier owner put in it, and an id someone else names, the new owner included, counts for nothing. A citation
  * counts only in a chat where no message attaches the file: a copy may keep just the citation. The chat a file was made in
- * counts while it is, or was, the file owner's.
+ * counts while it is, or was, the file owner's. A hand-over filled in later is not looked at.
  */
 export function chatsHolding(
   files: readonly ChatFileRef[],
@@ -304,11 +326,9 @@ export function chatsHolding(
     if (known) known.push(row);
     else rowsOf.set(row.sessionId, [row]);
   }
-  return chats.flatMap(({ sessionId, agentKey, ownerId, handedOver }) => {
-    const owners = new Set([
-      ownerId,
-      ...handOversOf(handedOver).map((h) => h.from),
-    ]);
+  return chats.flatMap(({ sessionId, agentKey, ownerId, ...chat }) => {
+    const handedOver = givingFiles(chat.handedOver);
+    const owners = new Set([ownerId, ...handedOver.map((h) => h.from)]);
     const rowsHere = rowsOf.get(sessionId) ?? [];
     const attached = new Set(
       rowsHere.filter((r) => !r.cited).map((r) => r.recordId),

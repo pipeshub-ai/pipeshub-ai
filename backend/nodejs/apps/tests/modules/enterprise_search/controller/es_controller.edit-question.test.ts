@@ -6,6 +6,7 @@ import * as searchUtils from '../../../../src/modules/enterprise_search/utils/ut
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
+import * as askedAgain from '../../../../src/modules/enterprise_search/utils/question-asked-again'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { turnDeps } from '../helpers/turn-deps'
@@ -1075,7 +1076,17 @@ describe('es_controller editing the last question', () => {
         return { content: row?.content, author: id(row?.authorUserId), asker: id(row?.requestedBy) }
       }
 
+      /** The earlier owner's files that whoever asks now can open. */
+      const canOpen = (...files: Array<typeof FILE_A>) => {
+        const real = askedAgain.questionAskedAgain
+        sinon.stub(askedAgain, 'questionAskedAgain').callsFake(async (...args) => {
+          const asked = await real(...args)
+          return asked && { ...asked, attachments: files }
+        })
+      }
+
       it("stores the new words as those of whoever wrote them, and the earlier owner's file as theirs", async () => {
+        canOpen(FILE_A)
         const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], handedOverFrom: BOB })
         run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
         await end(run)
@@ -1084,6 +1095,20 @@ describe('es_controller editing the last question', () => {
         expect(lastQuestionPutBy(run)).to.deep.equal([{ recordId: 'rec-a', userId: BOB, assumed: true }])
         expect(lastRow(run, 'bot_response')).to.deep.equal({ content: 'Two things.', author: null, asker: String(OWNER) })
       })
+
+      for (const saved of [true, false]) {
+        it(`${saved ? 'stores' : 'puts back'} the files of a question it takes over${saved ? ' as it is asked: without one its editor cannot open' : ', the closed one too, when the new answer cannot be saved'}`, async () => {
+          canOpen(FILE_B)
+          if (!saved) sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
+          const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A, FILE_B], handedOverFrom: BOB })
+          expect(sentFiles(run)).to.deep.equal(['rec-b'])
+          run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+          await end(run)
+
+          expect(lastQuestionFiles(run)).to.deep.equal(saved ? ['rec-b'] : ['rec-a', 'rec-b'])
+          if (saved) expect(lastQuestionPutBy(run)).to.deep.equal([{ recordId: 'rec-b', userId: BOB, assumed: true }])
+        })
+      }
 
       it('leaves a question asked again without new words as it was, and gives the answer to whoever asked', async () => {
         const run = await start({ handedOverFrom: BOB })

@@ -49,7 +49,7 @@ import {
   type QuestionWriter,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
-import { earlierOwnersOf } from '../../../libs/repositories/conversation/chat-files';
+import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
 import {
   getSemanticSearchRepository,
@@ -1784,7 +1784,7 @@ export const getConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: session.initiator ?? '',
-        earlierOwnerIds: earlierOwnersOf(session),
+        earlierOwnerIds: earlierFileOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -3226,9 +3226,16 @@ async function regenerateAnswersInternal(
     // Changed answers (`replacementAnswers`) redo the reply to the card instead, so they keep the turn.
     const turnQuery =
       editedQuery ?? (cardEdit && !replacementAnswers ? shownText : null);
+    // Another person's question becomes the editor's with the files it is asked with, not with one they can't open.
+    const filesLeftOut =
+      isEdit &&
+      asked !== undefined &&
+      !sameAttachmentFiles(shownFiles ?? [], shownQuestion.attachments);
     const editedAttachments = attachmentsChanged
       ? requestedAttachments
-      : undefined;
+      : filesLeftOut
+        ? (shownFiles ?? [])
+        : undefined;
     const staleAskToolCallIds = validationResult.staleAskToolCallIds;
     // Set only once the request is accepted: an error that reaches the catch below with a
     // conversation in hand replaces the stored answer, which a refused edit must not do.
@@ -7357,7 +7364,7 @@ export const getAgentConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: initiatorId,
-        earlierOwnerIds: earlierOwnersOf(session),
+        earlierOwnerIds: earlierFileOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,

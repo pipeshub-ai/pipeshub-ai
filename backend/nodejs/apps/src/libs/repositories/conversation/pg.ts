@@ -1904,8 +1904,10 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{ content: string }>(
         SQL(`/* pipeshub:conversation.artifact_marker_contents */ SELECT m.content FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.seq <= $3 AND m.removed_at IS NULL AND m.sender_id IS NULL
-            AND strpos(m.content, '::artifact[') > 0 AND @{OWNERS_TIME}
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.seq <= $3 AND m.removed_at IS NULL
+            AND strpos(m.content, '::artifact[') > 0
+            AND CASE WHEN @{WRITER} IS NULL THEN @{OWNERS_TIME} ELSE @{WRITER} =
+              (SELECT s.user_id FROM conversation.chat_sessions s WHERE s.org_id = m.org_id AND s.id = m.session_id) END
           ORDER BY m.seq`),
         [k.orgId, sid, lastSeq],
       );
@@ -3438,7 +3440,8 @@ export class PgConversationRepository
         ],
       );
       if (!rows[0]) return null;
-      if (rows[0].content_rev_after !== before.content_rev)
+      // A question that is somebody else's now is told as new words are: its readers keep whose it is.
+      if (rows[0].content_rev_after !== before.content_rev || asks !== null)
         await this.rewritten(k, [{ sessionId: sid, messageId: mid }]);
       return messageDto(rows[0], k.orgId).dto;
     });

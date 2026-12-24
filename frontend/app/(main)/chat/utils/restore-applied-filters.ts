@@ -99,6 +99,14 @@ export function scopeOf(
 export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean): ChatKnowledgeFilters =>
   scopeOf(applied, (bucket) => (applied[bucket] ?? []).flatMap((node) => node?.id || []), forAgent);
 
+/** The stored scope as it is stored with the question sent again: the sources `resendScope` names, and no other. */
+export const resendApplied = (applied: AppliedFilters): AppliedFilters => ({
+  ...applied,
+  ...Object.fromEntries(
+    BUCKETS.flatMap((bucket) => (applied[bucket] ? [[bucket, applied[bucket].filter((node) => node?.id)]] : []))
+  ),
+});
+
 /**
  * The selection a stored message carried, as chat filters. Collections that an
  * older message stored under `kb` come back under `apps`, where they are sent now.

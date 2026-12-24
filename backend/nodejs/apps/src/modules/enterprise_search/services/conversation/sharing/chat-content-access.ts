@@ -316,7 +316,7 @@ export interface ConversationView {
   appConfig: AppConfig;
   conversationId: string;
   ownerId: string;
-  /** Whose chat it was before (`earlierOwnersOf`): the files they left in it are still theirs. */
+  /** Whose chat it was before (`earlierFileOwnersOf`): the files they left in it are still theirs. */
   earlierOwnerIds?: readonly string[];
   viewerId: string;
   orgId: string;

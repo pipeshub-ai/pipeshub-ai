@@ -2740,7 +2740,7 @@ export class MongoConversationRepository implements ConversationRepository {
     writer?: QuestionWriter,
   ): Promise<MessageDto | null> {
     return inChangeUnit(tx, async (unit) => {
-      const text = { changed: false };
+      const told = { changed: false };
       const updated = await rows.rewriteQuestion(
         messageId,
         orgId,
@@ -2748,10 +2748,10 @@ export class MongoConversationRepository implements ConversationRepository {
         content,
         files,
         unit,
-        (changed) => (text.changed = changed),
+        (changed) => (told.changed = changed),
         writer,
       );
-      if (updated && text.changed) await this.rewritten(orgId, updated, unit);
+      if (updated && told.changed) await this.rewritten(orgId, updated, unit);
       return updated && named(updated, orgId, unit);
     });
   }
@@ -3150,19 +3150,31 @@ export class MongoConversationRepository implements ConversationRepository {
         ...NOT_REMOVED,
         content: { $regex: '::artifact\\[' },
       },
-      { content: 1, senderId: 1, seq: 1 },
+      {
+        content: 1,
+        senderId: 1,
+        authorUserId: 1,
+        requestedBy: 1,
+        copied: 1,
+        seq: 1,
+      },
     )
       .sort({ seq: 1 })
       .lean();
+    const session = await ChatSession.findOne(
+      { _id: sessionId, orgId },
+      { userId: 1 },
+    ).lean();
     const chat = (await handedOverChats([sessionId], orgId)).get(sessionId);
     const others = chat === undefined ? [] : placesOfOthers(chat);
-    // The owner's own turns only, checked here: a `senderId` key in the query would replace one the row filter holds.
+    // The owner's own turns only (`writerOf`), checked here: a name in the query would replace one the row filter holds.
     return rows
-      .filter(
-        (row) =>
-          (row as { senderId?: unknown }).senderId == null &&
-          !others.some((p) => row.seq > p.after && row.seq <= p.upTo),
-      )
+      .filter((row) => {
+        const writer = writerOf(row);
+        return writer === null
+          ? !others.some((p) => row.seq > p.after && row.seq <= p.upTo)
+          : writer === String(session?.userId);
+      })
       .map((row) => {
         const { content } = row as { content?: unknown };
         return typeof content === 'string' ? content : '';
