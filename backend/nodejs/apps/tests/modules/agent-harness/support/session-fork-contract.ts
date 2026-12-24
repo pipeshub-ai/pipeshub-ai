@@ -16,6 +16,7 @@ import { ForkCitationData, ForkOutcome } from '../../../../src/modules/agent-har
 import {
   manifestContentHash,
   manifestSealContext,
+  ownersWorkspaceId,
   sessionWorkspaceId,
   WorkspaceError,
   WorkspaceFileEntry,
@@ -279,6 +280,7 @@ export async function seedWorkspace<Tx>(
   orgId: string,
   sessionId: string,
   files: Array<{ path: string; text: string; mode?: number }>,
+  own?: string,
 ): Promise<void> {
   const issued = await backend.keys.issue(orgId, sessionId);
   const scope = { tenantId: orgId, partition: sessionWorkspaceId(sessionId) };
@@ -295,7 +297,7 @@ export async function seedWorkspace<Tx>(
       ...(file.mode !== undefined ? { mode: file.mode } : {}),
     });
   }
-  const workspaceId = sessionWorkspaceId(sessionId);
+  const workspaceId = ownersWorkspaceId({ sessionId, ...(own !== undefined && { own }) });
   const sorted = [...entries.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
   await backend.workspaces.append({
     expectedRevision: 0,
@@ -568,7 +570,7 @@ export function describeSessionForkContract<Tx>(
       expect(await workspaceFiles(world.backend, s.orgId, collaborator.sessionId)).to.equal(null);
     });
 
-    it("FK-6: a fork by the owner of a chat that was somebody else's first copies no workspace, and that person's turns are stubs", async () => {
+    it("FK-6: a fork by the owner of a chat that was somebody else's first copies none of that person's files, and their turns are stubs", async () => {
       const orgId = world.backend.newId(), first = world.backend.newId(), alice = world.backend.newId();
       const sessionId = await world.backend.seed({
         orgId,
@@ -591,6 +593,14 @@ export function describeSessionForkContract<Tx>(
       expect(copied.map((m) => m.foreignTurn)).to.deep.equal([true, true, false, false]);
       // Nothing a search of the copy could match, whole or by how it begins.
       for (const word of ['FIRST', 'FIR', '4711', '47']) expect(copied.map((m) => m.content).join('\n'), word).to.not.include(word);
+      // The files of the owner's own runs since then are theirs to copy; anyone else's workspace beside the chat's is not.
+      await seedWorkspace(world.backend, orgId, sessionId, [{ path: 'mine.md', text: 'my notes' }], alice);
+      await seedWorkspace(world.backend, orgId, sessionId, [{ path: 'theirs.md', text: 'their notes' }], first);
+      const again = await forkAs(world, { orgId, sessionId, alice, bob: first, carol: first }, alice, 'key-2');
+      expect(again.counts.files).to.equal(1);
+      const { files } = (await workspaceFiles(world.backend, orgId, again.sessionId))!;
+      expect(files.map((f) => f.path)).to.deep.equal(['mine.md']);
+      expect(await readFile(world.backend, orgId, again.sessionId, files[0]!)).to.equal('my notes');
     });
 
     describe("the forker's own answer to a question of someone else goes only if the chat's page shows it to them", () => {
