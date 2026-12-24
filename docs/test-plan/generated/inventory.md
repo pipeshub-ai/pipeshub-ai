@@ -1196,6 +1196,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/context/test_notes.py` unit
 - `backend/python/tests/unit/harness_core/context/test_pairing.py` unit
 - `backend/python/tests/unit/harness_core/context/test_provider_layouts.py` unit
+- `backend/python/tests/unit/harness_core/context/test_quoted_selection.py` unit
 - `backend/python/tests/unit/harness_core/context/test_quoting_property.py` unit
 - `backend/python/tests/unit/harness_core/context/test_request_too_large.py` unit
 - `backend/python/tests/unit/harness_core/context/test_resolved_notes.py` unit
@@ -3405,6 +3406,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_time_range.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_timeline.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_people_param.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_records_accumulation.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_gate_probes.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_tools.py` unit
@@ -3633,6 +3635,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/agent_loop/protocol/test_search_degraded_flag.py` unit
 - `backend/python/tests/unit/agents/agent_loop/protocol/test_stream_collector.py` unit
 - `backend/python/tests/unit/agents/agent_loop/protocol/test_stream_collector_label.py` unit
+- `backend/python/tests/unit/agents/agent_loop/skills/test_assigned_skill_creation.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_builtin_reconcile.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_builtin_skill_files_without_storage.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_content_digest_of_unreadable_docs.py` unit
@@ -4271,6 +4274,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/remote-run-poll.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/request-extras-absent.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/request-extras.test.ts` unit
+- `frontend/app/(main)/chat/__tests__/resume-after-flags.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/saved-agent-capabilities.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/saved-tool-switches.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/search-results-meta.test.tsx` unit
@@ -5474,6 +5478,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_broker_defaults.py` deployment
 - `deployment/helm/tests/test_check_values_refs.py` deployment
 - `deployment/helm/tests/test_code_graph_scratch.py` deployment
+- `deployment/helm/tests/test_compose_env_parity.py` deployment
 - `deployment/helm/tests/test_connector_cache.py` deployment
 - `deployment/helm/tests/test_etcd_tls_renewal.py` deployment
 - `deployment/helm/tests/test_harness_env.py` deployment

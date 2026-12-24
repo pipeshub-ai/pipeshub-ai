@@ -206,10 +206,26 @@ async def test_mem02_a_refusal_keeps_what_was_proposed_and_tries_no_more() -> No
     assert [p.content for p in source.proposals] == ["One fact."]
 
 
-async def test_mem02_memory_that_cannot_be_recalled_still_lets_the_turn_propose() -> None:
+async def test_mem02_memory_that_cannot_be_recalled_proposes_nothing_it_could_repeat_what_is_known() -> None:
+    # Node answers its records-check outage as an error (G-04): not knowing what the person has is not "nothing".
     w = await _World(_reply((CTO, "fact"))).open()
     source = _Source(down=True)
-    assert await w.step(source).run(_ending()) == {"proposed": 1}
+    assert await w.step(source).run(_ending()) == {"proposed": 0, "skipped": "memory_unavailable"}
+    assert w.inner.calls == [] and source.proposals == []
+
+
+async def test_mem02_the_after_turn_pass_never_shows_a_memory_the_fetch_withholds_after_a_revocation() -> None:
+    # Node's fetch checks each memory's sources again (G-04); the pass reads it fresh and shows only what it served.
+    w = await _World(_reply(), RecordedTransport([reply_events(_reply()), reply_events(_reply())])).open()
+    kept = RecalledMemory("m1", "user", "fact", "The user prefers short answers.")
+    revoked = RecalledMemory("m2", "user", "fact", "The user owns the Atlas roadmap.")
+    source = _Source([kept, revoked])
+    await w.step(source).run(_ending())
+    source.recalled = [kept]
+    await w.step(source).run(_ending())
+    before, after = (json.dumps([m.model_dump(mode="json") for m in c.messages]) for c in w.inner.calls)
+    assert revoked.content in before and kept.content in before
+    assert revoked.content not in after and kept.content in after
 
 
 def test_mem02_the_step_is_for_a_persons_own_top_level_turn_that_may_write_user_memories() -> None:

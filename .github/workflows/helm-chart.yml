@@ -24,6 +24,8 @@ on:
       - 'deployment/helm/**'
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'
+      # test_compose_env_parity.py reads it: a variable Compose adds must reach the chart too.
+      - 'deployment/docker-compose/docker-compose.yml'
       - '.github/workflows/helm-chart.yml'
   schedule:
     - cron: '0 7 * * 1'
