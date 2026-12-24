@@ -105,6 +105,8 @@ def aws():
                 api_error("ResourceNotFoundException", op, "Secrets Manager can't find the specified secret.")
         if op == "get-secret-value":
             finish(secrets[name])
+        if op == "describe-secret":
+            finish("2027-01-23T10:00:00+00:00" if name in state.get("scheduled", []) else "None")
         if op == "create-secret":
             if name in secrets:
                 api_error("ResourceExistsException", "CreateSecret", "already exists")
@@ -117,7 +119,12 @@ def aws():
                 api_error("ParamValidation", op, "valid min length: 1")
             secrets[name] = value
         if op == "delete-secret":
-            del secrets[name]
+            if "--force-delete-without-recovery" in args:
+                del secrets[name]
+            elif name in state.get("scheduled", []):
+                api_error("InvalidRequestException", "DeleteSecret", "the secret is scheduled for deletion.")
+            else:
+                state.setdefault("scheduled", []).append(name)
         finish()
     if service == "route53":
         if op == "list-hosted-zones-by-name":
@@ -729,11 +736,21 @@ class OwnClusterDestroy(EksCase):
         self.assertIn("NOT checked", self.output)
         self.assertNotIn("checked: it matches", self.output)
 
-    def test_purge_says_the_key_is_gone_for_good(self):
+    def test_purge_leaves_the_key_restorable_and_can_be_repeated(self):
+        self.installed(KEY_A)
+        self.state["secrets"][SAVED] = KEY_A
+        self.assert_ok(self.destroy("--purge"))
+        self.assertEqual(self.state["secrets"], {SAVED: KEY_A})
+        self.assertEqual(self.state["scheduled"], [SAVED])
+        self.assertIn("restore-secret --region us-east-1 --secret-id " + SAVED, self.output)
+        self.assert_ok(self.destroy("--purge"))
+        self.assertIn("already scheduled for deletion", self.output)
+
+    def test_purge_says_until_when_the_key_can_be_restored(self):
         self.installed(KEY_A)
         result = self.destroy("--purge", yes=False, stdin="n\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("deleted for good", self.output)
+        self.assertIn("for 30 days", self.output)
 
     def test_throttled_describe_cluster_is_not_a_missing_cluster(self):
         self.installed(KEY_A)
@@ -753,7 +770,8 @@ class OwnClusterDestroy(EksCase):
         copies = [SAVED + "-replaced-20260101000000", SAVED + "-other-team-secrets"]
         self.state["secrets"] = {SAVED: KEY_A, copies[0]: KEY_B, copies[1]: KEY_B}
         self.assert_ok(self.destroy("--purge"))
-        self.assertEqual(sorted(self.state["secrets"]), sorted(copies))
+        self.assertEqual(self.state["scheduled"], [SAVED])
+        self.assertEqual(sorted(self.state["secrets"]), sorted([SAVED, *copies]))
         for copy in copies:
             self.assertIn("delete-secret --region us-east-1 --secret-id " + copy, self.output)
 

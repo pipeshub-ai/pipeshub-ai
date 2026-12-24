@@ -455,9 +455,18 @@ purge_cluster_data() {
   fi
 
   step "Saved secret-key"
-  if aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" >/dev/null 2>&1; then
-    aws secretsmanager delete-secret --secret-id "${CLUSTER}/secret-key" --force-delete-without-recovery >/dev/null
-    note "deleted ${CLUSTER}/secret-key"
+  # Backups kept elsewhere may still need this key, so it keeps its recovery window.
+  local deleted_on
+  if deleted_on="$(aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" \
+      --query DeletedDate --output text 2>/dev/null)"; then
+    if [[ -n "$deleted_on" && "$deleted_on" != None ]]; then
+      note "${CLUSTER}/secret-key is already scheduled for deletion"
+    else
+      aws secretsmanager delete-secret --secret-id "${CLUSTER}/secret-key" --recovery-window-in-days 30 >/dev/null
+      note "scheduled ${CLUSTER}/secret-key for deletion in 30 days"
+    fi
+    note "To keep it, for a backup you still have or to deploy ${CLUSTER} again:"
+    note "  aws secretsmanager restore-secret --region ${REGION} --secret-id ${CLUSTER}/secret-key"
   else
     note "none"
   fi
@@ -628,7 +637,7 @@ read_saved_key() { # SAVED_KEY stays empty when there is no saved copy; returns 
       --query SecretString --output text 2>"${STATE_DIR}/secret-error")"; then
     err="$(cat "${STATE_DIR}/secret-error")"
     if [[ "$err" == *"marked for deletion"* ]]; then
-      SAVED_ERROR="${id} is scheduled for deletion. Restore it, then re-run: aws secretsmanager restore-secret --region ${REGION} --secret-id ${id}"
+      SAVED_ERROR="${id} is scheduled for deletion, as --purge leaves it. Restore it, then re-run (a new install can use the same key): aws secretsmanager restore-secret --region ${REGION} --secret-id ${id}"
     else
       SAVED_ERROR="cannot read ${id}. The script needs secretsmanager:GetSecretValue on it: ${err}"
     fi
@@ -768,7 +777,8 @@ check_secret_key() {
     if ! $KEY_REUSE_AGREED; then
       note "Secrets Manager already holds ${id} and the cluster has no Secret ${SECRET_NAME}."
       note "A new random key could not read anything encrypted with the saved one. To start over with a new key instead,"
-      note "stop here and run: aws secretsmanager delete-secret --region ${REGION} --secret-id ${id} --force-delete-without-recovery"
+      note "stop here and delete it. This cannot be undone, and backups made with it become unreadable:"
+      note "  aws secretsmanager delete-secret --region ${REGION} --secret-id ${id} --force-delete-without-recovery"
       confirm "Reuse the saved secret-key?"
       KEY_REUSE_AGREED=true
     fi
@@ -1047,7 +1057,7 @@ list_destroy_targets() {
   if $PURGE; then
     note "  - database volumes and snapshots of ${CLUSTER}, backup plan ${CLUSTER}-daily and vault ${CLUSTER}"
     note "  - s3://${bucket} with every file and version in it"
-    note "  - secret-key: the saved copy ${CLUSTER}/secret-key and the cluster's, deleted for good. Unless a copy below holds it, nothing encrypted with it can be read again"
+    note "  - secret-key: the saved copy ${CLUSTER}/secret-key and the cluster's. Secrets Manager can restore the saved copy for 30 days. After that, unless a copy below holds it, nothing encrypted with it can be read again"
   fi
   if [[ -z "$DOMAIN" ]]; then
     note "  - no DNS record (pass --domain to remove the one that points at this load balancer)"
