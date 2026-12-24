@@ -218,6 +218,70 @@ async def test_a_cancelled_close_still_ends_the_session() -> None:
     assert con.terminated and store._con is None
 
 
+async def test_a_failed_attach_after_close_leaves_no_watchdog_to_fire(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.migrations.store_migrate import run as run_mod
+
+    class _OtherScope(_Leader):
+        """A server where another scope's run is in progress; a new session takes the lock but the watchdog finds none."""
+
+        async def fetchval(self, sql: str, *args: object) -> object:
+            return 100 if "store_migrate.backend" in sql else "store_migrate.lock" in sql
+
+        async def fetchrow(self, sql: str, *args: object) -> object:
+            return {"id": 3, "progress": json.dumps({"scope": "other", "gen": 1})}
+
+    async def connect(_url: str) -> _Leader:
+        return _OtherScope()
+
+    monkeypatch.setattr(run_mod.asyncpg, "connect", connect)
+    store = JobsRunStore("postgresql://db/db")
+    store._con = _Leader()
+    lost: list[bool] = []
+    watch = asyncio.create_task(store.watch(on_lost=lambda: lost.append(True), every=0.01))
+    await store.close()
+    with pytest.raises(Exception):  # noqa: B017 - refused, by scope today or as a second attach once a store attaches once
+        await store.attach("install")
+    await asyncio.sleep(0.1)
+    watch.cancel()
+    assert lost == []
+
+
+async def test_close_while_attach_waits_on_its_first_statement_ends_that_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.migrations.store_migrate import run as run_mod
+
+    asked, go = asyncio.Event(), asyncio.Event()
+
+    class _Slow(_Leader):
+        async def fetchval(self, sql: str, *args: object) -> object:
+            if "store_migrate.backend" in sql:
+                asked.set()
+                await go.wait()
+            return 11 if "job_start" in sql else await super().fetchval(sql)
+
+        async def fetchrow(self, sql: str, *args: object) -> object:
+            return None if "store_migrate.running" in sql else {"ok": True}
+
+    con = _Slow()
+
+    async def connect(_url: str) -> _Leader:
+        return con
+
+    monkeypatch.setattr(run_mod.asyncpg, "connect", connect)
+    monkeypatch.setattr(run_mod, "CLOSE_WAIT_S", 0.1, raising=False)
+    store = JobsRunStore("postgresql://db/db")
+    attaching = asyncio.create_task(store.attach("install", start={"mode": "online", "state": "planned"}))
+    await asyncio.wait_for(asked.wait(), 3)
+    await asyncio.wait_for(store.close(), 3)
+    go.set()
+    with pytest.raises(run_mod.LeadershipLost):
+        await asyncio.wait_for(attaching, 3)
+    assert con.terminated or con.closed
+
+
 def test_the_fail_stop_exits_even_when_stderr_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.migrations.store_migrate import run as run_mod
 

@@ -569,6 +569,8 @@ def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> No
     {"state": "verified_pre", "to_thaw": "graph"},
     {"state": "verified_pre", "to_thaw": [1]},
     {"state": "fenced", "block_after": True},
+    {"state": "planned", "block_after": "garbage"},                    # not a step
+    {"state": "fenced", "block_after": "fenced>drained", "tries": {"fenced>drained": 1}},   # a step with tries left
     {"state": "fenced", "docs_flipped": True,                         # blocking is saved at once, never entered as a step
      "entering": {"state": "needs_operator", "docs_flipped": True, "graph_switched": False}},
     {"state": "following", "entering": {"state": "drained", "docs_flipped": False, "graph_switched": False}},  # not a step from it

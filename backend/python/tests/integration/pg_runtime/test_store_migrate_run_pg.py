@@ -64,6 +64,18 @@ async def stores(url: str) -> AsyncIterator[Callable[[], JobsRunStore]]:
     await _end_runs(url)
 
 
+_RUN_LOCK_HOLDERS = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 "
+                     "AND ((classid::bigint << 32) | objid::bigint) = $1")
+
+
+async def _sql_val(url: str, sql: str, *args: object) -> object:
+    con = await asyncpg.connect(asyncpg_url(url))
+    try:
+        return await con.fetchval(sql, *args)
+    finally:
+        await con.close()
+
+
 async def _progress(url: str, job: int) -> dict:
     con = await asyncpg.connect(asyncpg_url(url))
     try:
@@ -288,7 +300,7 @@ async def test_a_leader_that_closes_its_store_stops_its_watchdog_without_a_new_s
     assert (await stores().attach("install")).gen == 2      # the lock went with the closed session
 
 
-async def test_close_behind_a_save_stuck_on_a_row_lock_ends_the_session_and_lets_the_run_go(stores, url, monkeypatch) -> None:
+async def test_close_behind_a_save_stuck_on_a_row_lock_ends_the_session_and_its_run_lock_at_once(stores, url, monkeypatch) -> None:
     from app.migrations.store_migrate import run as run_mod
 
     monkeypatch.setattr(run_mod, "CLOSE_WAIT_S", 0.3, raising=False)
@@ -306,11 +318,13 @@ async def test_close_behind_a_save_stuck_on_a_row_lock_ends_the_session_and_lets
         await asyncio.wait_for(a.close(), 3)
         with pytest.raises(LeadershipLost):
             await asyncio.wait_for(saving, 3)
+        # The row is still locked: the backend must be gone, and the run's lock with it, without waiting for that lock.
+        assert not await _alive(url, pid, wait=3)
+        assert await _sql_val(url, _RUN_LOCK_HOLDERS, RUN_LOCK) == 0
         await tx.rollback()
     finally:
         await blocker.close()
-    assert not await _alive(url, pid, wait=5)              # its statement ended, and the session with it
-    assert (await stores().attach("install")).gen == 2
+    assert (await stores().attach("install")).gen == 2      # the stuck save never committed
 
 
 async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, url) -> None:
