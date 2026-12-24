@@ -15,6 +15,7 @@ import { newObjectId } from '../../../src/libs/repositories/ids';
 import { describePartRegistryContract } from './support/part-registry-contract';
 import { describeMemoryIndexFeedContract } from './support/memory-index-feed-contract';
 import { PgMemoryIndexFeed } from '../../../src/libs/repositories/agent-harness/memory-index-feed/pg';
+import { PgOutboxRepository } from '../../../src/libs/repositories/outbox/pg';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from '../../stores/contract/memory-parts.contract';
 import { PgStack, hexOrg, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg } from './support/harness-pg';
 
@@ -34,7 +35,12 @@ for (const bin of pgBins()) {
     const partsFixture: MemoryPartsFixture = {
       repo: new PgConversationRepository(),
       registry: new PgPartRegistry(),
-    docStore: 'postgres',
+      docStore: 'postgres',
+      marking: {
+        registry: (marks) => new PgPartRegistry(marks),
+        feed: new PgMemoryIndexFeed(),
+        outbox: new PgOutboxRepository(),
+      },
       newId: newObjectId,
       rewritePartsLikeOldCode: (orgId, messageId, parts) =>
         stack.admin(async (c) => {

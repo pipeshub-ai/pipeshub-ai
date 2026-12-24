@@ -13,10 +13,14 @@ import type {
   NewSession,
 } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
-import type { PartRegistry } from '../../../src/modules/agent-harness/ports/part-registry';
+import type { PartChangeMarks, PartRegistry } from '../../../src/modules/agent-harness/ports/part-registry';
+import type { MemoryIndexFeed } from '../../../src/modules/agent-harness/ports/memory-index-feed';
+import type { OutboxRepository } from '../../../src/libs/repositories/outbox/types';
+import type { Tx } from '../../../src/libs/repositories/uow';
+import { MemoryIndexMarks } from '../../../src/modules/agent-harness/application/memory-index/memory-index-marks';
 import { PartIngestion } from '../../../src/modules/agent-harness/application/memory-parts/part-ingestion';
 import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
-import { contentHashOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
+import { contentHashOf, partitionKeyOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { copySessionUpToMessage } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 
@@ -39,7 +43,37 @@ export interface MemoryPartsFixture {
   dropContentRow?(orgId: string, contentKey: string): Promise<void>;
   /** Whether the store runs without transactions (a standalone MongoDB). */
   standalone?(): boolean;
+  /** The store's registry with these marks, its memory index feed and its outbox (durable index marks, ADR-MEM-06). */
+  marking: {
+    registry(marks: PartChangeMarks<Tx>): PartRegistry;
+    feed: MemoryIndexFeed<Tx>;
+    outbox: Pick<OutboxRepository, 'append'>;
+  };
 }
+
+/** A feed whose mark and reset are written and then fail: the write that a mark's unit must roll back. */
+const failingAfterWrite = (feed: MemoryIndexFeed<Tx>): MemoryIndexFeed<Tx> => ({
+  mark: async (orgId, partitionKey, keys, tx) => {
+    await feed.mark(orgId, partitionKey, keys, tx);
+    throw new Error('mark failed');
+  },
+  reset: async (orgId, partitionKey, tx) => {
+    await feed.reset(orgId, partitionKey, tx);
+    throw new Error('reset failed');
+  },
+  seq: (orgId, partitionKey) => feed.seq(orgId, partitionKey),
+  since: (orgId, partitionKey, after, limit) => feed.since(orgId, partitionKey, after, limit),
+  eraseOrg: (orgId) => feed.eraseOrg(orgId),
+});
+
+const failed = async (work: Promise<unknown>): Promise<Error> => {
+  try {
+    await work;
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error('expected the write to fail');
+};
 
 const ALWAYS = { tryAcquire: () => Promise.resolve(true), release: () => Promise.resolve() };
 
@@ -450,5 +484,95 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
     });
+
+    // Needs a transaction to share: the harness writes no parts on a standalone MongoDB.
+    if (fx.standalone?.() !== true) describeDurableMarks();
   });
+
+  function describeDurableMarks(): void {
+    const { feed, outbox } = fx.marking;
+    /** The registry whose marks fail after their feed write, and the one whose marks succeed, over the same rows. */
+    const failing = fx.marking.registry(new MemoryIndexMarks(failingAfterWrite(feed), outbox));
+    const marking = fx.marking.registry(new MemoryIndexMarks(feed, outbox));
+    const syncWith = (r: PartRegistry, w: World, sessionId: string) => new PartIngestion(repo, r).syncSession(w.org, sessionId);
+    const partitionOf = (w: World) => partitionKeyOf(w.user);
+
+    describe('durable index marks (ADR-MEM-06): a mark is part of the registry write it is for', () => {
+      it('a sync whose mark fails registers nothing and marks nothing; its retry registers and marks', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          expect((await failed(syncWith(failing, w, s))).message).to.equal('mark failed');
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+          expect(await feed.seq(w.org, partitionOf(w))).to.equal(0);
+          await syncWith(marking, w, s);
+          expect((await feed.since(w.org, partitionOf(w), 0, 10))?.contentKeys).to.deep.equal(await keysOf(w, s));
+        });
+      });
+
+      it("a deleted conversation's sync whose mark fails keeps its holders; the retry removes them and marks it", async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await syncWith(marking, w, s);
+          const keys = await keysOf(w, s);
+          const seq = await feed.seq(w.org, partitionOf(w));
+          await repo.softDelete(s, { orgId: w.org, userId: w.user });
+          await failed(syncWith(failing, w, s));
+          expect(await keysOf(w, s)).to.deep.equal(keys);
+          expect(await feed.seq(w.org, partitionOf(w))).to.equal(seq);
+          await syncWith(marking, w, s);
+          expect(await keysOf(w, s)).to.deep.equal([]);
+          expect((await feed.since(w.org, partitionOf(w), seq, 10))?.contentKeys).to.deep.equal(keys);
+        });
+      });
+
+      it("a conversation erasure's removal whose mark fails removes nothing; its retry removes and marks", async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await syncWith(marking, w, s);
+          const keys = await keysOf(w, s);
+          const seq = await feed.seq(w.org, partitionOf(w));
+          await failed(failing.removeHolders(w.org, s));
+          expect(await keysOf(w, s)).to.deep.equal(keys);
+          expect(await marking.removeHolders(w.org, s)).to.equal(2);
+          expect((await feed.since(w.org, partitionOf(w), seq, 10))?.contentKeys).to.deep.equal(keys);
+        });
+      });
+
+      it('memory-off whose mark fails suspends nothing; its retry suspends and marks', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await syncWith(marking, w, s);
+          const keys = await keysOf(w, s);
+          const seq = await feed.seq(w.org, partitionOf(w));
+          await repo.setMemoryOn(s, { orgId: w.org, userId: w.user }, false);
+          await failed(syncWith(failing, w, s));
+          expect((await registry.holdersOfSession(w.org, s)).map((h) => h.suspended)).to.deep.equal([false, false]);
+          expect(await feed.seq(w.org, partitionOf(w))).to.equal(seq);
+          await syncWith(marking, w, s);
+          expect((await registry.holdersOfSession(w.org, s)).map((h) => h.suspended)).to.deep.equal([true, true]);
+          expect((await feed.since(w.org, partitionOf(w), seq, 10))?.contentKeys).to.deep.equal(keys);
+        });
+      });
+
+      it("a person's erasure whose reset fails keeps their contents; its retry erases them and resets the partition", async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await syncWith(marking, w, s);
+          const seq = await feed.seq(w.org, partitionOf(w));
+          expect((await failed(failing.eraseAuthor(w.org, w.user))).message).to.equal('reset failed');
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 2, holders: 2 });
+          expect(await feed.since(w.org, partitionOf(w), seq, 10)).to.deep.equal({ seq, contentKeys: [] });
+          expect(await marking.eraseAuthor(w.org, w.user)).to.equal(2);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+          // Reset: a watermark from before the erasure cannot catch up, so the projector reconciles the partition whole.
+          expect(await feed.since(w.org, partitionOf(w), seq, 10)).to.equal(null);
+        });
+      });
+    });
+  }
 }
