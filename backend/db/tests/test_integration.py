@@ -1709,7 +1709,8 @@ def test_platform_0006_downgrades_and_upgrades_again(kv_db):
     assert run_migrate(url, "downgrade", "platform_0005", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     with connect(cluster, name) as c:
         assert c.execute("SELECT relrowsecurity FROM pg_class WHERE oid = 'platform.kv_entries'::regclass").fetchone()[0] is False
-        assert c.execute("SELECT count(*) FROM kernel.internal_policies").fetchone()[0] == 0
+        # the platform tables' policies are gone; another branch's own (migration.capture_heartbeat) stay with their tables
+        assert c.execute("SELECT count(*) FROM kernel.internal_policies WHERE rel::text LIKE 'platform.%'").fetchone()[0] == 0
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
     assert run_migrate(url).returncode == 0
 
