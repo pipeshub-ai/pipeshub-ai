@@ -110,7 +110,8 @@ class FakeStage:
             raise AttributeError(verb)
 
         async def call(*_: object) -> None:
-            if verb == "preflight":
+            if verb == "preflight":                    # checks the store answers; acts on nothing
+                self.w.pop(self.w.faults, self.name, verb)
                 return
             self.w.act(self.name, verb)
             self._effect(verb)

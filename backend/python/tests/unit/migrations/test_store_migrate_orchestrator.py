@@ -253,11 +253,11 @@ async def test_a_held_back_feed_is_retried_until_the_window_deadline_then_thaws(
             raise Retryable("the feed is held back by an open transaction")
     r.w.always[("graph", "drain")] = held_back
     r.w.always[("docs", "thaw")] = lambda: thawed.append(True)
-    assert await r.orch().drive(**ALL) is Outcome.RETIRED
+    assert await r.orch(retry_every=7.0).drive(**ALL) is Outcome.RETIRED
     v = r.verbs()
     first_thaw = v.index("docs.thaw")
     assert set(v[v.index("graph.drain"):first_thaw]) == {"graph.drain"}
-    assert 55.0 <= r.slept <= 65.0                               # retried every 5 s until the 60 s window was used up
+    assert WINDOW_S - 7.0 < r.slept <= WINDOW_S                  # retried every 7 s, never sleeping past the 60 s deadline
     assert "docs.flip 7 1" not in v[:first_thaw] and not r.store.rows[-1].get("tries")
 
 
@@ -282,9 +282,10 @@ async def test_stop_in_the_window_thaws_then_stops_before_the_flip() -> None:
 async def test_stop_asked_at_the_last_probe_sends_no_flip() -> None:
     r = Rig()
     o = r.orch()
-    r.w.fault("graph", "probe", o.stop)
+    r.w.fault("graph", "probe", lambda: None, o.stop)              # the probe right before the flip line, not the verify's
     assert await o.drive(**ALL) is Outcome.STOPPED
     assert not any("flip" in c for c in r.verbs()) and r.verbs()[-2:] == ["docs.thaw", "graph.thaw"]
+    assert r.verbs().count("graph.probe") == 2
 
 
 async def test_stop_after_the_docs_flip_goes_on_to_the_switch_then_stops() -> None:
@@ -391,6 +392,25 @@ async def test_a_run_resumed_at_verified_final_does_what_the_document_store_says
         assert v[:2] == ["docs.thaw", "graph.thaw"] and len(flips) == 1
     if expect == "wait":
         assert r.slept >= 5.0
+
+
+async def test_a_hold_still_held_is_waited_on_only_until_the_cut_overs_budget_has_run_out() -> None:
+    r = Rig()
+    r.w.fault("docs", "flip", Crash())
+    with pytest.raises(Crash):
+        await r.orch().drive(**ALL)
+    run = r.resumed()
+    r.clock[0] = run.progress["window_until"] + FREEZE_MARGIN_S - 10    # its budget ends in 10 s; the hold is still held
+    assert await r.orch(run).drive(**ALL) is Outcome.NEEDS_OPERATOR
+    assert 10.0 <= r.slept < 15.0 and r.switches == 0
+
+
+async def test_a_blocked_run_reports_blocked_without_reaching_its_stores() -> None:
+    r = Rig(Mode.OFFLINE)
+    r.w.fault("graph", "bulk", *[RuntimeError("copy failed")] * MAX_TRIES)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    r.w.fault("graph", "preflight", RuntimeError("the graph store is down"))
+    assert await r.orch(r.resumed()).drive(**ALL) is Outcome.NEEDS_OPERATOR   # status of a blocked run needs no store
 
 
 def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> None:
