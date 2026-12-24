@@ -10,7 +10,8 @@
 # Release name must be pipeshub-ai: the spread and policy selectors name it.
 # Node pools: `app` (label pipeshub/role=app) and `data` (label and NoSchedule taint pipeshub/role=data).
 
-# A release up to 1.3.0 needs image.capabilities=none (see image.capabilities in values.yaml and the guide).
+# A release up to 1.3.0 needs image.capabilities=none, and under `hardened` also
+# securityContext.readOnlyRootFilesystem=false (the guide's settings file has both).
 image:
   repository: pipeshubai/pipeshub-ai
   tag: ""

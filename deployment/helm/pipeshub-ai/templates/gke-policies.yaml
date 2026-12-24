@@ -1,5 +1,5 @@
 {{- $fullname := include "pipeshub-ai.fullname" . -}}
-{{- with .Values.gke.backendPolicy }}
+{{- with (.Values.gke).backendPolicy }}
 apiVersion: networking.gke.io/v1
 kind: GCPBackendPolicy
 metadata:
@@ -14,11 +14,18 @@ spec:
     kind: Service
     name: {{ $fullname }}
 {{- end }}
-{{- if .Values.gke.healthCheckPolicy }}
+{{- if (.Values.gke).healthCheckPolicy }}
 {{- $spec := deepCopy .Values.gke.healthCheckPolicy }}
-{{- if not $spec.config }}
-{{- /* The same check the kubelet makes (pipeshub-ai.appReadinessPath), not "/", which answers as soon as the web server does. */}}
-{{- $_ := set $spec "config" (dict "type" "HTTP" "httpHealthCheck" (dict "portSpecification" "USE_FIXED_PORT" "port" 3001 "requestPath" (include "pipeshub-ai.appReadinessPath" .))) }}
+{{- $config := $spec.config | default dict }}
+{{- if eq ($config.type | default "HTTP") "HTTP" }}
+{{- /* The same check the kubelet makes (pipeshub-ai.appReadinessPath), not "/", which answers as soon as the web
+       server does. What the values name is kept; type, port and path are filled in where they are not named. */}}
+{{- $http := dict "portSpecification" "USE_FIXED_PORT" "port" 3001 "requestPath" (include "pipeshub-ai.appReadinessPath" .) }}
+{{- $given := $config.httpHealthCheck | default dict }}
+{{- if and $given.portSpecification (ne $given.portSpecification "USE_FIXED_PORT") }}
+{{- $_ := unset $http "port" }}
+{{- end }}
+{{- $_ := set $spec "config" (mergeOverwrite (dict "type" "HTTP" "httpHealthCheck" $http) $config) }}
 {{- end }}
 ---
 apiVersion: networking.gke.io/v1

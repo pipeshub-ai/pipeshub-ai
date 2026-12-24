@@ -21,7 +21,6 @@ Check the [GKE documentation](https://cloud.google.com/kubernetes-engine/docs) i
 - A Google Cloud project with billing, and rights to create GKE clusters, disks, Filestore instances, addresses and certificates
 - `gcloud`, `kubectl`, the [`gke-gcloud-auth-plugin`](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cluster-access-for-kubectl) that `kubectl` signs in with, `helm` 3.11 or newer, `openssl`
 - An Amazon S3 bucket and an access key for it, for uploaded files (see step 7). Google Cloud Storage is not an option, so this is an account outside Google Cloud
-- Docker, only for the image check under [Security profile](#security-profile)
 - A hostname you can add DNS records for
 
 ```bash
@@ -30,12 +29,14 @@ export REGION=us-central1
 export CLUSTER=pipeshub
 export NAMESPACE=pipeshub
 export PIPESHUB_HOST=pipeshub.example.com
-export ADMIN_CIDR=203.0.113.0/24   # where kubectl runs from
+export ADMIN_CIDR=203.0.113.0/24
 
 gcloud config set project "$PROJECT_ID"
 gcloud services enable compute.googleapis.com container.googleapis.com file.googleapis.com \
   certificatemanager.googleapis.com secretmanager.googleapis.com
 ```
+
+`ADMIN_CIDR` is the address range you run `kubectl` from.
 
 ## 2. Create the cluster
 
@@ -124,15 +125,22 @@ kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o json |
 
 ## 6. Install
 
-Keep your settings in one file, and pass it to every upgrade.
+Everything that is yours goes in one settings file. Write it once; after that, edit it. The first line in the brackets stops the block from overwriting a file you already have.
 
 ```bash
+(
+set -C
+: "${PIPESHUB_HOST:?set it as in step 1}"
 cat > pipeshub-gke.yaml <<YAML
+# The security profile for a new install. See docs/agent-harness-v2/guides/HARNESS-OFF.md.
+hardened: true
 image:
   tag: "1.3.0-slim"
-  # Releases up to 1.3.0 do not have what the chart's default expects (no ai.pipeshub.capabilities
-  # label). For a release that has the label, delete this line.
+  # Releases up to 1.3.0 do not have what the chart's default expects (no ai.pipeshub.capabilities label).
   capabilities: "none"
+# Releases up to 1.3.0 write a log file under /app at start.
+securityContext:
+  readOnlyRootFilesystem: false
 secretManagement:
   existingSecrets:
     enabled: true
@@ -141,18 +149,24 @@ config:
   frontendPublicUrl: "https://${PIPESHUB_HOST}"
   allowedOrigins: "https://${PIPESHUB_HOST}"
 httpRoute:
+  # false keeps the app private. Step 8 sets it to true.
+  enabled: false
   hostnames:
     - ${PIPESHUB_HOST}
 YAML
+)
+```
 
+Then install. This is the one command that installs, publishes and upgrades; it is safe to run again.
+
+```bash
 helm dependency build ./deployment/helm/pipeshub-ai
-helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n "$NAMESPACE" \
+helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n "${NAMESPACE:?set it as in step 1}" \
   -f deployment/helm/pipeshub-ai/values-gke.yaml -f pipeshub-gke.yaml \
-  --set httpRoute.enabled=false \
   --wait --timeout 30m
 ```
 
-`--set httpRoute.enabled=false` keeps the app private for this first install. The release name must be `pipeshub-ai`. The first install pulls large images and provisions the Filestore instance; 15 to 20 minutes is normal.
+The release name must be `pipeshub-ai`. The first install pulls large images and provisions the Filestore instance; 15 to 20 minutes is normal.
 
 ```bash
 kubectl get pods -n "$NAMESPACE" -o wide
@@ -160,23 +174,9 @@ kubectl get pods -n "$NAMESPACE" -o wide
 
 ### Security profile
 
-These settings leave `hardened` off. The 1.3.0 image stops at start under it, because its start script writes a log file under `/app`, which is then read-only. Leaving it off has a cost:
+These settings turn `hardened` on: the chart creates NetworkPolicies and hardens the data stores. One part stays off, the app's read-only root file system, because releases up to 1.3.0 write a log file under `/app` at start. This mix is checked by rendering the chart; it has not been run on a live cluster.
 
-- the chart creates **no NetworkPolicies**, so every pod in the cluster can reach the app's ports and the databases (which still ask for their passwords)
-- the root file systems of the app and the data stores stay writable
-- code runs in the Docker-in-Docker sidecar, not in a separate sandbox broker pod
-
-The full list is in the "Security profile" table of [HARNESS-OFF.md](../agent-harness-v2/guides/HARNESS-OFF.md).
-
-You can turn it on when you run an image that has the `ai.pipeshub.capabilities` label. Images with that label log to stdout only, so nothing writes under `/app` at start. Check the image:
-
-```bash
-IMAGE=pipeshubai/pipeshub-ai:1.3.0-slim   # put the tag you want to move to
-docker pull "$IMAGE"
-docker image inspect --format '{{index .Config.Labels "ai.pipeshub.capabilities"}}' "$IMAGE"
-```
-
-An empty line means the image has no label. If it prints a list, set that tag, delete the `capabilities: "none"` line, add the line `hardened: true` to your settings file and upgrade. Read the table first: it changes more than the file systems. This has not been run on a live cluster, so try it on a test install first.
+With a release after 1.3.0, set its tag and delete the `capabilities` line and the `securityContext` block. Code execution then moves from the Docker-in-Docker sidecar to its own sandbox broker pod. The full list of what `hardened` changes is in the "Security profile" table of [HARNESS-OFF.md](../agent-harness-v2/guides/HARNESS-OFF.md).
 
 ## 7. Create the first admin, before anything is public
 
@@ -194,16 +194,21 @@ The access key needs `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on the
 
 ## 8. Publish it
 
-Now create the Gateway, then run the upgrade, which adds the route:
+Check that the certificate from step 3 is issued. It must print `ACTIVE`; if it does not, check the CNAME record and wait.
+
+```bash
+gcloud certificate-manager certificates describe pipeshub --format='value(managed.state)'
+```
+
+In `pipeshub-gke.yaml`, change `enabled: false` under `httpRoute` to `enabled: true`. Create the Gateway, then run the install command of step 6 again, which adds the route.
 
 ```bash
 kubectl apply -n "$NAMESPACE" -f deployment/helm/gke/gateway.yaml
 ```
 
+After that command:
+
 ```bash
-helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai -n "$NAMESPACE" \
-  -f deployment/helm/pipeshub-ai/values-gke.yaml -f pipeshub-gke.yaml \
-  --wait --timeout 30m
 kubectl get gateway,httproute,gcpbackendpolicy,healthcheckpolicy -n "$NAMESPACE"
 curl -fsS -o /dev/null -w '%{http_code}\n' "https://${PIPESHUB_HOST}/api/v1/health"
 ```
@@ -216,10 +221,11 @@ The load balancer's default backend timeout, 30 seconds, limits the [whole respo
 
 ## 9. Connector OAuth and webhooks
 
-Only the dashboard (port 3001) is public by default. If a connector needs an OAuth callback or a webhook, add a second name: create its certificate and map entry and its A record as in step 3, then add to `pipeshub-gke.yaml` and run the `helm upgrade` command again:
+Only the dashboard (port 3001) is public by default. If a connector needs an OAuth callback or a webhook, add a second name: create its certificate and map entry and its A record as in step 3, then change the `config` and `httpRoute` blocks of `pipeshub-gke.yaml` to these, with your names, and run the install command of step 6 again:
 
 ```yaml
 httpRoute:
+  enabled: true
   hostnames:
     - pipeshub.example.com
   connectorHostnames:
@@ -232,16 +238,9 @@ config:
 
 ## 10. Upgrades
 
-Take a backup first. Update your clone, set the new `image.tag` in `pipeshub-gke.yaml`, then:
+Take a backup first. Update your clone, set the new `image.tag` in `pipeshub-gke.yaml`, then run the install command of step 6 again.
 
-```bash
-helm dependency build ./deployment/helm/pipeshub-ai
-helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai -n "$NAMESPACE" \
-  -f deployment/helm/pipeshub-ai/values-gke.yaml -f pipeshub-gke.yaml \
-  --wait --timeout 30m
-```
-
-Never change `secret-key`. Before you delete `capabilities: "none"` or turn `hardened` on, read [Security profile](#security-profile). Upgrade GKE node pools one at a time; Neo4j and the Redis primary have one pod each and are briefly unavailable while their node drains.
+Never change `secret-key`. For a release after 1.3.0, read [Security profile](#security-profile) first. Upgrade GKE node pools one at a time; Neo4j and the Redis primary have one pod each and are briefly unavailable while their node drains.
 
 ## 11. Backups and restore
 
@@ -270,10 +269,10 @@ Snapshots are crash-consistent and each disk is taken on its own. For a consiste
 
 ## 12. Remove everything
 
-The storage classes keep disks and file shares when claims are deleted, so they are removed by hand, and they cost money until then.
+The storage classes keep disks and file shares when claims are deleted, so they are removed by hand, and they cost money until then. Delete the Gateway first: that releases the load balancer.
 
 ```bash
-kubectl delete -n "$NAMESPACE" -f deployment/helm/gke/gateway.yaml     # releases the load balancer
+kubectl delete -n "$NAMESPACE" -f deployment/helm/gke/gateway.yaml
 helm uninstall pipeshub-ai -n "$NAMESPACE"
 kubectl get pv -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name,HANDLE:.spec.csi.volumeHandle
 ```
@@ -282,8 +281,8 @@ Note the handles: they name this install's disks and Filestore instance. **The n
 
 ```bash
 gcloud container clusters delete "$CLUSTER" --region "$REGION"
-gcloud compute disks list --filter='name~^pvc-'        # delete the ones you noted: gcloud compute disks delete NAME --zone ZONE
-gcloud filestore instances list                        # delete yours: gcloud filestore instances delete NAME --zone ZONE
+gcloud compute disks list --filter='name~^pvc-'
+gcloud filestore instances list
 
 gcloud compute routers delete pipeshub-router --region "$REGION"
 gcloud compute addresses delete pipeshub --global
@@ -293,6 +292,8 @@ gcloud certificate-manager maps delete pipeshub
 gcloud certificate-manager certificates delete pipeshub
 gcloud certificate-manager dns-authorizations delete pipeshub
 ```
+
+Delete the disks and the Filestore instance you noted with `gcloud compute disks delete NAME --zone ZONE` and `gcloud filestore instances delete NAME --zone ZONE`.
 
 Delete the DNS records, the backup plan and its backups, and, only when you no longer need any backup, the `pipeshub-ai-secrets` entry in Secret Manager.
 

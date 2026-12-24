@@ -21,7 +21,6 @@ Check the [AKS documentation](https://learn.microsoft.com/en-us/azure/aks/) if `
 - An Azure subscription with rights to create AKS clusters, disks, storage accounts and Key Vaults, and enough vCPU quota for 9 nodes
 - `az` 2.86.0 or newer, `kubectl`, `helm` 3.11 or newer, `openssl`
 - An Amazon S3 bucket and an access key for it, for uploaded files (see step 6). The setup page of 1.3.0 does not offer Azure Blob Storage, so this is an account outside Azure
-- Docker, only for the image check under [Security profile](#security-profile)
 - A hostname you can add DNS records for, and a TLS certificate for it (full chain and key, PEM)
 
 ```bash
@@ -30,9 +29,11 @@ export RESOURCE_GROUP=pipeshub
 export CLUSTER=pipeshub
 export NAMESPACE=pipeshub
 export PIPESHUB_HOST=pipeshub.example.com
-export ADMIN_CIDR=203.0.113.0/24   # where kubectl runs from
-export VAULT=pipeshub-kv-example   # a globally unique Key Vault name
+export ADMIN_CIDR=203.0.113.0/24
+export VAULT=pipeshub-kv-example
 ```
+
+`ADMIN_CIDR` is the address range you run `kubectl` from; `VAULT` is a globally unique Key Vault name.
 
 ## 2. Create the cluster
 
@@ -54,12 +55,19 @@ az aks nodepool add --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER"
   --node-count 3 --node-vm-size Standard_D8s_v5 --zones 1 2 3 --labels pipeshub/role=data \
   --node-taints pipeshub/role=data:NoSchedule
 
+for POOL in system app data; do
+  az aks nodepool update --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER" --name "$POOL" \
+    --localdns-config deployment/helm/aks/localdnsconfig.json
+done
+
 az aks get-credentials --resource-group "$RESOURCE_GROUP" --name "$CLUSTER"
 kubectl get nodes -L pipeshub/role,topology.kubernetes.io/zone
 kubectl get gatewayclass approuting-istio
 ```
 
 The last command must show `ACCEPTED True`.
+
+The loop turns [LocalDNS](https://learn.microsoft.com/en-us/azure/aks/localdns-custom) off with [`localdnsconfig.json`](../../deployment/helm/aks/localdnsconfig.json). AKS turns it on by default for node pools of Kubernetes 1.37.2 and newer; it answers DNS from an address on the node, which the network policies of step 5 block, and on this data plane a `NetworkPolicy` [cannot allow a node address](https://learn.microsoft.com/en-us/azure/aks/azure-cni-powered-by-cilium). The change reimages the nodes, which costs nothing before anything runs on them. Set the same on any pool you add later.
 
 ## 3. Storage classes, namespaces and TLS
 
@@ -97,15 +105,22 @@ az keyvault secret set --vault-name "$VAULT" --name pipeshub-ai-secrets --file /
 
 ## 5. Install
 
-Keep your settings in one file, and pass it to every upgrade.
+Everything that is yours goes in one settings file. Write it once; after that, edit it. The first line in the brackets stops the block from overwriting a file you already have.
 
 ```bash
+(
+set -C
+: "${PIPESHUB_HOST:?set it as in step 1}"
 cat > pipeshub-aks.yaml <<YAML
+# The security profile for a new install. See docs/agent-harness-v2/guides/HARNESS-OFF.md.
+hardened: true
 image:
   tag: "1.3.0-slim"
-  # Releases up to 1.3.0 do not have what the chart's default expects (no ai.pipeshub.capabilities
-  # label). For a release that has the label, delete this line.
+  # Releases up to 1.3.0 do not have what the chart's default expects (no ai.pipeshub.capabilities label).
   capabilities: "none"
+# Releases up to 1.3.0 write a log file under /app at start.
+securityContext:
+  readOnlyRootFilesystem: false
 secretManagement:
   existingSecrets:
     enabled: true
@@ -114,18 +129,24 @@ config:
   frontendPublicUrl: "https://${PIPESHUB_HOST}"
   allowedOrigins: "https://${PIPESHUB_HOST}"
 httpRoute:
+  # false keeps the app private. Step 7 sets it to true.
+  enabled: false
   hostnames:
     - ${PIPESHUB_HOST}
 YAML
+)
+```
 
+Then install. This is the one command that installs, publishes and upgrades; it is safe to run again.
+
+```bash
 helm dependency build ./deployment/helm/pipeshub-ai
-helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n "$NAMESPACE" \
+helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n "${NAMESPACE:?set it as in step 1}" \
   -f deployment/helm/pipeshub-ai/values-aks.yaml -f pipeshub-aks.yaml \
-  --set httpRoute.enabled=false \
   --wait --timeout 30m
 ```
 
-`--set httpRoute.enabled=false` keeps the app private for this first install. The release name must be `pipeshub-ai`, in the namespace `pipeshub`. The first install pulls large images; 10 to 15 minutes is normal.
+The release name must be `pipeshub-ai`, in the namespace `pipeshub`. The first install pulls large images; 10 to 15 minutes is normal.
 
 ```bash
 kubectl get pods -n "$NAMESPACE" -o wide
@@ -133,27 +154,9 @@ kubectl get pods -n "$NAMESPACE" -o wide
 
 ### Security profile
 
-These settings leave `hardened` off. The 1.3.0 image stops at start under it, because its start script writes a log file under `/app`, which is then read-only. Leaving it off has a cost:
+These settings turn `hardened` on: the chart creates NetworkPolicies and hardens the data stores. One part stays off, the app's read-only root file system, because releases up to 1.3.0 write a log file under `/app` at start. This mix is checked by rendering the chart; it has not been run on a live cluster.
 
-- the chart creates **no NetworkPolicies**, so every pod in the cluster can reach the app's ports and the databases (which still ask for their passwords)
-- the root file systems of the app and the data stores stay writable
-- code runs in the Docker-in-Docker sidecar, not in a separate sandbox broker pod
-
-The full list is in the "Security profile" table of [HARNESS-OFF.md](../agent-harness-v2/guides/HARNESS-OFF.md).
-
-You can turn it on when you run an image that has the `ai.pipeshub.capabilities` label. Images with that label log to stdout only, so nothing writes under `/app` at start. Check the image:
-
-```bash
-IMAGE=pipeshubai/pipeshub-ai:1.3.0-slim   # put the tag you want to move to
-docker pull "$IMAGE"
-docker image inspect --format '{{index .Config.Labels "ai.pipeshub.capabilities"}}' "$IMAGE"
-```
-
-An empty line means the image has no label.
-
-If it prints a list, set that tag, delete the `capabilities: "none"` line, add the line `hardened: true` to your settings file and upgrade. Read the table first: it changes more than the file systems. This has not been run on a live cluster, so try it on a test install first.
-
-Before you turn `hardened` on, set [LocalDNS](https://learn.microsoft.com/en-us/azure/aks/localdns-custom#disable-localdns-on-a-node-pool) to `Disabled` on every node pool. AKS turns it on by default from Kubernetes 1.37.2; it answers DNS from an address on the node, which the chart's network policies would block, and on this data plane a `NetworkPolicy` [cannot allow a node address](https://learn.microsoft.com/en-us/azure/aks/azure-cni-powered-by-cilium). Changing it reimages the nodes, which briefly stops the single-pod databases.
+With a release after 1.3.0, set its tag and delete the `capabilities` line and the `securityContext` block. Code execution then moves from the Docker-in-Docker sidecar to its own sandbox broker pod. The full list of what `hardened` changes is in the "Security profile" table of [HARNESS-OFF.md](../agent-harness-v2/guides/HARNESS-OFF.md).
 
 ## 6. Create the first admin, before anything is public
 
@@ -171,7 +174,7 @@ The access key needs `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on the
 
 ## 7. Publish it
 
-Now create the Gateway and its DNS record.
+Create the Gateway and its DNS record.
 
 ```bash
 kubectl apply -n pipeshub-gateway -f deployment/helm/aks/gateway.yaml
@@ -187,12 +190,9 @@ The Gateway's Service uses `externalTrafficPolicy: Local` so that the app sees e
 kubectl get service pipeshub-gateway-approuting-istio -n pipeshub-gateway -o yaml
 ```
 
-Then run the upgrade, which adds the route:
+Now, in `pipeshub-aks.yaml`, change `enabled: false` under `httpRoute` to `enabled: true`, and run the install command of step 5 again, which adds the route. After that command:
 
 ```bash
-helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai -n "$NAMESPACE" \
-  -f deployment/helm/pipeshub-ai/values-aks.yaml -f pipeshub-aks.yaml \
-  --wait --timeout 30m
 kubectl get httproute -n "$NAMESPACE"
 curl -fsS -o /dev/null -w '%{http_code}\n' "https://${PIPESHUB_HOST}/api/v1/health"
 curl -s -o /dev/null -w '%{http_code}\n' "http://${PIPESHUB_HOST}/"
@@ -202,10 +202,11 @@ Expect `200`, then `301`. `values-aks.yaml` turns the route's request timeout of
 
 ## 8. Connector OAuth and webhooks
 
-Only the dashboard (port 3001) is public by default. If a connector needs an OAuth callback or a webhook, add a second name: cover it with the certificate, point its A record at the Gateway, then add to `pipeshub-aks.yaml` and run the `helm upgrade` command again:
+Only the dashboard (port 3001) is public by default. If a connector needs an OAuth callback or a webhook, add a second name: cover it with the certificate, point its A record at the Gateway, then change the `config` and `httpRoute` blocks of `pipeshub-aks.yaml` to these, with your names, and run the install command of step 5 again:
 
 ```yaml
 httpRoute:
+  enabled: true
   hostnames:
     - pipeshub.example.com
   connectorHostnames:
@@ -218,16 +219,9 @@ config:
 
 ## 9. Upgrades
 
-Take a backup first. Update your clone, set the new `image.tag` in `pipeshub-aks.yaml`, then:
+Take a backup first. Update your clone, set the new `image.tag` in `pipeshub-aks.yaml`, then run the install command of step 5 again.
 
-```bash
-helm dependency build ./deployment/helm/pipeshub-ai
-helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai -n "$NAMESPACE" \
-  -f deployment/helm/pipeshub-ai/values-aks.yaml -f pipeshub-aks.yaml \
-  --wait --timeout 30m
-```
-
-Never change `secret-key`. Before you delete `capabilities: "none"` or turn `hardened` on, read [Security profile](#security-profile). Neo4j and the Redis primary have one pod each and are briefly unavailable while their node drains. Replace the TLS Secret before the certificate expires.
+Never change `secret-key`. For a release after 1.3.0, read [Security profile](#security-profile) first. Neo4j and the Redis primary have one pod each and are briefly unavailable while their node drains. Replace the TLS Secret before the certificate expires.
 
 ## 10. Backups and restore
 
@@ -237,10 +231,10 @@ Snapshots are crash-consistent and each disk is taken on its own. For a consiste
 
 ## 11. Remove everything
 
-The storage classes keep disks and file shares when claims are deleted. They live in the cluster's node resource group (`MC_...`) and go with the cluster. **This destroys the data**; restore points in the backup vault and the Key Vault copy of the secrets are separate.
+The storage classes keep disks and file shares when claims are deleted. Delete the Gateway first: that releases the load balancer. The disks and shares live in the cluster's node resource group (`MC_...`) and go with the cluster. **This destroys the data**; restore points in the backup vault and the Key Vault copy of the secrets are separate.
 
 ```bash
-kubectl delete -n pipeshub-gateway -f deployment/helm/aks/gateway.yaml   # releases the load balancer
+kubectl delete -n pipeshub-gateway -f deployment/helm/aks/gateway.yaml
 helm uninstall pipeshub-ai -n "$NAMESPACE"
 kubectl get pv -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name,HANDLE:.spec.csi.volumeHandle
 az aks show --resource-group "$RESOURCE_GROUP" --name "$CLUSTER" --query nodeResourceGroup --output tsv
