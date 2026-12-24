@@ -4269,8 +4269,10 @@ describe('UserController', () => {
       const events = mockEventService.publishEvent.getCalls().map((call: sinon.SinonSpyCall) => call.args[0].payload);
       const of = (id: string) => events.find((p: { userId: string }) => p.userId === id);
       expect(of('du1')).to.deep.include({ restored: true, heirUserId: heir, returnedCollections: [{ id: 'kb1', heirRole: null }] });
-      expect(of('du2')).to.include({ restored: true });
-      expect(of('du2')).to.not.have.any.keys('heirUserId', 'returnedCollections');
+      // Nothing came back with this one, and the event says so. Every other field is what a consumer that does not know the list reads.
+      expect(of('du2')).to.deep.equal({
+        orgId: req.user.orgId, userId: 'du2', email: 'other@test.com', syncAction: 'immediate', restored: true, returnedCollections: [],
+      });
     });
 
     describe('two people restored at once', () => {

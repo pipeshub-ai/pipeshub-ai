@@ -95,8 +95,13 @@ export interface UserAddedEvent {
   isDisabled?: boolean;
   /** A removed account brought back inside its grace window: the connectors service gives back what its delete handed over. */
   restored?: boolean;
-  /** With `restored`: who owned the projects that came back, and what they still are on each one's collection. */
+  /** With `restored`: who owned the projects that came back. */
   heirUserId?: string;
+  /**
+   * With `restored`: the collections of the projects that came back, and what that owner still is on each. Always sent
+   * once the projects are given back, also when it is empty: to the consumer a missing list means a sender that does
+   * not know it.
+   */
   returnedCollections?: ReturnedCollection[];
   /** With `restored`: the projects could not be given back yet; another event names their collections once they are. */
   projectsToFollow?: boolean;

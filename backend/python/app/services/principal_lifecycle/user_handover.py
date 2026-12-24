@@ -239,7 +239,7 @@ class _GiveBack:
 
 async def _give_back_items(
     graph: Any, org_id: str, user_id: str, user_key: str, record: dict[str, Any], returned: dict[str, str | None],  # noqa: ANN401
-    done: _GiveBack, *, projects_to_follow: bool,
+    done: _GiveBack, *, projects_to_follow: bool, unnamed: bool,
 ) -> list[dict[str, Any]]:
     """Returns the items that wait for their project."""
     heir_key, heir_user_id = str(record["heirKey"]), record.get("heirUserId")
@@ -272,7 +272,7 @@ async def _give_back_items(
             not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by
             or not (of_project or _left_alone(doc, item))
             # A project's collection follows the project: the person may only have created it for someone else's.
-            or (collection == _APPS and not of_project and doc.get("isHidden"))
+            or (collection == _APPS and not of_project and not unnamed and doc.get("isHidden"))
         ):
             if collection == _APPS and not of_project:
                 await _leave_to_its_owner(graph, org_id, user_id, user_key, key)
@@ -351,6 +351,12 @@ async def _keep_only(config_service: ConfigurationService, key: str, items: list
     await config_service.update_config(key, only, keep_in_cache=False)
 
 
+def returned_collections(payload: dict[str, Any]) -> dict[str, str | None] | None:
+    """``returned`` of ``give_back_handover``, as a userAdded event says it. None: the event has no list."""
+    named = payload.get("returnedCollections")
+    return None if named is None else {c["id"]: c.get("heirRole") for c in named if c.get("id")}
+
+
 async def give_back_handover(
     graph: Any,  # noqa: ANN401 - IGraphDBProvider
     config_service: ConfigurationService,
@@ -365,9 +371,12 @@ async def give_back_handover(
     """A restored user gets back each recorded item the heir still holds unchanged; the record then goes. ``returned``
     names the collections of the projects that came back from ``heir_user_id``, each with the role the heir has there as
     a member of the project (None: they are none); those come back while the heir holds them, whatever they are called.
+    A project's collection it does not name stays. Without ``returned`` nothing is known of the projects, as with an API
+    service of the version before: their recorded collections then come back like any other.
     ``projects_to_follow``: the projects did not come back yet, so what the record says of their collections stays for the
     event that names them. Raises when something could not be given back, once everything else is; the record then stays.
     Returns how many came back."""
+    unnamed = returned is None and not projects_to_follow
     returned = returned if returned and heir_user_id else {}
     record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False, raise_on_error=True)
     if not isinstance(record, dict) or not record.get("heirKey"):
@@ -378,7 +387,8 @@ async def give_back_handover(
     try:
         if record:
             waiting = await _give_back_items(
-                graph, org_id, user_id, user_key, record, returned, done, projects_to_follow=projects_to_follow,
+                graph, org_id, user_id, user_key, record, returned, done,
+                projects_to_follow=projects_to_follow, unnamed=unnamed,
             )
         rest = {k: role for k, role in returned.items() if f"{_APPS}/{k}" not in done.given | done.failed.keys()}
         if rest and heir_user_id:
