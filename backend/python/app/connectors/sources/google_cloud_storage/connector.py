@@ -62,6 +62,8 @@ from app.connectors.core.registry.folder_scope import (
     occupant_awaits_its_marker,
     marker_folder_path,
     marker_record_yet_to_move_to,
+    RESUMED_MARKER_SLASHES,
+    marker_spellings,
     path_in_container,
     recorded_record_ids,
     remove_deselected_containers,
@@ -1394,16 +1396,23 @@ class GCSConnector(BaseConnector):
                             self.data_entities_processor, self.connector_id, bucket_name, held, self._listed_marker_ids,
                         )):
                     raise RuntimeError(f"{external_id} still holds the record of a marker this listing resumed past")
+            # The keys the folder's marker may have ("d/", "/d/", ...: its record's ID drops leading
+            # slashes) that this listing may not have reached: those sorting after "key" ("d/" and
+            # "/d/" after "//d//x"), or, when it resumed past an unknown number, any of them.
+            leading = len(key) - len(key.lstrip("/"))
+            if bucket_name in self._resumed_buckets:
+                spellings = marker_spellings(segment, max(leading, RESUMED_MARKER_SLASHES))
+            else:
+                spellings = [m for m in marker_spellings(segment, leading) if m.encode() > key.encode()] if key else []
             if (external_id not in self._listed_marker_ids and external_id not in self._parents_checked
-                    and (bucket_name in self._resumed_buckets or (key and f"{segment}/".encode() > key.encode()))):
-                # This listing has not reached the folder's marker "segment/" (it resumed past it, or
-                # "key" sorts first, as "/d//" does before "d/"): written now, the folder would stand
-                # where that marker's record moves. The object is retried once the marker has moved;
-                # a marker gone from the bucket never will, and its record holds nothing back.
+                    and spellings):
+                # Written now, the folder would stand where its marker's record moves when the listing
+                # reaches that marker. The object is retried once it has moved; a marker gone from the
+                # bucket never will, so one no spelling of which is still there holds nothing back.
                 unmoved = await marker_record_yet_to_move_to(
                     self.data_entities_processor, self.connector_id, bucket_name, segment,
                 )
-                if unmoved is not None and await self._still_in_bucket(unmoved):
+                if unmoved is not None and await self._any_in_bucket(bucket_name, spellings):
                     raise RuntimeError(f"{external_id} waits for its marker's record to move there")
                 self._parents_checked.add(external_id)
 
@@ -1692,6 +1701,17 @@ class GCSConnector(BaseConnector):
         key = path_in_container(bucket_name, record.external_record_id)
         if not bucket_name or not key:
             return True
+        return await self._key_in_bucket(bucket_name, key)
+
+    async def _any_in_bucket(self, bucket_name: str, keys: list[str]) -> bool:
+        """Whether any of ``keys`` is still listed in the bucket. A check that fails counts as yes."""
+        for key in keys:
+            if await self._key_in_bucket(bucket_name, key):
+                return True
+        return False
+
+    async def _key_in_bucket(self, bucket_name: str, key: str) -> bool:
+        """Whether the object ``key`` is listed in the bucket. A check that fails counts as yes."""
         try:
             async with self.rate_limiter:
                 response = await self.data_source.list_blobs(bucket_name=bucket_name, prefix=key, max_results=1)

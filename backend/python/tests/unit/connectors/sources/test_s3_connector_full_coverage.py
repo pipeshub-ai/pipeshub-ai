@@ -560,7 +560,8 @@ class TestS3EmptyPathSegments:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "case", ["key-sorts-first", "resumed", "folder-stored", "in-order-key", "marker-listed", "marker-gone"])
+        "case", ["key-sorts-first", "slashed-marker", "resumed", "resumed-slashed-marker", "folder-stored",
+                 "in-order-key", "marker-listed", "marker-gone", "slashed-marker-listed-first"])
     async def test_a_parent_waits_for_its_markers_record_to_move_there(self, s3_connector, case) -> None:
         # "/d//" lists before "d/": "bucket/d" written for it would stand where "d/"'s record at "bucket/d/" moves.
         stored = {"bucket/d/": _stored_record("legacy-d", "bucket/d/", "bucket/e")}
@@ -574,11 +575,17 @@ class TestS3EmptyPathSegments:
             s3_connector._resumed_buckets.add("bucket")
         if case == "marker-listed":
             s3_connector._listed_marker_ids.add("bucket/d")
-        # "d/" itself: still in the bucket unless deleted, which no later listing can undo.
-        s3_connector._still_in_bucket = AsyncMock(return_value=case != "marker-gone")
-        key = {"in-order-key": "d/x.txt", "resumed": "d/x.txt"}.get(case, "/d//")
+        # The marker whose record is at "bucket/d/": "d/", or "/d/" (its ID drops leading slashes),
+        # unless deleted, which no later listing can undo.
+        in_bucket = {"slashed-marker": "/d/", "resumed-slashed-marker": "/d/", "slashed-marker-listed-first": "/d/",
+                     "marker-gone": None}.get(case, "d/")
+        s3_connector._key_in_bucket = AsyncMock(side_effect=lambda _, k: k == in_bucket)
+        if case == "resumed-slashed-marker":
+            s3_connector._resumed_buckets.add("bucket")
+        key = {"in-order-key": "d/x.txt", "resumed": "d/x.txt", "resumed-slashed-marker": "d/x.txt",
+               "slashed-marker": "//d//", "slashed-marker-listed-first": "/d//"}.get(case, "/d//")
 
-        if case in ("key-sorts-first", "resumed"):
+        if case in ("key-sorts-first", "slashed-marker", "resumed", "resumed-slashed-marker"):
             with pytest.raises(RuntimeError):
                 await s3_connector._ensure_parent_folders_exist("bucket", ["d"], key)
             processor.on_new_records.assert_not_awaited()

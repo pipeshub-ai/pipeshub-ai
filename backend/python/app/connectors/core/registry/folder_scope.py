@@ -878,6 +878,21 @@ async def occupant_awaits_its_marker(
     return own is None or own.external_revision_id != folder_marker_revision(bucket_name, key)
 
 
+# The most leading slashes a resumed listing checks a folder's marker key for: it cannot tell
+# which it has passed. Keys with more are left to the next listing from the start.
+RESUMED_MARKER_SLASHES = 3
+
+
+def marker_spellings(folder_path: str, slashes: int) -> list[str]:
+    """The keys of the folder ``folder_path``'s marker with up to ``slashes`` leading slashes.
+
+    A legacy marker's ID drops its key's leading slashes (the key "/d/" had the ID "bucket/d/"), so
+    any of these may be the one that record stands for. In a listing, those with more slashes than
+    a key sort before it (for a path that starts with a character after "/").
+    """
+    return [f"{'/' * n}{folder_path}/" for n in range(slashes + 1)]
+
+
 async def marker_record_yet_to_move_to(
     processor: DataSourceEntitiesProcessor, connector_id: str, bucket_name: str, folder_path: str,
 ) -> Record | None:
