@@ -88,6 +88,8 @@ on:
       - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
+      # The read-time connector-off filter runs against the PostgreSQL graph in graph_db/postgres/test_connector_off_filter_pg.py.
+      - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
       - 'backend/python/app/models/entities.py'
