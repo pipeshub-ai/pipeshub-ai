@@ -8213,21 +8213,26 @@ export async function includableRows<R extends object>(
   });
 }
 
-/** Each of `rows` as it was stored (`unfiltered`), where that is the same row: the filter keeps each row's id and place. */
+/**
+ * Each of `rows` as it was stored (`unfiltered`), where that is the same row: the filter keeps each row's id and place.
+ * A row that is not in it can't be told as stored. Undefined when `unfiltered` was left out.
+ */
 const storedRowsOf = (
   rows: readonly object[],
   unfiltered: readonly object[] | undefined,
-): ReadonlyMap<object, Plain> =>
-  new Map(
-    unfiltered?.length !== rows.length
-      ? []
-      : rows.flatMap((row, i) => {
-          const stored = unfiltered[i] as Plain;
-          return idOf(stored._id) === idOf((row as Plain)._id)
-            ? [[row, stored] as const]
-            : [];
-        }),
-  );
+): ReadonlyMap<object, Plain> | undefined =>
+  unfiltered === undefined
+    ? undefined
+    : new Map(
+        unfiltered.length !== rows.length
+          ? []
+          : rows.flatMap((row, i) => {
+              const stored = unfiltered[i] as Plain;
+              return idOf(stored._id) === idOf((row as Plain)._id)
+                ? [[row, stored] as const]
+                : [];
+            }),
+      );
 
 /**
  * Of `rows`, those `candidate` picks that someone who reads the chat can't see, as `deps.seenByAll` says of each as
@@ -8316,7 +8321,8 @@ const namesASource = (row: Plain): boolean =>
  * (the question before it in `rows`, and it) names no source, as the per-record view from before the rules would show
  * it to one who can open nothing; and the sender's own cards of a turn whose answer is one (nobody else's card reaches
  * their model). What a row names is read from it as `stored`: the history filter takes sources off a row it leaves the
- * text of. It reads no record and asks no one.
+ * text of. A row `stored` does not hold counts as naming one; without `stored`, each row is read as it is. It reads
+ * no record and asks no one.
  */
 function oldRowsEveryMemberSaw(
   sender: Reader,
@@ -8324,9 +8330,13 @@ function oldRowsEveryMemberSaw(
   rows: ReadonlyArray<ReaderRow & Plain>,
   verdictOf: (row: ReaderRow) => RowVerdict | undefined,
   switchAt: number | undefined,
-  stored: ReadonlyMap<object, Plain>,
+  stored: ReadonlyMap<object, Plain> | undefined,
 ): Set<object> {
-  const names = (row: Plain): boolean => namesASource(stored.get(row) ?? row);
+  const names = (row: Plain): boolean => {
+    if (stored === undefined) return namesASource(row);
+    const kept = stored.get(row);
+    return kept === undefined || namesASource(kept);
+  };
   const ownerId = idOf(session?.userId);
   const everyone = everyMemberOf(sender.orgId);
   const seen = new Set<object>();
