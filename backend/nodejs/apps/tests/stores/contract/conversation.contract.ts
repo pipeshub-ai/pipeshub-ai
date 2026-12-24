@@ -3435,6 +3435,89 @@ export function describeConversationContract(fx: ConversationFixture): void {
         }
       });
 
+      describe('a follow-up in a chat stored by release 1.3.0', () => {
+        /** An answer as 1.3.0 stored it: no list of its sources, no label, no run. */
+        const search = { type: 'tool_call', toolCallId: 't1', toolName: 'knowledgegraph__search', args: '{"query":"launches"}', status: 'completed', resultPreview: 'found 3' };
+        const text = (content: string) => ({ type: 'text', content, isFinal: true });
+        const kinds: Array<[string, () => Partial<NewSession>, boolean]> = [
+          ['a shared chat', () => ({}), false],
+          ['a project chat', () => ({ projectId: fx.newId(), projectVisibility: 'project' }), false],
+          ["an agent's chat", () => ({ sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' }), true],
+        ];
+        /** What `rows` show to a reader who can open `opens`. */
+        const seenBy = async (org: string, reader: string, owner: string, rows: MessageDto[], opens: string[], agentChat: boolean) => {
+          const known = newReadable();
+          for (const id of ['rec-1', 'rec-2']) known.asked.add(`i:${id}`);
+          for (const id of opens) known.ids.add(id);
+          const seen = await redactMessagesFor(undefined, viewerOf(reader, org), rows as unknown as ViewerMessage[], () => owner, { known, agentChat });
+          return seen
+            .filter((m) => m.messageType !== 'user_query')
+            .map((m) => ((m as { answerHidden?: unknown }).answerHidden === undefined ? 'shown' : 'hidden'));
+        };
+        /** A chat with an old answer from rec-1, `between`, an old answer from rec-2, and two follow-ups after the update. */
+        const chat = async (over: Partial<NewSession>, between: Partial<NewMessage>[], agentChat: boolean) => {
+          const org = fx.newId(), user = fx.newId();
+          const session = await open(org, user, over);
+          const cites = await repo.createCitations(['rec-1', 'rec-2'].map((recordId) => ({
+            content: 'Tuesdays', chunkIndex: 1, citationType: 'vectordb', metadata: { orgId: org, recordId, recordName: recordId, mimeType: 'text/plain' },
+          })) as never);
+          const cited = (i: number) => [{ citationId: cites[i]!._id }] as NewMessage['citations'];
+          const old = (i: number) => botMsg('On Tuesdays [1].', { citations: cited(i), parts: [search, text('On Tuesdays [1].')] } as unknown as Partial<NewMessage>);
+          const rows = async () => (await repo.listMessages(session._id, { orgId: org, withLabels: true })).map(({ dto }) => dto);
+          await repo.appendMessages(session._id, org, [
+            old(0),
+            ...between.flatMap((row) => [userMsg('and now?'), botMsg('', row)]),
+            userMsg('and then?'), old(1),
+          ]);
+          for (const said of ['Tuesdays.', 'Yes.']) {
+            const before = await rows();
+            const sourcesGiven = await sourcesGivenBy(viewerOf(user, org), before, before, { ownerId: user, agentChat });
+            await repo.appendMessages(session._id, org, [
+              userMsg('In one line.'),
+              botMsg(said, { parts: [text(said)], sourcesRead: { recordIds: [], complete: true }, sourcesGiven } as unknown as Partial<NewMessage>),
+            ]);
+          }
+          return { org, user, rows: await rows() };
+        };
+        /** Shown to a reader who can open both sources; hidden where one was closed since, on a page of its own too. */
+        const holds = async (what: string, over: Partial<NewSession>, between: Partial<NewMessage>[], agentChat: boolean) => {
+          const { org, user, rows } = await chat(over, between, agentChat);
+          const reader = fx.newId();
+          const both = ['rec-1', 'rec-2'];
+          const see = (opens: string[], some = rows) => seenBy(org, reader, user, some, opens, agentChat);
+          expect((await see(both)).slice(-3), what).to.deep.equal(['shown', 'shown', 'shown']);
+          expect(await see(both, rows.slice(-1)), `${what}, the last page`).to.deep.equal(['shown']);
+          for (const closed of both) {
+            const opens = both.filter((id) => id !== closed);
+            expect((await see(opens)).slice(-2), `${what}, ${closed} closed`).to.deep.equal(['hidden', 'hidden']);
+            expect(await see(opens, rows.slice(-1)), `${what}, ${closed} closed, the last page`).to.deep.equal(['hidden']);
+          }
+          expect(await seenBy(org, user, user, rows, both, agentChat), `${what}, its asker`).to.not.include('hidden');
+        };
+        beforeEach(() => setConversationRepository(repo));
+        afterEach(() => setConversationRepository());
+
+        for (const [kind, over, agentChat] of kinds) {
+          it(`${kind}: shows to a reader who can open its sources, and to nobody else`, () => holds(kind, over(), [], agentChat));
+
+          it(`${kind}: a failure or an answer that was stopped changes nothing of it`, async () => {
+            for (const [what, row] of Object.entries<unknown>({
+              'a failure': { messageType: 'error', content: 'Please try again' },
+              'stopped while thinking': { status: 'stopped', parts: [{ type: 'reasoning', content: 'Hm' }, text('')] },
+              'stopped, from public pages': { content: 'Six', status: 'stopped', parts: [{ ...search, toolName: 'web_search' }, text('Six')] },
+            }))
+              await holds(`${kind}, ${what}`, over(), [row as Partial<NewMessage>], agentChat);
+          });
+
+          it(`${kind}: stays with its asker after a stopped answer that names nothing of what it read`, async () => {
+            const row = { content: 'It is', status: 'stopped', parts: [search, text('It is')] } as unknown as Partial<NewMessage>;
+            const { org, user, rows } = await chat(over(), [row], agentChat);
+            expect((await seenBy(org, fx.newId(), user, rows, ['rec-1', 'rec-2'], agentChat)).slice(-2)).to.deep.equal(['hidden', 'hidden']);
+            expect(await seenBy(org, user, user, rows, ['rec-1', 'rec-2'], agentChat)).to.not.include('hidden');
+          });
+        }
+      });
+
       it('a fork of a redacted citation copies it redacted', async () => {
         const w = await world();
         await repo.redactRecordText(w.org, ['gone']);
