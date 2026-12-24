@@ -248,6 +248,7 @@ import {
   resolveForkOrigin,
   resolveForks,
   resolveForkProjectId,
+  saidByOf,
 } from '../utils/fork-conversation';
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
@@ -3238,6 +3239,13 @@ async function regenerateAnswersInternal(
     let answersReplaced = false;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
+    // Named even where the row itself named nobody: the chat may get another owner before a failed save puts the words
+    // back, and they would read as the new owner's. Null for an older copy, which doesn't say whose words it holds.
+    const askedBy = String(existingConversation.userId);
+    const authorOf = (row: IMessage): string | null =>
+      row.metadata?.partAuthorId ??
+      saidByOf(row as unknown as Parameters<typeof saidByOf>[0], askedBy) ??
+      null;
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
       if (!editedQuery) {
@@ -3278,7 +3286,7 @@ async function regenerateAnswersInternal(
             existingConversation.orgId,
             session,
             undefined,
-            userQuery.metadata?.partAuthorId ?? null,
+            authorOf(userQuery),
           );
         } catch (err: unknown) {
           logger.error('Failed to put the original answers back', {
@@ -3299,7 +3307,7 @@ async function regenerateAnswersInternal(
           existingConversation.orgId,
           session,
           editedAttachments ? (shownQuestion.attachments ?? []) : undefined,
-          shownQuestion.metadata?.partAuthorId ?? null,
+          authorOf(shownQuestion),
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {

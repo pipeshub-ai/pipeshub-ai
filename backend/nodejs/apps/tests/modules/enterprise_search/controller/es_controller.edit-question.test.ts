@@ -1051,7 +1051,8 @@ describe('es_controller editing the last question', () => {
       await end(run)
 
       expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
-      expect(lastQuestionSaidBy(run)).to.equal(undefined)
+      // By name: a new owner the chat gets in between must not take the words over.
+      expect(lastQuestionSaidBy(run)).to.equal(String(OWNER))
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
       // The error saved after it must not carry the edited title either.

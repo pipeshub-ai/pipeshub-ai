@@ -298,7 +298,7 @@ function withPartAuthor(
  * Who said a row that is copied on, for `withPartAuthor`; undefined: not known. A row that names nobody is the owner's,
  * unless it is a copy itself: one made before copies kept who said them does not say whose words it holds.
  */
-const saidByOf = (
+export const saidByOf = (
   row: ReaderRow,
   ownerId: string | undefined,
 ): string | undefined =>
