@@ -657,6 +657,29 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       ]);
     });
 
+    it('one bound covers a start-up and a disconnect that both hang: the waits do not stack', async () => {
+      const calls: string[] = [];
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: () => (calls.push(`connect ${i}`), new Promise<void>(() => undefined)),
+          subscribe: () => Promise.resolve(),
+          consume: () => Promise.resolve(),
+          isConnected: () => false,
+          disconnect: () => (calls.push(`disconnect ${i}`), new Promise<void>(() => undefined)),
+        }) as unknown as IMessageConsumer;
+      const bound = 300;
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, silentHarnessLogger, 2, undefined, undefined, undefined, undefined, bound,
+      );
+      void consumer.start();
+      const began = Date.now();
+      await consumer.stop();
+      const elapsed = Date.now() - began;
+      // Two stacked waits would take 2 * bound.
+      expect(elapsed).to.be.below(bound * 1.5);
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+    });
+
     it('a stop cancels a batch waiting for the flush: nothing is applied after it', async () => {
       let synced = 0;
       const counting = { syncMany: async () => ((synced += 1), []) } as unknown as PartIngestion;
