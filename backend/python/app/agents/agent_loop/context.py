@@ -110,6 +110,8 @@ class AgentContext(BaseModel):
     knowledge_user_id: str = ""
     # A service-account agent: its actions use the agent's own connections (`credential_owner`).
     service_agent: bool = False
+    # Whose provider prompt cache this run may share; see `prompt_cache.principal`.
+    cache_principal_id: str = ""
     user_info: dict[str, Any] = Field(default_factory=dict)
     org_info: dict[str, Any] = Field(default_factory=dict)
     is_service_account: bool = False
@@ -587,6 +589,7 @@ class AgentContext(BaseModel):
             artifact_owner_user_id=state.get("artifact_owner_user_id") or state.get("user_id", ""),
             knowledge_user_id=state.get("knowledge_user_id") or state.get("user_id", ""),
             service_agent=bool(state.get("service_agent", False)),
+            cache_principal_id=state.get("cache_principal_id") or f"user:{state.get('user_id', '')}",
             user_email=state.get("user_email", ""),
             user_key=_user_key_of(state.get("user_info")),
             user_info=state.get("user_info") or {},
@@ -833,6 +836,7 @@ class AgentContext(BaseModel):
             "artifact_owner_user_id": self.artifact_owner_user_id or self.user_id,
             "knowledge_user_id": self.knowledge_user_id or self.user_id,
             "service_agent": self.service_agent,
+            "cache_principal_id": self.cache_principal_id or f"user:{self.user_id}",
             "user_email": self.user_email,
             "user_info": self.user_info,
             "org_info": self.org_info,

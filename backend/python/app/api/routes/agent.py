@@ -28,6 +28,7 @@ from app.agents.agent_gates import (
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import (
     collect_stream_outcome,
@@ -4045,6 +4046,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "credentialOwner": credential_lookup_id,
                     "knowledgeUserId": knowledge_user_id,
                     "artifact_owner_user_id": None,
+                    # The request's authenticated caller, never the identity the agent runs as.
+                    "cache_principal_id": cache_principal(user_context, getattr(chat_query, "callerEmail", None)),
                     "isPlaceholderAgent": is_placeholder,
                     "modelName": model_name,
                     "modelKey": model_key,
