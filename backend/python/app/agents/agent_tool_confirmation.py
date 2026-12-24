@@ -225,8 +225,13 @@ async def confirm(
     toolsets: object, reason: str,
 ) -> dict[str, Any]:
     """Record that an admin (``user_id``) confirmed the tools ``toolsets`` select, with the credentials the agent
-    holds on their instances now, replacing any earlier confirmation; raises when the store does not keep it or a
-    credential cannot be read. ``reason`` (``confirm``, ``tool_edit``) goes on the log line only."""
+    holds on their instances now, replacing any earlier confirmation; raises when the store does not keep it, the
+    stored confirmation changed after this one read the credentials (a credential change retired it, another admin
+    confirmed), or a credential cannot be read. ``reason`` (``confirm``, ``tool_edit``) goes on the log line only."""
+    from app.config.configuration_service import NO_CHANGE, update_config_changed
+
+    path = confirmation_path(org_id, agent_key)
+    before = await config_service.get_config(path, use_cache=False, raise_on_error=True)
     record = {
         "confirmedBy": user_id, "confirmedAt": get_epoch_timestamp_in_ms(), "tools": selected_tools(toolsets),
         "instances": selected_instances(toolsets),
@@ -234,8 +239,11 @@ async def confirm(
         "credentials": await credential_versions(config_service, org_id, agent_key, toolsets),
     }
     # The key is secret-bearing, so set_config may create it but never replace it: a second confirmation would
-    # fail and leave the first one's tools in force.
-    if not await config_service.update_config(confirmation_path(org_id, agent_key), lambda _stored: record):
+    # fail and leave the first one's tools in force. The record replaces only the confirmation that was stored when
+    # its credentials were read: written over a newer one, it would undo that change unseen by this admin.
+    if not await update_config_changed(
+        config_service, path, lambda stored: record if stored == before else NO_CHANGE,
+    ):
         raise ConfirmationNotSavedError("agent tool confirmation not saved")
     log_event(logger, "agent.tools_confirmed", agent_key=agent_key, reason=reason)
     return record
