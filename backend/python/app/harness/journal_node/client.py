@@ -34,6 +34,7 @@ from harness_core.journal.children import (
 from harness_core.journal.commit_parts import commit_body, event_wire, transition_wire
 from harness_core.journal.types import (
     LABEL_UNNAMED_READS,
+    LIVE_FRAMES,
     AttemptToken,
     Claim,
     CommandConflict,
@@ -131,6 +132,8 @@ class _Attempt:
     fence: int
     token: str
     head: int
+    # What the Node of this claim accepts (``NodeClaim.accepts``).
+    accepts: frozenset[str] = frozenset()
 
     def log(self) -> HarnessLog:
         return HarnessLog.named(
@@ -433,8 +436,8 @@ class NodeJournal:
         if pinned is None:
             await self._retire_v1(run, attempt)
             return None
+        attempt.accepts = node_accepts(fields.get("nodeCapabilities"), attempt.log())
         token = AttemptToken(run.run_id, run.attempt_id, run.fence)
-        accepts = node_accepts(body.get("nodeCapabilities"), attempt.log())
         return NodeClaim(
             run_id=run.run_id,
             org_id=run.org_id,
@@ -456,10 +459,10 @@ class NodeJournal:
             run=run,
             content=_AttemptContent(self, token),
             budget=self._budget(token),
-            memories=self._memories(token, unnamed_reads=LABEL_UNNAMED_READS in accepts),
+            memories=self._memories(token, unnamed_reads=LABEL_UNNAMED_READS in attempt.accepts),
             followups=AttemptFollowups(self.attempt_route(token)),
             attempt_route=self.attempt_route(token),
-            accepts=accepts,
+            accepts=attempt.accepts,
             compact=_compact_ask(run),
             trigger_context=_trigger_context(run),
             priority_class=parse_class(body.get("priorityClass")),
@@ -726,6 +729,17 @@ class NodeJournal:
         """The attempt's authenticated route for stores beyond the journal."""
         _ = self._attempt(token)
         return AttemptRoute(self, token)
+
+    def live_route(self, run_id: str, fence: int) -> AttemptRoute | None:
+        """Where that attempt's live frames go, one that already left this worker included (its suggested questions
+        follow its end); ``None``: not claimed here, or its Node takes no live frames."""
+        for attempts in (self._attempts, self._settling):
+            for run, attempt_id, held in attempts:
+                if run == run_id and held == fence:
+                    if LIVE_FRAMES not in attempts[(run, attempt_id, held)].accepts:
+                        return None
+                    return AttemptRoute(self, AttemptToken(run, attempt_id, held))
+        return None
 
     def attempt_org(self, token: AttemptToken) -> str:
         return self._attempt(token).org_id
