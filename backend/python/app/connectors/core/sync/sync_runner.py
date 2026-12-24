@@ -73,10 +73,15 @@ from app.connectors.core.sync.run_context import (
 )
 from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.sync_coordinator import (
+    REPLACED_POD_STALE_AFTER_SEC,
+    SYNC_RUN_POD,
     SyncCoordinator,
     SyncLease,
     _now_ms,
+    run_left_by_replaced_pod,
+    this_pod,
 )
+from app.connectors.core.sync.version_time_runner import run_version_times
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -125,15 +130,28 @@ def stale_sync_after_ms(logger: logging.Logger | None = None) -> int:
     return max(seconds, 5 * SYNC_HEARTBEAT_SECONDS) * 1000
 
 
-def sync_progress_is_stale(doc: dict[str, Any], now_ms: int, logger: logging.Logger | None = None) -> bool:
-    """A running status whose last heartbeat (updatedAtTimestamp) is older than ``stale_sync_after_ms``."""
+def sync_progress_is_stale(
+    doc: dict[str, Any], now_ms: int, logger: logging.Logger | None = None, *, stale_ms: int | None = None,
+) -> bool:
+    """A running status whose last heartbeat (updatedAtTimestamp) is older than ``stale_ms`` (default ``stale_sync_after_ms``)."""
     if doc.get("status") not in _RUNNING_STATUSES:
         return False
+    window = stale_sync_after_ms(logger) if stale_ms is None else stale_ms
     updated = int(doc.get("updatedAtTimestamp") or 0)
     if doc.get(HB_CLOCK) == "pod":
         # Written from a pod clock: only a reader's note of this very value, a stale window old on the store's clock, says it stopped.
-        return heartbeat_observed_dead(updated, int(doc.get(HB_SEEN_VALUE) or 0), int(doc.get(HB_SEEN_AT) or 0), now_ms, stale_sync_after_ms(logger))
-    return updated < now_ms - stale_sync_after_ms(logger)
+        return heartbeat_observed_dead(updated, int(doc.get(HB_SEEN_VALUE) or 0), int(doc.get(HB_SEEN_AT) or 0), now_ms, window)
+    return updated < now_ms - window
+
+
+def run_looks_dead(doc: dict[str, Any], now_ms: int, logger: logging.Logger | None, *, workers: int, sync_executor: bool) -> bool:
+    """No heartbeat for the stale window; or, for a run a replaced pod of a one-pod release left (``run_left_by_replaced_pod``),
+    for ``REPLACED_POD_STALE_AFTER_SEC``."""
+    if sync_progress_is_stale(doc, now_ms, logger):
+        return True
+    return run_left_by_replaced_pod(doc, workers=workers, sync_executor=sync_executor) and sync_progress_is_stale(
+        doc, now_ms, logger, stale_ms=REPLACED_POD_STALE_AFTER_SEC * 1000,
+    )
 
 
 async def observe_pod_heartbeat(graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int) -> bool:
@@ -151,6 +169,17 @@ async def observe_pod_heartbeat(graph_provider: IGraphDBProvider, connector_id: 
     ))
 
 
+# On a running row: the start time (lastSyncStartedAtTimestamp) of the run a person asked to stop while it could not be stopped
+# or repaired there and then (another process may run it). A later repair of that run owes no resync. Null when none.
+SYNC_STOP_REQUESTED_FOR = "syncStopRequestedFor"
+
+
+def stop_was_requested(doc: dict[str, Any]) -> bool:
+    """A person asked to stop the very run ``doc`` shows (``SYNC_STOP_REQUESTED_FOR``)."""
+    asked = doc.get(SYNC_STOP_REQUESTED_FOR)
+    return asked is not None and asked == doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
+
+
 async def repair_stale_sync(
     graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int, *, owe_resync: bool = True,
     requeue: bool = False,
@@ -159,7 +188,9 @@ async def repair_stale_sync(
     run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written.
 
     ``requeue``: the resume it is owed goes to the drain (QUEUED, as the capacity gate parks a start) instead of waiting for the
-    next boot. The periodic repair asks for it: no boot follows it, and the drain only re-issues a QUEUED row."""
+    next boot. The periodic repair asks for it: no boot follows it, and the drain only re-issues a QUEUED row.
+    A run a person asked to stop (``stop_was_requested``) is owed nothing: the repair leaves it stopped."""
+    owe_resync = owe_resync and not stop_was_requested(doc)
     queue = requeue and owe_resync
     updates: dict[str, Any] = {
         "status": AppStatus.QUEUED.value if queue else AppStatus.IDLE.value,
@@ -308,6 +339,7 @@ async def write_app_status(
     if run_started:
         payload[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = payload["updatedAtTimestamp"]
         payload.update(start_clock_fields(connector_id, payload["updatedAtTimestamp"]))
+        payload[SYNC_RUN_POD] = this_pod()
     elif status in _RUNNING_STATUSES:
         payload.update(heartbeat_fields())
     try:
@@ -1373,6 +1405,17 @@ async def run_sync_task(
                 )
             # Also when no full sync is owed for it: on a retry that skipped the same part again, or when every bucket was refused.
             source_read_in_part = not _full_sync_coverage(connector, seen).complete
+        if not (lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set())):
+            # Version times still owed are read after every sync, within their own budget; this never fails the run.
+            # Under the sync's lease: once it is lost or a stop is asked, no further read is made.
+            version_times = await run_version_times(
+                connector, connector_id, graph_provider,
+                should_stop=lambda: lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set()),
+            )
+            if version_times is not None:
+                summary = getattr(connector, "last_sync_summary", None)
+                summary = summary if isinstance(summary, dict) else {}
+                connector.last_sync_summary = {**summary, "versionTimes": version_times}
         if incomplete is not None:
             raise incomplete
     except asyncio.CancelledError:

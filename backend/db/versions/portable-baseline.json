@@ -7,11 +7,17 @@
   "ban-create-domain-with-constraint": 1,
   "prefer-bigint-over-int": 10
  },
+ "conversation/0008_citation_refs.py": {
+  "formatted-sql": 1
+ },
  "conversation/0010_message_authorship.sql": {
   "prefer-bigint-over-int": 2
  },
  "conversation/0011_answer_closures.sql": {
   "prefer-bigint-over-int": 2
+ },
+ "conversation/0013_record_refs.py": {
+  "formatted-sql": 1
  },
  "conversation/0015_content_rev.sql": {
   "prefer-bigint-over-int": 1
@@ -19,17 +25,51 @@
  "conversation/0018_redaction_version.sql": {
   "prefer-bigint-over-int": 1
  },
+ "conversation/0019_agent_chats_in_projects.py": {
+  "formatted-sql": 1
+ },
+ "conversation/0020_own_project_chats.py": {
+  "formatted-sql": 1
+ },
  "graph/0014_keyed_record_lookups.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 2
+ },
+ "graph/0015_pending_virtual_record_index.py": {
+  "formatted-sql": 1
  },
  "graph/0016_stage_unheld_replacing_holders.py": {
   "ban-drop-function": 1
  },
+ "graph/0017_weburl_lookups.py": {
+  "formatted-sql": 2
+ },
  "graph/0018_hot_lookups_seek.py": {
   "ban-drop-function": 3
  },
+ "graph/0021_connector_stats_counts.py": {
+  "formatted-sql": 1
+ },
+ "graph/0022_record_name_search.py": {
+  "formatted-sql": 2
+ },
  "graph/0024_system_reads_refuse_bound_units.py": {
   "ban-drop-function": 3
+ },
+ "graph/0025_code_path_scope.py": {
+  "formatted-sql": 1
+ },
+ "graph/0026_external_membership_indexes.py": {
+  "formatted-sql": 1
+ },
+ "graph/0027_record_group_count.py": {
+  "formatted-sql": 2
+ },
+ "graph/0028_record_group_copies.py": {
+  "formatted-sql": 1
+ },
+ "graph/0029_virtual_record_ids_in_use.py": {
+  "formatted-sql": 1
  },
  "graph/0030_virtual_record_ids_in_use_whole_probes.py": {
   "ban-drop-function": 1
@@ -37,14 +77,60 @@
  "graph/0031_user_by_user_id_own_org.py": {
   "ban-drop-function": 1
  },
+ "graph/0032_edges_app_by_holder.py": {
+  "formatted-sql": 1
+ },
+ "graph/0034_record_waiting_page.py": {
+  "formatted-sql": 2
+ },
+ "graph/0035_record_waiting_split.py": {
+  "formatted-sql": 2
+ },
  "graph/0036_stage_unheld_probes.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 4
+ },
+ "graph/0038_record_change_index.py": {
+  "formatted-sql": 2
+ },
+ "graph/0039_owed_enrichment_due_index.py": {
+  "formatted-sql": 1
+ },
+ "graph/0040_type_edge_starts_at_record.py": {
+  "formatted-sql": 2
+ },
+ "graph/0041_record_filter_indexes.py": {
+  "formatted-sql": 1
+ },
+ "graph/0042_code_edges_by_group.py": {
+  "formatted-sql": 1
+ },
+ "graph/0043_sync_duplicate_and_revision_lookups.py": {
+  "formatted-sql": 2
+ },
+ "graph/0044_sync_lookups.py": {
+  "formatted-sql": 2
+ },
+ "harness/0003_execution.py": {
+  "formatted-sql": 2
  },
  "harness/0003_execution.sql": {
   "prefer-bigint-over-int": 5
  },
+ "harness/0004_ledgers_audit.py": {
+  "formatted-sql": 2
+ },
  "harness/0004_ledgers_audit.sql": {
   "prefer-bigint-over-int": 1
+ },
+ "harness/0005_approvals_workspaces.py": {
+  "formatted-sql": 2
+ },
+ "harness/0006_control_plane.py": {
+  "formatted-sql": 2
+ },
+ "harness/0008_erasure.py": {
+  "formatted-sql": 2
  },
  "harness/0008_erasure.sql": {
   "prefer-bigint-over-int": 1
@@ -52,12 +138,24 @@
  "harness/0009_run_admission_order.sql": {
   "adding-field-with-default": 1
  },
+ "harness/0014_journal_record_refs.py": {
+  "formatted-sql": 1
+ },
+ "harness/0015_memory_source_records.py": {
+  "formatted-sql": 1
+ },
  "identity/0002_tables.sql": {
   "ban-create-domain-with-constraint": 1,
   "prefer-bigint-over-int": 9
  },
+ "identity/0006_jobs_gauges_only.py": {
+  "formatted-sql": 1
+ },
  "identity/0007_session_families.sql": {
   "prefer-bigint-over-int": 1
+ },
+ "identity/0011_org_deleted_at.py": {
+  "formatted-sql": 1
  },
  "integrations/0002_slack_threads.sql": {
   "prefer-bigint-over-int": 1
@@ -97,8 +195,14 @@
  "kernel/0021_org_erase_policy.sql": {
   "ban-drop-view": 1
  },
+ "kernel/0024_bootstrap_admin.py": {
+  "formatted-sql": 2
+ },
  "kernel/0024_bootstrap_admin.sql": {
   "ban-drop-view": 1
+ },
+ "kernel/0025_planner_guard.sql": {
+  "constraint-missing-not-valid": 1
  },
  "kg/0006_restamp_queue.sql": {
   "prefer-bigint-over-int": 1
@@ -115,8 +219,53 @@
  "kg/0015_counts.sql": {
   "prefer-bigint-over-smallint": 2
  },
+ "kg/0019_trash.py": {
+  "formatted-sql": 4
+ },
+ "kg/0020_records_undecided.py": {
+  "formatted-sql": 1
+ },
+ "kg/0021_grant_only_changes.py": {
+  "formatted-sql": 4
+ },
+ "kg/0024_pc_tops.py": {
+  "formatted-sql": 4
+ },
+ "kg/0025_grant_marks.py": {
+  "formatted-sql": 4
+ },
+ "kg/0026_kb_listing.py": {
+  "formatted-sql": 4
+ },
  "kg/0026_kb_listing.sql": {
   "prefer-bigint-over-smallint": 1
+ },
+ "kg/0027_grant_parent.py": {
+  "formatted-sql": 4
+ },
+ "kg/0028_stamps_r13.py": {
+  "formatted-sql": 3
+ },
+ "kg/0029_trash_app_batch.py": {
+  "formatted-sql": 1
+ },
+ "kg/0030_records_child_probes.py": {
+  "formatted-sql": 1
+ },
+ "kg/0031_viewer_grants_index.py": {
+  "formatted-sql": 1
+ },
+ "kg/0032_scope_classes_app.py": {
+  "formatted-sql": 1
+ },
+ "kg/0033_gone_deletes.py": {
+  "formatted-sql": 4
+ },
+ "kg/0034_write_marks.py": {
+  "formatted-sql": 1
+ },
+ "kg/0035_depths.py": {
+  "formatted-sql": 5
  },
  "kg/0035_depths.sql": {
   "prefer-bigint-over-smallint": 1
@@ -143,9 +292,21 @@
  "platform/0004_scheduler.sql": {
   "prefer-bigint-over-int": 3
  },
+ "platform/0015_kv_access_path.py": {
+  "formatted-sql": 1
+ },
  "platform_data/0001_tables.sql": {
   "ban-create-domain-with-constraint": 1,
   "prefer-bigint-over-int": 5
+ },
+ "platform_data/0008_carry_keymap.py": {
+  "formatted-sql": 3
+ },
+ "platform_data/0009_carry_harness.py": {
+  "formatted-sql": 4
+ },
+ "platform_data/0011_carry_memory_tombstones.py": {
+  "formatted-sql": 3
  },
  "retrieval/0001_baseline.sql": {
   "portable-extension": 1,
@@ -160,25 +321,33 @@
   "ban-drop-function": 1
  },
  "retrieval/0005_term_frequencies.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 7
  },
  "retrieval/0005_term_frequencies.sql": {
   "prefer-bigint-over-int": 3,
   "prefer-bigint-over-smallint": 6
  },
+ "retrieval/0006_member_keys.py": {
+  "formatted-sql": 1
+ },
  "retrieval/0008_lexical_bounds.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 4
  },
  "retrieval/0008_lexical_bounds.sql": {
   "prefer-bigint-over-smallint": 2
  },
  "retrieval/0009_collection_purge.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 4
  },
  "retrieval/0011_lexical_path_count.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 4
  },
  "retrieval/0012_lexical_tie_order.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 4
  }
 }

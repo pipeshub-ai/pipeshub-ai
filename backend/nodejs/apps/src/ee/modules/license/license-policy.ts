@@ -40,10 +40,14 @@ export const PERMISSION_SYNC_FEATURE = 'permissionSync';
 /** The paid feature that offers SAML single sign-on. */
 export const SSO_FEATURE = 'sso';
 
+/** The paid feature that lets a source tell this install about a change as it happens. */
+export const LIVE_UPDATES_FEATURE = 'liveUpdates';
+
 /** Every paid feature this version knows. */
 export const PAID_FEATURES: readonly string[] = [
   PERMISSION_SYNC_FEATURE,
   SSO_FEATURE,
+  LIVE_UPDATES_FEATURE,
 ];
 
 /**
