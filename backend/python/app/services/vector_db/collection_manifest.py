@@ -124,12 +124,16 @@ class CollectionManifestStore:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
-    async def record(self, entry: ManagedCollection) -> None:
-        """Add or update one entry, never touching another collection's.
+    async def record(self, entry: ManagedCollection, *, only_if_absent: bool = False) -> bool:
+        """Add or update one entry, never touching another collection's. Answers whether it wrote.
 
         No-ops when the stored entry is already identical, so the steady-state
         re-record from ``ensure_collection`` does not write to the KV store on
         every existence-cache miss.
+
+        ``only_if_absent`` adds the entry only when the manifest has none for the collection (adoption): whoever
+        decided the entry was missing may have read a store that failed, and replacing the entry would erase the
+        embedding model it names.
         """
         async with self._lock:
             for _ in range(_CREATE_ATTEMPTS):
@@ -138,8 +142,8 @@ class CollectionManifestStore:
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
                 existing = entries.get(entry.name)
-                if existing == entry:
-                    return
+                if existing == entry or (only_if_absent and existing is not None):
+                    return False
                 if existing is not None and existing.collection_type != entry.collection_type:
                     raise ManifestConflictError(
                         f"Collection '{entry.name}' is already managed as "
@@ -153,11 +157,11 @@ class CollectionManifestStore:
                     # so the type it finds there is checked above before anything is written.
                     if await self._config_service.create_config_if_absent(key, asdict(entry)):
                         self._remember(entry.name, entry)
-                        return
+                        return True
                     continue
                 await self._put(key, asdict(entry))
                 self._remember(entry.name, entry)
-                return
+                return True
             raise RuntimeError(
                 f"The collection manifest entry for '{entry.name}' kept changing while it was written; it will be retried."
             )

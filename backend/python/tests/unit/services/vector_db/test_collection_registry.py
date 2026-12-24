@@ -1,11 +1,14 @@
 """Unit tests for app.services.vector_db.collection_registry.CollectionRegistry."""
 
+from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.vector_db.collection_manifest import (
+    MANIFEST_CONFIG_KEY,
+    MANIFEST_ENTRY_PREFIX,
     CollectionManifestStore,
     ManagedCollection,
 )
@@ -649,6 +652,52 @@ class TestAdoptionLeavesTheEntityIndexOut:
 
         assert recreated == ["records"]
         vdb.delete_collection.assert_awaited_once_with("records")
+
+
+class TestAdoptionAfterAFailedReadKeepsTheModel:
+    """A non-strict listing answers a store that failed as an empty manifest, and adoption followed it. Once the store
+    answered again, adoption wrote an entry that names no model over the one that named the collection's model: on a
+    Private install every search of the collection was then refused as built by another model."""
+
+    MODEL = "BAAI/bge-m3"
+
+    async def _world(self, *, legacy: bool) -> CollectionRegistry:
+        config = _make_config_service()
+        stored = asdict(ManagedCollection("records", "records", 1024, "single", self.MODEL))
+        if legacy:  # an earlier release's whole-map value, under no key of the collection's own
+            await config.set_config(MANIFEST_CONFIG_KEY, {"records": stored})
+        else:
+            await config.set_config(MANIFEST_ENTRY_PREFIX + "records", stored)
+        reads = config.get_config.side_effect
+        failures = [ConnectionError("the configuration store did not answer in time")]
+
+        async def get_config(key, *args, **kwargs):  # noqa: ANN202
+            if key == MANIFEST_CONFIG_KEY and failures:  # one read fails; the store answers again after it
+                raise failures.pop()
+            return await reads(key, *args, **kwargs)
+
+        config.get_config.side_effect = get_config
+        vdb = _make_vdb(exists=True, dimension=1024)
+
+        async def holding_points(name):  # noqa: ANN202
+            present = name == "records"
+            return VectorCollectionInfo(name, exists=present, dense_dimension=1024 if present else None, points_count=235 * present)
+
+        vdb.get_collection_info.side_effect = holding_points
+        return _make_registry(vector_db_service=vdb, config_service=config)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-entry", "whole-map-entry"])
+    async def test_the_entry_keeps_its_model_and_search_is_served(self, legacy, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        registry = await self._world(legacy=legacy)
+
+        await registry.list_managed_collections(fresh=True)
+
+        registry._logger.warning.assert_not_called()  # the adoption ran to the end, and found the entry there
+        entry = await registry._manifest_store.get("records", fresh=True, raise_if_unreadable=True)
+        assert entry.embedding_model == self.MODEL
+        assert await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model=self.MODEL)) == ["records"]
 
 
 # ---------------------------------------------------------------------------

@@ -401,14 +401,20 @@ class CollectionRegistry:
         dimension = await self._existing_dimension(name)
         if dimension is None:
             return
-        await self._manifest_store.record(
+        # Only if still absent: the empty manifest that led here may have been a read that failed (a non-strict list
+        # answers a store failure as empty), and replacing the entry with this one, which names no model, made every
+        # search of a Private install refuse the collection as built by another model.
+        added = await self._manifest_store.record(
             ManagedCollection(
                 name=name,
                 collection_type=collection_type.value,
                 embedding_dimension=dimension,
                 strategy_name=self.strategy_name,
-            )
+            ),
+            only_if_absent=True,
         )
+        if not added:
+            return
         self._logger.info(
             "Adopted pre-existing collection '%s' (dimension %s) into the manifest",
             name,
