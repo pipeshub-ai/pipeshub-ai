@@ -82,6 +82,17 @@ has_override() {
   return 1
 }
 
+# The tool's own MongoDB login, for this run only: once the app signs in as a user of its own (MONGO_APP_PASSWORD, docker-compose.yml),
+# the administrator's, built as the app's MONGO_URI is. The app's login may not list other connections or take roles away, which the
+# tool does. Empty (the tool shares the app's login) without an app login, with an external MONGO_URI, or when one is set already.
+# Each value as Compose takes it: the environment first, then the env file.
+mongo_admin_uri() {
+  [ -n "${MONGO_APP_PASSWORD:-$(env_get MONGO_APP_PASSWORD)}" ] && [ -z "${MONGO_URI:-$(env_get MONGO_URI)}" ] || return 0
+  local user; user="${MONGO_USERNAME:-$(env_get MONGO_USERNAME)}"
+  printf 'mongodb://%s:%s@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority' "${user:-admin}" \
+    "${MONGO_PASSWORD:-$(env_get MONGO_PASSWORD)}"
+}
+
 # The tool, as the guide runs it: MongoDB's address comes from the application service's own environment, the schema job already
 # built the tables. An empty import password reads as "login closed" to the tool. The service's own entrypoint starts the
 # application whatever the command is; the image's entrypoint runs the command, as the unprivileged user the application runs as.
@@ -93,8 +104,8 @@ docstore() {
   PG_IMPORT_URL="postgresql://pipeshub_import:$(env_get PG_IMPORT_PASSWORD)@postgres:5432/pipeshub" \
   PG_MIGRATE_URL="postgresql://pipeshub_migrate:$(env_get PG_MIGRATE_PASSWORD)@postgres:5432/pipeshub" \
   PG_NODE_URL="postgresql://pipeshub_node_login:$(env_get PG_NODE_PASSWORD)@pgbouncer:6432/pipeshub" \
-  MIGRATE_SCHEMA_COMMAND=none \
-    "${DC[@]}" run --rm --no-deps -e PG_IMPORT_URL -e PG_MIGRATE_URL -e PG_NODE_URL -e MIGRATE_SCHEMA_COMMAND \
+  MIGRATE_SCHEMA_COMMAND=none MIGRATE_MONGO_URI="${MIGRATE_MONGO_URI:-$(mongo_admin_uri)}" \
+    "${DC[@]}" run --rm --no-deps -e PG_IMPORT_URL -e PG_MIGRATE_URL -e PG_NODE_URL -e MIGRATE_SCHEMA_COMMAND -e MIGRATE_MONGO_URI \
       ${mount[@]+"${mount[@]}"} --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai node /app/backend/dist/scripts/docstore-migrate.js "$@"
 }
 

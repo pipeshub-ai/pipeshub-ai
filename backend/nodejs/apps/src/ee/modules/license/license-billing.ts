@@ -4,6 +4,7 @@
 // a PipesHub licence key.
 
 import axios from 'axios';
+import { randomBytes } from 'crypto';
 import { z } from 'zod';
 import {
   BadGatewayError,
@@ -14,6 +15,11 @@ import {
 } from '../../../libs/errors/http.errors';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { PUBLIC_URL_ENV } from './license-binding';
+import {
+  installSigningInput,
+  LicenseError,
+  verifySignature,
+} from './license-codec';
 import {
   installedLicenses,
   installId,
@@ -229,6 +235,29 @@ const registrationIn = (stored: unknown): Registration | null => {
 };
 
 /**
+ * Registers with the billing service. The answer must be signed, by a key this
+ * build trusts, over the challenge made here: a stand-in for the billing
+ * service can then not give this install an ID another install already has,
+ * which would run one purchased key on both. Checked once, as it arrives:
+ * whoever can edit the store could copy a signed answer with its challenge too.
+ */
+async function register(): Promise<Registration> {
+  const challenge = randomBytes(32).toString('base64url');
+  const answer = await call('POST', '/v1/installs/register', {
+    body: { challenge },
+  });
+  const made = registrationIn(answer);
+  if (!made || typeof answer.signature !== 'string') throw unusable();
+  const checked = verifySignature(
+    installSigningInput(made.installId, challenge),
+    answer.signature,
+  );
+  if (checked === 'NO_TRUSTED_KEY') throw new LicenseError(checked);
+  if (checked !== 'ok') throw unusable();
+  return made;
+}
+
+/**
  * This install's registration token, registering with the billing service on
  * first use. Kept only if none is stored yet, and read back, so two first
  * calls at the same moment use one install ID. The install ID is stored with
@@ -240,10 +269,7 @@ export async function registrationToken(
 ): Promise<string> {
   let kept = registrationIn(await store.read(REGISTRATION_KEY));
   if (!kept) {
-    const made = registrationIn(
-      await call('POST', '/v1/installs/register', { body: {} }),
-    );
-    if (!made) throw unusable();
+    const made = await register();
     await update(
       REGISTRATION_KEY,
       (current) => registrationIn(current) ?? made,
@@ -450,11 +476,28 @@ const isCheckoutRedirect = (value: unknown, id: string): value is string =>
   new URL(value).origin === new URL(billingBase()).origin &&
   new URL(value).pathname === `/v1/checkouts/${id}/redirect`;
 
-/** Starts a purchase for the verified email; keeps the poll token here and gives the browser only the redirect. */
+/** Refuses a seat count below the people already holding a seat. */
+async function refuseBelowPeople(
+  count: number,
+  peopleHoldingSeats: () => Promise<number>,
+): Promise<void> {
+  const used = await peopleHoldingSeats();
+  if (count >= used) return;
+  throw new BadRequestError(
+    `${String(used)} people already hold a seat. Choose at least ${String(used)}, or remove people first.`,
+    { reasonCode: SEATS_IN_USE },
+  );
+}
+
+/**
+ * Starts a purchase for the verified email; refused below the people already here. Keeps the poll token here and
+ * gives the browser only the redirect.
+ */
 export async function startCheckout(
   store: LicenseStore,
   update: StoreUpdate,
   body: unknown,
+  peopleHoldingSeats: () => Promise<number>,
   now: Date = new Date(),
 ): Promise<{ url: string; launchOffer: boolean }> {
   const request = parse(
@@ -465,6 +508,7 @@ export async function startCheckout(
     }),
     body,
   );
+  await refuseBelowPeople(request.seats, peopleHoldingSeats);
   const answer = await call('POST', '/v1/checkouts', {
     body: {
       registrationToken: await registrationToken(store, update),
@@ -604,6 +648,8 @@ const subscriptionAnswer = z.object({
   seats: z.number().int(),
   currentPeriodEnd: z.string().nullable(),
   cancelAtPeriodEnd: z.boolean(),
+  /** The lower count that starts at the next renewal; null while no decrease waits. */
+  renewalSeats: z.number().int().nullable().default(null),
   licenseExpiresAt: z.string(),
   license: z.unknown(),
 });
@@ -683,7 +729,22 @@ export async function plans(): Promise<PlansAnswer> {
   return answer.data;
 }
 
-/** Changes the seats; refused below the people already holding one. Answers with the new key to install. */
+/**
+ * The token kept from registering, which spending on the subscription needs as well as the key. Never registers
+ * here: a new install ID would stop every key bound to the old one.
+ */
+async function heldToken(store: LicenseStore): Promise<string> {
+  const kept = registrationIn(await store.read(REGISTRATION_KEY));
+  if (kept) return kept.registrationToken;
+  throw new ConflictError(
+    "This installation's registration with the billing service is missing. Contact PipesHub to change this subscription.",
+  );
+}
+
+/**
+ * Changes the seats; a lower count is refused below the people already holding one. More seats are charged now; fewer
+ * start at the next renewal (`renewalSeats`). Answers with the newest key to install.
+ */
 export async function changeSeats(
   store: LicenseStore,
   body: unknown,
@@ -691,17 +752,14 @@ export async function changeSeats(
 ): Promise<SubscriptionAnswer> {
   const { seats: count } = parse(z.object({ seats }), body);
   const key = await requireSubscriptionKey(store);
-  const used = await peopleHoldingSeats();
-  if (count < used) {
-    throw new BadRequestError(
-      `${String(used)} people already hold a seat. Choose at least ${String(used)}, or remove people first.`,
-      { reasonCode: SEATS_IN_USE },
-    );
+  // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
+  if (count < Number(key.license.seats)) {
+    await refuseBelowPeople(count, peopleHoldingSeats);
   }
   return subscriptionOf(
     await call('POST', '/v1/subscription/seats', {
       bearer: bearerOf(key),
-      body: { seats: count },
+      body: { registrationToken: await heldToken(store), seats: count },
     }),
   );
 }
@@ -713,7 +771,10 @@ export async function billingPortal(
   const key = await requireSubscriptionKey(store);
   const { url } = await call('POST', '/v1/subscription/portal', {
     bearer: bearerOf(key),
-    body: { returnUrl: licencePage() },
+    body: {
+      registrationToken: await heldToken(store),
+      returnUrl: licencePage(),
+    },
   });
   if (!isSafeLink(url)) throw unusable();
   return { url };
