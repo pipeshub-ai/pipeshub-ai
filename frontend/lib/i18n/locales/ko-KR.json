@@ -5136,15 +5136,15 @@
         "stopped": "마지막 동기화가 완료되기 전에 중지되었습니다",
         "partial": "마지막 동기화가 끝났지만 일부는 포함되지 않았습니다",
         "stoppedAfterFailure": "마지막 동기화가 중지되었습니다. 그 전 동기화는 실패했습니다: {{reason}}",
-        "approximate": "이번 동기화는 규모가 매우 커서 일부 항목이 두 번 이상 집계될 수 있습니다.",
+        "approximate": "이번 동기화는 규모가 너무 커서 모든 항목을 정확히 셀 수 없으므로 개수를 표시하지 않습니다.",
         "viewRecords": "레코드 보기",
         "run": {
           "starting": "{{source}}에서 읽기 시작하는 중",
           "people": "{{source}}에서 사용자와 그룹을 읽는 중",
-          "containers": "{{source}}에서 읽을 대상을 찾는 중 · {{containers, number}}개 찾음",
+          "containers": "{{source}}에서 읽을 대상을 찾는 중 · 지금까지 위치: {{containers, number}}곳",
           "content": "{{source}}에서 읽는 중 · {{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개",
           "finishing": "마무리 중: {{source}}에 더 이상 없는 항목을 제거하는 중",
-          "units": "{{source}}에서 읽는 중 · {{unit}}: {{total, number}}개 중 {{done, number}}개 · {{found, number}}개 찾음",
+          "units": "{{source}}에서 읽는 중 · {{unitName}}: {{total, number}}개 중 {{done, number}}개 · {{found, number}}개 찾음",
           "ofTotal": "{{source}}에서 읽는 중 · {{total, number}}개 중 {{found, number}}개",
           "throttled": "일시 중지됨: {{source}}에서 속도를 줄여 달라고 요청함 · 약 {{time}} 재개",
           "stalled": "{{n, number}}분 동안 진행이 없습니다. 소스가 느리거나 연결할 수 없는 상태일 수 있습니다."
@@ -5167,19 +5167,14 @@
           "minutes": "{{n, number}}분"
         },
         "stage": {
-          "reading": "{{source}}에서 읽기",
-          "searchable": "검색 가능하게 만들기"
+          "reading": "{{source}}에서 읽기"
         },
         "count": {
           "found": "찾음",
           "changed": "신규 또는 변경",
           "unchanged": "변경 없음",
           "filtered": "필터로 제외됨",
-          "containers": "폴더, 드라이브, 스페이스",
-          "waiting": "대기 중",
-          "inProgress": "진행 중",
-          "failed": "인덱싱 실패",
-          "eta": "남은 시간"
+          "failed": "인덱싱 실패"
         },
         "units": {
           "user": "사용자",
@@ -5200,8 +5195,7 @@
           "item": "항목"
         },
         "attention": {
-          "title": "확인 필요",
-          "permissions": "권한"
+          "title": "확인 필요"
         },
         "records": {
           "title": "레코드",

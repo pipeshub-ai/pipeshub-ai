@@ -5061,15 +5061,15 @@
         "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
         "partial": "Letzte Synchronisierung abgeschlossen, aber nicht alles wurde erfasst",
         "stoppedAfterFailure": "Letzte Synchronisierung wurde angehalten. Die davor ist fehlgeschlagen: {{reason}}",
-        "approximate": "Diese Synchronisierung ist sehr groß, daher werden manche Elemente eventuell mehrfach gezählt.",
+        "approximate": "Diese Synchronisierung ist zu groß, um jedes Element genau zu zählen. Deshalb werden keine Zahlen angezeigt.",
         "viewRecords": "Datensätze anzeigen",
         "run": {
           "starting": "Lesen aus {{source}} wird gestartet",
           "people": "Personen und Gruppen werden aus {{source}} gelesen",
-          "containers": "Zu lesende Bereiche in {{source}} werden ermittelt · gefunden: {{containers, number}}",
+          "containers": "Zu lesende Bereiche in {{source}} werden ermittelt · Orte bisher: {{containers, number}}",
           "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
           "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
-          "units": "Lesen aus {{source}} · {{unit}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
           "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
           "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
           "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
@@ -5092,19 +5092,14 @@
           "minutes": "{{n, number}} Min."
         },
         "stage": {
-          "reading": "Lesen aus {{source}}",
-          "searchable": "Wird durchsuchbar gemacht"
+          "reading": "Lesen aus {{source}}"
         },
         "count": {
           "found": "Gefunden",
           "changed": "Neu oder geändert",
           "unchanged": "Unverändert",
           "filtered": "Durch Filter ausgeschlossen",
-          "containers": "Ordner, Laufwerke und Bereiche",
-          "waiting": "Wartend",
-          "inProgress": "In Bearbeitung",
-          "failed": "Nicht indiziert",
-          "eta": "Verbleibende Zeit"
+          "failed": "Nicht indiziert"
         },
         "units": {
           "user": "Personen",
@@ -5125,8 +5120,7 @@
           "item": "Elemente"
         },
         "attention": {
-          "title": "Erfordert Aufmerksamkeit",
-          "permissions": "Berechtigungen"
+          "title": "Erfordert Aufmerksamkeit"
         },
         "records": {
           "title": "Datensätze",

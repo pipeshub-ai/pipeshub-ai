@@ -5117,15 +5117,15 @@
         "stopped": "La última sincronización se detuvo antes de terminar",
         "partial": "La última sincronización terminó, pero no lo cubrió todo",
         "stoppedAfterFailure": "La última sincronización se detuvo. La anterior falló: {{reason}}",
-        "approximate": "Esta sincronización es muy grande, así que algunos elementos podrían contarse más de una vez.",
+        "approximate": "Esta sincronización es demasiado grande para contar cada elemento con exactitud, así que no se muestran las cifras.",
         "viewRecords": "Ver registros",
         "run": {
           "starting": "Empezando a leer de {{source}}",
           "people": "Leyendo personas y grupos de {{source}}",
-          "containers": "Buscando qué leer en {{source}} · encontrados: {{containers, number}}",
+          "containers": "Buscando qué leer en {{source}} · lugares hasta ahora: {{containers, number}}",
           "content": "Leyendo de {{source}} · encontrados: {{found, number}} · nuevos o modificados: {{changed, number}}",
           "finishing": "Terminando: eliminando lo que {{source}} ya no tiene",
-          "units": "Leyendo de {{source}} · {{unit}}: {{done, number}} de {{total, number}} · encontrados: {{found, number}}",
+          "units": "Leyendo de {{source}} · {{unitName}}: {{done, number}} de {{total, number}} · encontrados: {{found, number}}",
           "ofTotal": "Leyendo de {{source}} · {{found, number}} de {{total, number}}",
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
           "stalled": "Sin progreso desde hace {{n, number}} min. Puede que el origen sea lento o no esté accesible."
@@ -5148,19 +5148,14 @@
           "minutes": "{{n, number}} min"
         },
         "stage": {
-          "reading": "Leyendo de {{source}}",
-          "searchable": "Preparando para búsqueda"
+          "reading": "Leyendo de {{source}}"
         },
         "count": {
           "found": "Encontrados",
           "changed": "Nuevos o modificados",
           "unchanged": "Sin cambios",
           "filtered": "Excluidos por filtros",
-          "containers": "Carpetas, unidades y espacios",
-          "waiting": "En espera",
-          "inProgress": "En curso",
-          "failed": "No se pudieron indexar",
-          "eta": "Tiempo restante"
+          "failed": "No se pudieron indexar"
         },
         "units": {
           "user": "Personas",
@@ -5181,8 +5176,7 @@
           "item": "Elementos"
         },
         "attention": {
-          "title": "Requiere atención",
-          "permissions": "Permisos"
+          "title": "Requiere atención"
         },
         "records": {
           "title": "Registros",

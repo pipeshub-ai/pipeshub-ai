@@ -276,7 +276,11 @@ export function ConnectorOverview({
   const failure = !view || view.run ? null
     : view.lastRun?.outcome === 'failed' ? (view.lastRun.error ?? view.lastError ?? { code: 'unknown' })
       : view.lastRun?.outcome === 'stopped' ? view.lastError
-        : null;
+        : view.lastRun?.outcome === 'partial' ? (view.lastRun.error ?? { code: 'incomplete' })
+          : null;
+  // A partial sync did its work and tries the rest again by itself: a warning, not an error.
+  const failureColor = view?.lastRun?.outcome === 'partial' ? 'amber' : 'red';
+  const liveRun = view?.run;
   const runs = view?.recentRuns ?? [];
   const shownRuns = allRuns ? runs : runs.slice(0, ROWS_SHOWN);
   const lastSyncDetails = lastRunLines(instance.lastSyncSummary).map((line) =>
@@ -306,16 +310,16 @@ export function ConnectorOverview({
   })).sort((a, b) => b.count - a.count);
   const shownProblems = allProblems ? problems : problems.slice(0, ROWS_SHOWN);
   const hasAttention = problems.length > 0;
-  const hasDetails = notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length);
+  const hasDetails = records?.total !== 0 && (notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length));
 
   return (
     <Flex direction="column" gap="6">
       <Flex direction="column" gap="3">
         {lineView ? <ConnectorProgressLine view={lineView} source={source} /> : null}
         {failure ? (
-          <Box style={{ padding: 'var(--space-3)', borderRadius: 'var(--radius-3)', backgroundColor: 'var(--red-a2)', border: '1px solid var(--red-a5)' }}>
+          <Box style={{ padding: 'var(--space-3)', borderRadius: 'var(--radius-3)', backgroundColor: `var(--${failureColor}-a2)`, border: `1px solid var(--${failureColor}-a5)` }}>
             <Flex direction="column" gap="1">
-              <Text size="2" weight="medium" style={{ color: 'var(--red-11)' }}>{errorTitle(t, failure.code, source)}</Text>
+              <Text size="2" weight="medium" style={{ color: `var(--${failureColor}-11)` }}>{errorTitle(t, failure.code, source)}</Text>
               <Text size="2" style={{ color: 'var(--gray-12)' }}>{errorAction(t, failure.code, source)}</Text>
               {failure.detail ? (
                 <Text size="1" style={{ color: 'var(--gray-11)', wordBreak: 'break-word' }}>
@@ -325,25 +329,28 @@ export function ConnectorOverview({
             </Flex>
           </Box>
         ) : null}
-        {view?.run ? (
+        {/* Nothing to break down until something is found: the line says what the sync is doing. */}
+        {liveRun && (liveRun.approximate || liveRun.counts.found > 0 || liveRun.counts.filtered > 0) ? (
           <Flex direction="column" gap="2">
-            <SubLabel>{t(`${K}.stage.reading`, { source })}</SubLabel>
             <Grid columns={{ initial: '2', sm: '4' }} gap="3">
-              <Stat label={t(`${K}.count.found`)} value={view.run.counts.found} />
-              <Stat label={t(`${K}.count.changed`)} value={view.run.counts.new + view.run.counts.changed} />
-              <Stat label={t(`${K}.count.unchanged`)} value={view.run.counts.unchanged} />
-              {view.run.unit ? (
+              {liveRun.approximate ? null : (
+                <>
+                  <Stat label={t(`${K}.count.found`)} value={liveRun.counts.found} />
+                  <Stat label={t(`${K}.count.changed`)} value={liveRun.counts.new + liveRun.counts.changed} />
+                  <Stat label={t(`${K}.count.unchanged`)} value={liveRun.counts.unchanged} />
+                </>
+              )}
+              {liveRun.unit ? (
                 <Stat
-                  label={unitLabel(t, view.run.unit.kind)}
-                  value={view.run.unit.total
-                    ? `${view.run.unit.done.toLocaleString()} / ${view.run.unit.total.toLocaleString()}`
-                    : view.run.unit.done}
+                  label={unitLabel(t, liveRun.unit.kind)}
+                  value={liveRun.unit.total
+                    ? `${liveRun.unit.done.toLocaleString()} / ${liveRun.unit.total.toLocaleString()}`
+                    : liveRun.unit.done}
                 />
               ) : null}
-              {view.run.counts.filtered ? <Stat label={t(`${K}.count.filtered`)} value={view.run.counts.filtered} /> : null}
-              {view.run.counts.containers ? <Stat label={t(`${K}.count.containers`)} value={view.run.counts.containers} /> : null}
+              {liveRun.counts.filtered && !liveRun.approximate ? <Stat label={t(`${K}.count.filtered`)} value={liveRun.counts.filtered} /> : null}
             </Grid>
-            {view.run.approximate ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.approximate`)}</Text> : null}
+            {liveRun.approximate ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.approximate`)}</Text> : null}
           </Flex>
         ) : null}
         {notices}
@@ -438,8 +445,8 @@ export function ConnectorOverview({
                 locked={locked}
               />
             ) : null}
-            {onViewRecords && records ? (
-              <Button size="1" variant="ghost" onClick={() => onViewRecords()}>{t(`${K}.records.viewAll`)}</Button>
+            {onViewRecords && records && records.total > 0 ? (
+              <Button size="1" variant="ghost" onClick={() => onViewRecords(undefined, records.total)}>{t(`${K}.records.viewAll`)}</Button>
             ) : null}
           </Flex>
         }

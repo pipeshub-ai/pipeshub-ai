@@ -2044,7 +2044,7 @@
       "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
-    "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything from these sources yet.",
+    "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything there yet.",
     "noResultsFor": "No results found for “{{query}}”",
     "matchedByName": "Matched by name",
     "contentNotIndexedYet": "Content not indexed yet",
@@ -5175,15 +5175,15 @@
         "stopped": "Last sync was stopped before it finished",
         "partial": "Last sync finished, but didn't cover everything",
         "stoppedAfterFailure": "Last sync was stopped. The one before it failed: {{reason}}",
-        "approximate": "This sync is very large, so some items may be counted more than once.",
+        "approximate": "This sync is too large to count every item exactly, so its counts are not shown.",
         "viewRecords": "View records",
         "run": {
           "starting": "Starting to read from {{source}}",
           "people": "Reading people and groups from {{source}}",
-          "containers": "Finding what to read in {{source}} · {{containers, number}} found",
+          "containers": "Finding what to read in {{source}} · places so far: {{containers, number}}",
           "content": "Reading from {{source}} · {{found, number}} found · {{changed, number}} new or changed",
           "finishing": "Finishing up: removing what {{source}} no longer has",
-          "units": "Reading from {{source}} · {{unit}}: {{done, number}} of {{total, number}} · {{found, number}} found",
+          "units": "Reading from {{source}} · {{unitName}}: {{done, number}} of {{total, number}} · {{found, number}} found",
           "ofTotal": "Reading from {{source}} · {{found, number}} of {{total, number}}",
           "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
           "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
@@ -5206,19 +5206,14 @@
           "minutes": "{{n, number}} min"
         },
         "stage": {
-          "reading": "Reading from {{source}}",
-          "searchable": "Making searchable"
+          "reading": "Reading from {{source}}"
         },
         "count": {
           "found": "Found",
           "changed": "New or changed",
           "unchanged": "Unchanged",
           "filtered": "Left out by filters",
-          "containers": "Folders, drives and spaces",
-          "waiting": "Waiting",
-          "inProgress": "In progress",
-          "failed": "Couldn't be indexed",
-          "eta": "Time left"
+          "failed": "Couldn't be indexed"
         },
         "units": {
           "user": "People",
@@ -5239,8 +5234,7 @@
           "item": "Items"
         },
         "attention": {
-          "title": "Needs attention",
-          "permissions": "Permissions"
+          "title": "Needs attention"
         },
         "records": {
           "title": "Records",

@@ -239,6 +239,73 @@ describe('OverviewTab: record status', () => {
     expect(screen.getByText('New or changed')).toBeTruthy();
   });
 
+  it('says once which source it reads and how many spaces, with separators in large numbers', async () => {
+    const counts = { found: 12345, new: 12345, changed: 0, unchanged: 0, removed: 0, filtered: 0, containers: 2 };
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({
+        status: 'SYNCING',
+        run: { runId: 'r1', trigger: 'manual', full: false, startedAt: Date.now(), phase: 'content', counts, unit: { kind: 'space', done: 0, total: 2 } },
+      })
+    );
+    renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', name: 'Wiki' })} stats={null} />
+    );
+    expect(await screen.findByText('Reading from Wiki · Spaces: 0 of 2 · 12,345 found')).toBeTruthy();
+    expect(screen.getAllByText(/Reading from Wiki/)).toHaveLength(1);
+    expect(screen.getByText('0 / 2')).toBeTruthy();
+    expect(screen.queryByText('Folders, drives and spaces')).toBeNull();
+  });
+
+  const running = (over: Partial<SyncRun>) =>
+    idleProgress({
+      status: 'SYNCING',
+      run: {
+        runId: 'r1', trigger: 'manual', full: false, startedAt: Date.now(), phase: 'content',
+        counts: { found: 0, new: 0, changed: 0, unchanged: 0, removed: 0, filtered: 0, containers: 0 },
+        ...over,
+      } as SyncRun,
+    });
+
+  it('shows no item counts for a sync too large to count each item once', async () => {
+    getConnectorProgress.mockResolvedValue(running({
+      approximate: true,
+      unit: { kind: 'site', done: 30, total: 90 },
+      counts: { found: 2100000, new: 2100000, changed: 0, unchanged: 0, removed: 0, filtered: 77, containers: 0 },
+    }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING' })} stats={null} />);
+    expect(await screen.findByText('30 / 90')).toBeTruthy();
+    expect(screen.getByText(/too large to count every item exactly/)).toBeTruthy();
+    expect(screen.queryByText(/2,100,000|77/)).toBeNull();
+  });
+
+  it('gives no zeros to read while the sync is still finding what to read', async () => {
+    getConnectorProgress.mockResolvedValue(running({
+      phase: 'containers',
+      counts: { found: 0, new: 0, changed: 0, unchanged: 0, removed: 0, filtered: 0, containers: 37 },
+    }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', name: 'Drive' })} stats={null} />);
+    expect(await screen.findByText('Finding what to read in Drive · places so far: 37')).toBeTruthy();
+    expect(screen.queryByText('Found')).toBeNull();
+  });
+
+  it('says what a partial sync missed and that the next one tries it again', async () => {
+    const partial = { ...finishedRun(1), outcome: 'partial' } as SyncRun;
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: partial, recentRuns: [partial] }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, name: 'Drive' })} stats={stats({ COMPLETED: 5 })} />);
+    expect(await screen.findByText("Part of Drive couldn't be read")).toBeTruthy();
+    expect(screen.getByText(/The next sync tries the missing part again/)).toBeTruthy();
+  });
+
+  it('offers no list or details before there is any record, and passes the total once there is', () => {
+    const { unmount } = renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 0 })} />);
+    expect(section('Records').queryByRole('button', { name: 'View all records' })).toBeNull();
+    expect(section('Records').queryByRole('button', { name: 'Show details' })).toBeNull();
+    unmount();
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40, FAILED: 5 })} />);
+    fireEvent.click(section('Records').getByRole('button', { name: 'View all records' }));
+    expect(String(routerPush.mock.calls.at(-1)![0])).toContain('expected=45');
+  });
+
   it('says why the last sync stopped and what it left out, and nothing for a sync without numbers', () => {
     const { unmount } = renderInTheme(
       <OverviewTab

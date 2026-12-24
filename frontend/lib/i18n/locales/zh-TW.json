@@ -5136,15 +5136,15 @@
         "stopped": "上次同步在完成前已停止",
         "partial": "上次同步已完成，但未涵蓋全部內容",
         "stoppedAfterFailure": "上次同步已停止。再上一次同步失敗：{{reason}}",
-        "approximate": "此次同步規模很大，部分項目可能會被重複計算。",
+        "approximate": "此次同步規模過大，無法準確統計每個項目，因此不顯示數量。",
         "viewRecords": "檢視記錄",
         "run": {
           "starting": "開始從 {{source}} 讀取",
           "people": "正在從 {{source}} 讀取人員和群組",
-          "containers": "正在尋找 {{source}} 中要讀取的內容 · 已找到 {{containers, number}} 個",
+          "containers": "正在尋找 {{source}} 中要讀取的內容 · 目前位置數：{{containers, number}}",
           "content": "正在從 {{source}} 讀取 · 已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
           "finishing": "即將完成：正在移除 {{source}} 中已不存在的內容",
-          "units": "正在從 {{source}} 讀取 · {{unit}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
+          "units": "正在從 {{source}} 讀取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
           "ofTotal": "正在從 {{source}} 讀取 · {{found, number}} / {{total, number}}",
           "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
           "stalled": "已有 {{n, number}} 分鐘沒有進度。來源可能速度較慢或無法連線。"
@@ -5167,19 +5167,14 @@
           "minutes": "{{n, number}} 分鐘"
         },
         "stage": {
-          "reading": "從 {{source}} 讀取",
-          "searchable": "處理以供搜尋"
+          "reading": "從 {{source}} 讀取"
         },
         "count": {
           "found": "已找到",
           "changed": "新增或變更",
           "unchanged": "未變更",
           "filtered": "被篩選條件排除",
-          "containers": "資料夾、磁碟機和空間",
-          "waiting": "等待中",
-          "inProgress": "處理中",
-          "failed": "無法建立索引",
-          "eta": "剩餘時間"
+          "failed": "無法建立索引"
         },
         "units": {
           "user": "人員",
@@ -5200,8 +5195,7 @@
           "item": "項目"
         },
         "attention": {
-          "title": "需要處理",
-          "permissions": "權限"
+          "title": "需要處理"
         },
         "records": {
           "title": "記錄",

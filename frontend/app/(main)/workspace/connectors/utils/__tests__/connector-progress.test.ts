@@ -50,6 +50,16 @@ describe('describeConnectorProgress', () => {
     expect(unknown.text).toContain('run.content');
   });
 
+  it('draws the moving bar, not an empty one, while the first of several is being read', () => {
+    const line = describeIt(view({
+      status: 'SYNCING',
+      run: run({ unit: { kind: 'space', done: 0, total: 2 }, counts: { ...counts, found: 144 } }),
+    }));
+    expect(line.percent).toBeNull();
+    expect(line.moving).toBe(true);
+    expect(line.text).toContain('run.units');
+  });
+
   it('never claims 100% while a sync is still running', () => {
     const line = describeIt(view({ status: 'SYNCING', run: run({ expectedTotal: 10, counts: { ...counts, found: 10 } }) }));
     expect(line.percent).toBe(99);

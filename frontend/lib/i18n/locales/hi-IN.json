@@ -5051,15 +5051,15 @@
         "stopped": "पिछला सिंक पूरा होने से पहले रोक दिया गया",
         "partial": "पिछला सिंक पूरा हुआ, लेकिन इसमें सब कुछ शामिल नहीं हो पाया",
         "stoppedAfterFailure": "पिछला सिंक रोक दिया गया। उससे पहले वाला विफल हुआ: {{reason}}",
-        "approximate": "यह सिंक बहुत बड़ा है, इसलिए कुछ आइटम एक से अधिक बार गिने जा सकते हैं।",
+        "approximate": "यह सिंक इतना बड़ा है कि हर आइटम की सही गिनती नहीं हो सकती, इसलिए संख्याएँ नहीं दिखाई जातीं।",
         "viewRecords": "रिकॉर्ड देखें",
         "run": {
           "starting": "{{source}} से पढ़ना शुरू हो रहा है",
           "people": "{{source}} से लोग और समूह पढ़े जा रहे हैं",
-          "containers": "{{source}} में पढ़ने लायक चीज़ें खोजी जा रही हैं · मिले: {{containers, number}}",
+          "containers": "{{source}} में पढ़ने लायक चीज़ें खोजी जा रही हैं · अब तक जगहें: {{containers, number}}",
           "content": "{{source}} से पढ़ा जा रहा है · मिले: {{found, number}} · नए या बदले हुए: {{changed, number}}",
           "finishing": "अंतिम चरण: जो {{source}} में अब नहीं है, उसे हटाया जा रहा है",
-          "units": "{{source}} से पढ़ा जा रहा है · {{unit}}: {{total, number}} में से {{done, number}} · मिले: {{found, number}}",
+          "units": "{{source}} से पढ़ा जा रहा है · {{unitName}}: {{total, number}} में से {{done, number}} · मिले: {{found, number}}",
           "ofTotal": "{{source}} से पढ़ा जा रहा है · {{total, number}} में से {{found, number}}",
           "throttled": "रुका हुआ: {{source}} ने गति धीमी करने को कहा · लगभग {{time}} फिर शुरू होगा",
           "stalled": "{{n, number}} मिनट से कोई प्रगति नहीं। स्रोत धीमा या पहुँच से बाहर हो सकता है।"
@@ -5082,19 +5082,14 @@
           "minutes": "{{n, number}} मिनट"
         },
         "stage": {
-          "reading": "{{source}} से पढ़ा जा रहा है",
-          "searchable": "खोजने योग्य बनाया जा रहा है"
+          "reading": "{{source}} से पढ़ा जा रहा है"
         },
         "count": {
           "found": "मिले",
           "changed": "नए या बदले हुए",
           "unchanged": "अपरिवर्तित",
           "filtered": "फ़िल्टर द्वारा बाहर रखे गए",
-          "containers": "फ़ोल्डर, ड्राइव और स्पेस",
-          "waiting": "प्रतीक्षा में",
-          "inProgress": "प्रगति में",
-          "failed": "इंडेक्स नहीं हो सके",
-          "eta": "शेष समय"
+          "failed": "इंडेक्स नहीं हो सके"
         },
         "units": {
           "user": "लोग",
@@ -5115,8 +5110,7 @@
           "item": "आइटम"
         },
         "attention": {
-          "title": "ध्यान देने की ज़रूरत है",
-          "permissions": "अनुमतियाँ"
+          "title": "ध्यान देने की ज़रूरत है"
         },
         "records": {
           "title": "रिकॉर्ड",

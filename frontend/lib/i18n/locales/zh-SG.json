@@ -5136,15 +5136,15 @@
         "stopped": "上次同步在完成前已停止",
         "partial": "上次同步已完成，但未涵盖全部内容",
         "stoppedAfterFailure": "上次同步已停止。再上一次同步失败：{{reason}}",
-        "approximate": "此次同步规模很大，部分项目可能会被重复计数。",
+        "approximate": "此次同步规模过大，无法准确统计每个项目，因此不显示数量。",
         "viewRecords": "查看记录",
         "run": {
           "starting": "开始从 {{source}} 读取",
           "people": "正在从 {{source}} 读取人员和群组",
-          "containers": "正在查找 {{source}} 中要读取的内容 · 已找到 {{containers, number}} 个",
+          "containers": "正在查找 {{source}} 中要读取的内容 · 目前位置数：{{containers, number}}",
           "content": "正在从 {{source}} 读取 · 已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
           "finishing": "即将完成：正在移除 {{source}} 中已不存在的内容",
-          "units": "正在从 {{source}} 读取 · {{unit}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 项",
+          "units": "正在从 {{source}} 读取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 项",
           "ofTotal": "正在从 {{source}} 读取 · {{found, number}} / {{total, number}}",
           "throttled": "已暂停：{{source}} 要求我们放慢速度 · 预计 {{time}} 恢复",
           "stalled": "已有 {{n, number}} 分钟没有进展。来源可能速度较慢或无法访问。"
@@ -5167,19 +5167,14 @@
           "minutes": "{{n, number}} 分钟"
         },
         "stage": {
-          "reading": "从 {{source}} 读取",
-          "searchable": "处理以供搜索"
+          "reading": "从 {{source}} 读取"
         },
         "count": {
           "found": "已找到",
           "changed": "新增或更改",
           "unchanged": "未更改",
           "filtered": "被筛选器排除",
-          "containers": "文件夹、驱动器和空间",
-          "waiting": "等待中",
-          "inProgress": "进行中",
-          "failed": "无法索引",
-          "eta": "剩余时间"
+          "failed": "无法索引"
         },
         "units": {
           "user": "人员",
@@ -5200,8 +5195,7 @@
           "item": "条目"
         },
         "attention": {
-          "title": "需要处理",
-          "permissions": "权限"
+          "title": "需要处理"
         },
         "records": {
           "title": "记录",
