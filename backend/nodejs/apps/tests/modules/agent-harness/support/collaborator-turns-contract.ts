@@ -309,7 +309,8 @@ export function describeCollaboratorTurnsContract(
         expect(more).to.deep.equal([]);
         expect(question?.['content']).to.equal(WORDS);
         const { kb } = question?.['appliedFilters'] as { kb: Array<Record<string, unknown>> };
-        expect(kb.map((source) => source['id'] ?? null)).to.deep.equal([null, 'kb-open']);
+        // A closed pick is left out, not kept without its id: the answer would count it as a source Bob can't open.
+        expect(kb.map((source) => source['id'] ?? null)).to.deep.equal(['kb-open']);
         const step = (answer?.['parts'] as Array<Record<string, unknown>>).find((part) => part['type'] === 'tool_call');
         expect(JSON.stringify(step?.['args'])).to.contain(WORDS).and.contain('kb-open');
         expect(step?.['argsSummary']).to.contain(WORDS).and.contain('kb-open');
