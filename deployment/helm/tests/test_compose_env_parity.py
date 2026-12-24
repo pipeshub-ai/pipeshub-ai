@@ -5,7 +5,7 @@ compose-env-not-in-chart.txt. A new Compose variable cannot miss the chart unnot
 caught up with must leave the list. Vector and Qdrant variables are pinned value by value in
 test_qdrant_vector_storage.py.
 
-The parity checks read files only. The slow-query checks render the chart (skipped when helm is not on PATH).
+The parity checks read files only. The others render the chart (skipped when helm is not on PATH).
 """
 
 import re
@@ -81,3 +81,31 @@ class SlowQueryEnvTest(unittest.TestCase):
             "DB_SLOW_QUERY_STATEMENT": "off", "DB_SLOW_QUERY_PARAMETERS": "true",
         })
 
+
+@unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
+class OptionalEnvTest(unittest.TestCase):
+    NAMES = {"HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
+             "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY"}
+
+    def env(self, *args: str) -> dict[str, dict]:
+        entries = container(workload(helm(*args), "ci-pipeshub-ai"), "pipeshub-ai").get("env", [])
+        return {e["name"]: e for e in entries if e["name"] in self.NAMES}
+
+    def test_empty_values_leave_the_variables_unset(self) -> None:
+        self.assertEqual(self.env(), {})
+
+    def test_each_value_reaches_the_app_and_the_key_comes_from_its_secret(self) -> None:
+        env = self.env(
+            "--set", "config.hideEmail=true", "--set", "config.janitorOrgPurgeDryRun=false",
+            "--set", "config.queryMaxTurnsPerWorker=0", "--set-string", "config.searchContainerFilter=on",
+            "--set", "reranker.url=https://r.example/rerank,reranker.model=m,reranker.wireFormat=voyage",
+            "--set", "reranker.apiKeySecret.name=my-reranker")
+        self.assertEqual({n: e.get("value") for n, e in env.items() if n != "RERANKER_API_KEY"}, {
+            "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
+            "SEARCH_CONTAINER_FILTER": "on", "RERANKER_URL": "https://r.example/rerank", "RERANKER_MODEL": "m",
+            "RERANKER_WIRE_FORMAT": "voyage",
+        })
+        self.assertEqual(env["RERANKER_API_KEY"]["valueFrom"]["secretKeyRef"], {"name": "my-reranker", "key": "api-key"})
+
+    def test_a_bare_on_in_a_values_file_turns_the_container_filter_on(self) -> None:
+        self.assertEqual(self.env("--set", "config.searchContainerFilter=true")["SEARCH_CONTAINER_FILTER"]["value"], "on")

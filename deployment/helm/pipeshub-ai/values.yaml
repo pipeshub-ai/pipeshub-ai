@@ -552,6 +552,20 @@ logging:
     statement: ""   # DB_SLOW_QUERY_STATEMENT: off keeps only the statement's fingerprint
     parameters: ""  # DB_SLOW_QUERY_PARAMETERS: true adds the bound values (the deployment's data; off by default)
 
+# Optional hosted reranking service for search (docs/ai-models.md). Used only
+# with url and model both set and "Rerank Search Results" on in Workspace >
+# Labs. The top passages of each search are then sent to that service, so they
+# leave this deployment unless the url is inside your network. An http:// url is
+# accepted only for a local or private host.
+reranker:
+  url: ""          # RERANKER_URL
+  model: ""        # RERANKER_MODEL
+  wireFormat: ""   # RERANKER_WIRE_FORMAT: cohere (code default) or voyage
+  # A Secret of yours that holds the key (RERANKER_API_KEY); no name: no key is sent.
+  apiKeySecret:
+    name: ""
+    key: "api-key"
+
 config:
   nodeEnv: "production"
   logLevel: "info"
@@ -561,6 +575,21 @@ config:
   # While on, an admin can reveal them from a signed-in session and API tokens never can.
   # Off, every caller allowed to read the config gets the stored values, API tokens included.
   hideSecretConfig: true
+  # The next four are passed only when set; empty keeps the code's default.
+  # HIDE_EMAIL: true leaves the email address of other people out of every
+  # user list and profile the API returns.
+  hideEmail: ""
+  # JANITOR_ORG_PURGE_DRY_RUN: the clean-up of deleted organizations only logs
+  # what it would delete. false erases the data of every deleted organization
+  # 30 days after its deletion, ones deleted earlier included. This cannot be
+  # undone.
+  janitorOrgPurgeDryRun: ""
+  # QUERY_MAX_TURNS_PER_WORKER: questions one query worker answers at once;
+  # the rest wait their turn (code default 40; 0 is no limit).
+  queryMaxTurnsPerWorker: ""
+  # SEARCH_CONTAINER_FILTER: "on" makes searches filter by whole connectors and
+  # collections; see the notes above highAccuracyMode.
+  searchContainerFilter: ""
   # NOTE: with the Kafka broker, per-partition ordering means only one
   # message per partition is processed at a time — actual concurrency is
   # also capped by the record-events topic's partition count, regardless
@@ -641,9 +670,8 @@ config:
   # 4 of the first 10 records of a search API result; the records it pushes
   # down come back after the first page.
   # SEARCH_CONTAINER_FILTER is not part of this mode: searches take the
-  # record-scoped path unless it is set to "on" through extraEnv. Quote it
-  # (value: "on"): a bare on is a YAML boolean. Read at start-up, so a change
-  # needs the pods restarted. The record-scoped path keeps result ranking
+  # record-scoped path unless config.searchContainerFilter is "on". Read at
+  # start-up. The record-scoped path keeps result ranking
   # independent of records the user cannot open; the container filter is
   # faster at very large scale (around 100,000 records a user can open).
   # With OpenSearch, a record-scoped search whose scope (every record the

@@ -3020,16 +3020,33 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- end }}
             {{- end }}
             {{- $slow := (.Values.logging | default dict).slowQuery | default dict }}
-            {{- $slowQueryEnv := dict
+            {{- $reranker := .Values.reranker | default dict }}
+            {{- /* A bare on in a values file is the boolean true; the app counts only "on". */}}
+            {{- $containerFilter := .Values.config.searchContainerFilter }}
+            {{- $optionalEnv := dict
+                  "HIDE_EMAIL" .Values.config.hideEmail
+                  "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
+                  "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
+                  "SEARCH_CONTAINER_FILTER" (ternary "on" $containerFilter (eq (toString $containerFilter) "true"))
+                  "RERANKER_URL" $reranker.url
+                  "RERANKER_MODEL" $reranker.model
+                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat
                   "DB_SLOW_QUERY_MS" $slow.ms
                   "DB_SLOW_QUERY_LEVEL" $slow.level
                   "DB_SLOW_QUERY_STATEMENT" $slow.statement
                   "DB_SLOW_QUERY_PARAMETERS" $slow.parameters }}
-            {{- range $name, $value := $slowQueryEnv }}
+            {{- range $name, $value := $optionalEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
             - name: {{ $name }}
               value: {{ toString $value | quote }}
             {{- end }}
+            {{- end }}
+            {{- with ($reranker.apiKeySecret | default dict).name }}
+            - name: RERANKER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $reranker.apiKeySecret.key | default "api-key" }}
             {{- end }}
 
             - name: HOME
