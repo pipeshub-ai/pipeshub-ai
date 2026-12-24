@@ -20,6 +20,7 @@ from app.models.entities import (
     Record,
     RecordType,
     TicketRecord,
+    learn_app_types,
     substitute_user_email,
 )
 from app.modules.authz.chat_content_access import is_chat_content
@@ -630,6 +631,7 @@ class _RecordResolver:
             await self._ensure_frontend_url(await self._ensure_blob_store())
         except Exception:
             logger.debug("Could not resolve the frontend URL", exc_info=True)
+        await learn_app_types(self._graph_provider, [graph_record.get("connectorId")])
         try:
             typed = await self._graph_provider.get_record_by_id(record_id)
             if isinstance(typed, Record) and typed.id == record_id:

@@ -182,6 +182,96 @@ async def test_ct4_a_resumed_attempt_counts_only_the_nudges_the_run_journaled() 
     assert context.completion_gate_nudges == 2
 
 
+def _rec(rid: str, **extra: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {"id": rid, "virtual_record_id": f"vr-{rid}", **extra}
+
+
+async def _journaled_then_restored(steps: list[list[dict[str, Any]]]) -> tuple[list[Any], list[Any]]:
+    """Each step sets the run's ``tool_records`` (as the tools leave it) and journals a delta; then a fresh attempt
+    restores every delta. ``(the run's list, the restored list)``."""
+    state: dict[str, Any] = {}
+    journal = CitationJournal(_context(state))
+    events: list[JournalEvent] = []
+    for seq, records in enumerate(steps, 1):
+        state["tool_records"] = records
+        if (delta := journal.delta(f"c{seq}")) is not None:
+            events.append(_event(seq, dict(delta)))
+    resumed: dict[str, Any] = {}
+    await CitationJournal(_context(resumed)).restore(events)
+    return state["tool_records"], resumed.get("tool_records") or []
+
+
+async def test_ct5_tool_records_round_trip_when_a_record_is_shown_again() -> None:
+    """A record shown again moves to the end (``dedupe_append_tool_records``), so the list is not only appended to: the
+    journal carries what changed and a restore rebuilds the same list, in order, with every record."""
+    from app.agents.actions.knowledge_graph.ops.results import (
+        dedupe_append_tool_records,
+    )
+
+    a, b, c = _rec("a"), _rec("b"), _rec("c")
+    first = dedupe_append_tool_records([], [a, b])
+    run, restored = await _journaled_then_restored([first, dedupe_append_tool_records(first, [c, a])])
+    assert [r["id"] for r in run] == ["b", "c", "a"]
+    assert restored == run
+
+
+async def test_ct5_a_replaced_record_round_trips_and_only_it_is_journaled_again() -> None:
+    """A record shown again with newer content replaces its copy; the delta carries that record alone (the journal
+    stays the size of what the call showed), and the restore holds the newer copy where the run holds it."""
+    from app.agents.actions.knowledge_graph.ops.results import (
+        dedupe_append_tool_records,
+    )
+
+    a, b, c = _rec("a"), _rec("b"), _rec("c")
+    newer_b = _rec("b", record_name="B v2")
+    state: dict[str, Any] = {"tool_records": [a, b, c]}
+    journal = CitationJournal(_context(state))
+    first = journal.delta("c1")
+    state["tool_records"] = dedupe_append_tool_records(state["tool_records"], [newer_b])
+    second = journal.delta("c2")
+    assert second == {"callId": "c2", "toolRecords": [newer_b]}
+    resumed: dict[str, Any] = {}
+    other = CitationJournal(_context(resumed))
+    await other.restore([_event(1, dict(first or {})), _event(2, dict(second))])
+    assert resumed["tool_records"] == [a, c, newer_b] == state["tool_records"]
+    assert other.delta("c3") is None, "what was restored is not journaled again"
+
+
+async def test_ct5_a_listing_row_listed_again_round_trips_with_every_fact() -> None:
+    """A record listed again keeps one row quoting both listings, moved to the end: the list keeps its length, and the
+    restore still holds the joined row."""
+    from app.agents.actions.knowledge_graph.ops.results import (
+        dedupe_append_tool_records,
+    )
+    from app.utils.citations import LISTED_FACTS_KEY
+
+    row_a, row_b = _rec("a", **{LISTED_FACTS_KEY: "amount: 10"}), _rec("b", **{LISTED_FACTS_KEY: "amount: 20"})
+    again_a = _rec("a", **{LISTED_FACTS_KEY: "amount: 10 · owner: Ann"})
+    first = dedupe_append_tool_records([], [row_a, row_b])
+    run, restored = await _journaled_then_restored([first, dedupe_append_tool_records(first, [again_a])])
+    assert [r[LISTED_FACTS_KEY] for r in run] == ["amount: 20", "amount: 10 · owner: Ann"]
+    assert restored == run
+
+
+async def test_ct5_a_journal_of_appends_restores_as_before() -> None:
+    """A journal written when ``toolRecords`` was only ever appended restores to the same list."""
+    a, b, c = _rec("a"), _rec("b"), _rec("c")
+    resumed: dict[str, Any] = {}
+    await CitationJournal(_context(resumed)).restore(
+        [_event(1, {"callId": "c1", "toolRecords": [a, b]}), _event(2, {"callId": "c2", "toolRecords": [c]})]
+    )
+    assert resumed["tool_records"] == [a, b, c]
+
+
+async def test_ct5_a_record_no_longer_held_stays_restored() -> None:
+    """No tool drops a shown record without showing it again; if one did, the journal says so whole and the restore
+    keeps the dropped record too (the run did read it), in front of the run's list."""
+    a, b, c = _rec("a"), _rec("b"), _rec("c")
+    run, restored = await _journaled_then_restored([[a, b, c], [a, c]])
+    assert run == [a, c]
+    assert restored == [b, a, c]
+
+
 def _file(name: str, rows: int = 3) -> dict[str, Any]:
     blocks = [{"index": i, "type": "text", "data": f"{name} row {i}"} for i in range(rows)]
     return {"id": name, "record_name": name, "block_containers": {"blocks": blocks, "block_groups": []}}

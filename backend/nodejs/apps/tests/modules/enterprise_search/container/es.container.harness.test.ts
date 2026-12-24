@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { Container } from 'inversify';
 import { EnterpriseSearchAgentContainer } from '../../../../src/modules/enterprise_search/container/es.container';
+import { broughtWithQuestion } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
 import * as composition from '../../../../src/modules/agent-harness/composition';
 import * as controlPlaneEvents from '../../../../src/modules/agent-harness/adapters/messaging/control-plane-event-broker';
@@ -154,6 +155,8 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     const fresh = { aiBackend: 'http://query-2:8000', jwtSecret: 'jwt-2', scopedJwtSecret: 'scoped-2' };
 
     expect(deps.inlineClaimer!()).to.equal('http://query-2:8000');
+    // What an agent's asker brings with a question: a file the agent makes asks its reader for these too.
+    expect(deps.questionSources).to.equal(broughtWithQuestion);
     for (const adapter of [deps.agentAccess, deps.recordAccess, deps.artifactAccess, deps.publications!.authority]) {
       expect(reader(adapter, 'aiBackend')()).to.equal('http://query-2:8000');
     }

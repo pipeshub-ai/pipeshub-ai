@@ -370,7 +370,8 @@ async def test_an_answer_of_a_file_tool_that_names_a_file_counts_what_it_was_mad
         ))
         state |= {"graph_provider": graph, "blob_store": MagicMock(get_download_url=AsyncMock(return_value="https://s"))}
         with patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())):
-            ok, body = await manager.get_record_download_url(report)
+            link = await manager.get_record_download_url(report)
+        ok, body = link.success, link.data
     elif answer == "updated":
         ok, body = await manager.update_artifact(report, "v2")
     elif answer.startswith("promoted"):

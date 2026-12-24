@@ -162,6 +162,22 @@ export class SharedCitationService {
     turns: readonly LabelledTurn[],
     unavailable?: () => Error,
   ): Promise<Set<string>> {
+    const checked = await this.checkTurns(viewer, turns, 'stub_turns');
+    if (checked instanceof Set) return checked;
+    if (unavailable && !NEVER_ASKED.has(checked.unavailable))
+      throw unavailable();
+    return new Set();
+  }
+
+  /**
+   * `passingTurns` for a caller that must answer an outage as an error, not as "none pass": a check that cannot be
+   * made is `{ unavailable: reason }`, logged once with `choice`.
+   */
+  async checkTurns(
+    viewer: CitationViewer,
+    turns: readonly LabelledTurn[],
+    choice: string,
+  ): Promise<Set<string> | { unavailable: string }> {
     const passed = new Set<string>();
     if (turns.length === 0) return passed;
     const complete = turns.filter((turn) => turn.label?.complete === true);
@@ -188,11 +204,10 @@ export class SharedCitationService {
             ...fields,
             reason: looked,
             ms: elapsedMs(started),
-            choice: 'stub_turns',
+            choice,
           }),
         );
-        if (unavailable && !NEVER_ASKED.has(looked)) throw unavailable();
-        return passed;
+        return { unavailable: looked };
       }
       statuses = looked;
     }

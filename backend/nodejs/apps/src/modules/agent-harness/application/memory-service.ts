@@ -45,7 +45,7 @@ import {
   ownApprovalProblem,
 } from '../domain/own-approval';
 import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
-import type { TurnLabel } from '../domain/turn-labels';
+import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
 import { ExecutionStore } from '../ports/execution-store';
 import {
   MemorySettings,
@@ -59,7 +59,7 @@ import {
   HarnessLogger,
   silentHarnessLogger,
 } from './harness-log';
-import type { SharedCitationService } from './shared-citations';
+import type { CitationViewer, SharedCitationService } from './shared-citations';
 import { performance } from 'perf_hooks';
 
 /** Someone reading or changing memories with their own request. */
@@ -223,7 +223,7 @@ export function pinnedMemory(
 export interface MemoryServiceOptions {
   store: MemoryStore;
   settings: MemorySettings;
-  access: Pick<SharedCitationService, 'passingTurns'>;
+  access: Pick<SharedCitationService, 'passingTurns' | 'checkTurns'>;
   runs: Pick<ExecutionStore, 'readClaimSubject' | 'readEnding'>;
   /** Each person's own memory switch; absent: memory is on for everyone the policy grants it to. */
   choices?: PersonalMemoryChoice;
@@ -269,7 +269,10 @@ export const AGENT_HARNESS_MEMORY_SERVICE_FACTORY =
 export class MemoryService {
   protected readonly store: MemoryStore;
   private readonly settings: MemorySettings;
-  private readonly access: Pick<SharedCitationService, 'passingTurns'>;
+  private readonly access: Pick<
+    SharedCitationService,
+    'passingTurns' | 'checkTurns'
+  >;
   private readonly runs: Pick<
     ExecutionStore,
     'readClaimSubject' | 'readEnding'
@@ -464,12 +467,6 @@ export class MemoryService {
   }
 
   /**
-   * The run's pinned memories as the worker renders them: those still
-   * accepted and still the actor's (or the agent's), in pin order. A memory
-   * deleted or narrowed since admission is not served; the policy turned off
-   * since serves none.
-   */
-  /**
    * A run's model looking a memory up (ADR-MEM-03 D3, `recall_memories`): the memories its pin would allow that
    * `query` matches, best first, at most `MAX_SEARCHED_MEMORIES`. The same gates as recall, read live: the org's
    * policy and the person's switch now, no personal memory in a shared conversation, and each label passing for the
@@ -554,6 +551,14 @@ export class MemoryService {
     );
   }
 
+  /**
+   * The run's pinned memories as the worker renders them: those still
+   * accepted and still the actor's (or the agent's), in pin order. A memory
+   * deleted or narrowed since admission is not served; the policy turned off
+   * since serves none. Each label is checked again for the run's person as
+   * they are now (`passingNow`), so a source lost since admission is not
+   * served; a check that cannot run throws `HarnessUnavailableError`.
+   */
   async recallForRun(orgId: string, runId: string): Promise<RecalledMemory[]> {
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
@@ -576,7 +581,7 @@ export class MemoryService {
         entry,
       ]),
     );
-    const served: RecalledMemory[] = [];
+    const candidates: MemoryEntry[] = [];
     for (const memoryId of pin.recalled) {
       const entry = byId.get(memoryId);
       if (
@@ -590,6 +595,12 @@ export class MemoryService {
       ) {
         continue;
       }
+      candidates.push(entry);
+    }
+    const { passed, check } = await this.passingNow(orgId, run, candidates);
+    const served: RecalledMemory[] = [];
+    for (const entry of candidates) {
+      if (!passed.has(entry.memoryId) || entry.label === null) continue;
       served.push({
         memoryId: entry.memoryId,
         scope: entry.scope,
@@ -607,6 +618,8 @@ export class MemoryService {
         runId,
         pinned: pin.recalled.length,
         served: served.length,
+        withheld: candidates.length - served.length,
+        check,
       }),
     );
     return served;
@@ -1483,15 +1496,66 @@ export class MemoryService {
     return visible;
   }
 
+  /**
+   * Which of `entries` pass for `run`'s person now, checked with a short-lived credential of theirs. Where no
+   * credential can be made here only memories drawn from no record pass; a refused person (deleted, disabled, not a
+   * person, org inactive) is given none, as `searchForRun` gives none. A check that cannot run is an error, never
+   * "none pass": the worker then marks its slot unavailable instead of journaling an empty one.
+   */
+  private async passingNow(
+    orgId: string,
+    run: HarnessRun,
+    entries: readonly MemoryEntry[],
+  ): Promise<{
+    passed: Set<string>;
+    check: 'checked' | 'no_authority' | 'refused';
+  }> {
+    if (this.actors === undefined) {
+      return {
+        check: 'no_authority',
+        passed: new Set(
+          entries
+            .filter((entry) => entry.label?.sources.length === 0)
+            .map((entry) => entry.memoryId),
+        ),
+      };
+    }
+    if (entries.length === 0) return { check: 'checked', passed: new Set() };
+    const actor = await this.actors.authorize(orgId, run.actorId);
+    if ('refused' in actor) return { check: 'refused', passed: new Set() };
+    const checked = await this.access.checkTurns(
+      ...this.labelCheck(
+        { orgId, userId: run.actorId, authorization: actor.authorization },
+        entries,
+        run.sessionId,
+      ),
+      'recall_unavailable',
+    );
+    if (!(checked instanceof Set)) {
+      throw new HarnessUnavailableError('Memory access cannot be checked now');
+    }
+    return { check: 'checked', passed: checked };
+  }
+
   /** The memories whose label passes for the viewer, one batch, nothing cached. */
   protected async passing(
     viewer: MemoryViewer,
     entries: readonly MemoryEntry[],
     sessionId?: string,
   ): Promise<Set<string>> {
+    const [checkedAs, turns] = this.labelCheck(viewer, entries, sessionId);
+    if (turns.length === 0) return new Set();
+    return this.access.passingTurns(checkedAs, turns);
+  }
+
+  /** The viewer and the complete labels of `entries`, newest first, as the label check takes them. */
+  private labelCheck(
+    viewer: MemoryViewer,
+    entries: readonly MemoryEntry[],
+    sessionId?: string,
+  ): [CitationViewer, LabelledTurn[]] {
     const labelled = entries.filter((entry) => entry.label?.complete === true);
-    if (labelled.length === 0) return new Set();
-    return this.access.passingTurns(
+    return [
       {
         authorization: viewer.authorization,
         orgId: viewer.orgId,
@@ -1504,7 +1568,7 @@ export class MemoryService {
       labelled
         .sort(newestFirst)
         .map((entry) => ({ id: entry.memoryId, label: entry.label })),
-    );
+    ];
   }
 
   private refused(
