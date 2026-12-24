@@ -1382,3 +1382,35 @@ async def test_the_database_key_is_the_name_and_cluster_and_the_name_alone_where
     tx = SimpleNamespace(fetchrow=AsyncMock(return_value={"name": "pipeshub", "may": may}), fetchval=AsyncMock(return_value=7722))
     assert await database_key(tx) == key
     assert tx.fetchrow.await_count + tx.fetchval.await_count == statements
+
+
+def _login_on(name: str, cluster: int, *, may: bool) -> SimpleNamespace:
+    """A transaction on database ``name`` of cluster ``cluster`` whose role may (or may not) read the cluster's identifier."""
+    from unittest.mock import AsyncMock
+    return SimpleNamespace(fetchrow=AsyncMock(return_value={"name": name, "may": may}), fetchval=AsyncMock(return_value=cluster))
+
+
+@pytest.mark.parametrize("first_may", [True, False])
+async def test_a_grant_or_revoke_between_two_starts_does_not_give_one_database_a_second_pin(first_may) -> None:
+    # EXECUTE on pg_control_system() changes between two starts: the second start must still be held to the first one's epoch
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=first_may)), 1) == 1
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 1 to 2"):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 2)
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 1) == 1   # nothing moved: it starts
+
+
+async def test_databases_of_one_name_on_two_known_clusters_keep_their_own_epochs() -> None:
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 6)
+
+
+async def test_a_database_whose_cluster_is_unknown_is_held_to_every_pin_of_its_name() -> None:
+    # it may be either database of that name: refused unless it matches both, never admitted on a guess
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    for epoch in (2, 5):
+        with pytest.raises(ProfileEpochMismatch):
+            pin_profile_epoch(await database_key(_login_on("pipeshub", 3, may=False)), epoch)
+    assert pin_profile_epoch(await database_key(_login_on("other", 3, may=False)), 9) == 9         # another name is another database

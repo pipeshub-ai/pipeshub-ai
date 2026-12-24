@@ -166,22 +166,30 @@ async def test_the_switch_waits_for_a_write_unit_in_flight_and_new_ones_are_refu
     n = await epoch(owner)
     hold, entered = asyncio.Event(), asyncio.Event()
     in_flight = asyncio.create_task(write(db, hold, entered))
-    await entered.wait()
-    switching = asyncio.create_task(switch(owner, n, lock_timeout="20s"))
-    watcher = await asyncpg.connect(MIGRATE_URL)
+    switching: asyncio.Task[int] | None = None
     try:
-        await until_switch_waits(watcher)
-    finally:
-        await watcher.close()
-    # a new unit's try-shared request does not jump the queued exclusive one: refused, not admitted (17 and 18)
-    with pytest.raises(PrologueFailed, match="being switched"):
-        await write(db)
-    assert not switching.done()
-    hold.set()
-    await in_flight                                    # the unit in flight commits; only then does the switch move the epoch
-    assert await switching == n + 1
-    with pytest.raises(ProfileEpochMismatch):
-        await write(db)
+        await entered.wait()
+        switching = asyncio.create_task(switch(owner, n, lock_timeout="20s"))
+        watcher = await asyncpg.connect(MIGRATE_URL)
+        try:
+            await until_switch_waits(watcher)
+        finally:
+            await watcher.close()
+        # a new unit's try-shared request does not jump the queued exclusive one: refused, not admitted (17 and 18)
+        with pytest.raises(PrologueFailed, match="being switched"):
+            await write(db)
+        assert not switching.done()
+        hold.set()
+        await in_flight                                # the unit in flight commits; only then does the switch move the epoch
+        assert await switching == n + 1
+        with pytest.raises(ProfileEpochMismatch):
+            await write(db)
+    finally:                                           # a failed assertion must not leave the switch or the writer open
+        if switching is not None:
+            switching.cancel()
+            await asyncio.gather(switching, return_exceptions=True)
+        hold.set()
+        await asyncio.gather(in_flight, return_exceptions=True)
 
 
 async def test_the_switch_times_out_behind_a_long_write_unit_and_a_retry_succeeds(owner, started) -> None:
@@ -189,12 +197,16 @@ async def test_the_switch_times_out_behind_a_long_write_unit_and_a_retry_succeed
     n = await epoch(owner)
     hold, entered = asyncio.Event(), asyncio.Event()
     in_flight = asyncio.create_task(write(db, hold, entered))
-    await entered.wait()
-    with pytest.raises(asyncpg.LockNotAvailableError):
-        await switch(owner, n, lock_timeout="200ms")
-    assert await epoch(owner) == n
-    hold.set()
-    await in_flight
+    try:
+        await entered.wait()
+        with pytest.raises(asyncpg.LockNotAvailableError):
+            await switch(owner, n, lock_timeout="200ms")
+        assert await epoch(owner) == n
+        hold.set()
+        await in_flight
+    finally:
+        hold.set()
+        await asyncio.gather(in_flight, return_exceptions=True)
     assert await switch(owner, n) == n + 1
 
 
@@ -240,6 +252,31 @@ async def test_a_repeated_switch_answers_without_waiting_for_the_barrier(owner) 
     finally:
         await holder.execute("ROLLBACK")
         await holder.close()
+
+
+async def test_a_repeat_that_waited_behind_the_same_switch_answers_its_epoch_without_a_write(owner) -> None:
+    # the repeat passed its early check before the first switch committed, so it queues on the barrier; once it has the barrier
+    # its next statement (READ COMMITTED, a VOLATILE function) sees the commit, so it answers n + 1 instead of "the epoch has moved"
+    n = await epoch(owner)
+    first = await asyncpg.connect(MIGRATE_URL)
+    repeat: asyncio.Task[int] | None = None
+    try:
+        tx = first.transaction()
+        await tx.start()
+        await first.execute("SET LOCAL lock_timeout = '5s'")
+        assert await first.fetchval("SELECT platform.switch_profile_store($1, 'graph', 'postgres')", n) == n + 1
+        repeat = asyncio.create_task(switch(owner, n))
+        await until_switch_waits(first)
+        await tx.commit()
+        written = await first.fetchval("SELECT xmin::text FROM platform.deployment_profile")
+        assert await repeat == n + 1
+        assert await epoch(owner) == n + 1
+        assert await first.fetchval("SELECT xmin::text FROM platform.deployment_profile") == written   # the repeat wrote nothing
+    finally:
+        if repeat is not None:
+            repeat.cancel()
+            await asyncio.gather(repeat, return_exceptions=True)
+        await first.close()
 
 
 async def test_declare_and_switch_keep_the_rest_of_the_profile(owner) -> None:
