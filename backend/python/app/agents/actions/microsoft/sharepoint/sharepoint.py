@@ -1217,6 +1217,8 @@ class SharePoint:
                 record_name=file_name,
                 mime_type=mime_type,
                 extension=ext,
+                # What the SharePoint connector stores as the record's revision.
+                revision=raw_meta.get("eTag"),
             )
 
             # 7. Parse via shared async parser.

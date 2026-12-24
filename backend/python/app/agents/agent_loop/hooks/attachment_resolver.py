@@ -323,6 +323,7 @@ async def _rehydrate_citation_maps(
     """
     from app.modules.artifacts.reader import record_artifact_reader
     from app.utils.chat_helpers import CitationRefMapper, record_to_message_content
+    from app.utils.citation_fields import mark_fetched
     from app.utils.record_access import (
         attachment_reader_id,
         caller_can_read_virtual_record,
@@ -365,7 +366,7 @@ async def _rehydrate_citation_maps(
                 vrid, context.org_id,
             )
             if record:
-                vrmap[vrid] = record
+                vrmap[vrid] = mark_fetched(record)
                 record_to_message_content(
                     record, ref_mapper=ref_mapper, is_multimodal_llm=False,
                 )
@@ -502,6 +503,7 @@ async def resolve_history_attachments(
     from app.modules.artifacts.reader import record_artifact_reader
     from app.utils.attachment_utils import render_attachment_record
     from app.utils.chat_helpers import ImageBudget
+    from app.utils.citation_fields import mark_fetched
     from app.utils.image_admission import ImageOrigin
     from app.utils.record_access import caller_can_read_virtual_record
 
@@ -555,7 +557,7 @@ async def resolve_history_attachments(
                     )
                     if not record:
                         continue
-                    vrmap[vrid] = record
+                    vrmap[vrid] = mark_fetched(record)
                 content_list, ref_mapper = render_attachment_record(
                     record, ref_mapper=ref_mapper, is_multimodal_llm=False,
                     image_budget=None, image_admission=None,

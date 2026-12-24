@@ -1721,7 +1721,7 @@ class OneDrive:
             file_info = await self.client.drives_get_items(
                 drive_id=drive_id,
                 driveItem_id=item_id,
-                select="id,name,size,file",
+                select="id,name,size,file,eTag",
             )
             if not file_info.success:
                 return False, _response_json(file_info)
@@ -1762,6 +1762,8 @@ class OneDrive:
                     record_name=record_name,
                     mime_type=mime_type,
                     extension=ext,
+                    # What the OneDrive connector stores as the record's revision.
+                    revision=data_dict.get("data", {}).get("eTag"),
                 )
 
                 parser = FileContentParser(logger=logger, config_service=configuration_service)
