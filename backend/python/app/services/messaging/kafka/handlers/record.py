@@ -2179,7 +2179,7 @@ class RecordEventHandler(BaseEventService):
         it. Raising would spend the few, short delivery attempts, after which the
         event is discarded, and with it the ids, the only handle on the files.
         Waiting here would hold an index permit and let another consumer claim
-        the idle entry. A fresh event carries ``_retry_not_before``, which both
+        the idle entry. A fresh event carries ``_retry_not_before``, which the
         consumers honour before taking a permit, until a day after the delete
         was scheduled.
         """
@@ -2209,7 +2209,9 @@ class RecordEventHandler(BaseEventService):
                 "reschedules": reschedules + 1,
                 "_retry_not_before": time.time() + stored_documents_retry_delay_seconds(reschedules),
             },
-            key=str(payload.get("connectorId")),
+            # One key per scheduled removal, not per connector: where messages of a key are delivered in order, a waiting
+            # one holds back those behind it. Removals scheduled together share the time, but no file.
+            key=f"{payload.get('connectorId')}:{scheduled_at}:{min(still_listed | not_removed)}",
         )
 
     async def _org_ids_to_sweep(self) -> list[str]:
@@ -4415,7 +4417,7 @@ class RecordEventHandler(BaseEventService):
                             ):
                                 raise ResponseTooLargeError(max_bytes)
                             if content_length:
-                                self.logger.info(
+                                self.logger.debug(
                                     f"Expected file size: {int(content_length) / (1024*1024):.2f} MB"
                                 )
                             # Decided here, before any byte: a body at or above the threshold goes to a file.
@@ -4424,7 +4426,7 @@ class RecordEventHandler(BaseEventService):
                             last_logged_size = 0
                             log_interval = chunk_size
 
-                            self.logger.info("Starting chunked download...")
+                            self.logger.debug("Starting chunked download...")
                             try:
                                 async for chunk in response.content.iter_chunked(
                                     chunk_size
@@ -4451,7 +4453,7 @@ class RecordEventHandler(BaseEventService):
                 # Both contexts have exited: only now does the body become the caller's. A cancel or an error while
                 # they closed finds the sink still owning the file, and the ``finally`` below removes it.
                 file_content = sink.finish()
-                self.logger.info(
+                self.logger.debug(
                     f"Download complete. Total size: {total_size / (1024*1024):.2f} MB"
                 )
                 return file_content
