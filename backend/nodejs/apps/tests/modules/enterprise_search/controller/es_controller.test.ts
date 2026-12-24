@@ -421,6 +421,9 @@ function stubMongooseFind(model: any, methodName: string, resolveValue: any): si
     populate: sinon.stub().returnsThis(),
     lean: sinon.stub().returnsThis(),
     exec: sinon.stub().resolves(resolveValue),
+    async *cursor() {
+      yield* resolveValue
+    },
   }
   const stub = sinon.stub(model, methodName).returns(chain)
   return stub

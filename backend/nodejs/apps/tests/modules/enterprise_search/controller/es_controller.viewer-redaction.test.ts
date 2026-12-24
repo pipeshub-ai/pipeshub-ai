@@ -60,6 +60,9 @@ const chain = (value: unknown): any => {
   const q: any = {}
   for (const m of ['select', 'sort', 'skip', 'limit', 'populate', 'lean', 'session']) q[m] = sinon.stub().returns(q)
   q.exec = sinon.stub().resolves(value)
+  q.cursor = async function* () {
+    yield* value as unknown[]
+  }
   q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value).then(ok, bad)
   return q
 }
