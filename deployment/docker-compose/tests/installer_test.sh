@@ -628,22 +628,59 @@ echo "== In-tree installer: a start from cached images builds nothing =="
 _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
-for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up; do
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+  migrate_image_is_this_checkouts; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done
+# The migration image's source digest: one script, run on the image's /app at build time and by the installer on the
+# same files exported from the build context.
+_digest_sh="$REPO_ROOT/backend/db/source-digest.sh"
+_src="$TMP_ROOT/digest-src"; mkdir -p "$_src/db/versions" "$_src/python/app"
+printf 'a\n' >"$_src/db/migrate.py"; printf 'b\n' >"$_src/db/versions/0001.py"; printf 'c\n' >"$_src/python/app/edition.py"
+_d1="$(sh "$_digest_sh" "$_src" 2>/dev/null)"
+check "the source digest is a SHA-256" "$(grep -cE '^[0-9a-f]{64}$' <<<"$_d1")" "1"
+cp -R "$_src" "$TMP_ROOT/digest-copy"; touch -t 202001010000 "$TMP_ROOT/digest-copy/db/migrate.py"
+check_exact "it reads names and contents, not times: a copy has the same digest" "$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)" "$_d1"
+printf 'x\n' >"$TMP_ROOT/digest-copy/source-sha256"
+check_exact "the image's own stamp is not part of it" "$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)" "$_d1"
+printf 'd\n' >"$TMP_ROOT/digest-copy/db/versions/0002.py"
+_d2="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
+[[ -n "$_d2" && "$_d2" != "$_d1" ]] && pass "a file added under backend/db changes it" || fail "a file added under backend/db changes it"
+mv "$TMP_ROOT/digest-copy/db/versions/0002.py" "$TMP_ROOT/digest-copy/db/0002.py"
+_d3="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
+[[ -n "$_d3" && "$_d3" != "$_d2" ]] && pass "so does a file moved" || fail "so does a file moved"
+# The image gets /app only from the stage the installer exports, then stamps it with the same script.
+_mdf="$REPO_ROOT/backend/db/Dockerfile"
+_final="$(awk '/^FROM /{n++} n==2' "$_mdf")"
+check "the migration Dockerfile's first stage is the source the installer exports" "$(awk '/^FROM /{print; exit}' "$_mdf")" "FROM scratch AS source"
+check_exact "the source stage copies backend/db and edition.py under /app" \
+  "$(awk '/^FROM /{n++} n==1 && /^COPY /' "$_mdf")" "$(printf '%s\n' 'COPY backend/db /app/db' 'COPY backend/python/app/edition.py /app/python/app/edition.py')"
+check_exact "the image takes /app from that stage, and nothing else from the context but the lock file it installs" \
+  "$(grep '^COPY ' <<<"$_final")" "$(printf '%s\n' 'COPY backend/db/requirements.lock /tmp/requirements.lock' 'COPY --from=source /app /app')"
+check "and stamps it with the installer's script before anything else writes to /app" \
+  "$(grep -A1 '^COPY --from=source /app /app' <<<"$_final")" "RUN sh /app/db/source-digest.sh /app > /app/source-sha256"
 (
   SCRIPT_DIR="$TMP_ROOT/nobuild"; COMPOSE_FILES=(-f docker-compose.yml); PROJECT_NAME=p; ENV_FILE=.env; _PROGRESS=(--progress plain)
   unset DOCKER_DEFAULT_PLATFORM
+  # The migration service is built from a checkout: CTX holds the digest script and the files `--target source` exports.
+  CTX="$TMP_ROOT/nobuild-repo"; mkdir -p "$CTX/backend/db"; cp "$_digest_sh" "$CTX/backend/db/"
+  STAMP="$_d1"
   # PRESENT holds IMAGE@PLATFORM for each image on the host. OLD_CLI is a Docker CLI before 28.1, which has no
   # `image inspect --platform`; OLD_ENGINE is a newer CLI on an engine before API 1.49, which refuses it. Both fail with
   # the CLI's own words. The `config` output is Compose's canonical form; the image under networks is no service.
   docker() {
-    local entry
+    local entry arg
     case "$*" in
+      "build --quiet --file "*" --target source --output type=local,dest="*)
+        [[ -z "${EXPORT_FAILS:-}" ]] || return 1
+        for arg in "$@"; do [[ "$arg" != type=local,dest=* ]] || cp -R "$_src" "${arg#type=local,dest=}/app"; done ;;
+      "run --rm --network none "*" --entrypoint cat migrate:1 /app/source-sha256")
+        [[ -n "${STAMP:-}" ]] && printf '%s\n' "$STAMP" ;;
       *" config")
         [[ -z "${CONFIG_FAILS:-}" ]] || return 1
         printf '%s\n' "name: p" "services:" "  app:" "    image: app:1" "  builtonly:" "    build:" "      context: ." \
           "  migrate:" "    image: migrate:1" ${MIGRATE_PLATFORM:+"    platform: $MIGRATE_PLATFORM"} "    pull_policy: build" \
+          "    build:" "      context: $CTX" "      dockerfile: backend/db/Dockerfile" \
           "  postgres:" "    image: pipeshubai/postgres:18-6" "networks:" "  pipeshub:" "    image: not-a-service:1" ;;
       "image inspect --platform "*)
         [[ -z "${OLD_CLI:-}" ]] || { echo "unknown flag: --platform" >&2; return 125; }
@@ -695,7 +732,16 @@ done
   PRESENT="app:1@linux/arm64 p-builtonly@linux/arm64 pipeshubai/postgres:18-6@linux/arm64 migrate:1$amd"
   DOCKER_DEFAULT_PLATFORM=linux/arm64 MIGRATE_PLATFORM=linux/amd64 no_build_when_images_cached false
   check_exact "a service's own platform wins over DOCKER_DEFAULT_PLATFORM" "${_UP_ARGS[*]-}" "--no-build"
+  : >"$warned"
+  PRESENT="$all"; STAMP=0000 no_build_when_images_cached false
+  check_exact "a migration image built from another checkout: Compose rebuilds it from this one" "${_UP_ARGS[*]-}" ""
+  check "and the warning names it" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+  PRESENT="$all"; STAMP="" no_build_when_images_cached false
+  check_exact "one with no stamp (built before it had one) is rebuilt too" "${_UP_ARGS[*]-}" ""
+  PRESENT="$all"; EXPORT_FAILS=1 no_build_when_images_cached false
+  check_exact "a checkout whose source cannot be read (no BuildKit) rebuilds it" "${_UP_ARGS[*]-}" ""
   PRESENT="$all"; no_build_when_images_cached false
+  check_exact "the image of this checkout is used as it is" "${_UP_ARGS[*]-}" "--no-build"
   PRESENT="$all"; CONFIG_FAILS=1 no_build_when_images_cached false
   check_exact "images that cannot be listed: start as before" "${_UP_ARGS[*]-}" ""
   _UP_ARGS=(); check_exact "a source install's flags still reach up" "$(compose_up --build)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d --build"
