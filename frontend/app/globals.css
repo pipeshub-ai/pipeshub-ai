@@ -1427,6 +1427,29 @@ li > blockquote {
   }
 }
 
+/* Work of unknown size: a short piece slides along the bar. A full-width one looked like a finished bar.
+   With reduced motion it is a still, pale line, never a part-filled bar that would read as a percentage. */
+.progress-moving {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background-color: var(--accent-a5);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .progress-moving {
+    width: 30%;
+    background-color: var(--accent-9);
+    animation: progress-slide 1.8s ease-in-out infinite;
+  }
+}
+@keyframes progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(334%);
+  }
+}
+
 @keyframes generatingShimmer {
   0%   { background-position: 200% 0; }
   100% { background-position: -200% 0; }

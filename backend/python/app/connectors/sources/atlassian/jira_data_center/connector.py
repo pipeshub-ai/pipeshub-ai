@@ -2814,6 +2814,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._parent_levels = {}
         self._sprints_seen.clear()
 
+        self.progress.set_units("project", 0, len(projects))
         for project, _ in projects:
             try:
                 project_stats = await self._sync_project_issues(
@@ -2832,6 +2833,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
                 continue
             finally:
+                self.progress.advance_units("project")
                 self._retry_given_up = False
             await self._sync_project_work_periods(project)
 
