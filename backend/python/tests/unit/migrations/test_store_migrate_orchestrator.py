@@ -352,6 +352,28 @@ async def test_a_run_blocked_after_the_docs_flip_re_fences_drains_and_verifies_w
                                             "graph.switch"]
 
 
+async def test_the_re_fence_a_resumed_block_needs_is_saved_with_the_resume() -> None:
+    """The leader that resumes a block after the docs flip dies right after its first save: the next one still re-fences."""
+    r = Rig()
+    r.switch_faults.append(RuntimeError("lock timeout"))
+    r.w.fault("graph", "fence", lambda: None, *[RuntimeError("the source will not go read-only")] * MAX_TRIES)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    saves, real = [], r.store.save
+
+    async def dies_after_the_first(run: Run) -> None:
+        saves.append(1)
+        if len(saves) == 2:
+            raise Crash()
+        await real(run)
+    r.store.save = dies_after_the_first                          # type: ignore[method-assign]
+    with pytest.raises(Crash):
+        await r.orch(r.resumed()).drive(resume=True, **ALL)
+    r.store.save = real                                          # type: ignore[method-assign]
+    before = len(r.w.calls)
+    assert await r.orch(r.resumed()).drive(**ALL) is Outcome.RETIRED
+    assert r.verbs()[before:before + 3] == ["graph.fence", "graph.drain", "graph.verify_final"]
+
+
 async def test_a_switch_that_committed_but_reported_an_error_is_taken_from_the_row_not_undone() -> None:
     r = Rig()
     r.switch_after.append(RuntimeError("the commit's answer was lost"))
