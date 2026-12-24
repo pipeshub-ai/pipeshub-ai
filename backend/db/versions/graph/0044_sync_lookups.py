@@ -48,11 +48,10 @@ def upgrade():
 
 
 def downgrade():
-    for ix in ONLINE_INDEXES:
-        op.execute(f"DROP INDEX IF EXISTS graph.{ix['name']}")
+    op.execute("DROP INDEX IF EXISTS graph.nodes_record_group_page")
     # the lookups keep this revision's plan setting: graph_0004 and graph_0006 own them and drop them on their own downgrades
-    for name, args in ADDED.items():
-        op.execute(f"DROP FUNCTION IF EXISTS graph.{name}({args})")
+    op.execute("DROP FUNCTION IF EXISTS graph.records_by_external_ids(text, text[])")
+    op.execute("DROP FUNCTION IF EXISTS graph.records_page_by_group(text, text, int)")
     op.execute("DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)")
     _raw(STATS_0021)
     _raw(EXEMPTION)
