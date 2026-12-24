@@ -703,6 +703,30 @@ class TestRecordDownloadLinksAreRemembered:
         assert isinstance(out, ToolOutput) and out.success is False
         assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "page_url_failed")
 
+    @pytest.mark.parametrize("app_doc", [
+        AsyncMock(return_value={"_key": "conn-1", "name": "Bucket", "type": "S3", "isActive": False}),
+        AsyncMock(return_value=None),
+        AsyncMock(side_effect=TimeoutError("graph down")),
+    ], ids=["disabled", "removed", "read_failed"])
+    async def test_a_connector_refusal_still_gives_the_source_link(self, app_doc: AsyncMock) -> None:
+        """The source link needs neither the connector nor a PipesHub download, so a reader with access keeps it."""
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), app_doc)
+        assert json.loads(out.error)["source_url"] == "https://drive.example/x"
+
+    async def test_a_placeholder_refusal_still_gives_the_source_link(self) -> None:
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, is_placeholder=True))
+        assert json.loads(out.error)["source_url"] == "https://drive.example/x"
+
+    async def test_a_failed_page_link_still_gives_the_source_link(self) -> None:
+        blob = _connector_blob()
+        blob.get_record_page_url = AsyncMock(side_effect=TimeoutError("config down"))
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
+
+        out = await manager.get_record_download_url(record_id="rec-1")
+
+        assert isinstance(out, ToolOutput) and json.loads(out.error)["source_url"] == "https://drive.example/x"
+
     async def test_a_missing_record_is_refused_as_not_found(self) -> None:
         manager, _ = _make_manager(graph_provider=_record_graph(record=None))
 
