@@ -10228,6 +10228,20 @@ class TestUpdateKbPermission:
         assert result["code"] == 500
 
 
+async def test_a_role_change_reads_the_collection_in_another_statement_than_its_lock(connected_provider):
+    """AQL refuses a read of ``apps`` after a write to it in one statement, and the lock writes the collection's document."""
+    aql = connected_provider.http_client.execute_aql
+    aql.side_effect = lambda query, *_a, **_k: (
+        [{"rows": [], "locked": []}] if "REPLACE d WITH" in query else [{"current_permissions": [], "updated_permissions": []}]
+    )
+    result = await connected_provider.update_kb_permission("kb1", "u1", ["u2"], [], "WRITER", transaction="t1")
+    assert result["success"] is True
+    lock, change = (call.args[0] for call in aql.await_args_list)
+    assert "REPLACE d WITH" in lock and "DOCUMENT(CONCAT('apps/', @kb_id))" not in lock
+    assert "DOCUMENT(CONCAT('apps/', @kb_id))" in change and "REPLACE d WITH" not in change
+    assert [call.kwargs["txn_id"] for call in aql.await_args_list] == ["t1", "t1"]
+
+
 # ---------------------------------------------------------------------------
 # list_kb_permissions
 # ---------------------------------------------------------------------------

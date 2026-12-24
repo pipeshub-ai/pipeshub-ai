@@ -22093,6 +22093,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception:
             raise
 
+    # The lock is a statement of its own: the query below reads the collection, which AQL refuses after a write to `apps`.
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
     async def update_kb_permission(
         self,
         kb_id: str,
@@ -22184,8 +22186,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }}
             """
 
-            # one statement with its grant lock (``_app_lock_aql``), as every write of a grant
-            results = await self._run_under_app_lock(atomic_query, bind_vars, [("", "", CollectionNames.APPS.value, kb_id)], None, transaction)
+            results = await self.http_client.execute_aql(atomic_query, bind_vars, txn_id=transaction)
             result = results[0] if results else None
 
             if not result:
