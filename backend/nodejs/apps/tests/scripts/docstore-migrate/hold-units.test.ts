@@ -112,16 +112,17 @@ describe('docstore-migrate: the words of a held cut-over', () => {
   })
 
   it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => {
-    const before = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]
+    const termBefore = process.listenerCount('SIGTERM')
+    const intBefore = process.listenerCount('SIGINT')
     const stop = new Stop()
     const off = trapSignals(stop)
-    expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal([before[0] + 1, before[1] + 1])
+    expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal([termBefore + 1, intBefore + 1])
     process.emit('SIGTERM', 'SIGTERM')
     process.emit('SIGINT', 'SIGINT')
     expect(stop.word).to.deep.equal({ kind: 'abort', resumable: true, why: 'the cut was held and got SIGTERM' })
-    expect(process.listenerCount('SIGTERM'), 'still trapped after the first signal').to.equal(before[0] + 1)
+    expect(process.listenerCount('SIGTERM'), 'still trapped after the first signal').to.equal(termBefore + 1)
     off()
-    expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal(before)
+    expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal([termBefore, intBefore])
   })
 
   it('the hold connection gives up on a server that never answers instead of waiting for the OS', async function () {
