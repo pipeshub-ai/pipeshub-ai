@@ -864,6 +864,7 @@ async def content_steps(
     or ``None`` to defer it to the next sync (see ``wait_or_defer``). A refusal never sends blobs to per-file REST.
     The fetch's time limits come from the cache's own liveness rule (``ContentCache(liveness=...)``)."""
     cursor = ChunkCursor(held, blob_cap=blob_cap, p99=p99, model=model, max_wants=max_wants)
+    silent = False  # a plan gave up on a silent host: its kills bound the whole sync, so the later plans fetch nothing
 
     async def budget() -> Budget:
         if refresh is not None:
@@ -875,6 +876,9 @@ async def content_steps(
         plan = cursor.next(await budget())
         if plan is None:
             return
+        if silent and not plan.below_floor:
+            yield ContentStep(StepKind.DEFERRED, plan.shas, {}, plan, "silent", "stalled:first_byte")
+            continue
         members = members_for(plan.shas) if members_for is not None else None
         waited = 0.0
         while plan is not None:
@@ -886,6 +890,7 @@ async def content_steps(
                     if part.disposition == "admission":
                         starved.append(part.plan)
                         continue
+                    silent = silent or part.reason == "silent"
                     for step in _steps_of(part, oversize_above):
                         yield step
             plan = None

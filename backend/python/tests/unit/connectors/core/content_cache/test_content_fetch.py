@@ -476,7 +476,7 @@ async def test_a_silent_host_is_given_up_after_four_first_byte_kills_and_nothing
     monkeypatch.setattr(ContentCache, "fetch_chunk", _late_first_byte_above(0, calls))
     parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(8), stop=Never(), budget=BUDGET)]
     assert len(calls) == 4, calls
-    assert {p.disposition for p in parts} == {"deferred"} and {p.reason for p in parts} == {"stalled"}, parts
+    assert {p.disposition for p in parts} == {"deferred"} and {p.reason for p in parts} == {"silent"}, parts
     assert sorted(s for p in parts for s in p.shas) == sorted(_fake_plan(8).shas), "every want is deferred, none dropped"
 
 

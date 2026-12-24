@@ -133,7 +133,8 @@ class Resolved:
     shas: tuple[str, ...]
     sizes: Mapping[str, int]
     plan: ChunkPlan
-    # "ok", "below_floor", "absent_after_fetch", "not_our_ref", "disk_singleton", "failed", "not_our_ref_again", "stalled"
+    # "ok", "below_floor", "absent_after_fetch", "not_our_ref", "disk_singleton", "failed", "not_our_ref_again", "stalled",
+    # "silent" (the host was silent MAX_FIRST_BYTE_KILLS times running: the caller defers its other plans of this sync too)
     reason: str
     failure: GitFailure | None = None
     want_ceiling: int | None = None
@@ -516,10 +517,11 @@ class ContentCache:
                 if failure.detail == "first_byte" and kills < MAX_FIRST_BYTE_KILLS and (halves := halve(retry)) is not None:
                     queue[:0] = list(halves)
                     continue
-                yield Resolved("deferred", retry.shas, {}, retry, "stalled", failure)
-                if kills >= MAX_FIRST_BYTE_KILLS:
+                silent = kills >= MAX_FIRST_BYTE_KILLS
+                yield Resolved("deferred", retry.shas, {}, retry, "silent" if silent else "stalled", failure)
+                if silent:
                     for rest_of in queue:
-                        yield Resolved("deferred", rest_of.shas, {}, rest_of, "stalled", failure)
+                        yield Resolved("deferred", rest_of.shas, {}, rest_of, "silent", failure)
                     return
                 continue
             yield Resolved("rest", retry.shas, {}, retry, "failed", failure)

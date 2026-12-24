@@ -1269,7 +1269,8 @@ class GitSync:
                 await self._gate(run, watchdog)
                 ok = await r._process_records(self._held_records(build, batch)) and ok
             await self._owed(repo, key, n_need, persisted=True)
-            self._stalled_syncs.pop(key, None)
+            if ok:
+                self._stalled_syncs.pop(key, None)
             return ok
         return await self._git_content(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on) and ok
 
@@ -1379,7 +1380,8 @@ class GitSync:
         if self._stalled_syncs.get(key, 0) >= STALLED_SYNCS_TO_REST:
             # the host stalled every chunk of this repository so many syncs running: its files are read per file this once
             # (persisted, they leave the held set; a file that changes later tries git again)
-            logger.warning("github.git_sync.decision source=api reason=stalled_syncs syncs=%d", self._stalled_syncs.pop(key))
+            # the streak stays until those reads are saved: a sync that cannot save them all reads per file again
+            logger.warning("github.git_sync.decision source=api reason=stalled_syncs syncs=%d", self._stalled_syncs[key])
             # index-time reads of these files go to REST too, not to the silent host first (the listing cleared the back-off)
             self._back_off(key)
             await self._owed(repo, key, n_need, persisted=False)
