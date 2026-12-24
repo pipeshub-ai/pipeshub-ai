@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.constants import ConnectorStateKeys as Keys
 from app.connectors.core.constants import SyncRunOutcome
 from app.connectors.core.sync import sync_progress as sync_progress_module
@@ -45,6 +46,11 @@ from app.connectors.core.sync.sync_runner import (
     record_failed_start,
     run_sync_task,
 )
+from app.connectors.sources.atlassian.confluence_cloud.connector import (
+    SITE_LISTING_REFUSALS,
+)
+from app.connectors.sources.box_personal.tokens import NOT_SIGNED_IN, SIGN_IN_AGAIN
+from app.connectors.sources.slack.common.token_renewal import RECONNECT_MESSAGE
 from app.sources.client.google.send_safe_http import SendSafeHttp
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
@@ -206,6 +212,17 @@ def _named(name: str) -> Exception:
 )
 def test_failures_are_classified(exc: BaseException, code: str) -> None:
     assert classify_sync_error(exc)["code"] == code
+
+
+@pytest.mark.parametrize("status, code", [(401, "auth"), (403, "permission"), (404, "not_found")])
+def test_a_refused_confluence_site_is_named_by_what_it_answered(status: int, code: str) -> None:
+    exc = ReconnectRequiredError(f"Confluence refused the user list. {SITE_LISTING_REFUSALS[status]}")
+    assert classify_sync_error(exc)["code"] == code
+
+
+@pytest.mark.parametrize("message", [SIGN_IN_AGAIN, NOT_SIGNED_IN, RECONNECT_MESSAGE])
+def test_a_connector_that_must_be_reconnected_says_so(message: str) -> None:
+    assert classify_sync_error(ReconnectRequiredError(message))["code"] == "auth"
 
 
 def test_a_wrapped_error_is_classified_by_its_cause() -> None:

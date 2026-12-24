@@ -19,6 +19,8 @@ import re
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -102,6 +104,7 @@ _MESSAGE_RULES: tuple[tuple[re.Pattern[str], SyncErrorCode], ...] = (
         re.compile(rf"service unavailable|bad gateway|internal server error|{_STATUS_WORD}50[0234]\b", re.I),
         SyncErrorCode.SOURCE_UNAVAILABLE,
     ),
+    (re.compile(rf"{_STATUS_WORD}404\b", re.I), SyncErrorCode.NOT_FOUND),
 )
 
 # Where PipesHub's own stores and broker raise from. No connector reads a source through these, so a failure
@@ -132,6 +135,8 @@ def classify_sync_error(exc: BaseException) -> dict[str, Any]:
             _by_name(chain)
             or _by_status(chain)
             or _by_message(chain)
+            # Last: Confluence raises it for a missing site too, and its message carries the status.
+            or (SyncErrorCode.AUTH if any(isinstance(e, ReconnectRequiredError) for e in chain) else None)
             or SyncErrorCode.UNKNOWN
         )
         return {"code": code.value, "detail": _scrubbed_detail(exc)}
