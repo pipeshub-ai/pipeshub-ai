@@ -1038,7 +1038,7 @@ components:
           $ref: '#/components/schemas/LicenseStatus'
     LicenseSubscription:
       type: object
-      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, licenseExpiresAt]
+      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, renewalSeats, licenseExpiresAt]
       additionalProperties: false
       description: The purchased subscription as the billing service has it. The key itself is never answered.
       properties:
@@ -1057,6 +1057,10 @@ components:
           description: When Stripe next charges; with `cancelAtPeriodEnd`, when the subscription ends.
         cancelAtPeriodEnd:
           type: boolean
+        renewalSeats:
+          type: integer
+          nullable: true
+          description: The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting.
         licenseExpiresAt:
           type: string
           format: date-time
@@ -1078,7 +1082,7 @@ components:
         permissionSync:
           type: object
           nullable: true
-          description: What the connectors are told. Null while no license has ever started here, which they read as allowed.
+          description: What the connectors are told. Null only until the first license check, moments after the first start.
           additionalProperties: false
           required: [allowed, until, status]
           properties:
@@ -1097,7 +1101,7 @@ components:
         upgradeGrace:
           type: object
           nullable: true
-          description: Set once license enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          description: Null until the first license check. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
           additionalProperties: false
           required: [endsAt, affected]
           properties:
@@ -1109,8 +1113,9 @@ components:
           description: |
             Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
-            above the seats, admins are warned for 14 days; after that new users are refused (those already here
-            keep working) until the count is back within the license, which clears `overSince`.
+            above the seats, admins are warned for 14 days; after that new users are refused and the paid
+            features stop (people already here keep working) until the count is back within the license, which
+            clears `overSince`. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
@@ -1118,9 +1123,9 @@ components:
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
-            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused, 14 days after `overSince`.' }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused and the paid features stop, 14 days after `overSince`.' }
             daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
-            refusing: { type: boolean, description: New users are refused now. }
+            refusing: { type: boolean, description: New users are refused and the paid features are off now. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -11556,7 +11561,8 @@ components:
         none, or the blob store says the mapped document no longer exists).
         That is a `200`, not an error status. When the store fails while
         loading the content of such a read (a read error, not an empty
-        answer), the read answers `502` instead. A thread read
+        answer), the read answers `503`
+        with `Retry-After` instead. A thread read
         (`mode=thread`) answers neither way: every record of the thread
         whose content cannot be loaded, the requested record as well as a
         reply, is left out and its id is listed in `unreadableRecordIds` of
@@ -46097,7 +46103,7 @@ paths:
                   status:
                     $ref: '#/components/schemas/LicenseStatus'
         '400':
-          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS or WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one)."
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS, WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one) or CLOCK_AHEAD (the key has not ended by the server clock, but the last license check ran at a later time, when the clock was probably wrong)."
           content:
             application/json:
               schema:
@@ -46317,7 +46323,7 @@ paths:
         '200':
           $ref: '#/components/responses/LicenseCodeSent'
         '400':
-          description: "A malformed body."
+          description: "A malformed body, or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46418,7 +46424,7 @@ paths:
         '200':
           $ref: '#/components/responses/LicenseCodeSent'
         '400':
-          description: "A malformed body."
+          description: "A malformed body, or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46615,7 +46621,7 @@ paths:
         browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
         `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
         `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the license page
-        on it as where to return.
+        on it as where to return. Refused below the number of people already here.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: startLicenseCheckout
@@ -46663,7 +46669,7 @@ paths:
                     type: boolean
                     description: The launch offer applies to this purchase; Stripe's page shows the discount.
         '400':
-          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set) or `email_not_verified` (verify the address first)."
+          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set), `email_not_verified` (verify the address first) or `seats_in_use` (fewer seats than people already here); or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46848,9 +46854,10 @@ paths:
         - Organizations
       summary: Change the subscription's seats
       description: |
-        Refused below the number of people already holding a seat. Otherwise asks the billing service to change the
-        seats (Stripe charges or credits the pro-rata difference on the card on file) and installs the new key it
-        answers with. Sending the current count changes nothing.
+        A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
+        on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
+        (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
+        waiting decrease back.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -46871,7 +46878,7 @@ paths:
                   maximum: 1000
       responses:
         '200':
-          description: The seats changed and the new key is installed
+          description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
           content:
             application/json:
               schema:
@@ -46901,7 +46908,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active`: the subscription is past due or cancelled; settle it in the billing portal first."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -46956,6 +46963,12 @@ paths:
           $ref: '#/components/responses/LicenseNotAdmin'
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
+        '409':
+          description: "`reasonCode` `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing, as for `POST /license/subscription/seats`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '410':
           description: "`reasonCode` `license_revoked`."
           content:
@@ -72949,8 +72962,8 @@ paths:
 
         With no query parameters the record is returned up to 140,000
         characters (a longer one is cut and marked `truncated`), which for a
-        pull request with its diffs or a long document is a large response. Pass any of `maxChars`, `startBlock`, `query`
-        or `mode` for a budgeted read instead: the response stays within
+        pull request with its diffs or a long document is a large response. Pass any of `maxChars`, `startBlock`, `startRecord`,
+        `query`, `mode` or `extract` for a budgeted read instead: the response stays within
         `maxChars` and says how to continue (`nextStartBlock`, or
         `nextStartRecord` for a thread). `query` makes a record too large for
         the budget show its most relevant blocks first, with the skipped
@@ -73072,7 +73085,7 @@ paths:
             indexed record with no stored content to return, `content` is the
             literal `No record found`. Neither is an error status. When the
             store fails while loading the content of such a read, the read
-            answers `502`. A thread read (`mode=thread`) instead leaves out
+            answers `503` with `Retry-After`. A thread read (`mode=thread`) instead leaves out
             each record whose content cannot be loaded, the requested record
             as well as a reply, and lists its id in `unreadableRecordIds`,
             still with a `200`. An id that does not exist, a record in the
@@ -73118,15 +73131,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '502':
-          description: |
-            The store failed to load the record's content (a graph or blob read
-            failed), for a whole-record read and a budgeted one. It is not a
-            claim that the record is missing: retrying may work.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error while fetching record content.
@@ -73137,7 +73141,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused. Also sent, with `Retry-After` (5 seconds), when a
+            read, budgeted or not, could not check access, or when a whole-record or budgeted read in record mode
+            failed in a store while loading the content; the record may well exist, so retry rather than treat it as
+            missing. In thread mode a record whose content could not be loaded is listed in `unreadableRecordIds`
+            instead.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -73252,14 +73266,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '502':
-          description: |
-            The store failed while reading the record's blocks. It is not a
-            claim that the block or the record is missing: retrying may work.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error while reading the block.
           content:
@@ -73267,7 +73273,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The access check could not be made, or the query service is unavailable.
+          description: |
+            The access check could not be made, a store failed while reading the record, or the query service is
+            unavailable. Retry after the `Retry-After` header's seconds when it is set.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
