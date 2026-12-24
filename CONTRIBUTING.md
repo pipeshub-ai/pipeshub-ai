@@ -399,7 +399,7 @@ workflow*, and (where the workflow has a push trigger) on every push to `main`.
 | Label | Runs |
 | --- | --- |
 | `ci:full` | Every heavy workflow below |
-| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, graph-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends |
+| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, graph-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends, graph-migrate-neo4j |
 | `ci:harness` | Agent harness infrastructure, harness E2E and the harness fault suite |
 | `ci:e2e` | E2E smoke, Published Hub and ARM64 first-run, integration and SDK tests, the Helm install, desktop and native bundle builds |
 | `ci:sdk` | Only the SDK tests (TypeScript, Python and Go) |

@@ -134,6 +134,21 @@ async def deployment(logger: logging.Logger) -> Stores:
     return Stores(reader, source, PostgresGraphProvider(logger, db), db, CheckpointStore(os.environ["PG_MIGRATE_URL"]), close=source.disconnect)
 
 
+async def _neo4j(logger: logging.Logger) -> tuple[Any, Any]:
+    from app.config.configuration_service import ConfigurationService
+    from app.config.providers.encrypted_store import EncryptedKeyValueStore
+    from app.migrations.graph_to_pg.readers.neo4j import Neo4jReader
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+    source = Neo4jProvider(logger, ConfigurationService(logger=logger, key_value_store=EncryptedKeyValueStore(logger=logger)))
+    if not await source.connect():
+        raise RuntimeError("the Neo4j graph is unreachable")
+    return Neo4jReader(source), source
+
+
+SOURCES["neo4j"] = _neo4j
+
+
 def _emit(event: dict[str, Any]) -> None:
     sys.stderr.write(json.dumps(event) + "\n")
 

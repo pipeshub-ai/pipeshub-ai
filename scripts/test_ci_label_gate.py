@@ -36,6 +36,7 @@ HEAVY = {
     "postgres-image.yml": "ci:db",
     "backend-matrix.yml": "ci:db",
     "storage-backends.yml": "ci:db",
+    "graph-migrate-neo4j.yml": "ci:db",
     "e2e-smoke.yml": "ci:e2e",
     "published-hub-smoke.yml": "ci:e2e",
     "arm64-smoke.yml": "ci:e2e",
