@@ -588,6 +588,7 @@ class TestSharePointTestConnection:
     async def test_connection_fails_when_sharepoint_rest_unreadable(self):
         """test_connection_and_access really checks SharePoint REST access."""
         c = _make_connector_cov()
+        c.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         c.client = MagicMock()
         root_site = MagicMock()
         root_site.web_url = "https://contoso.sharepoint.com"
@@ -2626,6 +2627,7 @@ class TestTestConnectionAndAccess:
     @pytest.mark.asyncio
     async def test_graph_failure_returns_false(self):
         connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         connector.client = MagicMock()
         connector.client.sites.by_site_id.return_value.get = AsyncMock(side_effect=Exception("403"))
         result = await connector.test_connection_and_access()

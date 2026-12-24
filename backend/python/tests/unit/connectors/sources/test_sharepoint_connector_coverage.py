@@ -323,6 +323,7 @@ class TestSharePointTestConnection:
     async def test_connection_returns_false_when_reads_fail(self):
         """test_connection_and_access really reads the sites, so a client that can't returns False."""
         c = _make_connector()
+        c.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         c.client = MagicMock()
         result = await c.test_connection_and_access()
         assert result is False
