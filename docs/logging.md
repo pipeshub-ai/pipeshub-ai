@@ -561,7 +561,8 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   (`OUTAGE_ERROR_AFTER_MS`, about as long as a Python consume loop takes to escalate), with `down_ms`. A success ends the
   outage; the next one alerts again (`libs/utils/outage-level.ts`). The Redis client's `ready` event ends its outage at once;
   when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
-  every 30 seconds or more still adds its failures up to one outage.
+  every 30 seconds or more still adds its failures up to one outage. The crawling worker and the connector schedule sweep write
+  only the first WARNING and the one ERROR of a lost connection to their job store; any other error of theirs is ERROR each time.
 
 ## Indexing
 

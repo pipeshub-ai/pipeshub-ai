@@ -9,6 +9,7 @@ import { expect } from 'chai';
 import {
   crawlingQueuePrefix,
   crawlingRedisProvider,
+  jobStoreErrorListener,
 } from '../../../../src/modules/crawling_manager/services/crawling_queue';
 import { IRedisConnectionProvider } from '../../../../src/libs/services/redis/connectionProvider.interface';
 import { resetRedisProviderRegistry } from '../../../../src/libs/services/redis/connectionProviderFactory';
@@ -85,6 +86,32 @@ describe('crawling queue wiring', () => {
       expect(crawlingRedisProvider(config)).to.equal(
         crawlingRedisProvider(config),
       );
+    });
+  });
+
+  describe('jobStoreErrorListener', () => {
+    const clusterError = (lastNodeError: Error): Error =>
+      Object.assign(new Error('Failed to refresh slots cache.'), {
+        lastNodeError,
+      });
+    const levelsOf = (error: Error): string[] => {
+      const levels: string[] = [];
+      const onError = jobStoreErrorListener((level) => levels.push(level));
+      onError(error);
+      onError(error);
+      return levels;
+    };
+
+    it('logs a lost connection once, a Redis Cluster one included', () => {
+      const closed = new Error('Connection is closed.');
+      expect(levelsOf(closed)).to.deep.equal(['warn']);
+      expect(levelsOf(clusterError(closed))).to.deep.equal(['warn']);
+    });
+
+    it('logs a refused credential as an ERROR each time: no retry cures it', () => {
+      const refused = new Error('WRONGPASS invalid username-password pair');
+      expect(levelsOf(refused)).to.deep.equal(['error', 'error']);
+      expect(levelsOf(clusterError(refused))).to.deep.equal(['error', 'error']);
     });
   });
 });

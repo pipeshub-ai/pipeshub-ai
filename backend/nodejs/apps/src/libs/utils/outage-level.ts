@@ -13,6 +13,7 @@ export class OutageLevel {
   private since: number | undefined;
   private last = 0;
   private alerted = false;
+  private began = false;
   private readonly now: () => number;
   private readonly seesRecovery: boolean;
 
@@ -32,11 +33,17 @@ export class OutageLevel {
       at - this.last >= this.afterMs
     )
       this.recovered();
+    this.began = this.since === undefined;
     this.since ??= at;
     this.last = at;
     if (this.alerted || at - this.since < this.afterMs) return 'warn';
     this.alerted = true;
     return 'error';
+  }
+
+  /** Whether the last `failed()` was the first failure of its outage. Not told from `downMs()`, which reads the clock again. */
+  justBegan(): boolean {
+    return this.began;
   }
 
   /** Milliseconds since the outage began, 0 when there is none. */
@@ -47,6 +54,7 @@ export class OutageLevel {
   recovered(): void {
     this.since = undefined;
     this.alerted = false;
+    this.began = false;
   }
 }
 
@@ -57,6 +65,6 @@ export const oncePerOutage = (
   const outage = new OutageLevel();
   return (error) => {
     const level = outage.failed();
-    if (level === 'error' || outage.downMs() === 0) log(level, error);
+    if (level === 'error' || outage.justBegan()) log(level, error);
   };
 };
