@@ -46231,7 +46231,7 @@ paths:
         '200':
           $ref: '#/components/responses/LicenseCodeSent'
         '400':
-          description: "A malformed body."
+          description: "A malformed body, or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46332,7 +46332,7 @@ paths:
         '200':
           $ref: '#/components/responses/LicenseCodeSent'
         '400':
-          description: "A malformed body."
+          description: "A malformed body, or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46577,7 +46577,7 @@ paths:
                     type: boolean
                     description: The launch offer applies to this purchase; Stripe's page shows the discount.
         '400':
-          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set) or `email_not_verified` (verify the address first)."
+          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set), `email_not_verified` (verify the address first) or `seats_in_use` (fewer seats than people already here); or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46816,7 +46816,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first) or `license_wrong_instance` (the key belongs to another installation)."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute) or `license_wrong_instance` (the key belongs to another installation). Without a `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -46871,6 +46871,12 @@ paths:
           $ref: '#/components/responses/LicenseNotAdmin'
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
+        '409':
+          description: "`reasonCode` `license_wrong_instance` (the key belongs to another installation). Without a `reasonCode`: this installation's registration with the billing service is missing, as for `POST /license/subscription/seats`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '410':
           description: "`reasonCode` `license_revoked`."
           content:

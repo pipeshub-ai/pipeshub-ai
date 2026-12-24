@@ -7093,7 +7093,7 @@
         "changeSeats": "更改席位",
         "seatsChanged": "席位已更改。",
         "seatsGoDown": "将于 {{date}} 减少到 {{seats}} 位用户。在此之前，您已付费的席位保持不变。",
-        "seatsHint": "增加用户：立即收取剩余周期的差额。减少用户：从下次续订起生效，不退款。",
+        "seatsHint": "增加用户：立即收取剩余周期的差额。减少用户：从下次续订起生效，不退款，也不抵扣后续账单。",
         "manageSubscription": "管理订阅",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {

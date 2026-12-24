@@ -47,6 +47,7 @@ import {
 } from '../../../../src/ee/modules/license/license.types';
 import { BaseError } from '../../../../src/libs/errors/base.error';
 import { setIdentityPort } from '../../../../src/libs/repositories/identity';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -318,6 +319,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
   afterEach(() => {
     sinon.restore();
     setIdentityPort();
+    setUserRepository();
   });
 
   describe('registration', () => {
@@ -374,6 +376,20 @@ describe('licence: trial, development key, purchase and renewal through the bill
         expect(await store.read(REGISTRATION_KEY)).to.equal(null);
         expect(await installId(store)).to.equal(null);
       }
+    });
+
+    it('says which setting is missing in a build without a license public key, and keeps nothing', async () => {
+      replies['POST /v1/installs/register'] = registration();
+      const restore = useLicenseKeysForTesting([]);
+      try {
+        const answer = await route('email/start', { email: 'li@globex.com' });
+        expect(answer.status).to.equal(400);
+        expect(answer.json.code).to.equal('HTTP_LICENSE_NO_TRUSTED_KEY');
+      } finally {
+        restore();
+      }
+      expect(await store.read(REGISTRATION_KEY)).to.equal(null);
+      expect(await installId(store)).to.equal(null);
     });
 
     it('sends a fresh challenge each time', async () => {
@@ -671,6 +687,14 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect((error as BaseError).metadata?.reasonCode).to.equal(
         'seats_in_use',
       );
+      // The route counts the people here itself.
+      setIdentityPort({ oldestOrgId: async () => 'org' } as never);
+      setUserRepository({ countLive: async () => 40 } as never);
+      const answer = await route('checkout', {
+        plan: 'business_annual',
+        seats: 39,
+      });
+      expect(answer.status).to.equal(400);
       expect(calls).to.deep.equal([]);
       expect((await buy(40)).launchOffer).to.equal(true);
     });

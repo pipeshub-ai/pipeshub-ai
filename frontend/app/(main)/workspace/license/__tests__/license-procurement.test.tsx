@@ -663,7 +663,7 @@ describe('License page: the subscription', () => {
     expect(screen.getByText(/Fewer users: starts at the next renewal, with no credit/)).toBeTruthy();
     type('Number of users', '10');
     click('Change seats');
-    const goesDown = 'Goes down to 10 users on November 28, 2027. Until then you keep the seats you paid for.';
+    const goesDown = 'The number of users goes down to 10 on November 28, 2027. Until then you keep the seats you paid for.';
     expect(await screen.findByText(goesDown)).toBeTruthy();
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: goesDown }));
     expect(screen.getByText('25 users, billed Yearly')).toBeTruthy();
