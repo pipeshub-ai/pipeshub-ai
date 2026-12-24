@@ -582,3 +582,46 @@ def test_export_refuses_what_is_not_an_org_or_has_no_rows(conns, tmp_path):
     r = run(NEW_ORG)                                                                   # well formed, but nothing to export
     assert r.returncode == restore_window.EXIT_REFUSED and "no rows" in r.stderr
     assert not list(tmp_path.glob("*.csv"))
+
+
+def test_a_load_for_another_org_than_the_windows_leaves_its_sequences_mark(conns):
+    """A load clears the mark of `sequences` only for the window it loads into: files of another org are refused before the mark is
+    touched, so a finished window still closes."""
+    org_db, admin, migrate, backup = conns
+    cols = ["org_id", "id", "title"]
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    with as_restore(org_db) as r:
+        restore_window.restore_rows(r, migrate, NEW_ORG, "kt.docs", cols, [[NEW_ORG, "m1", "t"]])
+        restore_window.restore_sequences(migrate, backup)
+        with pytest.raises(restore_window.Refused, match=f"no restore window is open for {ORG_B}"):
+            restore_window.restore_rows(r, migrate, ORG_B, "kt.docs", cols, [[ORG_B, "m2", "t"]])
+    assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone()[0] is True
+    restore_window.close_window(admin, migrate)
+
+
+def test_a_load_refuses_a_migrate_connection_inside_a_transaction(conns):
+    """The mark is cleared before the rows commit, so it must be committed on its own: a migrate connection in a transaction could
+    roll the clear back after the rows are in, and `close` would take the old mark."""
+    org_db, admin, migrate, backup = conns
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    with as_restore(org_db) as r, psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_migrate",
+                                                   dbname=org_db.name) as in_tx:
+        with pytest.raises(restore_window.Refused, match="outside a transaction"):
+            restore_window.restore_rows(r, in_tx, NEW_ORG, "kt.docs", ["org_id", "id", "title"], [[NEW_ORG, "t1", "t"]])
+    assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 0
+
+
+def test_a_volatile_backup_read_rule_is_refused(conns, tmp_path):
+    """The checks read the rule once per snapshot and trust its answer for every read in it: a VOLATILE body may answer each
+    statement differently, so the steps that read as the backup login refuse it."""
+    org_db, admin, migrate, backup = conns
+    admin.execute("SET ROLE pipeshub_owner")
+    admin.execute("CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql VOLATILE AS $fn$ SELECT true $fn$")
+    admin.execute("RESET ROLE")
+    try:
+        with pytest.raises(restore_window.Refused, match="VOLATILE"):
+            restore_window.export_org(migrate, backup, ORG_A, tmp_path / "out")
+        with pytest.raises(restore_window.Refused, match="VOLATILE"):
+            restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    finally:
+        backup_body(admin, "SELECT true")
