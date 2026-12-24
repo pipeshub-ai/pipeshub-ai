@@ -4647,12 +4647,6 @@ export class MongoConversationRepository implements ConversationRepository {
           .lean()
       ).map((r) => String(r._id));
       if (ids.length === 0) return [];
-      // An archive of the owner it leaves is the next owner's, as the chat is. First, while the chat is still `from`'s.
-      await ChatSession.updateMany(
-        { ...owned, _id: { $in: oids(ids) }, archivedBy: oid(fromUserId) },
-        { $set: { archivedBy: to } },
-        opts(unit),
-      );
       // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
       await ChatSessionMessage.collection.updateMany(
         {
@@ -4688,6 +4682,14 @@ export class MongoConversationRepository implements ConversationRepository {
             $set: {
               userId: to,
               initiator: to,
+              // An archive of the owner it leaves is the next owner's, as the chat is; anyone else's stays theirs.
+              archivedBy: {
+                $cond: [
+                  { $eq: ['$archivedBy', oid(fromUserId)] },
+                  to,
+                  '$archivedBy',
+                ],
+              },
               sharedWith: {
                 $filter: {
                   input: { $ifNull: ['$sharedWith', []] },
