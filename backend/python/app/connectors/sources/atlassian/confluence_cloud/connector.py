@@ -3164,6 +3164,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         for that type have succeeded, so a failed read or delete is repeated by the
         next sync. A space that fails is reported and the rest still sync.
         """
+        self.progress.set_units("space", 0, len(spaces))
         for space in spaces:
             try:
                 await self._sync_space_content(space)
@@ -3172,6 +3173,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             except Exception as e:
                 log_skipped_part(self.logger, e, f"Could not sync space {space.short_name}: {e}")
                 self._note_problem(f"Space {space.short_name}: sync failed ({str(e)[:200]}); the next sync tries again")
+            self.progress.advance_units("space")
 
     async def _sync_space_content(self, space: RecordGroup) -> None:
         """One space's folders, pages and blog posts, then what left it."""
