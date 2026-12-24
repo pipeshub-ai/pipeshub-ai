@@ -460,7 +460,7 @@ describe('an answer that rests on what a service agent read, wherever it is judg
     const excerptsFor = async (userId: string) => {
       const page = answers.map((a, i) => ({
         _id: String(oid()), sessionId: String(chat._id), orgId, seq: 20 + i, messageType: 'user_query', authorUserId: userId, content: 'and next year?',
-        createdAt: new Date(), replyTo: { messageId: String(a._id), kind: 'answer', excerpt: String(a.content) },
+        createdAt: new Date(), replyTo: { messageId: String(a._id), kind: 'answer', excerpt: a.content },
       }))
       reads.resetHistory()
       const view = await inOrg(() => readerView({ userId, orgId }, plain, page as object[], { member: true, appConfig }))
