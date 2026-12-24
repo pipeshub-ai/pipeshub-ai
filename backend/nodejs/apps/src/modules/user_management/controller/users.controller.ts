@@ -2144,10 +2144,7 @@ export class UserController {
           await handOverProjects(account, this.config.rsAvailable === 'true');
         },
       ],
-      [
-        'groups',
-        () => leaveGroups(user, this.config.rsAvailable === 'true'),
-      ],
+      ['groups', () => leaveGroups(user, this.config.rsAvailable === 'true')],
       ['instances', () => this.personalInstances?.eraseUser(orgId, userId)],
       ['modelAccounts', () => this.modelAccounts?.eraseUser(orgId, userId)],
       ['schedules', () => this.schedules?.eraseUser(orgId, userId)],
@@ -3310,7 +3307,7 @@ export class UserController {
       });
       failed ??= failure;
     };
-    let returned: Partial<UserAddedEvent> = {};
+    let returned: Partial<UserAddedEvent>;
     try {
       const returnedCollections = await giveBackProjects(orgId, userId, purge);
       returned = { returnedCollections };

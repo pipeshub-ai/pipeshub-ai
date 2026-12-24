@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.configuration_service import NO_CHANGE, ConfigConflict
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.core.org_context import org_of
 from app.services.cache.invalidation_hooks import (
     notify_kb_records_changed,
     notify_principals_changed,
@@ -132,7 +133,7 @@ async def follow_projects(
         if item.get("c") != _APPS or project_owners.get(key, heir_user_id) == heir_user_id:
             continue
         kb = await graph.get_document(key, _APPS, raise_on_error=True) or {}
-        if kb.get("orgId") != org_id or kb.get("createdBy") != heir_user_id or kb.get("isDeleted"):
+        if org_of(kb) != org_id or kb.get("createdBy") != heir_user_id or kb.get("isDeleted"):
             continue
         # A project has one owner: an earlier OWNER is one left over, as in a give-back.
         role = item.get("heirRole")

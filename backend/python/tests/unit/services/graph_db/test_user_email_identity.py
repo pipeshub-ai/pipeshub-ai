@@ -567,7 +567,7 @@ class TestARemovedAccountIsNoStub:
     def test_every_store_reads_changed_peers_again(self) -> None:
         for cls in (Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
             layers = [cls.apply_verified_user_email]
-            inspect.unwrap(layers[0], stop=lambda f: layers.append(f) or False)
+            inspect.unwrap(layers[0], stop=lambda f, layers=layers: layers.append(f) or False)
             assert reads_changed_peers_again(AsyncMock()).__code__ in {f.__code__ for f in layers}, cls.__name__
 
     def test_an_unreadable_membership_is_no_answer(self) -> None:

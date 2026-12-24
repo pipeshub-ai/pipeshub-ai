@@ -431,7 +431,7 @@ export class MongoProjectRepository implements ProjectRepository {
           // The owner is implicit, never a member row.
           $pull: { members: { principalType: 'user', principalId: to } },
         },
-        { new: false, session },
+        { returnDocument: 'before', session },
       ).lean();
       if (!before) continue;
       moved.push(String(_id));

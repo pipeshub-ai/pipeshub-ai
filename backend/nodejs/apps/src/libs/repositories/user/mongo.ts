@@ -1215,7 +1215,7 @@ export class MongoUserRepository implements UserRepository {
     const held = await Users.findOneAndUpdate(
       { _id: id, orgId, isDeleted: true, deletedAt },
       { $inc: { approvalDecisionFence: 1 } },
-      { session: sessionOf(tx), strict: false, new: true },
+      { session: sessionOf(tx), strict: false, returnDocument: 'after' },
     ).lean();
     return held ? (held.purge ?? {}) : null;
   }
