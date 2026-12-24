@@ -2434,6 +2434,23 @@ main app pod and the parsing pod): ports, stores, queues, secrets. Lines carry
 their final indentation (12 spaces), so include it directly after `env:` on the same line. The caller
 adds what is specific to its role after it (the main pod: Node and the agent harness).
 */}}
+{{- /* The reranker's key, for the app pods only: search runs there, and the parsing pods (which share appEnv) never call it.
+An extraEnv entry of the same name wins. */}}
+{{- define "pipeshub-ai.rerankerKeyEnv" }}
+{{- $extraNames := list }}
+{{- range .Values.extraEnv }}
+{{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+{{- end }}
+{{- $secret := (.Values.config.reranker | default dict).apiKeySecret | default dict }}
+{{- if and (or $secret.name $secret.key) (not (has "RERANKER_API_KEY" $extraNames)) }}
+            - name: RERANKER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "config.reranker.apiKeySecret.name is required with its key" $secret.name | quote }}
+                  key: {{ required "config.reranker.apiKeySecret.key is required with its name" $secret.key | quote }}
+{{- end }}
+{{- end }}
+
 {{- define "pipeshub-ai.appEnv" }}
             # Core environment settings
             - name: PORT
@@ -3050,14 +3067,6 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: {{ $name }}
               value: {{ toString $value | quote }}
             {{- end }}
-            {{- end }}
-            {{- $rerankerKey := $reranker.apiKeySecret | default dict }}
-            {{- if and (or $rerankerKey.name $rerankerKey.key) (not (has "RERANKER_API_KEY" $extraNames)) }}
-            - name: RERANKER_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ required "config.reranker.apiKeySecret.name is required with its key" $rerankerKey.name | quote }}
-                  key: {{ required "config.reranker.apiKeySecret.key is required with its name" $rerankerKey.key | quote }}
             {{- end }}
 
             - name: HOME

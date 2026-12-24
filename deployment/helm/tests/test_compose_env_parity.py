@@ -144,6 +144,13 @@ class ConfigEnvTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(entries(env, name), [{"name": name, "value": value}])
 
+    def test_the_reranker_key_stays_out_of_the_parsing_pods(self) -> None:
+        rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *KEY_SECRET)
+        docs = [d for d in yaml.safe_load_all(rendered) if d]
+        holders = [d["metadata"]["name"] for d in docs if "RERANKER_API_KEY" in yaml.safe_dump(d)]
+        self.assertTrue([d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-parsing")])
+        self.assertEqual(holders, ["ci-pipeshub-ai"])
+
     def test_half_a_secret_reference_is_refused(self) -> None:
         for given, missing in (("name", "key"), ("key", "name")):
             with self.subTest(given=given):
