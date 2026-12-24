@@ -84,11 +84,24 @@ def test_a_drain_that_fails_still_stops_watching(monkeypatch: pytest.MonkeyPatch
             await super().stop()
             raise RuntimeError("drain failed")
 
+    started: list[loop_lag_monitor.LoopLagMonitor] = []
+    from_env = harness_main.loop_lag_monitor_from_env
+
+    def recording(*args: object, **kwargs: object) -> loop_lag_monitor.LoopLagMonitor | None:
+        monitor = from_env(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+        if monitor is not None:
+            started.append(monitor)
+        return monitor
+
+    monkeypatch.setattr(harness_main, "loop_lag_monitor_from_env", recording)
     monkeypatch.setattr(harness_main, "RunClaimer", _FailingDrain)
     with pytest.raises(RuntimeError, match="drain failed"):
         _run()
     assert _Claimer.seen == ["harness", "harness"]
     assert _watching() is None
+    # Unregistering happens when the loop closes too; the watchdog thread ends only when the monitor is stopped.
+    (monitor,) = started
+    assert monitor._stop.is_set()
 
 
 def test_the_setting_that_turns_the_monitors_off_holds_for_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
