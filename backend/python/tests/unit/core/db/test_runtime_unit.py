@@ -856,7 +856,7 @@ def _side_db(monkeypatch: pytest.MonkeyPatch) -> tuple[KernelDB, list[_FakePool]
 
 
 class _StopAtFirstUnit(_FakePool):
-    async def acquire(self, **_k: object) -> object:
+    def acquire(self, **_k: object) -> object:
         raise _Stop
 
 
@@ -1142,10 +1142,13 @@ async def test_a_unit_cancelled_during_the_ping_drops_that_connection() -> None:
 
 async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_connection() -> None:
     """``pool_wait_ms`` bounds getting a connection, ping and replacement included: past it the held one is dropped (PoolTimeout)."""
+    waits: list[float] = []
+
     class _SlowPing(_Idle):
         async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
             if timeout is not None:
                 self.pinged += 1
+                waits.append(timeout)
                 await asyncio.sleep(timeout)  # no reply: asyncpg gives up after the timeout it was given
                 raise TimeoutError
             return await super().fetchval(sql, *args)
@@ -1154,11 +1157,11 @@ async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_conn
     db._home_loop = asyncio.get_running_loop()
     old, fresh = _SlowPing(181, answers=False), _Idle(0, answers=True)
     db._pool = _TwoConnections(old, fresh)
-    t0 = time.monotonic()
     with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(PoolTimeout):
         async with db.uow(pool_wait_ms=100) as tx:
             await tx.fetchval("SELECT 2")
-    assert time.monotonic() - t0 < 0.5 and (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
+    assert len(waits) == 1 and waits[0] <= 0.1               # the ping got no more than what was left of pool_wait_ms
+    assert (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
 
 
 class _LateReply(_Idle):

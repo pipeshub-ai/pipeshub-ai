@@ -704,14 +704,16 @@ class PermissionsMixin(PgBase):
             d, coll = _doc(row["doc"]), row["coll"]
             if coll == "records":
                 out = {"id": node_id, "name": d.get("recordName"), "nodeType": "folder" if d.get("mimeType") in folder_mime_types else "record", "subType": d.get("recordType"),
-                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
+                       "connector": d.get("connectorName"), "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "hideWeburl": d.get("hideWeburl"),
+                       "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
             elif coll == "recordGroups":
                 out = {"id": node_id, "name": d.get("groupName"), "nodeType": "recordGroup",
                        "subType": "COLLECTION" if d.get("connectorName") == "KB" else d.get("groupType") or d.get("connectorName"),
-                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": None, "indexingStatus": None}
-            else:
-                out = {"id": node_id, "name": d.get("name"), "nodeType": "app", "subType": d.get("type"), "connector": d.get("type"), "webUrl": d.get("webUrl"),
+                       "connector": d.get("connectorName"), "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "hideWeburl": d.get("hideWeburl"),
                        "recordType": None, "indexingStatus": None}
+            else:
+                out = {"id": node_id, "name": d.get("name"), "nodeType": "app", "subType": d.get("type"), "connector": d.get("type"), "connectorId": node_id, "webUrl": d.get("webUrl"),
+                       "hideWeburl": None, "recordType": None, "indexingStatus": None}
             out["isPlaceholder"] = node_id in checked.placeholder_ids
             out["userRole"] = await self.get_user_kb_permission(row["kb_id"], user_key, transaction=transaction) if row["kb_id"] else None
             return out
