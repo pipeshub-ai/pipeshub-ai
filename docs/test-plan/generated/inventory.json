@@ -1,6 +1,6 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
- "componentMap": "docs\\test-plan\\data\\components.json",
+ "componentMap": "docs/test-plan/data/components.json",
  "components": [
   {
    "id": "CAT",
@@ -18029,6 +18029,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_assigned_skill_creation.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_builtin_reconcile.py",
      "level": "unit",
      "markers": []
@@ -27418,6 +27423,11 @@
     },
     {
      "path": "deployment/helm/tests/test_store_readonly_root.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_store_tls.py",
      "level": "deployment",
      "markers": []
     },
