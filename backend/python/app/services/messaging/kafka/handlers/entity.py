@@ -24,6 +24,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.config.constants.service_accounts import is_a_service_account
 from app.connectors.core.base.connector.connector_service import (
     connector_sync_lock,
     note_sync_started,
@@ -600,7 +601,9 @@ class EntityEventService(BaseEventService):
                 payload["userId"], org_id=org_id, raise_on_error=True
             )
             user_key = (by_user_id.get("id") or by_user_id.get("_key")) if by_user_id else None
-            if not user_key:
+            # A service account is found by its userId alone. Its address may have been another account's, and that one's
+            # graph user, with all it was given, is never the new account's.
+            if not user_key and not is_a_service_account(payload):
                 existing_user = await self.graph_provider.get_user_by_email(
                     payload["email"], raise_on_error=True, org_id=org_id
                 )
@@ -623,17 +626,14 @@ class EntityEventService(BaseEventService):
                 if not arango_graph_store():
                     # A person's account now holds the node, so the orphan sweep must never take it.
                     user_data["connectorStub"] = False
-                # Set on the existing node too: a service account that is
-                # restored, or recreated under an address the graph already
-                # knows, arrives here rather than below. Left alone when
+                # Set on the existing node too: a redelivered event arrives
+                # here rather than below. Left alone when
                 # absent, so an older producer cannot blank a value a newer
                 # one has already set. Nodes that predate the field are filled
                 # in by the backfill, not from here.
                 if payload.get("kind"):
                     user_data["kind"] = payload["kind"]
-                # Sent by restore, which has just switched the account back on
-                # in the collection that owns the answer. Left alone when
-                # absent, so a producer that says nothing cannot change it.
+                # From the collection that owns the answer. Left alone when absent, so a producer that says nothing cannot change it.
                 if payload.get("isDisabled") is not None:
                     user_data["isDisabled"] = bool(payload["isDisabled"])
             else:
@@ -1119,8 +1119,8 @@ class EntityEventService(BaseEventService):
                 user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
                 skills, reassigned,
             )
-            # A person comes back with what was shared with them. A service account made again under the same name is a
-            # new one on the same graph user, so nothing shared with the old one may be left on it.
+            # A person comes back with what was shared with them. A service account never does: the next one of its name
+            # is another account, so nothing stays shared with this one.
             user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
             if (user or {}).get("kind") == "service":
                 async with self.graph_data_store.transaction() as tx_store:

@@ -14,6 +14,7 @@ from tests.integration.graph_db.fresh_org_support import (
     a_new_users_writers_race,
     a_readded_user_keeps_one_node,
     a_removed_default_is_not_made_again_under_its_key,
+    a_service_account_of_a_used_name_gets_nothing,
     first_calls_after_signup,
 )
 from tests.integration.graph_db.postgres.pg_support import new_org
@@ -55,3 +56,8 @@ async def test_a_removed_default_is_not_made_again_under_its_key(pg_provider, mo
 async def test_a_failed_default_write_is_made_by_the_redelivery(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
     await a_failed_default_write_is_made_by_the_redelivery(pg_provider, new_org())
+
+
+async def test_a_service_account_of_a_used_name_gets_nothing_of_the_earlier_one(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    await a_service_account_of_a_used_name_gets_nothing(pg_provider, new_org(), new_org())

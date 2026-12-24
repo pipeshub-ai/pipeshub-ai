@@ -9367,7 +9367,8 @@ components:
           type: string
           description: |
             Reserved address under `service.pipeshub.internal`, derived from the
-            slug. Not a mailbox: the domain is reserved by RFC 8375 and never
+            slug, with a number after it (`.2`) when a deleted account of the
+            same name still holds the plain one. Not a mailbox: the domain is reserved by RFC 8375 and never
             resolves. It exists because the user record requires an address and
             the permission-graph sync looks users up by it.
           example: "svc-nightly-sync-507f1f77bcf86cd799439011@service.pipeshub.internal"
@@ -44552,11 +44553,9 @@ paths:
         The account is always a member and never an administrator, whoever
         creates it. It cannot sign in.
 
-        Reusing the name of a previously deleted service account restores that
-        record rather than failing: the address is uniquely indexed and the
-        graph node is keyed by it, so a second record would leave the name
-        permanently unusable. Every field is reset from this request, and the
-        account comes back enabled.
+        Reusing the name of a deleted service account creates a new account,
+        with a new `id` and an `email` of its own. It gets nothing the deleted
+        one had: no tokens, apps, shares, projects or collections.
       operationId: createServiceAccount
       security:
         - bearerAuth: []
@@ -44571,7 +44570,7 @@ paths:
               $ref: '#/components/schemas/ServiceAccountCreateRequest'
       responses:
         '201':
-          description: Service account created, or a deleted one of the same name restored
+          description: Service account created
           content:
             application/json:
               schema:

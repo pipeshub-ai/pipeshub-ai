@@ -31,7 +31,6 @@ import type { Tx } from '../uow';
 import type {
   DirectoryQuery,
   MemberSummaryDto,
-  RestoreServiceAccountInput,
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
@@ -1368,66 +1367,6 @@ export class PgUserRepository implements UserRepository, Importable {
   }
 
   // ---- service accounts
-  async restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
-  ): Promise<UserDto | null> {
-    const oid = oidOf(id);
-    if (oid === undefined) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
-      assertOrg(k, orgId);
-      assertServiceAccountRole('service', input.role);
-      const { rows } = await k.query<UserRow>(
-        `/* pipeshub:identity.service_restore */ UPDATE identity.users u SET full_name = $3, role = $4, is_disabled = true, is_deleted = false, restore_op_id = $5,
-            description = $6, deleted_by = NULL, deleted_at = NULL, purge = NULL, updated_at = $7
-          WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service' AND u.is_deleted AND u.purge->'requestedAt' IS NULL RETURNING ${COLS}`,
-        [
-          k.orgId,
-          oid,
-          stripNul(input.fullName, 'user', 'fullName'),
-          input.role,
-          input.restoreOpId,
-          input.description === undefined
-            ? null
-            : stripNul(input.description, 'user', 'description'),
-          new Date(),
-        ],
-      );
-      return rows[0] ? dto(rows[0]) : null;
-    });
-  }
-
-  async abortServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<void> {
-    const oid = oidOf(id);
-    if (oid === undefined) return;
-    await inUnit(undefined, { write: true }, (k) =>
-      k.query(
-        '/* pipeshub:identity.service_restore_abort */ UPDATE identity.users u SET is_deleted = true, restore_op_id = NULL, updated_at = $4 WHERE u.org_id = $1 AND u.id = $2::text AND u.restore_op_id = $3',
-        [k.orgId, oid, restoreOpId, new Date()],
-      ),
-    );
-  }
-
-  async finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null> {
-    const oid = oidOf(id);
-    if (oid === undefined) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
-      const { rows } = await k.query<UserRow>(
-        `/* pipeshub:identity.service_restore_finish */ UPDATE identity.users u SET is_disabled = false, restore_op_id = NULL, updated_at = $4
-          WHERE u.org_id = $1 AND u.id = $2::text AND u.restore_op_id = $3 AND NOT u.is_deleted RETURNING ${COLS}`,
-        [k.orgId, oid, restoreOpId, new Date()],
-      );
-      return rows[0] ? dto(rows[0]) : null;
-    });
-  }
-
   async enableServiceAccount(orgId: string, id: string): Promise<boolean> {
     const oid = oidOf(id);
     if (oid === undefined) return false;

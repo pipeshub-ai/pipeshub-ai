@@ -46,11 +46,9 @@ export interface User extends Document, Address {
    */
   isDisabled?: boolean;
   /**
-   * Set while a deleted service account is being brought back, and cleared
-   * when that finishes either way. It exists so the step that undoes a failed
-   * restore can tell its own attempt from a later one: without it, a restore
-   * that failed slowly could mark an account deleted that somebody had since
-   * deleted, recreated and restored again.
+   * Marks a service account an earlier version was still bringing back when it
+   * stopped. Nothing sets it now; an account that carries it stays unusable,
+   * because its old tokens may not have been revoked.
    */
   restoreOpId?: string;
   /** Org privilege: admin | member (replaces membership in type=admin UserGroup) */
