@@ -98,7 +98,13 @@ def _graph(*, access: bool = True, status: str = OFF, typed: Any = None) -> Magi
     graph.config_service = None
     records = InMemoryRecordAccess().user("user-1", "org-1")
     (records.readable("user-1", "org-1", PR_ID) if access else records).serve(graph)
-    graph.get_document = AsyncMock(return_value=_doc(status))
+    # The record, and its app (the link rule reads the app's type from the store).
+    def _document(*a: Any, **k: Any) -> dict | None:  # noqa: ANN401
+        if k.get("collection", a[1] if len(a) > 1 else None) != "apps":
+            return _doc(status)
+        # Only the record's own app answers.
+        return {"_key": "gh-1", "type": "GitHub"} if k.get("document_key", a[0] if a else None) == "gh-1" else None
+    graph.get_document = AsyncMock(side_effect=_document)
     graph.get_record_by_id = AsyncMock(return_value=typed)
     return graph
 

@@ -7429,7 +7429,9 @@
         "pastDue": "L'ultimo pagamento non è riuscito. Aggiorna la carta in Gestisci abbonamento per mantenere la licenza.",
         "revoked": "Questo abbonamento è stato revocato. La chiave qui continua a funzionare fino alla scadenza, poi per il suo periodo di tolleranza.",
         "changeSeats": "Modifica postazioni",
-        "seatsChanged": "Postazioni modificate. La nuova chiave è installata.",
+        "seatsChanged": "Postazioni modificate.",
+        "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
+        "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
         "manageSubscription": "Gestisci abbonamento",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {
@@ -10901,7 +10903,8 @@
         "notAttachment": "Questi file sono nella cartella della sandbox per l'uso da parte del codice. Non sono allegati al prossimo messaggio.",
         "tooLarge": "Troppo grande: fino a 100 MiB per file, 512 MiB per caricamento e 2 GiB nell'area di lavoro.",
         "refusedPath": "Questi file non possono andare lì: un nome che alcuni computer non possono usare (come CON o uno che termina con un punto), la cartella delle impostazioni di un motore o un percorso che esce dall'area di lavoro.",
-        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova."
+        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova.",
+        "ownerChanging": "L'area di lavoro di questa chat è in preparazione per te come nuovo proprietario; i file del proprietario precedente non saranno presenti. Attendi qualche minuto, poi riprova. Se dopo un'ora non funziona ancora, chiedi a chi gestisce PipesHub per la tua organizzazione di controllare."
       },
       "engine": {
         "heading": "Motore di programmazione per questa chat",

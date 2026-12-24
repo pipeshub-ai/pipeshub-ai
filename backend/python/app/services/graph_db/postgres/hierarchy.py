@@ -865,7 +865,7 @@ class HubMixin(PgBase):
                              "origin": "COLLECTION" if kb else "CONNECTOR", "connector": a.get("type"), "connectorId": a["id"], "recordType": None, "recordGroupType": None,
                              "indexingStatus": None, "reason": None, "uploadedBy": None, "createdAt": _kh_date(a, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
                              "updatedAt": _kh_date(a, "sourceLastModifiedTimestamp", "updatedAtTimestamp"), "sizeInBytes": None, "mimeType": None, "extension": None,
-                             "webUrl": f"/app/{a['id']}", "sharingStatus": "personal" if mine else "shared" if kb else a.get("scope") or "personal",
+                             "webUrl": f"/app/{a['id']}", "hideWeburl": None, "sharingStatus": "personal" if mine else "shared" if kb else a.get("scope") or "personal",
                              "isInternal": bool(a.get("isInternal")), "isPlaceholder": False,
                              "hasChildren": a["id"] in filled if kb else (a.get("type") is not None and not names_only), "userRole": None})
             return rows

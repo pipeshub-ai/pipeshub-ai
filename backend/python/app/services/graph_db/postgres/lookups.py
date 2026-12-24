@@ -690,7 +690,7 @@ class LookupsMixin(PgBase):
             for r in rows:
                 d = _doc(r["doc"])
                 items.append({"id": r["id"], "name": d.get("recordName"), "recordType": d.get("recordType"), "connectorName": d.get("connectorName"),
-                              "webUrl": shown_weburl(d), "relationshipType": r["rt"], "hasChildren": bool(r["has_children"]),
+                              "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "relationshipType": r["rt"], "hasChildren": bool(r["has_children"]),
                               "indexingStatus": d.get("indexingStatus"), "userRole": None})
             if not items:
                 return []

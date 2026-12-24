@@ -7317,7 +7317,9 @@
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
         "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
-        "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
+        "seatsChanged": "Plätze geändert.",
+        "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
+        "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
@@ -10698,7 +10700,8 @@
         "notAttachment": "Diese Dateien liegen im Ordner der Sandbox, damit Code sie nutzen kann. Sie werden Ihrer nächsten Nachricht nicht angehängt.",
         "tooLarge": "Zu groß: höchstens 100 MiB pro Datei, 512 MiB pro Upload und 2 GiB im Arbeitsbereich.",
         "refusedPath": "Diese Dateien können dort nicht hin: ein Name, den manche Computer nicht zulassen (etwa CON oder ein Name mit Punkt am Ende), ein Einstellungsordner einer Engine oder ein Pfad außerhalb des Arbeitsbereichs.",
-        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut."
+        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut.",
+        "ownerChanging": "Der Arbeitsbereich dieses Chats wird für Sie als neuen Eigentümer eingerichtet; die Dateien des vorherigen Eigentümers sind darin nicht enthalten. Warten Sie einige Minuten und versuchen Sie es dann erneut. Wenn es nach einer Stunde noch immer fehlschlägt, bitten Sie die Person, die PipesHub für Ihre Organisation betreibt, es zu prüfen."
       },
       "engine": {
         "heading": "Coding-Engine für diesen Chat",
