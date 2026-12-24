@@ -324,6 +324,31 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
 
+      it('a question that names who asked it is registered under whoever edited it, and goes back with its text', async () => {
+        const w = world();
+        const asker = fx.newId();
+        await w.as(async () => {
+          const s = await open(w);
+          await repo.appendMessages(s, w.org, [{ ...q('where do I live?'), authorUserId: asker } as NewMessage]);
+          const asked = async () => (await messagesOf(w, s)).at(-1)!;
+          const { _id: id } = await asked();
+          const authorOf = async () =>
+            (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === id)?.authorId;
+          await sync(w, s);
+          expect(await authorOf()).to.equal(asker);
+          for (const [text, saidBy, author] of [
+            ['my own question', w.user, w.user],
+            ['where do I live?', null, asker],
+          ] as const) {
+            await repo.updateUserQueryContent(id, w.org, s, text, undefined, undefined, saidBy);
+            await sync(w, s, [id]);
+            expect(await authorOf()).to.equal(author);
+          }
+          // Who may read the question goes by the row, which the edit leaves as it was.
+          expect((await asked()).authorUserId).to.equal(asker);
+        });
+      });
+
       it('a copy made before copies said whose they are is not registered, and an entry it had goes', async () => {
         const w = world();
         await w.as(async () => {
