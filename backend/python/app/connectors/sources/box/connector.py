@@ -43,6 +43,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     replace_action_item,
 )
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -653,8 +654,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     # _sync_users sets it at the start of every run; before any run there's no evidence of a gap.
     _user_list_complete: bool = True
     # Box answered the app itself with a 401 after a new token, so nothing else this run can be read. Set wherever a
-    # failure is recorded; each run stops at its next step and tells the admin once.
+    # failure is recorded; each run stops at its next step, tells the admin once, and fails (``run_sync``).
     _sign_in_refused: bool = False
+    _told_to_reconnect: bool = False
     # Box refused the stored stream position in this run's incremental read: a walk follows in the same run.
     _stream_gap: bool = False
     _walk_reasons: frozenset = frozenset()
@@ -1084,7 +1086,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     def _start_run(self) -> None:
         """What a run learned about Box's answers is its own. The platform keeps one connector across runs (unless an
         external executor runs each sync), so it is cleared at every run's start."""
-        self._sign_in_refused = False
+        self._sign_in_refused, self._told_to_reconnect = False, False
         # Coverage is the full path's to set: a run that does not take it (an incremental run, a platform full sync
         # whose preparation failed and so kept the cursor) never reads complete from an earlier run's values.
         self._walk_covered, self._place_unknown = False, False
@@ -1112,7 +1114,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """True, after the one reconnect notice, once Box has refused the app's sign-in in this run."""
         if not self._sign_in_refused:
             return False
-        await self._tell_to_reconnect()
+        if not self._told_to_reconnect:
+            self._told_to_reconnect = True
+            await self._tell_to_reconnect()
         return True
 
     async def _tell_to_reconnect(self) -> None:
@@ -3966,6 +3970,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     async def run_sync(self) -> None:
         """
         Smart Sync: Decides between Full vs. Incremental based on cursor state.
+        Raises ReconnectRequiredError, after the run's cleanup, when Box refused the app's sign-in: the steps only
+        stop, and a run that returns is stored as one that did not fail.
         """
         async with self._one_sync_at_a_time(), self._governed_run():
             ended = False
@@ -3975,6 +3981,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             finally:
                 await self._place_what_the_run_could_not_vouch_for(ended=ended)
                 await self._withhold_content_hidden_this_run()
+            # Also sends the notice for a refusal met after the last step that checks for one.
+            if await self._stopped_by_refused_sign_in():
+                raise ReconnectRequiredError(_SIGN_IN_REFUSED)
 
     async def _place_what_the_run_could_not_vouch_for(self, *, ended: bool) -> None:
         """Once nothing more of the run is read:
