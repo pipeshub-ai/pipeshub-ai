@@ -11552,7 +11552,8 @@ components:
         none, or the blob store says the mapped document no longer exists).
         That is a `200`, not an error status. When the store fails while
         loading the content of such a read (a read error, not an empty
-        answer), the read answers `502` instead. A thread read
+        answer), the read answers `503`
+        with `Retry-After` instead. A thread read
         (`mode=thread`) answers neither way: every record of the thread
         whose content cannot be loaded, the requested record as well as a
         reply, is left out and its id is listed in `unreadableRecordIds` of
@@ -72928,8 +72929,8 @@ paths:
 
         With no query parameters the record is returned up to 140,000
         characters (a longer one is cut and marked `truncated`), which for a
-        pull request with its diffs or a long document is a large response. Pass any of `maxChars`, `startBlock`, `query`
-        or `mode` for a budgeted read instead: the response stays within
+        pull request with its diffs or a long document is a large response. Pass any of `maxChars`, `startBlock`, `startRecord`,
+        `query`, `mode` or `extract` for a budgeted read instead: the response stays within
         `maxChars` and says how to continue (`nextStartBlock`, or
         `nextStartRecord` for a thread). `query` makes a record too large for
         the budget show its most relevant blocks first, with the skipped
@@ -73051,7 +73052,7 @@ paths:
             indexed record with no stored content to return, `content` is the
             literal `No record found`. Neither is an error status. When the
             store fails while loading the content of such a read, the read
-            answers `502`. A thread read (`mode=thread`) instead leaves out
+            answers `503` with `Retry-After`. A thread read (`mode=thread`) instead leaves out
             each record whose content cannot be loaded, the requested record
             as well as a reply, and lists its id in `unreadableRecordIds`,
             still with a `200`. An id that does not exist, a record in the
@@ -73097,15 +73098,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '502':
-          description: |
-            The store failed to load the record's content (a graph or blob read
-            failed), for a whole-record read and a budgeted one. It is not a
-            claim that the record is missing: retrying may work.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error while fetching record content.
@@ -73116,7 +73108,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused. Also sent, with `Retry-After` (5 seconds), when a
+            read, budgeted or not, could not check access, or when a whole-record or budgeted read in record mode
+            failed in a store while loading the content; the record may well exist, so retry rather than treat it as
+            missing. In thread mode a record whose content could not be loaded is listed in `unreadableRecordIds`
+            instead.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -73231,14 +73233,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '502':
-          description: |
-            The store failed while reading the record's blocks. It is not a
-            claim that the block or the record is missing: retrying may work.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error while reading the block.
           content:
@@ -73246,7 +73240,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The access check could not be made, or the query service is unavailable.
+          description: |
+            The access check could not be made, a store failed while reading the record, or the query service is
+            unavailable. Retry after the `Retry-After` header's seconds when it is set.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
