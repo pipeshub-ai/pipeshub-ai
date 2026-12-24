@@ -1,6 +1,6 @@
 """tsconfig.json / jsconfig.json `baseUrl` and `paths`, so `@/lib/http` resolves the way the compiler does.
 
-A config's settings come from its stored JSON parse (``RecordFacts.structured_fields``), merged with the
+A config's settings come from its stored JSON parse, or its stored lines (``RecordFacts.data_fields``), merged with the
 configs it ``extends``. The tsconfig.json (else jsconfig.json) nearest above a file applies to it. One
 that could not be read holds its folder with no settings, so its files keep the fallback rules.
 """

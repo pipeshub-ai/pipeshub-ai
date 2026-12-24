@@ -3911,14 +3911,16 @@ async def _load_facts(
 
 
 async def _load_ts_configs(source: CodeFactsSource | None, org_id: str, paths: dict[str, str]) -> TsConfigs:
-    """The repo's tsconfig/jsconfig settings, read from their stored JSON parse."""
+    """The repo's tsconfig/jsconfig settings, read from their stored JSON parse or, for a repository connector, their
+    stored lines."""
     configs = {record_id: path for record_id, path in paths.items() if is_ts_config(path)}
     if source is None or not configs:
         return TsConfigs({})
     loaded = await source.load(org_id, set(configs))
-    # No blob (the JSON did not parse) or no fields in it: unread.
-    return TsConfigs({path: (loaded[record_id].structured_fields or None) if record_id in loaded else None
-                      for record_id, path in configs.items()})
+    # No blob (the JSON did not parse) or no fields in it: unread. Reading stored lines parses JSON: off the loop.
+    fields = await _off_loop(lambda: {path: (loaded[record_id].data_fields() or None) if record_id in loaded else None
+                                      for record_id, path in configs.items()})
+    return TsConfigs(fields)
 
 
 def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched: set[str],

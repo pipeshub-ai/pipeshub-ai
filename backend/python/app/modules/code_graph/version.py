@@ -71,7 +71,9 @@ PARSER_VERSION = "2026.12.13"
 # class-body code (field values, decorators) reads the class's own earlier definitions first.
 # A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
 # A Python property read or assignment calls its getter or setter.
-EDGE_RULES_VERSION = "2026.12.12"
+# 2026.12.24: a repository connector's tsconfig/jsconfig is read from its stored lines (its `paths` and `baseUrl`
+# apply).
+EDGE_RULES_VERSION = "2026.12.24"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
 # groups' content hashes only, so a bump re-indexes each class while unchanged blocks keep their vectors.
