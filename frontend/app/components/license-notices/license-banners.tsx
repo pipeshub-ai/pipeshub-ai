@@ -10,10 +10,12 @@ import { daysUntil, formatDay, reminderStep, useLicenseNotice, type ConnectorNot
 
 const LICENSE_PAGE = '/workspace/license/';
 const DISMISSED_KEY = 'pipeshub.license.graceReminderDismissed';
+/** Holds the seat count the "all seats in use" banner was dismissed at: it comes back when the seats change. */
+const SEATS_FULL_DISMISSED_KEY = 'pipeshub.license.seatsFullDismissed';
 
-const readDismissed = (): string | null => {
+const readDismissed = (key: string): string | null => {
   try {
-    return window.localStorage.getItem(DISMISSED_KEY);
+    return window.localStorage.getItem(key);
   } catch {
     return null;
   }
@@ -62,14 +64,15 @@ function syncWord(t: (key: string) => string, status: string | null): string {
 
 /**
  * The license notices above every page, each only when it applies: a development key (everyone),
- * the upgrade grace countdown, limited connectors and users over the seats (admins), and restoring access (admins, and
+ * the upgrade grace countdown, limited connectors, and all seats in use or users over them (admins), and restoring access (admins, and
  * members whose results are short of a connector someone else created).
  */
 export function LicenseBanners() {
   const { t, i18n } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const notice = useLicenseNotice();
-  const [dismissed, setDismissed] = useState(readDismissed);
+  const [dismissed, setDismissed] = useState(() => readDismissed(DISMISSED_KEY));
+  const [fullDismissed, setFullDismissed] = useState(() => readDismissed(SEATS_FULL_DISMISSED_KEY));
   if (!notice) return null;
 
   // The upgrade grace's end, or else the end of the key in force when permission sync stops with it.
@@ -84,12 +87,15 @@ export function LicenseBanners() {
   const { limited, restoring, items } = notice.connectors;
   const restoringItems: ConnectorNotice[] = (items ?? []).filter((c) => c.state === 'restoring');
 
-  const dismissGrace = () => {
+  const remember = (key: string, value: string) => {
     try {
-      window.localStorage.setItem(DISMISSED_KEY, reminder);
+      window.localStorage.setItem(key, value);
     } catch {
       // Not remembered: it shows again on the next page load.
     }
+  };
+  const dismissGrace = () => {
+    if (reminder) remember(DISMISSED_KEY, reminder);
     setDismissed(reminder);
   };
 
@@ -151,6 +157,20 @@ export function LicenseBanners() {
           {seats.refusing
             ? t('licenseNotices.seatsRefusing')
             : t('licenseNotices.seatsOver', { used: seats.used, seats: seats.seats, date: day(seats.refuseFrom ?? '') })}{' '}
+          <LicensePageLink>{t('licenseNotices.openLicensePage')}</LicensePageLink>
+        </Text>
+      </Banner>,
+    );
+  }
+  if (isAdmin && seats && seats.used === seats.seats && fullDismissed !== String(seats.seats)) {
+    const dismissFull = () => {
+      remember(SEATS_FULL_DISMISSED_KEY, String(seats.seats));
+      setFullDismissed(String(seats.seats));
+    };
+    banners.push(
+      <Banner key="seatsFull" color="amber" icon="group" onDismiss={dismissFull}>
+        <Text size="2">
+          {t('licenseNotices.seatsFull', { seats: seats.seats })}{' '}
           <LicensePageLink>{t('licenseNotices.openLicensePage')}</LicensePageLink>
         </Text>
       </Banner>,

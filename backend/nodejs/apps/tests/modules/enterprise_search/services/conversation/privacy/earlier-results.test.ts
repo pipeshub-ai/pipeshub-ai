@@ -96,6 +96,47 @@ describe("someone else's later run, in a build whose answers carry no label", ()
       expect(await historyFor(CAROL, withList(less)), JSON.stringify(less)).to.deep.equal(['The public Charlie plan lists three themes.', '', ''])
   })
 
+  const whole = { recordIds: ['rec-1'], complete: true }
+  const LABEL = { complete: true, sources: [] }
+  /** Rows whose lists are whole, and that a memory reached: said on either list, or by the label itself. */
+  const reached: Array<[string, Record<string, unknown>]> = [
+    ['its run was given one', { sourcesGiven: whole, sourcesRead: { ...whole, memories: true } }],
+    ['the run of an answer it was given was', { sourcesGiven: { ...whole, memories: true }, sourcesRead: whole }],
+    ['its label, read with it, cannot be read', { sourcesGiven: whole, sourcesRead: whole, label: {} }],
+    ['its label, read with it, names one', { sourcesGiven: whole, sourcesRead: whole, label: { ...LABEL, memories: ['m-1'] } }],
+  ]
+  const marked = (more: Record<string, unknown>): Row[] => chat().map((row) => (row.earlierResults === true ? { ...row, ...more } : row))
+
+  for (const [why, more] of reached) {
+    it(`is given none of one with whole lists that a memory reached, nor of what follows it: ${why}`, async () => {
+      expect(await historyFor(CAROL, marked(more))).to.deep.equal(['The public Charlie plan lists three themes.', '', ''])
+      expect(await historyFor(DANA, marked(more)), 'her own').to.deep.equal(['The public Charlie plan lists three themes.', 'Alpha budget 4.2M.', 'That is all I found.'])
+    })
+  }
+
+  it('is given one no memory reached, whether its label is whole or not', async () => {
+    for (const complete of [true, false])
+      expect(await historyFor(CAROL, marked({ sourcesGiven: whole, sourcesRead: whole, label: { ...LABEL, complete } }))).to.include('Alpha budget 4.2M.')
+  })
+
+  it("the reader's view hides them the same way, in the same words as any other", async () => {
+    for (const [why, more] of reached) {
+      const rows = marked(more)
+      const read = async (who: string) => {
+        const { rows: shown } = await readerView({ userId: who, orgId: ORG, member: true }, room, rows, {
+          deps: { ...world(rows).deps, labelRule: async () => false, rowsUpTo: async () => [] },
+          member: true,
+          perRecordView: async <M extends object>(asked: M[]): Promise<M[]> => asked,
+        })
+        return (shown as Row[]).filter((r) => r.messageType === 'bot_response')
+      }
+      const carols = await read(CAROL)
+      expect(carols.map((r) => (r.answerHidden as { reason?: string } | undefined)?.reason), why).to.deep.equal([undefined, 'sources_not_known', 'no_access'])
+      expect(JSON.stringify(carols), why).to.not.include('4.2M')
+      expect((await read(DANA)).map((r) => r.answerHidden), why).to.deep.equal([undefined, undefined, undefined])
+    }
+  })
+
   it('her own next run is given them all', async () => {
     expect(await historyFor(DANA, chat())).to.deep.equal([
       'The public Charlie plan lists three themes.',
