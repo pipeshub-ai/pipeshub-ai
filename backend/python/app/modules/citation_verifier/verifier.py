@@ -103,6 +103,10 @@ class RecordSource(Protocol):
         ...
 
 
+# Node's `VerificationBasis` of a citation with no row: what a check started from when its caller read none.
+NO_ROW: Mapping[str, Any] = {"version": 0, "status": "unverified", "verifiedRevision": None, "lastVerifiedAt": None}
+
+
 @dataclass(frozen=True)
 class Verification:
     citation_id: str
@@ -110,15 +114,19 @@ class Verification:
     verified_revision: str | None
     checks: tuple[tuple[str, bool], ...]
     policy_mode: str
+    # The row the caller read before the check (the citation's `verificationBasis`), handed back unchanged: Node writes
+    # the result only on that row, so a newer check's result that landed meanwhile is never replaced.
+    basis: Mapping[str, Any] = field(default_factory=lambda: NO_ROW)
 
     def as_result(self) -> dict[str, Any]:
-        """The `CitationVerificationResult` the row's writer takes."""
+        """The `CheckedCitationResult` the row's recorder takes."""
         return {
             "citationId": self.citation_id,
             "status": self.status,
             "verifiedRevision": self.verified_revision,
             "checks": [{"step": step, "passed": passed} for step, passed in self.checks],
             "policy": {"mode": self.policy_mode, "maxAgeMs": None},
+            "basis": dict(self.basis),
         }
 
 
@@ -304,9 +312,10 @@ async def _verify(citation: Mapping[str, Any], reads: _Reads, revision: Callable
     record_id: str = citation["recordId"]
     mode = POLICY_BY_KIND[kind]
     checks: list[tuple[str, bool]] = []
+    basis = citation.get("verificationBasis") or NO_ROW
 
     def result(status: str, rev: str | None = None) -> Verification:
-        return Verification(citation_id, status, rev, tuple(checks), mode)
+        return Verification(citation_id, status, rev, tuple(checks), mode, basis)
 
     try:
         state = await reads.state(record_id)
@@ -380,6 +389,11 @@ def malformed(citation: object) -> str | None:
         return "record_id"
     if any(citation.get(key) is not None and not isinstance(citation.get(key), str) for key in _REFERENCES):
         return "reference"
+    basis = citation.get("verificationBasis")
+    if basis is not None and (
+        not isinstance(basis, Mapping) or type(basis.get("version")) is not int or basis["version"] < 0
+    ):
+        return "basis"
     quote = citation.get("quote")
     if quote is not None and (
         not isinstance(quote, Mapping)
@@ -414,7 +428,8 @@ async def verify_citations(
             logger.warning("citation_verify.citation_malformed", extra={"reason": reason})
             continue
         logger.warning("citation_verify.citation_malformed", extra={"reason": reason, "citation_id": citation_id})
-        results[i] = Verification(citation_id, UNVERIFIABLE, None, (), "on_event")
+        basis = (reason != "basis" and citation.get("verificationBasis")) or NO_ROW
+        results[i] = Verification(citation_id, UNVERIFIABLE, None, (), "on_event", basis)
     gate = asyncio.Semaphore(READ_CONCURRENCY)
 
     async def check(record_id: str, cited: list[tuple[int, Mapping[str, Any]]]) -> None:
@@ -437,6 +452,7 @@ __all__ = [
     "CHECKED_KINDS",
     "EMPTY",
     "MIN_CONTEXT_FREE_QUOTE",
+    "NO_ROW",
     "PENDING",
     "READY",
     "STATUSES",

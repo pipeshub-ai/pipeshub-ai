@@ -2,10 +2,12 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { Logger } from '../../../../src/libs/services/logger.service';
-import type {
-  CitationVerification,
-  CitationVerificationResult,
-  CitationVerificationWriter,
+import {
+  basisOf,
+  unverified,
+  type CheckedCitationResult,
+  type CitationVerification,
+  type CitationVerificationWriter,
 } from '../../../../src/libs/repositories/citation-verification';
 import {
   MAX_WRITE_ATTEMPTS,
@@ -14,12 +16,13 @@ import {
 
 const ORG = '65f0c0ffee0000000000abcd';
 
-const result: CitationVerificationResult = {
+const result: CheckedCitationResult = {
   citationId: 'c1',
   status: 'changed',
   verifiedRevision: 'etag-2',
   checks: [{ step: 'quote', passed: false }],
   policy: { mode: 'on_event', maxAgeMs: null },
+  basis: basisOf(unverified('c1', 'on_event')),
 };
 
 describe('CIT-3: recording the verifier results', () => {
@@ -62,9 +65,46 @@ describe('CIT-3: recording the verifier results', () => {
         return false;
       },
     };
-    const slower = { ...result, verifiedRevision: null };
+    const slower = { ...result, verifiedRevision: null, basis: basisOf(reads.shift()!) };
     expect(await recordVerificationResults(ORG, [slower], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
     expect(writes).to.equal(1);
+  });
+
+  it('of two decisions racing, the one whose check started from an older row never replaces the newer', async () => {
+    // A store that writes only on the version it is given, as the Mongo and PostgreSQL writers do.
+    let row = unverified('c1', 'on_event');
+    const writer: CitationVerificationWriter = {
+      getVerifications: async () => new Map(row.version ? [['c1', row]] : []),
+      recordVerification: async (_o, r, read) => {
+        if (read.version !== row.version || read.verifiedRevision !== row.verifiedRevision) return false;
+        row = { ...row, ...r, lastVerifiedAt: new Date(), lastAttemptAt: new Date(), lastAttemptStatus: r.status, version: row.version + 1 };
+        return true;
+      },
+    };
+    // Both checks read the empty row; the later one (the source now says it) answers first.
+    const started = basisOf(row);
+    const newer: CheckedCitationResult = { ...result, status: 'verified', verifiedRevision: 'etag-3', basis: started };
+    const older: CheckedCitationResult = { ...result, status: 'changed', verifiedRevision: 'etag-2', basis: started };
+    expect(await recordVerificationResults(ORG, [newer], writer)).to.deep.equal({ written: 1, dropped: 0, failed: 0 });
+    expect(await recordVerificationResults(ORG, [older], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect([row.status, row.verifiedRevision, row.version]).to.deep.equal(['verified', 'etag-3', 1]);
+  });
+
+  it('a decisive result still lands when only a failed read moved the row since its check started', async () => {
+    let row = unverified('c1', 'on_event');
+    const writer: CitationVerificationWriter = {
+      getVerifications: async () => new Map(row.version ? [['c1', row]] : []),
+      recordVerification: async (_o, r, read) => {
+        if (read.version !== row.version) return false;
+        row = { ...row, status: r.status, verifiedRevision: r.verifiedRevision, version: row.version + 1 };
+        return true;
+      },
+    };
+    const started = basisOf(row);
+    // Another check's failed read: only the attempt fields and the version move.
+    row = { ...row, lastAttemptStatus: 'unreachable', lastAttemptAt: new Date(), version: 1 };
+    expect(await recordVerificationResults(ORG, [{ ...result, basis: started }], writer)).to.deep.equal({ written: 1, dropped: 0, failed: 0 });
+    expect([row.status, row.version]).to.deep.equal(['changed', 2]);
   });
 
   it('a write the store refuses costs no other result its write; the failure is counted and logged once, without its text', async () => {

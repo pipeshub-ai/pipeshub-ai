@@ -6,7 +6,9 @@
  */
 import { expect } from 'chai';
 import {
+  basisOf,
   unverified,
+  type CheckedCitationResult,
   type CitationVerification,
   type CitationVerificationResult,
   type CitationVerificationWriter,
@@ -176,6 +178,11 @@ export function describeCitationVerificationContract(
     };
   };
   const failedAttempt = (id: string) => result(id, { status: 'unreachable', verifiedRevision: null, checks: [] });
+  /** `r` as the verifier answers it, checked against the row as it is now. */
+  const checked = async (r: CitationVerificationResult): Promise<CheckedCitationResult> => ({
+    ...r,
+    basis: basisOf((await read(org, r.citationId)) ?? none(r.citationId)),
+  });
 
   it("CIT-3: a decisive result that lost to another check's failed read is read again and written", async () => {
     // with a row, and with none (the other check's first attempt creates it)
@@ -186,7 +193,7 @@ export function describeCitationVerificationContract(
         const row = (await read(org, id)) ?? none(id);
         expect(await store.recordVerification(org, failedAttempt(id), row)).to.equal(true);
       });
-      expect(await recordVerificationResults(org, [changed], writer)).to.deep.equal({ written: 1, dropped: 0, failed: 0 });
+      expect(await recordVerificationResults(org, [await checked(changed)], writer)).to.deep.equal({ written: 1, dropped: 0, failed: 0 });
       const row = (await read(org, id))!;
       expect(resultOf(row)).to.deep.equal(changed);
       expect(row.lastAttemptStatus).to.equal('changed');
@@ -198,7 +205,7 @@ export function describeCitationVerificationContract(
     const theirs = result('c1', { status: 'moved', verifiedRevision: 'etag-"4"' });
     const writer = interleaved(async () => store.recordVerification(org, theirs, (await read(org, 'c1'))!));
     const mine = result('c1', { status: 'changed', verifiedRevision: 'etag-"3"' });
-    expect(await recordVerificationResults(org, [mine], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect(await recordVerificationResults(org, [await checked(mine)], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
     expect(resultOf(await read(org, 'c1'))).to.deep.equal(theirs);
   });
 
@@ -207,7 +214,7 @@ export function describeCitationVerificationContract(
     const theirs = result('c1', { status: 'changed', verifiedRevision: 'etag-"9"' });
     const writer = interleaved(async () => store.recordVerification(org, theirs, (await read(org, 'c1'))!));
     const mine = result('c1', { status: 'changed', verifiedRevision: 'etag-"1"' });
-    expect(await recordVerificationResults(org, [mine], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect(await recordVerificationResults(org, [await checked(mine)], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
     expect(resultOf(await read(org, 'c1'))).to.deep.equal(theirs);
   });
 
@@ -219,14 +226,24 @@ export function describeCitationVerificationContract(
     const theirs = result('c1', { verifiedRevision: null, checks: [{ step: 'quote', passed: true }] });
     const writer = interleaved(async () => store.recordVerification(org, theirs, (await read(org, 'c1'))!));
     const mine = result('c1', { status: 'changed', verifiedRevision: null });
-    expect(await recordVerificationResults(org, [mine], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect(await recordVerificationResults(org, [await checked(mine)], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect(resultOf(await read(org, 'c1'))).to.deep.equal(theirs);
+  });
+
+  it("CIT-3: a result whose check started before another check's result landed is dropped, even when it arrives after", async () => {
+    expect(await store.recordVerification(org, result('c1'), none('c1'))).to.equal(true);
+    const mine = await checked(result('c1', { status: 'changed', verifiedRevision: 'etag-"3"' }));
+    // Another check started later, answered first, and recorded its result before mine reached the recorder.
+    const theirs = result('c1', { status: 'moved', verifiedRevision: 'etag-"4"' });
+    expect(await store.recordVerification(org, theirs, (await read(org, 'c1'))!)).to.equal(true);
+    expect(await recordVerificationResults(org, [mine], store)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
     expect(resultOf(await read(org, 'c1'))).to.deep.equal(theirs);
   });
 
   it('CIT-3: a failed read that lost is not written again', async () => {
     expect(await store.recordVerification(org, result('c1'), none('c1'))).to.equal(true);
     const writer = interleaved(async () => store.recordVerification(org, failedAttempt('c1'), (await read(org, 'c1'))!));
-    expect(await recordVerificationResults(org, [failedAttempt('c1')], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
+    expect(await recordVerificationResults(org, [await checked(failedAttempt('c1'))], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
     expect((await read(org, 'c1'))!.version).to.equal(2);
   });
 

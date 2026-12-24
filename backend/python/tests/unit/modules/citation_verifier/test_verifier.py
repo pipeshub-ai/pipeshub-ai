@@ -395,7 +395,18 @@ class TestScope:
                 {"step": "revision", "passed": True},
             ],
             "policy": {"mode": "on_event", "maxAgeMs": None},
+            "basis": {"version": 0, "status": "unverified", "verifiedRevision": None, "lastVerifiedAt": None},
         }
+
+    async def test_the_result_carries_back_the_row_the_check_started_from(self) -> None:
+        """Node writes a result only on the row its caller read before the check: a newer check's result that landed
+        while this one ran is never replaced (`recordVerificationResults`)."""
+        source = FakeSource()
+        source.put("rec-1", [block("b1", LONG)])
+        basis = {"version": 3, "status": "changed", "verifiedRevision": "etag-1", "lastVerifiedAt": "2026-12-24T10:00:00.000Z"}
+        malformed_quote = cite(citationId="c2", quote="text", verificationBasis=basis)
+        results = await verify_citations([cite(verificationBasis=basis), malformed_quote], source, content)
+        assert [r.as_result()["basis"] for r in results] == [basis, basis]
 
 
 _NODE_TYPES = (
@@ -647,6 +658,9 @@ class TestOneCitationAtATime:
         ({"blockId": 3}, "reference"),
         ({"sourceKind": ["web"]}, "reference"),
         ({"externalRevisionId": {"etag": 1}}, "reference"),
+        ({"verificationBasis": "v3"}, "basis"),
+        ({"verificationBasis": {"version": "3"}}, "basis"),
+        ({"verificationBasis": {"version": True}}, "basis"),
     ])
     async def test_a_malformed_citation_is_unverifiable_alone(
         self, bad: dict, reason: str, caplog: pytest.LogCaptureFixture,

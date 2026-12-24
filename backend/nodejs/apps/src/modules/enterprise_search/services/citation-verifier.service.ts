@@ -1,9 +1,11 @@
 import {
+  basisOf,
   getCitationVerificationWriter,
   unverified,
+  type CheckedCitationResult,
   type CitationVerification,
-  type CitationVerificationResult,
   type CitationVerificationWriter,
+  type VerificationBasis,
 } from '../../../libs/repositories/citation-verification';
 import { Logger } from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
@@ -25,45 +27,39 @@ export interface RecordedResults {
  * Which recorded result a row holds. `lastVerifiedAt` is the store's time of that result and only a result moves it (a
  * failed read does not), so a re-check that recorded the same status and revision still reads as another result.
  */
-const decided = (row: CitationVerification): string =>
+const decided = (row: VerificationBasis): string =>
   JSON.stringify([
     row.status,
     row.verifiedRevision,
-    row.lastVerifiedAt?.getTime() ?? null,
+    row.lastVerifiedAt === null ? null : Date.parse(row.lastVerifiedAt),
   ]);
 
 /**
  * Records the verifier's results (MEM-V2-CIT-3; the checks run in the Python verifier, which has the graph and the
- * blocks). Each write lands only on the row as it was read. When it loses, the row is read again: if another check
+ * blocks). Each write lands only on the row the check started from (`basis`), never on one read when the answer
+ * arrives: a newer check's result may have landed in between. When it loses, the row is read again: if another check
  * moved only the attempt fields (an `unreachable`, which bumps the version), the decisive result is written again on the
  * new version; if another check recorded a result of its own, that result stands and this one is dropped.
  */
 export async function recordVerificationResults(
   orgId: string,
-  results: readonly CitationVerificationResult[],
+  results: readonly CheckedCitationResult[],
   writer: CitationVerificationWriter = getCitationVerificationWriter(),
 ): Promise<RecordedResults> {
-  const ids = results.map((r) => r.citationId);
-  const rows = await writer.getVerifications(orgId, ids);
-  const rowOf = (
-    map: Map<string, CitationVerification>,
-    r: CitationVerificationResult,
-  ): CitationVerification =>
-    map.get(r.citationId) ?? unverified(r.citationId, r.policy.mode);
-  const record = async (
-    result: CitationVerificationResult,
-  ): Promise<boolean> => {
-    const first = rowOf(rows, result);
-    let read = first;
+  const record = async (result: CheckedCitationResult): Promise<boolean> => {
+    const { basis, ...checked } = result;
+    let read: Pick<CitationVerification, 'version' | 'verifiedRevision'> =
+      basis;
     for (let attempt = 1; ; attempt += 1) {
-      if (await writer.recordVerification(orgId, result, read)) return true;
+      if (await writer.recordVerification(orgId, checked, read)) return true;
       if (result.status === 'unreachable' || attempt === MAX_WRITE_ATTEMPTS)
         return false;
-      read = rowOf(
-        await writer.getVerifications(orgId, [result.citationId]),
-        result,
-      );
-      if (decided(read) !== decided(first)) return false;
+      const now =
+        (await writer.getVerifications(orgId, [result.citationId])).get(
+          result.citationId,
+        ) ?? unverified(result.citationId, result.policy.mode);
+      if (decided(basisOf(now)) !== decided(basis)) return false;
+      read = now;
     }
   };
   let written = 0;
