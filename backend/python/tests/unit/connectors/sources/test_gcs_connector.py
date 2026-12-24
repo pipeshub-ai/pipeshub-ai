@@ -2240,11 +2240,11 @@ class TestGCSEmptyPathSegments:
         assert record.id != "other"
 
     async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, connector) -> None:
-        # An empty file has the MD5 every marker has; the folder record it matches is not its source.
+        # A marker stored before its revision was its key has the MD5 every empty file has.
         connector.scope = ConnectorScope.TEAM.value
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
         connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(
-            id="folder", external_record_id="bucket/a", mime_type=MimeTypes.FOLDER.value))
+            id="folder", external_record_id="bucket/a", is_file=False))
         connector._still_in_bucket = AsyncMock(return_value=False)
 
         record, _ = await connector._process_gcs_object(
@@ -2252,3 +2252,41 @@ class TestGCSEmptyPathSegments:
 
         assert record.id != "folder"
         assert "folder" not in connector._moved_record_ids
+
+    async def test_a_renamed_file_with_the_folder_content_type_keeps_its_record(self, connector) -> None:
+        # GCS keeps a file's own Content-Type, so a file can carry the folder MIME type.
+        connector.scope = ConnectorScope.TEAM.value
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(
+            id="old", external_record_id="bucket/old.txt", is_file=True, mime_type=MimeTypes.FOLDER.value))
+        connector._still_in_bucket = AsyncMock(return_value=False)
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "new.txt", "Size": 3, "Md5Hash": "m", "ContentType": MimeTypes.FOLDER.value,
+             "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert record.id == "old"
+
+    async def test_a_folder_marker_has_a_revision_no_file_content_can_match(self, connector) -> None:
+        # Every empty object has the same MD5: an empty file's move lookup would find the marker.
+        connector.scope = ConnectorScope.TEAM.value
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "a/b/", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert record.external_revision_id == "bucket/a/b/|"
+
+    async def test_a_folder_record_is_not_refreshed_from_an_object_of_its_name(self, connector) -> None:
+        # Read as a key, the marker "a/" stored as "bucket/a" names the file "a", which sync may exclude.
+        connector.data_entities_processor.reindex_existing_records = AsyncMock()
+        connector.data_entities_processor.on_new_records = AsyncMock()
+        connector.data_source = MagicMock()
+        connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+        folder = MagicMock(spec=FileRecord, external_record_id="bucket/a", is_file=False)
+        file = MagicMock(spec=FileRecord, external_record_id="bucket/notes", is_file=True)
+
+        await connector.reindex_records([folder, file])
+
+        assert [c.args[1] for c in connector._check_and_fetch_updated_record.await_args_list] == [file]
+        connector.data_entities_processor.reindex_existing_records.assert_awaited_once_with([file])

@@ -819,6 +819,16 @@ def marker_folder_path(key: str) -> str:
     return key[:-1] if key.endswith("/") else key
 
 
+def folder_marker_revision(bucket_name: str, key: str) -> str:
+    """The revision of a folder marker: its key, never its content.
+
+    Every empty object has the same ETag or MD5, so a content revision would let an empty
+    file's move or copy lookup find a marker's folder record, and a lookup that returns one
+    record could find the marker and miss the file. A file's revision never ends in "/|".
+    """
+    return f"{bucket_name}/{key.lstrip('/')}|"
+
+
 def folders_above(folder_path: str) -> list[str]:
     """The folders that hold the folder at ``folder_path``, outermost first ("a//b" -> ["a", "a/"])."""
     parts = folder_path.split("/")

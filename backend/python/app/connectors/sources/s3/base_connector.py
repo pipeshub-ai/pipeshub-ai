@@ -71,6 +71,7 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
+    folder_marker_revision,
     folder_record_name,
     folders_above,
     listed_record_ids,
@@ -1523,7 +1524,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             folder_path = marker_folder_path(normalized_key) if is_folder else ""
             external_record_id = f"{bucket_name}/{folder_path or normalized_key}"
             current_etag = obj.get("ETag", "").strip('"')
-            composite_revision = make_s3_composite_revision(bucket_name, normalized_key, current_etag or None)
+            composite_revision = (
+                folder_marker_revision(bucket_name, normalized_key) if is_folder
+                else make_s3_composite_revision(bucket_name, normalized_key, current_etag or None)
+            )
 
             existing_record = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, external_record_id
@@ -1553,12 +1557,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                 existing_record = await self.data_entities_processor.get_record_by_external_revision_id(
                     self.connector_id, composite_revision
                 )
-                if existing_record and (
-                    getattr(existing_record, "is_file", None) is False
-                    or existing_record.mime_type == MimeTypes.FOLDER.value
-                ):
-                    # A folder holds no content, so a file cannot have moved from one. A typed
-                    # record says so itself; a base record only by its folder MIME type.
+                if existing_record and getattr(existing_record, "is_file", None) is False:
+                    # A folder holds no content, so a file cannot have moved from one. A marker's
+                    # revision is its key, so this guards only records stored before it was.
                     existing_record = None
                 if existing_record and (
                     existing_record.id in self._moved_record_ids.get(bucket_name, {}) or await self._still_in_bucket(existing_record)
@@ -2064,9 +2065,12 @@ class S3CompatibleBaseConnector(BaseConnector):
             non_updated_records = []
 
             for record in record_results:
-                if isinstance(record.external_record_id, str) and record.external_record_id.endswith("/"):
-                    # The folder an empty key segment implies ("a/" for "a//b"); its id read
-                    # as a key is the marker of the folder above, which would rebuild it there.
+                if (isinstance(record, FileRecord) and not record.is_file) or (
+                    isinstance(record.external_record_id, str) and record.external_record_id.endswith("/")
+                ):
+                    # A folder has no content to refresh, and its id read as a key names another
+                    # object: a file of the marker's name for "a", the marker of the folder above
+                    # for the folder an empty key segment implies ("a/" for "a//b").
                     continue
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(

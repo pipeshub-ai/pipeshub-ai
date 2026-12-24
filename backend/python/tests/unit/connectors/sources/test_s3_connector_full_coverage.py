@@ -418,6 +418,34 @@ class TestS3EmptyPathSegments:
         processor.reindex_existing_records.assert_awaited_once_with([file])
 
     @pytest.mark.asyncio
+    async def test_a_folder_marker_has_a_revision_no_file_content_can_match(self, s3_connector) -> None:
+        # Every empty object has the same ETag: an empty file's move lookup would find the marker.
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(return_value=None)
+
+        record, _ = await s3_connector._process_s3_object({"Key": "a/b/", "ETag": '"e"', "Size": 0}, "bucket")
+
+        assert record.external_revision_id == "bucket/a/b/|"
+
+    @pytest.mark.asyncio
+    async def test_a_folder_record_is_not_refreshed_from_an_object_of_its_name(self, s3_connector) -> None:
+        # Read as a key, the marker "a/" stored as "bucket/a" names the file "a", which sync may exclude.
+        from app.models.entities import FileRecord
+
+        processor = s3_connector.data_entities_processor
+        processor.reindex_existing_records = AsyncMock()
+        processor.on_new_records = AsyncMock()
+        s3_connector.data_source = MagicMock()
+        s3_connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+        folder = MagicMock(spec=FileRecord, external_record_id="bucket/a", is_file=False)
+        file = MagicMock(spec=FileRecord, external_record_id="bucket/notes", is_file=True)
+
+        await s3_connector.reindex_records([folder, file])
+
+        assert [c.args[1] for c in s3_connector._check_and_fetch_updated_record.await_args_list] == [file]
+        processor.reindex_existing_records.assert_awaited_once_with([file])
+
+    @pytest.mark.asyncio
     async def test_a_folder_marker_is_never_taken_for_a_moved_record(self, s3_connector) -> None:
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -428,16 +456,12 @@ class TestS3EmptyPathSegments:
         processor.get_record_by_external_revision_id.assert_not_awaited()
         assert record.id != "other"
 
-    @pytest.mark.parametrize("folder", [
-        {"mime_type": MimeTypes.FOLDER.value},
-        {"is_file": False, "mime_type": MimeTypes.UNKNOWN.value},
-    ], ids=["base-record", "typed-record"])
-    async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, s3_connector, folder) -> None:
-        # An empty file has the ETag every marker has; the folder record it matches is not its source.
+    async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, s3_connector) -> None:
+        # A marker stored before its revision was its key has the ETag every empty file has.
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(return_value=None)
         processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(
-            id="folder", external_record_id="bucket/a", **folder))
+            id="folder", external_record_id="bucket/a", is_file=False))
         s3_connector._still_in_bucket = AsyncMock(return_value=False)
 
         record, _ = await s3_connector._process_s3_object({"Key": "c.txt", "ETag": '"e"', "Size": 0}, "bucket")
