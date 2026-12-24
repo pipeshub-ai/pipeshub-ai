@@ -3685,7 +3685,9 @@
         "backend/nodejs/apps/src/modules/agent-harness/ports/artifact-access.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/citations.ts",
         "backend/nodejs/apps/src/modules/enterprise_search/adapters/harness-artifact-copier.ts",
-        "backend/python/harness_core/testing/contracts/artifacts.py"
+        "backend/python/harness_core/testing/contracts/artifacts.py",
+        "backend/nodejs/apps/src/libs/repositories/citation-verification/*.ts",
+        "backend/nodejs/apps/src/modules/enterprise_search/schema/citation.verification.schema.ts"
       ],
       "tests": [
         "backend/python/tests/unit/harness/artifacts/**",
@@ -3712,7 +3714,9 @@
         "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.sec4-viewer-shaping.test.ts",
         "frontend/app/components/file-preview/renderers/__tests__/pdf-renderer.fit-width.test.tsx",
         "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
-        "backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py"
+        "backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py",
+        "backend/nodejs/apps/tests/stores/contract/citation-verification.contract.ts",
+        "backend/nodejs/apps/tests/libs/repositories/citation-verification-writers.test.ts"
       ]
     },
     {
