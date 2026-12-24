@@ -960,6 +960,26 @@ def test_the_commit_check_gets_no_pid_when_the_last_attempt_never_connected(monk
     assert cfg.attributes.get("upgrade_pid") is None
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_deadline_message_says_what_stays_by_the_path_the_upgrade_took(monkeypatch, installed):
+    """An installed database's upgrade is one transaction: rolled back. On an empty database each revision commits on its own: the one that
+    waited is named, the next after the heads the last commit left, and the ones before it stay."""
+    monkeypatch.setitem(migrate._path, "existing_install", installed)
+    cfg = _fake_clock_run(monkeypatch, [_connects_then_waits(101)], wait_s=3.0)
+    cfg.attributes["heads"] = ("kernel_0001",)                                 # what env.py keeps after each revision it applied
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    text = str(excinfo.value)
+    if installed:
+        assert "a lock the upgrade needs" in text and "runs as one transaction and was rolled back" in text, text
+    else:
+        waiting = re.search(r"a lock revision (\w+_\d{4}) needs", text)
+        assert waiting and waiting[1] != "kernel_0001" and f"those before {waiting[1]} stay applied" in text, text
+        assert "rolled back" not in text, text
+    env = (Path(lint.__file__).parent / "env.py").read_text()
+    assert '.attributes["heads"] = ' in env                                     # kept where each revision is recorded
+
+
 def test_the_migration_session_waits_for_a_lock_as_long_as_every_other_ddl_step():
     from db.lib import ddl
     env = (Path(lint.__file__).parent / "env.py").read_text()

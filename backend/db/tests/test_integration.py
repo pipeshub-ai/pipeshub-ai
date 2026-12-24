@@ -546,8 +546,26 @@ def test_a_held_lock_ends_the_upgrade_at_its_deadline_and_names_the_holder(db, t
     named = set(re.findall(r"pid (\d+) ", out.split("held after", 1)[-1]))
     assert named == {str(pid)} and "login postgres" in out and "application lock-holder" in out, out   # only the holder: never the runner's own sessions
     assert "SELECT count(*)" not in out                                # no query text
+    assert "runs as one transaction and was rolled back" in out, out   # an installed database: the whole upgrade or none of it
     with connect(cluster, name) as c:                                  # nothing of the revision stays
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 0
+
+
+def test_on_an_empty_database_the_deadline_names_the_waiting_revision_and_the_earlier_ones_stay(db, tmp_path):
+    """On an empty database each revision commits on its own: the message names the one that waited, says nothing was rolled back as a
+    whole, and the next run continues from it."""
+    cluster, name = db
+    env = edition_with(tmp_path, write_probe(tmp_path, second_sql="SELECT pg_advisory_xact_lock(424242)"))
+    with _holder(cluster, name, sql="SELECT pg_advisory_xact_lock(424242)") as h:
+        r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+        pid = h.info.backend_pid
+    out = r.stdout + r.stderr
+    current, _, _ = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    assert r.returncode == 7 and f"pid {pid} " in current, out
+    assert "a lock revision probe_0002 needs" in out and "those before probe_0002 stay applied" in out and "rolled back" not in out, out
+    with connect(cluster, name) as c:                                  # probe_0001 committed before probe_0002 waited
+        assert c.execute("SELECT to_regclass('probe.t1') IS NOT NULL").fetchone()[0]
+    assert run_migrate(cluster.url(name, MIGRATE), **env).returncode == 0
 
 
 
@@ -715,8 +733,54 @@ def test_a_lock_held_past_the_online_steps_fixed_retries_ends_at_the_deadline_an
         pid = h.info.backend_pid
     current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
     assert r.returncode == 7 and f"pid {pid} " in current and "application lock-holder" in current, r.stdout
+    assert "the online step `ALTER TABLE probe.t1 ADD COLUMN IF NOT EXISTS c2 int` needs" in r.stdout, r.stdout     # the statement that waited
+    assert "The upgrade had not started" in r.stdout and "rolled back" not in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c2'").fetchone()[0] == 0
+
+
+def test_one_lock_report_session_serves_every_online_statement_and_the_upgrade(db, tmp_path, monkeypatch, capsys):
+    """Many quick online statements, then the upgrade: one report, one session (its application_name), handed each statement's backend and
+    attempt in turn, and closed when the run ends."""
+    import threading
+
+    from db import migrate
+    cluster, name = db
+    cols = [f"c{i}" for i in range(30)]
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 " + ", ".join(f"ADD COLUMN IF NOT EXISTS {c} int" for c in cols),
+                      extra=f"ONLINE_COLUMNS = {[{'table': 'probe.t1', 'name': c, 'type': 'int'} for c in cols]!r}")
+    made: list[object] = []
+
+    class Counted(migrate._Blockers):
+        def __init__(self, cfg) -> None:
+            made.append(self)
+            super().__init__(cfg)
+    monkeypatch.setattr(migrate, "_Blockers", Counted)
+    for k, v in {**env, "PG_MIGRATE_URL": cluster.url(name, MIGRATE)}.items():
+        monkeypatch.setenv(k, v)
+    counts, done = [], threading.Event()
+    sql = "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'db.migrate lock report'"
+
+    def poll() -> None:
+        with connect(cluster, name) as c:
+            while not done.is_set():
+                counts.append(c.execute(sql).fetchone()[0])
+                time.sleep(0.005)
+    poller = threading.Thread(target=poll, daemon=True)
+    poller.start()
+    try:
+        code = migrate.main(["upgrade"])
+    finally:
+        done.set()
+        poller.join(10)
+    out = capsys.readouterr().out
+    assert code == 0 and out.count("added online") == len(cols), out
+    assert len(made) == 1 and max(counts) == 1, (len(made), max(counts))
+    with connect(cluster, name) as c:                                  # the worker closes its session once the run has ended
+        deadline = time.monotonic() + 5
+        while c.execute(sql).fetchone()[0] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert c.execute(sql).fetchone()[0] == 0
 
 def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_rows(db, tmp_path):
     """The table's lock is the last step of the revision, so what readers wait behind is the upgrade's lock wait, not its hold (that one lasts
