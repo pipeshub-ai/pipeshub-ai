@@ -43,6 +43,12 @@ from app.services.extraction.client import BUDGET_REFUSED_CODE
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import JobTrace, llm_job
 from app.services.messaging.error_classifier import is_budget_refusal
+from app.services.model_identity.errors import (
+    MODEL_ACCESS_DENIED_CODE,
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    watch_refusals,
+)
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload
 from app.utils.env_utils import env_positive_int
@@ -208,6 +214,7 @@ async def classify(
     org_id = service_token_org(claims, body.org_id)
     document_extraction = request.app.state.document_extraction
     trace: JobTrace | None = None
+    refusals: list[GatewayPolicyError] = []
     replay = await _refuse_replay(body.job_key, body.request_id)
     if replay is not None:
         return replay
@@ -221,7 +228,10 @@ async def classify(
                 config_service=_config_service(request),
             ):
                 try:
-                    with llm_job(body.job_key or "", allowance=body.send_allowance) as trace:
+                    with (
+                        llm_job(body.job_key or "", allowance=body.send_allowance) as trace,
+                        watch_refusals() as refusals,
+                    ):
                         metadata = await document_extraction.classify(
                             blocks=body.block_container.blocks,
                             org_id=org_id,
@@ -270,7 +280,10 @@ async def classify(
                     success=False,
                     error=str(exc),
                     # A call the gateway refused for budget is not retried per delivery: the caller parks the job.
-                    error_code=BUDGET_REFUSED_CODE if is_budget_refusal(exc) else exc.code,
+                    # One refused for model access is named, so the caller's stage fails instead of retrying it.
+                    error_code=BUDGET_REFUSED_CODE if is_budget_refusal(exc)
+                    else MODEL_ACCESS_DENIED_CODE if any(r.kind is GatewayPolicyKind.MODEL_ACCESS for r in refusals)
+                    else exc.code,
                     usage=_usage_of(trace),
                 ).model_dump(),
             )
