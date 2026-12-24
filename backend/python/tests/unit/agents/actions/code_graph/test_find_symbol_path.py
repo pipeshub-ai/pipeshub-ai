@@ -119,6 +119,46 @@ class TestDirectCallsFirst:
         assert (await _path(graph))["found"] is False
 
 
+    async def test_a_start_class_does_not_step_into_its_own_constructor_ahead_of_a_call_chain(self, graph) -> None:
+        """Thing -DEFINES-> __init__ -CALLS-> target is two hops but starts with no call; the call chain wins."""
+        _add(graph, "k_init", "__init__", "method", parent="k_class")
+        _add(graph, "k_m1", "m1", "function", parent="k_class")
+        _add(graph, "k_m2", "m2", "function", parent="k_class")
+        graph.edges.append({"_from": f"{BLOCKS}/k_class", "_to": f"{BLOCKS}/k_init", "relationshipType": "DEFINES"})
+        _call(graph, "k_init", "k_target")
+        _call(graph, "k_class", "k_m1")
+        _call(graph, "k_m1", "k_m2")
+        _call(graph, "k_m2", "k_target")
+        result = await _path(graph, a=THING, b=("src/b.py", "function:target"))
+        assert [h["relation"] for h in result["hops"]] == ["CALLS", "CALLS", "CALLS"]
+        assert "note" not in result
+
+    async def test_a_nested_init_in_a_function_is_not_construction(self, graph) -> None:
+        _add(graph, "k_init", "__init__", "function", parent="k_target")
+        graph.edges.append({"_from": f"{BLOCKS}/k_target", "_to": f"{BLOCKS}/k_init", "relationshipType": "DEFINES"})
+        result = await _path(graph, b=("src/b.py", "function:__init__"))
+        assert not any(h.get("constructs") for h in result["hops"])
+
+    async def test_an_undirected_search_makes_no_claim_about_call_chains(self, graph) -> None:
+        result = await _path(graph, b=THING, undirected=True)
+        assert result["found"] is True
+        assert "direct calls" not in result.get("note", "")
+
+    async def test_a_capped_call_pass_stays_capped_and_softens_the_note(self, graph, monkeypatch) -> None:
+        """The every-relation pass finding a path does not erase that a call pass dropped part of its frontier."""
+        real = path_mod._bfs_edges
+
+        async def capped_calls(*args, calls_mode: bool = False, **kwargs) -> tuple[list[dict] | None, bool]:
+            if calls_mode:
+                return None, True
+            return await real(*args, calls_mode=calls_mode, **kwargs)
+
+        monkeypatch.setattr(path_mod, "_bfs_edges", capped_calls)
+        result = await _path(graph, b=THING)
+        assert result["capped"] is True
+        assert result["note"].startswith("The call-only search hit its traversal cap")
+
+
 class TestDepth:
     async def test_max_depth_is_clamped_not_rejected(self) -> None:
         class Endless(FakeGraphProvider):

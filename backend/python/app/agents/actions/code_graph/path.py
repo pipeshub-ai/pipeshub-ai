@@ -120,9 +120,9 @@ async def find_symbol_path_impl(
         return _override_closure(graph_provider, org_id, access, keys, "inbound")
 
     if start_key == target_key:
-        edges, capped = [], False
+        edges, capped, calls_capped = [], False, False
     else:
-        edges, capped = None, False
+        edges, capped, calls_capped = None, False, False
         # Plainest chain first: a chain of direct calls is what a reader can check line by line;
         # a hop through an implementation or an override reads as "not a call" and gets rejected.
         if edge_types or undirected:
@@ -133,11 +133,14 @@ async def find_symbol_path_impl(
             calls_only = [RecordRelations.CALLS.value, RecordRelations.METHOD.value, RecordRelations.DEFINES.value]
             passes = [(calls_only, None, True), (calls_only, implementations, True), (None, implementations, False)]
         for relations, impls, calls_mode in passes:
-            edges, capped = await _bfs_edges(
+            edges, pass_capped = await _bfs_edges(
                 graph_provider, start_key, target_key, max_depth=max_depth, relations=relations,
                 undirected=undirected, org_id=org_id, access=access, implementations=impls,
                 calls_mode=calls_mode,
             )
+            # A later pass that finds a path does not undo an earlier pass's cap: what it dropped may hold a call chain.
+            capped = capped or pass_capped
+            calls_capped = calls_capped or (calls_mode and pass_capped)
             if edges is not None:
                 break
     if edges is not None and constructor_hop:
@@ -181,8 +184,10 @@ async def find_symbol_path_impl(
             # A hop through something the caller cannot read is not a path they
             # are allowed to see.
             return {"found": False, "hops": []}
+        # Only a class's constructor runs when the class is called; a function's nested `__init__` does not.
         constructs = (edge["relation"] in STRUCTURAL_RELATIONS and edge["direction"] == "outbound"
-                      and dst.get("name") in _CONSTRUCTORS and bool(hops) and hops[-1]["relation"] == RecordRelations.CALLS.value)
+                      and src.get("kind") in TYPE_KINDS and dst.get("name") in _CONSTRUCTORS and bool(hops)
+                      and hops[-1]["relation"] == RecordRelations.CALLS.value and hops[-1]["direction"] == "outbound")
         hops.append({
             "from": SymbolRef.from_block(src),
             "to": SymbolRef.from_block(dst),
@@ -200,11 +205,14 @@ async def find_symbol_path_impl(
     def direct(h: dict[str, Any]) -> bool:
         return not h.get("via") and (h["relation"] == RecordRelations.CALLS.value or h.get("constructs"))
 
-    if not edge_types and not all(direct(h) for h in hops):
-        # Only reached when no chain of direct calls exists within the depth.
-        found["note"] = ("No chain of direct calls joins them; this one also takes hops with `via` or a "
-                         "relation other than CALLS, which are not calls written in the code. For a call "
-                         "chain, read those hops' code: the call that really runs there may lead on.")
+    # An undirected search runs only the every-relation pass, so it proves nothing about call chains.
+    if not edge_types and not undirected and not all(direct(h) for h in hops):
+        found["note"] = (
+            ("The call-only search hit its traversal cap, so a chain of direct calls may still exist; "
+             if calls_capped else "No chain of direct calls joins them; ")
+            + "this one also takes hops with `via` or a relation other than CALLS, which are not calls "
+            "written in the code. For a call chain, read those hops' code: the call that really runs there "
+            "may lead on.")
     if reversed_path:
         found["reversed"] = True
         found["note"] = (
@@ -485,8 +493,9 @@ def _next_phase(phase: int, row: dict[str, Any], *, undirected: bool, calls_mode
     outbound = row.get("direction") == "outbound"
     if calls_mode:
         # Calls only, and from a class a call reached into its constructor (filtered by name by the caller).
+        # Only after a call: a start class's own constructor step would let a mixed chain beat a call chain.
         if structural:
-            return _CROSSING if outbound and phase != _DESCENDING else None
+            return _CROSSING if outbound and phase == _CROSSING else None
         return _CROSSING if outbound else None
     if structural and not outbound:
         return _CLIMBING if phase == _CLIMBING else None
