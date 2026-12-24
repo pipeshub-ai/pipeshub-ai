@@ -3271,13 +3271,23 @@ async def _resolve_mcp_server_configs(
     """
     from app.agents.mcp import service as mcp_service
     from app.agents.mcp.instance_scope import get_instance_for_org
+    from app.edition_config import unusable_agent_mcp_server_ids
     from app.harness.credentials.tool_credentials import REF_KEY, mcp_reference
+
+    # The servers the chat leaves out for a service account's agent are left out here too: a durable run resolves its
+    # servers only here, at every claim. For anyone else the instance lookup below asks for the person.
+    left_out = await unusable_agent_mcp_server_ids(
+        named_mcp_servers, config_service, org_id, executing_user_id,
+        agent={"_key": credential_lookup_id, "isServiceAccount": True},
+    ) if is_service_account and named_mcp_servers else frozenset()
 
     async def _fetch_mcp_server_config(
         mcp_server: dict,
     ) -> tuple[dict, dict[str, Any] | None, dict[str, Any] | None]:
         """Return (mcp_server, instance_or_None, effective_auth) without raising."""
         instance_id = mcp_server["instanceId"]
+        if instance_id in left_out:
+            return mcp_server, None, None
         if prefetched_entry := (prefetched or {}).get(instance_id):
             instance = prefetched_entry["instance"]
             return mcp_server, instance, {} if instance_id in bound else prefetched_entry["auth"]

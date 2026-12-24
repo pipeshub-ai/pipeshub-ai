@@ -4450,6 +4450,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_unusable_mcp_servers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_ux5_run_code_activity.py",
      "level": "unit",
      "markers": [
@@ -9405,6 +9410,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_spendcont_parent.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/assembly/test_unusable_mcp_servers.py",
      "level": "unit",
      "markers": []
     },
