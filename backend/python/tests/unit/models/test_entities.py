@@ -2543,6 +2543,8 @@ class TestDealRecord:
     def test_sold_in_edges_products_to_llm_lines_empty(self):
         rec = DealRecord(**_record_kwargs(record_type=RecordType.DEAL))
         assert rec._sold_in_edges_products_to_llm_lines([]) == []
+        without_items = [{"edge": {"_from": "records/prod-1", "quantities": []}, "product": {"recordName": "Widget Pro"}}]
+        assert rec._sold_in_edges_products_to_llm_lines(without_items) == []
 
     def test_sold_in_edges_products_to_llm_lines_with_data(self):
         rec = DealRecord(**_record_kwargs(record_type=RecordType.DEAL))
@@ -2561,6 +2563,7 @@ class TestDealRecord:
             }
         ]
         lines = rec._sold_in_edges_products_to_llm_lines(relations)
+        assert lines[0] == "Products in this deal:"
         assert any("Widget Pro" in line for line in lines)
         assert any("qty: 2" in line for line in lines)
         assert any("unitPrice: 500.0" in line for line in lines)

@@ -2166,10 +2166,8 @@ class DealRecord(Record):
     def _sold_in_edges_products_to_llm_lines(self, relations: list[dict[str, Any]]) -> list[str]:
         """Format soldIn edge + product data for LLM context.
         Each individual line item is emitted as its own numbered instance.
-        Without a product there is no section, whatever the reason."""
-        if not relations:
-            return []
-        lines: list[str] = ["Products in this deal:"]
+        Without a line item there is no section, whatever the reason."""
+        lines: list[str] = []
 
         counter = 1
         for relation in relations:
@@ -2217,7 +2215,7 @@ class DealRecord(Record):
                 lines.append(f"* [{counter}] " + ("; ".join(parts) if parts else "(no attributes)"))
                 counter += 1
 
-        return lines
+        return ["Products in this deal:", *lines] if lines else []
 
     def to_llm_context(
         self,
