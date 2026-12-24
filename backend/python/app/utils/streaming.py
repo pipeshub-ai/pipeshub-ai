@@ -183,7 +183,7 @@ ANTHROPIC_LEGACY_MODEL_PATTERNS = [
 # Every character a percent-encoded URL may hold, with "%" only as the start of an escape.
 # Brackets only enclose an IPv6 host; anywhere else yarl quotes them.
 _PERCENT_ENCODED_URL = re.compile(r"(?:[A-Za-z0-9\-._~:/?#@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*")
-_IPV6_HOST = re.compile(r"\[[0-9A-Fa-f:.]+\]")
+_IPV6_HOST = re.compile(r"^(?P<authority>[A-Za-z][A-Za-z0-9+.\-]*://(?:[^/?#@\[\]]*@)?)\[[0-9A-Fa-f:.]+\]")
 
 
 def _url_to_request(url: str) -> URL | str:
@@ -194,7 +194,7 @@ def _url_to_request(url: str) -> URL | str:
     characters that still need quoting is left to yarl as before, and so is one yarl
     rejects (a bad port, say), so aiohttp still reports it as an invalid URL.
     """
-    if not _PERCENT_ENCODED_URL.fullmatch(_IPV6_HOST.sub("", url, count=1)):
+    if not _PERCENT_ENCODED_URL.fullmatch(_IPV6_HOST.sub(r"\g<authority>", url, count=1)):
         return url
     try:
         # The checks yarl makes of a str; given encoded=True it skips them.
