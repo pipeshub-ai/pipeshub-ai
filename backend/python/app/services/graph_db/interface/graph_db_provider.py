@@ -3116,6 +3116,88 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def get_nodes_to_compare_and_set(self, collection: str, keys: Sequence[str]) -> list[dict]:
+        """The nodes of ``keys`` (a missing one is left out), each read whole: every field comes from one committed write,
+        so a value computed from the node and checked by :meth:`compare_and_set_nodes` on a field it carries is computed
+        from the version that field names. A store whose single-node read is already one snapshot (an ArangoDB document,
+        a PostgreSQL row) needs nothing more than this default.
+
+        Raises:
+            Exception: on query failure (an outage is not "no such node").
+        """
+        return await self.get_nodes_by_field_in(collection, "_key", list(keys), raise_on_error=True)
+
+    async def compare_and_set_nodes(
+        self,
+        collection: str,
+        field: str,
+        rows: Sequence[tuple[str, Mapping[str, Any], Any]],
+    ) -> list[str]:
+        """For each ``(key, updates, expected)``: merge ``updates`` into the node while its ``field`` still holds
+        ``expected`` (``None``: absent or null), checked in the statement that writes, so of two writers that read the
+        same value one applies and the other is refused. A ``None`` in an update removes the field. Rows of one call are
+        written in one statement. Returns the keys written; a refused or missing node is left out.
+
+        A ``records`` node written here bumps ``attrRev`` and sets ``changedAt`` from the store's clock in the same
+        statement, as every write of a record does (``app/modules/attributes/claims.py``), so ``updates`` never names them.
+
+        Raises:
+            ValueError: when ``updates`` names ``attrRev`` or ``changedAt``.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure (nothing is written).
+        """
+        raise NotImplementedError
+
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """The deletion log rows of the bound org with ``deletedAt >= since_ms``, at most ``limit``, in ``(deletedAt, rowId)``
+        order (``app/services/graph_db/deletion_log.py``): dicts of ``ROW_FIELDS``. Every hard delete of a ``records``,
+        ``recordGroups`` or ``apps`` node writes one row in its own statement or transaction (``scope = node``); a connector
+        or org purge writes one row of its scope.
+
+        A page ends anywhere, also inside a run of rows sharing one ``deletedAt`` (one statement that deletes many nodes).
+        To read on, pass the last row's ``deletedAt`` as ``since_ms`` and its ``rowId`` as ``after_row``: the next page
+        starts at the row after it. ``rowId`` is opaque, unique within the org, and compared only by the store.
+
+        Raises:
+            ValueError: on an ``after_row`` the store cannot read as one of its row ids (PostgreSQL).
+            NotImplementedError: from a provider without it.
+            Exception: on query failure (never read as "nothing deleted").
+        """
+        raise NotImplementedError
+
+    async def log_scope_deletion(self, org_id: str, scope: str, connector_id: str | None = None,
+                                 transaction: str | None = None) -> None:
+        """Write one deletion log row of ``scope`` (``connector`` or ``org``) for a purge that removes a whole connector
+        or org, in ``transaction`` when given. ``connector_id`` names the connector of a ``connector`` row.
+
+        Raises:
+            ValueError: on a scope other than ``connector`` or ``org``, or a ``connector`` row without its connector.
+            NotImplementedError: from a provider without it.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
+    async def trim_deletion_log(self, org_id: str, *, before_ms: int, limit: int) -> int:
+        """Remove at most ``limit`` of the bound org's deletion log rows with ``deletedAt < before_ms``, oldest first; the
+        number removed (``limit`` removed means more may be left).
+
+        Raises:
+            NotImplementedError: from a provider without it.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
+    async def purge_deletion_log(self, org_id: str) -> int:
+        """Remove every deletion log row of the bound org, the last step of its erase (``sweep_org_page``,
+        ``delete_org_data_page``); the number removed.
+
+        Raises:
+            NotImplementedError: from a provider without it.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
     async def collect_connector_entities(self, connector_id: str, transaction: str | None = None) -> dict[str, Any]:
         """The keys of a connector's records, record groups, roles and groups: ``record_keys``, ``record_group_keys``,
         ``role_keys``, ``group_keys`` (and the node ids of all of them in ``all_node_ids``).

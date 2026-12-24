@@ -2080,6 +2080,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.late_write_sweep_task = spawn_detached(
         run_late_write_sweep_loop(app_container, graph_provider), name="late_write_sweep",
     )
+    # Keeps the graph's deletion log to its retention; a Redis lease keeps it to one replica.
+    from app.connectors.services.deletion_log_trim import run_deletion_log_trim_loop
+    app.state.deletion_log_trim_task = spawn_detached(
+        run_deletion_log_trim_loop(app_container, graph_provider), name="deletion_log_trim",
+    )
 
     # Here, not in indexing: it publishes re-index events on this service's producer.
     from app.connectors.services.stored_content_heal import run_stored_content_heal_loop
@@ -2181,7 +2186,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # sweep cannot start a build into the unwind.
     for task_name in (
         "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task",
-        "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
+        "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
         "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
     ):

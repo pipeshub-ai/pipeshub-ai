@@ -16528,6 +16528,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_ids_location_trails.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_ids_record_groups.py",
      "level": "unit",
      "markers": []

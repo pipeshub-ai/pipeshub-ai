@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.graph_db import attr_rev
 from app.services.graph_db.arango.arango_http_provider import (
     ARANGO_ID_PARTS_COUNT,
     MAX_REINDEX_DEPTH,
@@ -1199,18 +1200,48 @@ class TestDeleteNodes:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.http_client.batch_delete_documents = AsyncMock(return_value=2)
-        result = await connected_provider.delete_nodes(["k1", "k2"], "records")
+        result = await connected_provider.delete_nodes(["k1", "k2"], "groups")
         assert result is True
 
     @pytest.mark.asyncio
     async def test_partial_delete(self, connected_provider):
         connected_provider.http_client.batch_delete_documents = AsyncMock(return_value=1)
-        result = await connected_provider.delete_nodes(["k1", "k2"], "records")
+        result = await connected_provider.delete_nodes(["k1", "k2"], "groups")
         assert result is False
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.http_client.batch_delete_documents = AsyncMock(side_effect=Exception("fail"))
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.delete_nodes(["k1"], "groups")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("collection", ["records", "recordGroups", "apps"])
+    async def test_a_logged_collection_removes_and_logs_in_one_statement(self, connected_provider, collection, monkeypatch) -> None:
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        connected_provider.http_client.batch_delete_documents = AsyncMock()
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1])
+        assert await connected_provider.delete_nodes(["k1", "k2"], collection, transaction="t1") is True
+        connected_provider.http_client.batch_delete_documents.assert_not_awaited()
+        query, binds = connected_provider.http_client.execute_aql.await_args.args[:2]
+        assert "REMOVE d IN @@collection" in query and "INTO deletionLog" in query
+        assert binds["@collection"] == collection
+        assert connected_provider.http_client.execute_aql.await_args.kwargs["txn_id"] == "t1"
+
+    @pytest.mark.asyncio
+    async def test_with_the_release_switch_off_a_logged_collection_removes_without_a_row(self, connected_provider, monkeypatch) -> None:
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1])
+        assert await connected_provider.delete_nodes(["k1"], "records") is True
+        query = connected_provider.http_client.execute_aql.await_args.args[0]
+        assert "REMOVE d IN @@collection" in query and "deletionLog" not in query
+
+    @pytest.mark.asyncio
+    async def test_a_logged_delete_that_fails_raises(self, connected_provider) -> None:
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception, match="fail"):
             await connected_provider.delete_nodes(["k1"], "records")
 

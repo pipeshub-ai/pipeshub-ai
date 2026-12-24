@@ -66,12 +66,21 @@ PINNED = {
     # 87b9478ccd12d6be1281515a67cee1ed928b5c4934956737e64d50668954d975), which collides with main's 20 above and is recorded
     # here only; 21 is above both.
     21: "0107e0c89bf8ed7945c3b45f7f95a26e8a464b98b052d071940366c6756eae99",  # + pendingVersionRunId
+    # Builds of the claim-write change stamped 20 (19 + extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt:
+    # 3152206e5c47bdecfc71661e14784d3deb8e68c26aaf621378000c5c3b664dd1) and 21 (+ the resolved values Neo4j keeps on the record node:
+    # b4a9df948af02c3e07e9d06ac46ba320090acfc9280f76793b3d9e536f703923), which collide with main's 20 and 21 above and are recorded
+    # here only; 22 is above both.
+    22: "aa3d6c91a2a2336164a9caa4d42542a77bcbab09f039180115c85f0f168729aa",  # 21 + the claim fields (extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt) and the resolved values (rv_*, rvFence, rvHash)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
     2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
     3: "b8b8121def2dddc0fc7c66e1a0311299e9c96cedd46e7e90ae7283f0df6b87a9",  # + hideWeburl
+    # Builds of the claim-write change stamped 3 for their own rule (2 + sourceAttributes, attrRev, changedAt:
+    # 0884c4e6172d90617aec4bcd12a0d84c27ff88bbce74bbc8b63d583b9fef23eb), which collides with main's 3 above and is recorded
+    # here only; 4 is above both.
+    4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
