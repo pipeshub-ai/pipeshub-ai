@@ -23,8 +23,9 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
-      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
+      {{- $rollout := include "pipeshub-ai.appRollout" . | fromJson }}
+      maxSurge: {{ $rollout.maxSurge }}
+      maxUnavailable: {{ $rollout.maxUnavailable }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
@@ -297,6 +298,15 @@ spec:
             - name: harness-metrics-credential
               mountPath: /run/pxh-monitoring
             {{- end }}
+          {{- if gt (include "pipeshub-ai.preStopSleep" . | int) 0 }}
+          # Keep everything serving while the Service and the load balancer take this pod out. At SIGTERM the process monitor stops the
+          # query service (search) first while Node still accepts, so a request still routed here would get a 503. The sleep runs before
+          # SIGTERM and counts in the grace period. It does not cover a pod the Service keeps routing to until readiness fails.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ include "pipeshub-ai.preStopSleep" . | quote }}]
+          {{- end }}
           {{- if .Values.healthCheck.startupProbe.enabled }}
           # Stays on /api/v1/health, which answers once Node does. Waiting here for the Python services would restart a
           # pod whose first start (imports on a slow node, a model download) outlasts the probe's window; readiness
@@ -379,7 +389,8 @@ spec:
       {{- if .Values.affinity }}
       affinity:
         {{- toYaml .Values.affinity | nindent 8 }}
-      {{- else if .Values.spreadAcrossNodes }}
+      {{- else if and .Values.spreadAcrossNodes (not (include "pipeshub-ai.appHoldsADisk" .)) }}
+      {{- /* Not with a disk only one node attaches: a replacement steered to another node would wait for it. */}}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -390,6 +401,17 @@ spec:
                     {{- include "pipeshub-ai.selectorLabels" . | nindent 20 }}
                     app.kubernetes.io/component: main
                 topologyKey: kubernetes.io/hostname
+      # Pod anti-affinity still counts a Terminating pod, so while a rolling update replaces a pod the scheduler sees
+      # both nodes as equally taken and may put the new pod beside the one that is still serving. Topology spread
+      # ignores Terminating pods, so it breaks that tie toward the node being vacated. Soft: a pod is never left Pending.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "pipeshub-ai.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: main
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:

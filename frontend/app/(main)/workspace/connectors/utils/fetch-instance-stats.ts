@@ -4,13 +4,13 @@ import { useConnectorsStore } from '../store';
 /** Load connector indexing stats into the store (skips if cached unless `force`). */
 export async function fetchInstanceStats(
   connectorId: string,
-  options?: { force?: boolean }
+  options?: { force?: boolean; suppressErrorToast?: boolean }
 ): Promise<void> {
   const state = useConnectorsStore.getState();
   if (!options?.force && state.instanceStats[connectorId]) {
     return;
   }
-  const res = await ConnectorsApi.getConnectorStats(connectorId);
+  const res = await ConnectorsApi.getConnectorStats(connectorId, { suppressErrorToast: options?.suppressErrorToast });
   state.setInstanceStats(connectorId, res.data);
 }
 

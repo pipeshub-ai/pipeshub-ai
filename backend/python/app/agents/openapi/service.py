@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -24,8 +25,9 @@ from app.agents.constants.api_toolset_constants import (
     SHARED_CREDENTIAL_OWNER,
     SIGN_IN_STATE_TTL_SECONDS,
 )
+from app.agents.credential_target import fingerprint, judge, normalise_url
 from app.agents.mcp.errors import MCPUrlBlockedError
-from app.agents.mcp.models import is_web_url
+from app.agents.mcp.models import OAuthTokens, is_web_url
 from app.agents.mcp.oauth_client import MCPOAuthError, exchange_code_for_token
 from app.agents.mcp.url_guard import check_mcp_url_at_save
 from app.agents.openapi.auth import (
@@ -53,6 +55,8 @@ if TYPE_CHECKING:
     import httpx
 
     from app.agents.openapi.store import ApiToolsetStore
+
+logger = logging.getLogger(__name__)
 
 
 class ApiToolsetError(ValueError):
@@ -133,8 +137,11 @@ def build_instance(
         operations=_selected_operations(available, data.operations),
         created_at=existing.created_at if existing else now,
         updated_at=now,
+        target_changed_at=existing.target_changed_at if existing else None,
         **spec_fields,
     )
+    if existing is not None and connection_target(existing) != connection_target(instance):
+        instance.target_changed_at = now
     if len(json.dumps(instance.model_dump(by_alias=True, mode="json"))) > MAX_INSTANCE_RECORD_BYTES:
         raise ApiToolsetError("The selected operations are too large to store. Select fewer operations.")
     return instance
@@ -231,6 +238,43 @@ def _credential_target(instance: ApiToolsetInstance) -> list[object]:
     return [instance.auth_scheme.name, *url_origin(instance.base_url), *url_origin(token_url)]
 
 
+def connection_target(instance: ApiToolsetInstance) -> list[Any]:
+    """Where `instance`'s credentials are sent: the API's origin, the scheme and the origin of its token URL (the same
+    things ``credentials_still_apply`` compares)."""
+    token_url = resolve_url(instance.base_url, instance.auth_scheme.token_url) if instance.auth_scheme.token_url else ""
+    return [normalise_url(instance.base_url, origin_only=True), instance.auth_scheme.name,
+            normalise_url(token_url, origin_only=True)]
+
+
+async def current_target_fingerprint(store: ApiToolsetStore, instance: ApiToolsetInstance) -> str:
+    """The fingerprint to stamp on credentials saved now and to compare stored ones with: the connection target, plus the
+    OAuth app of an authorization-code toolset."""
+    app = await store.get_oauth_client(instance.id) if instance.auth_scheme.type is AuthType.OAUTH2_AUTHORIZATION_CODE else None
+    return fingerprint(connection_target(instance), app.client_id if app else None)
+
+
+async def usable_credentials(
+    store: ApiToolsetStore, instance: ApiToolsetInstance, owner_id: str, *, stored: Optional[ApiToolsetCredentials] = None,
+) -> Optional[ApiToolsetCredentials]:
+    """The stored credentials of `owner_id` (`stored` when already read), unless they were given for another target than
+    the toolset's current one: then None (as if absent), however the edit that moved the target ended."""
+    if stored is None:
+        stored = await store.get_credentials(instance.id, owner_id)
+    if stored is None:
+        return None
+    current = await current_target_fingerprint(store, instance)
+    verdict = judge(stored.target_fingerprint, current, target_changed_at=instance.target_changed_at,
+                    credential_obtained_at=stored.connected_at)
+    if verdict == "match":
+        return stored
+    if verdict == "adopt":
+        await store.stamp_credentials_target(instance.id, owner_id, current)
+        return stored.model_copy(update={"target_fingerprint": current})
+    logger.warning("API toolset %s: stored credentials were given for another target and are not used", instance.id)
+    await store.purge_credentials_if_refused(instance.id, owner_id, current)
+    return None
+
+
 def _app_target(instance: ApiToolsetInstance) -> list[object]:
     """Like `_credential_target`, with the token URL's path and query: the app's secret goes to that exact URL."""
     token_url = resolve_url(instance.base_url, instance.auth_scheme.token_url)
@@ -299,7 +343,7 @@ def _checked_fields(scheme: AuthScheme, submitted: ApiToolsetCredentials) -> Api
 async def is_connected(store: ApiToolsetStore, instance: ApiToolsetInstance, user_id: str) -> bool:
     if instance.auth_scheme.type is AuthType.NONE:
         return True
-    creds = await store.get_credentials(instance.id, credential_owner(instance, user_id))
+    creds = await usable_credentials(store, instance, credential_owner(instance, user_id))
     if creds is None:
         return False
     return creds.oauth is not None if instance.auth_scheme.type is AuthType.OAUTH2_AUTHORIZATION_CODE else True
@@ -344,17 +388,21 @@ async def build_executor(
         if oauth_app is None:
             # Saved for other settings: without its client credentials a renewal could still spend the refresh token.
             raise ApiToolsetAuthError(_NO_APP_FOR_SETTINGS)
+    if scheme.type is not AuthType.NONE and await usable_credentials(store, instance, owner_id, stored=creds) is None:
+        what = "you signed in. Sign in again" if signs_in else "its credentials were saved. Enter them again"
+        raise ApiToolsetAuthError(f"{instance.name} changed since {what}.")
 
     if oauth_app is not None:
         creds = creds.model_copy(update={"client_id": oauth_app.client_id, "client_secret": oauth_app.client_secret})
 
-    async def save_tokens(updated: ApiToolsetCredentials) -> None:
+    async def save_tokens(updated: ApiToolsetCredentials, replaces: Optional[OAuthTokens] = None) -> None:
         if oauth_app is not None:
             # The app's secret lives with the instance, not in every user's credential.
             updated = updated.model_copy(update={"client_id": None, "client_secret": None})
-        await store.save_credentials(instance.id, owner_id, updated)
+        await store.save_credentials(instance.id, owner_id, updated, replaces=replaces)
 
     async def load_tokens() -> Optional[ApiToolsetCredentials]:
+        # As stored: `instance` may be older than the record, so the auth layer holds a newer sign-in to `target` itself.
         return await store.get_credentials(instance.id, owner_id)
 
     auth = build_auth(scheme, creds, base_url=instance.base_url, allow_private=private_network_allowed(),
@@ -416,6 +464,8 @@ async def start_sign_in(
         "orgId": instance.org_id,
         "userId": user_id,
         "ownerId": credential_owner(instance, user_id),
+        # The target this sign-in is for: the tokens are stamped with it, and not saved if the target moved meanwhile.
+        "targetFingerprint": await current_target_fingerprint(store, instance),
         "codeVerifier": verifier,
         "expiresAt": int(time.time()) + SIGN_IN_STATE_TTL_SECONDS,
         # An edit that sends credentials elsewhere before the sign-in finishes refuses it.
@@ -457,6 +507,9 @@ async def finish_sign_in(
     # Checked before the exchange: an edited token URL may be another host's, which must not get the code or the app secret.
     if instance is None or oauth_app is None or not _signs_in_to(record, instance):
         raise ApiToolsetError(_CHANGED_DURING_SIGN_IN)
+    signed_in_for = record.get("targetFingerprint")
+    if signed_in_for is not None and signed_in_for != await current_target_fingerprint(store, instance):
+        raise ApiToolsetError("The API action was changed during sign-in. Start the sign-in again.")
     token_url = resolve_url(instance.base_url, instance.auth_scheme.token_url)
     try:
         tokens = await exchange_code_for_token(
@@ -469,8 +522,10 @@ async def finish_sign_in(
     current = await store.get_instance(org_id, instance.id)
     if current is None or not credentials_still_apply(instance, current):
         raise ApiToolsetError(_CHANGED_DURING_SIGN_IN)
-    await store.save_credentials(instance.id, str(record["ownerId"]),
-                                 ApiToolsetCredentials(oauth=tokens, target=_credential_target(instance)))
+    await store.save_credentials(instance.id, str(record["ownerId"]), ApiToolsetCredentials(
+        oauth=tokens, target=_credential_target(instance),
+        target_fingerprint=signed_in_for, connected_at=int(time.time() * 1000) if signed_in_for else None,
+    ))
     return instance
 
 

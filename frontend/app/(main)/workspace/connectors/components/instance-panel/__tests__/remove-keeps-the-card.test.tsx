@@ -29,6 +29,7 @@ vi.mock('../settings-tab', () => ({
 
 import { InstanceManagementPanel } from '..';
 import { useConnectorsStore } from '../../../store';
+import { fetchInstanceStats } from '../../../utils/fetch-instance-stats';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useAuthStore } from '@/config';
 import { removalStarted } from '../../instance-card/deletion-progress';
@@ -42,6 +43,36 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   act(() => useConnectorsStore.setState({ isInstancePanelOpen: false, selectedInstance: null, deletedInstanceIds: [] } as never));
+});
+
+describe('InstanceManagementPanel: counts', () => {
+  it('reads the counts again after the sync has ended, until nothing is waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const instance = makeInstance({ _key: 'c1', status: 'IDLE' });
+      const withQueued = (QUEUED: number) => ({ c1: { stats: { total: 5, indexingStatus: { QUEUED } } } });
+      act(() => {
+        useConnectorsStore.setState({
+          isInstancePanelOpen: true,
+          selectedInstance: instance,
+          instances: [instance],
+          instanceStats: withQueued(3),
+        } as never);
+      });
+      renderInTheme(<InstanceManagementPanel />);
+      const read = vi.mocked(fetchInstanceStats);
+      read.mockClear();
+
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(read).toHaveBeenCalledTimes(1);
+
+      act(() => useConnectorsStore.setState({ instanceStats: withQueued(0) } as never));
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('InstanceManagementPanel: remove', () => {

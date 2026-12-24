@@ -94,6 +94,8 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
@@ -596,6 +598,8 @@ class LocalFsConnector(BaseConnector):
                     "Local FS: sync_root_path not configured; complete setup in the app or CLI."
                 )
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error("Local FS init failed: %s", e, exc_info=True)
             return False
@@ -1453,12 +1457,11 @@ class LocalFsConnector(BaseConnector):
                     raise LocalFsRecordUnreadableError(external_id)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as e:
                 failed.append(external_id)
-                self.logger.error(
+                log_skipped_part(self.logger, e,
                     "Local FS: could not retire record for %s",
                     external_id,
-                    exc_info=True,
                 )
         return failed
 
@@ -2633,18 +2636,12 @@ class LocalFsConnector(BaseConnector):
         except LocalFsDesktopOfflineError:
             raise
         except LocalFsRootUnavailableError as exc:
-            self.logger.error("Local FS: sync aborted — %s", exc)
             await self._notify_root_unavailable(exc)
             raise
         except LocalFsDeviceMismatchError as exc:
-            self.logger.error("Local FS: sync aborted — %s", exc)
             await self._notify_device_mismatch(exc, owner_device_name)
             raise
         except LocalFsDeviceUnclaimedError:
-            self.logger.error(
-                "Local FS: sync aborted — connector %s has no owner device",
-                self.connector_id,
-            )
             await self._notify_device_unclaimed()
             raise
         except LocalFsDesktopError as exc:

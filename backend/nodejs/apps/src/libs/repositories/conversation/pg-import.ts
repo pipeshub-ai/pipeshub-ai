@@ -79,6 +79,8 @@ export function sessionRow(d: NeutralDoc): Row | null {
     archived_by: idText(d.archivedBy),
     is_pinned: d.isPinned === true,
     is_temporary: d.isTemporary === true,
+    // Stored only when off; absent reads as on (conversation_0016).
+    memory_on: d.memoryOn === false ? false : null,
     expires_at:
       d.expiresAt instanceof Date
         ? d.expiresAt
@@ -205,6 +207,8 @@ export function messageRow(d: NeutralDoc): Row | null {
     change_rev: typeof d.changeRev === 'number' ? d.changeRev : null,
     removed_at: d.removedAt ?? null,
     removed_by: idText(d.removedBy),
+    // The content revision as the document has it; absent on a row never rewritten (conversation_0015).
+    content_rev: typeof d.contentRev === 'number' ? d.contentRev : null,
   };
 }
 
@@ -237,7 +241,16 @@ export function redactedRecordRow(d: NeutralDoc): Row | null {
   const recordId = str(d.recordId);
   if (org === null || recordId === null || d._id !== `${org}/${recordId}`)
     return null;
-  return { org_id: org, id: d._id, record_id: recordId, at: d.at };
+  return {
+    org_id: org,
+    id: d._id,
+    record_id: recordId,
+    at: d.at,
+    // Absent while its redaction is unfinished (the sweep runs it again).
+    version: typeof d.version === 'number' ? d.version : null,
+    done_at: d.doneAt ?? null,
+    request: typeof d.request === 'string' ? d.request : null,
+  };
 }
 
 export async function importConversationDocs(
