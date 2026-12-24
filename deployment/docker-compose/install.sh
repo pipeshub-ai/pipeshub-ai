@@ -5872,6 +5872,17 @@ mongo_counts_js() {
 JS
 }
 
+# The app's own MongoDB login once MongoDB gets its root user at launch (ensure_mongo_root_user): store_user_credentials gives
+# MongoDB none without MONGO_PASSWORD, so a --store-users run (or a new volume) that only now has one would leave the app on the
+# administrator's login. A saved login is kept. Saved password first, then name (see STORE_USER_ENV_KEYS). args: asked(true|false)
+give_mongo_app_login() {
+  [[ "$1" == true && -z "${MONGO_APP_PASSWORD:-}" ]] || return 0
+  MONGO_APP_PASSWORD="$(gen_secret 16)"; MONGO_APP_USERNAME="${MONGO_APP_USERNAME:-pipeshub_app}"
+  persist_env_var MONGO_APP_PASSWORD "$MONGO_APP_PASSWORD"; persist_env_var MONGO_APP_USERNAME "$MONGO_APP_USERNAME"
+  export MONGO_APP_PASSWORD MONGO_APP_USERNAME
+  info "Generated MONGO_APP_PASSWORD in ${ENV_FILE}: the app signs in to MongoDB with a login of its own from this start."
+}
+
 # R50OFF-FU-2: an install whose MONGO_PASSWORD was empty has no root user, and MongoDB ran without authentication.
 # The replica-set key turns authentication on, which would lock everyone out, so before anything starts MongoDB with a
 # password this creates the root user on the existing volume (through the probe, which runs without --auth) and writes
@@ -5885,7 +5896,7 @@ ensure_mongo_root_user() {
   [[ -z "${MONGO_URI:-}" ]] || return 0
   if ! volume_exists "$volume"; then
     # The hardened MongoDB refuses an empty password; with warn, or on the compatibility profile, it starts without one.
-    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; fi
+    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; give_mongo_app_login true; fi
     return 0
   fi
   user="${MONGO_USERNAME:-admin}"
@@ -5928,6 +5939,7 @@ ensure_mongo_root_user() {
   MONGO_PASSWORD="$password"
   persist_env_var MONGO_PASSWORD "$MONGO_PASSWORD"
   success "Created MongoDB's root user '${user}'; its password is MONGO_PASSWORD in ${ENV_FILE}."
+  give_mongo_app_login "${FLAG_STORE_USERS:-false}"
 }
 
 # Converts this project's standalone MongoDB volume to replica set rs0 in place.

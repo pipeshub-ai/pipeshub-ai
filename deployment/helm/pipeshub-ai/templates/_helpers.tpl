@@ -3617,3 +3617,40 @@ NOTES says when it was shortened.
 {{- $room := sub (int .Values.terminationGracePeriodSeconds) $drain -}}
 {{- max 0 (min (int .Values.preStopSleepSeconds) $room) -}}
 {{- end -}}
+
+{{/*
+The paid-call endpoint of the application pods: the Service the parsing pods call, and its port. The endpoint runs in the
+application pods of this release only (they alone carry the pod label pipeshub.ai/paid-calls), so a pod of an older
+release, rolling beside them, never receives a call.
+*/}}
+{{- define "pipeshub-ai.paidCallsName" -}}
+{{- printf "%s-paid-calls" (include "pipeshub-ai.fullname" . | trunc 52 | trimSuffix "-") -}}
+{{- end }}
+
+{{- define "pipeshub-ai.paidCallsPort" -}}8094{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsSecret" -}}{{ ((.Values.parsing).paidCalls).tlsSecretName | default "" }}{{- end }}
+{{- define "pipeshub-ai.paidCallsScheme" -}}{{ if include "pipeshub-ai.paidCallsTlsSecret" . }}https{{ else }}http{{ end }}{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsMount" -}}
+{{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+- name: paid-calls-tls
+  mountPath: /etc/paid-calls-tls
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- define "pipeshub-ai.paidCallsTlsVolume" -}}
+{{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+- name: paid-calls-tls
+  secret:
+    secretName: {{ include "pipeshub-ai.paidCallsTlsSecret" . | quote }}
+    defaultMode: 0440
+{{- end }}
+{{- end }}
+
+{{/* parsing.podMode, validated: only the two values the parsing service accepts. */}}
+{{- define "pipeshub-ai.podMode" -}}
+{{- $mode := .Values.parsing.podMode | default "remoteLegacy" | toString -}}
+{{- if not (has $mode (list "remoteLegacy" "remotePaidCore")) -}}
+{{- fail (printf "parsing.podMode=%q is not one of: remoteLegacy, remotePaidCore" $mode) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end }}

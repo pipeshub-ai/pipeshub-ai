@@ -22,8 +22,10 @@ your own values file layered on top).
 | Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app (slim image), single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
 | AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
 | Cloud HA | `values-cloud.yaml` | GKE, AKS, any cluster that already has RWX storage | 2× app, Bitnami Mongo ×3 data members (no arbiter), Redis master + replica as the message broker. Not for EKS |
+| OpenShift | `values-openshift.yaml` | OpenShift and OKD 4.x (not yet tested on a cluster) | Platform settings only, over the chart's defaults; see `docs/deployment/openshift.md` |
+| k3s | `values-k3s.yaml` | One k3s server (not yet tested on a host) | 1 replica of everything, Traefik, local-path; see `docs/deployment/k3s.md` |
 
-Both files document the required `--set` overrides at the top.
+The preset files document the required `--set` overrides at the top.
 
 ## Quick start
 
@@ -1082,7 +1084,7 @@ chart keeps the app available through that:
 | --- | --- | --- |
 | `spreadAcrossNodes` | `true` | prefer one app pod per node: a soft anti-affinity plus a soft topology spread (`ScheduleAnyway`, never leaves a pod Pending). Setting `affinity` replaces both rules, so an `affinity` with only a `nodeAffinity` also drops the spread; to keep it, leave `affinity` empty and use `nodeSelector` or `tolerations`. Off while the app pod holds a claim (a ReadWriteOnce data volume, `sandbox.dind.storage.existingClaim` with the DinD sidecar in the app pod, or any `persistentVolumeClaim` in `volumes` or `extraVolumes`, ReadWriteMany included, since the chart cannot see that claim's access mode): a replacement steered to another node could wait for a disk only one node can attach, so with a shared extra claim the replacement may also land beside the serving pod |
 | `healthCheck.livenessProbe.timeoutSeconds`, `.failureThreshold` | `10`, `10` | a starved answer is not a restart: ~145 s of failure at a 15 s period before a restart (was 5 s x 3). A hung pod stays in the Service until readiness fails (~120 s) |
-| `rollingUpdate` | `maxSurge: 1`, `maxUnavailable: 0` | add a pod before removing one. `values-eks.yaml` keeps 0 / 1 (one app pod per node) |
+| `rollingUpdate` | `maxSurge: 1`, `maxUnavailable: 0` | add a pod before removing one. A surge of 0 becomes 1 and `maxUnavailable` 0, unless the app pod holds a disk (see "Rolling updates of the app") |
 
 Upgrading from a release that defaulted `spreadAcrossNodes: false` rolls the app once (the pod template changes).
 That upgrade can still restart the pod that is serving: its probes are fixed when it was created, so it keeps the old liveness budget (about 35 s) while its replacement starts; the longer budget covers the rollouts after it.
@@ -1154,9 +1156,42 @@ cluster's pod CIDR differs from the preset's: then set yours in `parsing.podCidr
 the parsing pods' calls are refused at run time. An EKS preset release needs one of
 the choices above, as described for EKS.
 
+### Paid calls in the application pods: `parsing.podMode`
+
+A parse makes paid model calls (page OCR for a scanned PDF). By default the parsing pod makes them itself
+(`parsing.podMode=remoteLegacy`), as before, and nothing changes. With `remotePaidCore` the application pods
+make them instead, in a small endpoint on port 8094 (`<fullname>-paid-calls` Service) that the parsing pods call: the
+application decides what a record may do (its AI mode and OCR route, signed into the parse grant), holds the model
+keys and counts the spend. A record the endpoint cannot take runs as before: no endpoints yet, an older application
+whose grant has no plan, or a format whose calls have not moved. A record that opened on the endpoint retries it
+(another pod if one refuses a connection, or while the endpoint answers that it is busy or cannot reach Redis). If it
+stays unavailable, that parse fails as a transient error and is retried like any other: the retry counts toward
+`MAX_DELIVERY_ATTEMPTS` (default 3), because the parse had already started and the record itself may be what made the
+endpoint fail. An outage that outlasts those attempts fails the record; reindex it once the endpoint is back.
+
+The call carries a short-lived parse grant bound to one record, and page images or table text, so the hop should be
+encrypted. Two ways, one of which is required where pod-to-pod traffic is not already encrypted:
+
+- `parsing.paidCalls.tlsSecretName`: a Secret in the release's namespace with `tls.crt`, `tls.key` and `ca.crt`. The
+  endpoint then serves HTTPS, and the parsing pods call `https://<fullname>-paid-calls:8094` and verify its certificate
+  against `ca.crt` (verification is never off). The certificate must name the Service (`<fullname>-paid-calls`,
+  `<fullname>-paid-calls.<namespace>.svc`). An HTTPS endpoint is verified against its configured host name, never a
+  pod's address. Rotate by replacing the Secret and restarting the application and parsing pods.
+- Leave it empty (plain HTTP, as the chart's other internal Services) only on a cluster whose pod network is encrypted: a
+  service mesh with mTLS between the parsing and application pods, or an encrypting CNI. NetworkPolicy limits who can
+  connect; it does not encrypt.
+
+Upgrade in this order: roll the application first (it ships the endpoint, its Service and the pod label the Service
+selects, so a pod of the previous release never receives a call), then set `parsing.podMode=remotePaidCore`. To go back,
+set `remoteLegacy`; the stored results are the same. Azure Document Intelligence orgs: the endpoint serves the VLM route
+only in this release, so their scanned PDFs are handled as they are today.
+
+With network policy on, the chart adds one edge: the parsing pods to the application pods on 8094.
+
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `parsing.enabled` | `false` | render the parsing Deployment, Service and PDB and wire the app to it |
+| `parsing.podMode` | `remoteLegacy` | `remoteLegacy`: the parsing pod makes its own paid calls. `remotePaidCore`: the application pods' endpoint does. Nothing else is accepted |
 | `parsing.replicas` | `1` | static replica count |
 | `parsing.port` | `8092` | Service and container port |
 | `parsing.podCidrs` | empty (set by the presets) | the pod network the parsing pods call from; trusted for the paid-result routes with `parsing.enabled` |
