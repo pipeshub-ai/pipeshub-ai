@@ -2,13 +2,16 @@
 
 Each chunk is an ordinary search under the same permission filter with one more condition (the chunk's ids), so every hit of every chunk was decided by the
 access check on its own. Here the answers are put together: the hits of all chunks ranked by score, the best ``limit`` kept, each record once, the flags
-joined. A chunk that failed (any status other than success or "nothing found") is returned as it is: a failure is never merged away.
+joined. A chunk that failed (any status other than success or "nothing found") is returned as it is: a failure is never merged away. The one
+exception is a chunk storage could read none of the matches of (``storage_unavailable``): it is merged as a chunk with no passages that
+carries its incomplete flags, so the readable chunks still answer, and the merged answer is that outage only when every chunk was one.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -25,6 +28,20 @@ def _is_nothing_found(response: Any) -> bool:  # noqa: ANN401
     return isinstance(response, dict) and response.get("status") in _NOTHING_FOUND
 
 
+def is_storage_outage(response: Any) -> bool:  # noqa: ANN401
+    return isinstance(response, dict) and response.get("status") == Status.STORAGE_UNAVAILABLE.value
+
+
+def said_incomplete(out: dict[str, Any]) -> dict[str, Any]:
+    """``out`` lost passages to storage: its message says the results are incomplete, never "nothing found" or "retrieved"."""
+    message = out.get("message") or ""
+    if out.get("status") == Status.SUCCESS.value:
+        out["message"] = STORAGE_INCOMPLETE_MESSAGE
+    elif not message.startswith(STORAGE_INCOMPLETE_MESSAGE):
+        out["message"] = f"{STORAGE_INCOMPLETE_MESSAGE} {message}".strip()
+    return out
+
+
 def _point(hit: dict[str, Any]) -> Any:  # noqa: ANN401
     meta = hit.get("metadata") or {}
     return meta.get("point_id") or (meta.get("virtualRecordId"), hit.get("content"))
@@ -32,18 +49,22 @@ def _point(hit: dict[str, Any]) -> Any:  # noqa: ANN401
 
 def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, incomplete: bool = False) -> dict[str, Any]:
     """One answer from the answers of the chunks, in chunk order. ``incomplete``: some chunks were not run (the time ran out)."""
+    if responses and all(is_storage_outage(r) for r in responses):
+        return responses[0]
     for response in responses:
-        if not _is_success(response) and not _is_nothing_found(response):
+        if not _is_success(response) and not _is_nothing_found(response) and not is_storage_outage(response):
             return response
+    # Storage could not read some matches in a chunk (all of them, or some beside readable ones).
+    outage = any(is_storage_outage(r) or r.get("searchIncomplete") == STORAGE_INCOMPLETE_MESSAGE for r in responses)
     wins = [r for r in responses if _is_success(r)]
     if not wins:
-        out = dict(responses[0])
+        out = dict(next(r for r in responses if not is_storage_outage(r)))
         for flag in _FLAGS:
             if not out.get(flag) and (value := next((r[flag] for r in responses if r.get(flag)), None)):
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
-        return out
+        return said_incomplete(out) if outage else out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []
     for response in wins:
@@ -82,7 +103,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
     notices = [n for r in wins for n in (r.get("accessNotices") or [])]
     if notices:
         out["accessNotices"] = list(dict.fromkeys(n if isinstance(n, str) else repr(n) for n in notices)) if all(isinstance(n, str) for n in notices) else notices
-    return out
+    return said_incomplete(out) if outage else out
 
 
 def candidate_virtual_ids(responses: Sequence[dict[str, Any]], cap: int) -> list[str] | None:
