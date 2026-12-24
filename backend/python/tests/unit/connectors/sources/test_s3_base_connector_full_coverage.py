@@ -1584,3 +1584,15 @@ class TestFailedObjectCheckpoint:
 
         with pytest.raises(RuntimeError, match="db"):
             await self._sync(connector)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", ["fails", "raises", "saved"])
+    async def test_a_marker_stored_under_its_raw_key_is_kept_until_it_is_converted(self, connector, outcome) -> None:
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0])], failing={"d/"} if outcome == "fails" else (),
+                      raising={"d/"} if outcome == "raises" else ())
+
+        listed, _ = await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
+
+        assert ("b1/d/" in listed) is (outcome != "saved")

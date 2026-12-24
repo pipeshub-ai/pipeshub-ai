@@ -446,6 +446,19 @@ class TestS3EmptyPathSegments:
         processor.reindex_existing_records.assert_awaited_once_with([file])
 
     @pytest.mark.asyncio
+    async def test_a_marker_stored_under_its_raw_key_is_moved_to_its_folder_id_in_place(self, s3_connector) -> None:
+        # A new record would leave what points at the old one (a saved selection) pointing at nothing.
+        legacy = MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="bucket/e", version=0)
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: legacy if eid == "bucket/d/" else None)
+
+        record, _ = await s3_connector._process_s3_object({"Key": "d/", "ETag": '"e"', "Size": 0}, "bucket")
+
+        assert (record.id, record.external_record_id) == ("legacy", "bucket/d")
+        records, moves = s3_connector._split_moves([(record, [])], "bucket")
+        assert records == [] and [(old, r.id) for old, r, _ in moves] == [("bucket/d/", "legacy")]
+
+    @pytest.mark.asyncio
     async def test_a_folder_marker_is_never_taken_for_a_moved_record(self, s3_connector) -> None:
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(return_value=None)

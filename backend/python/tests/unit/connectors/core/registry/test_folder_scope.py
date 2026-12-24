@@ -459,3 +459,34 @@ class TestFolderPathProblems:
 
     def test_no_folder_filter_is_fine(self) -> None:
         assert folder_path_problems({}) == []
+
+
+class TestLegacyMarkerRecord:
+    """A marker's record from before it was the folder its key stands for, under its raw key."""
+
+    @staticmethod
+    async def _found(stored: object) -> object:
+        from app.connectors.core.registry.folder_scope import legacy_marker_record
+
+        processor = MagicMock()
+        processor.get_record_by_external_id = AsyncMock(return_value=stored)
+        found = await legacy_marker_record(processor, "c1", "bucket", "d/")
+        processor.get_record_by_external_id.assert_awaited_once_with("c1", "bucket/d/")
+        return found
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("revision", ["bucket/etag", "bucket/d/|"], ids=["content", "no-etag"])
+    async def test_a_marker_stored_under_its_raw_key_is_found(self, revision) -> None:
+        stored = MagicMock(external_record_id="bucket/d/", external_revision_id=revision)
+        assert await self._found(stored) is stored
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("revision", [None, "bucket/d//|"], ids=["implied", "from-its-own-marker"])
+    async def test_the_folder_an_empty_segment_implies_is_not_taken_for_one(self, revision) -> None:
+        # "bucket/d/" is also the folder "d//x" implies, saved with no revision or from the marker "d//".
+        stored = MagicMock(external_record_id="bucket/d/", external_revision_id=revision)
+        assert await self._found(stored) is None
+
+    @pytest.mark.asyncio
+    async def test_nothing_stored_is_nothing_found(self) -> None:
+        assert await self._found(None) is None

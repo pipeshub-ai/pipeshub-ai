@@ -829,6 +829,27 @@ def folder_marker_revision(bucket_name: str, key: str) -> str:
     return f"{bucket_name}/{key.lstrip('/')}|"
 
 
+def legacy_marker_id(bucket_name: str, key: str) -> str:
+    """The ID a folder marker's record had before it was the folder its key stands for: its raw key."""
+    return f"{bucket_name}/{key.lstrip('/')}"
+
+
+async def legacy_marker_record(
+    processor: DataSourceEntitiesProcessor, connector_id: str, bucket_name: str, key: str
+) -> Record | None:
+    """The record of the marker ``key`` stored under its raw key, or None.
+
+    The folder an empty key segment implies has that ID too ("bucket/d/" for "d//x"); it stores
+    no revision, or, saved from its own marker "d//", that marker's key ("bucket/d//|"). A legacy
+    marker's revision is its content's, or for one with no ETag its key less the extra slash.
+    """
+    record = await processor.get_record_by_external_id(connector_id, legacy_marker_id(bucket_name, key))
+    revision = record.external_revision_id if record else None
+    if record is None or not revision or revision == f"{record.external_record_id}/|":
+        return None
+    return record
+
+
 def folders_above(folder_path: str) -> list[str]:
     """The folders that hold the folder at ``folder_path``, outermost first ("a//b" -> ["a", "a/"])."""
     parts = folder_path.split("/")
