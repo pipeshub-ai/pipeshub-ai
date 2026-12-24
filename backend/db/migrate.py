@@ -217,13 +217,16 @@ def _who(row: tuple) -> str:
 
 
 class _Blockers:
-    """The transactions the upgrade's session waited for, sampled by a worker with a session of its own while the attempts run; the
-    runner's own sessions (``cfg.attributes["runner_pids"]``) are never named. ``attempt`` is the attempt running now, set by the caller.
-    The worker owns its session: the caller never runs a statement on it or waits for it longer than ``FINAL_WAIT_S``."""
+    """The transactions the upgrade's sessions waited for, sampled by a worker with a session of its own; the runner's own sessions
+    (``cfg.attributes["runner_pids"]``) are never named. One per run (``run`` keeps it in ``cfg.attributes["blockers"]``): each online
+    statement and each upgrade attempt in turn hands it its backend (``sampling_pid``) and raises ``attempt``, a count over the whole run.
+    The worker owns its session: the caller never runs a statement on it or waits for it longer than ``FINAL_WAIT_S``. A worker that
+    fails is not started again: the rest of the run goes on unnamed."""
 
     POLL_S = 0.2
     FINAL_WAIT_S = 2.0
     STATEMENT_TIMEOUT = "3s"           # a read of the report that hangs ends here, and with it the worker
+    APPLICATION = "db.migrate lock report"
 
     def __init__(self, cfg: Config) -> None:
         self.cfg, self.attempt = cfg, 0
@@ -236,7 +239,7 @@ class _Blockers:
         self._still: set | None = None               # the final view; None when the worker could not give one
         self._thread = threading.Thread(target=self._work, daemon=True)
 
-    def __enter__(self) -> "_Blockers":
+    def start(self) -> "_Blockers":
         try:
             self._thread.start()
             self._started = True
@@ -244,14 +247,16 @@ class _Blockers:
             log(f"the sessions holding a lock cannot be named ({exc})")
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    def stop(self, *exc: object) -> None:
         self._stop.set()                                # the worker closes its session when it sees this; nobody waits for it
+
+    __enter__, __exit__ = start, stop
 
     def _work(self) -> None:
         dsn = make_url(self.cfg.attributes["url"]).set(drivername="postgresql").render_as_string(hide_password=False)
         try:
             with psycopg.connect(dsn, autocommit=True, connect_timeout=10, options=f"-c statement_timeout={self.STATEMENT_TIMEOUT}",
-                                 **KEEPALIVES) as c:
+                                 application_name=self.APPLICATION, **KEEPALIVES) as c:
                 own = {c.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}
                 while not self._stop.wait(self.POLL_S):
                     # the backend of the attempt running now: env.py sets it on connect, the attempt clears it when it ends
@@ -320,22 +325,25 @@ def _lock_timeout(exc: Exception) -> bool:
     return getattr(getattr(exc, "orig", exc), "sqlstate", None) == "55P03"
 
 
-def _until_deadline[T](cfg: Config, step: Callable[[], T]) -> T:
+def _until_deadline[T](cfg: Config, step: Callable[[], T], held: Callable[[Exception], tuple[str, str]]) -> T:
     """Run ``step``, whose statements wait ``ddl.LOCK_WAIT`` for a lock: one that timed out rolled the step back, so it is run again until
     ``PG_MIGRATE_DDL_WAIT_S`` has passed (no attempt starts after it), then the run stops with ``EXIT_DDL_LOCK`` naming who held the lock.
-    The step sets ``cfg.attributes["sampling_pid"]`` to its session while it runs, for the report."""
+    ``held(last error)`` says what needed the lock and what of the run stays. The step sets ``cfg.attributes["sampling_pid"]`` to its
+    session while it runs, for the run's report (a report of its own outside ``run``)."""
     base = float(os.environ.get("PG_MIGRATE_RETRY_BASE_S", "1"))
     wait_s = cfg.attributes.get("ddl_wait_s") or ddl_wait_s()
     deadline = time.monotonic() + wait_s
     last: Exception | None = None
-    with _Blockers(cfg) as blockers:
+    shared = cfg.attributes.get("blockers")
+    with (contextlib.nullcontext(shared) if shared else _Blockers(cfg)) as blockers:
         for attempt in itertools.count():
             if time.monotonic() >= deadline:        # before every attempt, the first too: setting up the report may take its time
                 if last is None:
-                    raise RunnerError(EXIT_DDL_LOCK, f"PG_MIGRATE_DDL_WAIT_S ({wait_s:g}s) had passed before the upgrade's first attempt")
-                raise RunnerError(EXIT_DDL_LOCK, f"a lock the upgrade needs was still held after {wait_s:g}s (PG_MIGRATE_DDL_WAIT_S) by "
-                                  f"{blockers.describe()}. The upgrade was rolled back: run it again once they end") from last
-            blockers.attempt = attempt
+                    raise RunnerError(EXIT_DDL_LOCK, f"PG_MIGRATE_DDL_WAIT_S ({wait_s:g}s) had passed before the first attempt")
+                needs, outcome = held(last)
+                raise RunnerError(EXIT_DDL_LOCK, f"a lock {needs} needs was still held after {wait_s:g}s (PG_MIGRATE_DDL_WAIT_S) by "
+                                  f"{blockers.describe()}. {outcome}") from last
+            blockers.attempt += 1                   # before the step hands over its backend: a sample can only go to an earlier attempt
             try:
                 return step()
             except (OperationalError, psycopg.errors.LockNotAvailable) as exc:
@@ -352,6 +360,8 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
     """The upgrade, retried to ``PG_MIGRATE_DDL_WAIT_S`` (``_until_deadline``). env.py sets ``upgrade_pid`` and ``sampling_pid`` when an
     attempt connects."""
     def attempt() -> None:
+        # Alembic plans this attempt from the heads the last commit left (env.py keeps them) and records each revision it applies.
+        cfg.attributes.update(planned_from=cfg.attributes.get("heads", ()), applied=[])
         try:
             try:
                 return command.upgrade(cfg, target)
@@ -361,7 +371,16 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
             if _lock_timeout(exc):                  # rolled back for sure: the commit check (_committed) has no session to wait for
                 cfg.attributes["upgrade_pid"] = None
             raise
-    return _until_deadline(cfg, attempt)
+
+    def held(last: Exception) -> tuple[str, str]:
+        if _path["existing_install"] is not False:
+            return "the upgrade", "The upgrade runs as one transaction and was rolled back, so none of it was applied: run it again once they end"
+        # The last attempt's plan, as Alembic made it (ScriptDirectory._upgrade_revs): its first revision not applied is the one that waited.
+        plan = reversed(list(ScriptDirectory.from_config(cfg).iterate_revisions(target, cfg.attributes["planned_from"], implicit_base=True)))
+        rev = next((r.revision for r in plan if r.revision not in cfg.attributes["applied"]), "?")
+        return (f"revision {rev}", f"On an empty database each revision commits on its own: those before {rev} stay applied and {rev} "
+                f"was not; the next run continues from {rev} once they end")
+    return _until_deadline(cfg, attempt, held)
 
 
 @contextlib.contextmanager
@@ -377,7 +396,12 @@ def _online_lock_waits(cfg: Config) -> Iterator[None]:
                 return step()
             finally:
                 cfg.attributes["sampling_pid"] = None
-        return _until_deadline(cfg, attempt)
+
+        def held(last: Exception) -> tuple[str, str]:
+            statement = " ".join(str(getattr(last, "statement", None) or "a statement").split())[:200]     # no parameters: never values
+            return (f"the online step `{statement}`",
+                    "The upgrade had not started, so none of its revisions were applied: run it again once they end")
+        return _until_deadline(cfg, attempt, held)
     token = ddl.LOCK_RETRY.set(retry)
     try:
         yield
@@ -697,6 +721,7 @@ def run(argv: list[str]) -> None:
                 _warn_kv_shadow(conn)
                 return
             engine = _online(url, memory)
+            blockers = cfg.attributes["blockers"] = _Blockers(cfg).start()      # one report for every lock wait of the run
             try:
                 if _path["existing_install"]:
                     retiring = _retiring(cfg, conn)
@@ -732,6 +757,7 @@ def run(argv: list[str]) -> None:
                     _report(conn, retiring)
                 _drop_all(engine, retiring, "retired by a revision", "the next run drops it")
             finally:
+                blockers.stop()
                 engine.dispose()
             if kv_mode:
                 _set_kv_access(conn, kv_mode)

@@ -124,7 +124,10 @@ after it. It then exits 7. First it names the sessions that still hold the lock:
 attempt's session and that, in the same transaction, still hold a lock on its target in a mode that conflicts with the one it
 wanted (a `ROLLBACK TO SAVEPOINT` can let go of it). Then, as seen blocking earlier, all the others. Each is given with its pid, login and application name, and how long it was seen blocking. A prepared
 transaction (`PREPARE TRANSACTION`) has no session: it is named by its gid and xid, and only if one of its locks conflicts with the
-mode wanted. The report is read on a session of its own, whose
+mode wanted. The message then says what stays: on an installed database the upgrade was rolled back as a whole; on an empty database,
+where each revision commits on its own, it names the revision that waited, and the ones before it stay applied (the next run continues
+from it); in an online step it names the statement, and the upgrade had not started. The report is read on one session of its own for the
+whole run (application name `db.migrate lock report`), handed each waiting statement in turn, whose
 statements stop after 3 s. If it has no answer within 2 s at the deadline, the run still stops: it then names nobody as still holding
 the lock and lists everything it saw as seen earlier. It never names the query or the runner's own sessions. A long transaction on a
 table the upgrade does not touch costs it nothing. An online index build (`CREATE INDEX CONCURRENTLY`) waits, without a limit, for every

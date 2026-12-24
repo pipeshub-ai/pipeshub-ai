@@ -37,6 +37,9 @@ def record_epoch(ctx, step, heads, run_args):
     if step.is_upgrade:
         min_code = getattr(step.up_revision.module, "min_code_epoch", 0)
         conn.execute(text("SELECT kernel.set_epoch(:b, :e, :m)"), {"b": branch, "e": n, "m": min_code})
+        # On an empty database each revision commits on its own: db.migrate names the one a lock wait ended the run in from these.
+        context.config.attributes["heads"] = tuple(heads)
+        context.config.attributes.setdefault("applied", []).append(step.up_revision.revision)
     elif conn.execute(text("SELECT to_regclass('kernel.schema_epoch') IS NOT NULL")).scalar():
         # Dev-only downgrade: the epoch follows the schema actually present; min_code_epoch never
         # decreases, so a contract stays a contract.
