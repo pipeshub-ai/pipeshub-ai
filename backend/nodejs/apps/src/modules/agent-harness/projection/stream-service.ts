@@ -80,6 +80,8 @@ import {
  */
 
 const HEARTBEAT_MS = 15_000;
+/** Unsent bytes at which a client counts as not keeping up. One catch-up burst alone fills Node's socket buffer. */
+const MAX_UNSENT_BYTES = 1024 * 1024;
 const ARTIFACT_PRESENTED = 'x.pipeshub.artifact.presented';
 
 const TERMINAL_EVENTS = new Set([
@@ -90,7 +92,7 @@ const TERMINAL_EVENTS = new Set([
 ]);
 
 export interface FrameSink {
-  /** False when the client is not keeping up (Node's socket buffer is full). */
+  /** False when Node's socket buffer is full; `pending` says by how much. */
   write(chunk: string): boolean;
   end(): void;
   onDrain(listener: () => void): void;
@@ -1055,7 +1057,11 @@ class RunStream implements StreamHandle {
   private write(frame: ProjectedFrame): void {
     this.frames += 1;
     this.lastSentId = frame.id;
-    if (!this.sink.write(formatSseFrame(frame))) this.congested = true;
+    if (
+      !this.sink.write(formatSseFrame(frame)) &&
+      this.sink.pending >= MAX_UNSENT_BYTES
+    )
+      this.congested = true;
   }
 
   /** D-MCP-ASK, D-SLACK-ASK: an audience that cannot show a card ends its stream where the run waits on one. */

@@ -48,6 +48,8 @@ class Sink implements FrameSink {
   ended = false;
   /** Frames after which the socket reports a full buffer. */
   congestAfter = Number.POSITIVE_INFINITY;
+  /** Bytes unsent while it is full. */
+  unsent = 2 * 1024 * 1024;
   private drain: (() => void) | null = null;
   private writes = 0;
 
@@ -68,7 +70,7 @@ class Sink implements FrameSink {
     this.drain?.();
   }
   get pending(): number {
-    return this.writes >= this.congestAfter ? 65_536 : 0;
+    return this.writes >= this.congestAfter ? this.unsent : 0;
   }
   frames(): AguiFrame[] {
     return parseSse(this.body).map((f) => f.frame);
@@ -574,6 +576,25 @@ describe('agent-harness projection: RunStreamService', () => {
     expect(level).to.equal('warn');
     expect(meta).to.include({ runId: world.run.runId, choice: 'restart_message_from_journal' });
     expect(frames.at(-1)!.type).to.equal('RUN_FINISHED');
+  });
+
+  it('L-4: a burst that only fills the socket buffer, as a reload in mid-answer sends, does not end the message', async () => {
+    const world = new World('agent_quick_tool_call', 6);
+    const sink = new Sink();
+    const handle = world.service.open({ run: world.run, audience: 'owner', title: world.journal.query }, sink);
+    world.commit(world.journal.live[0]!.afterSeq);
+    await settle();
+    sink.unsent = 65_536;
+    sink.congestAfter = sink.frames().length;
+    for (const d of world.journal.live) world.bus.publish(d.frame);
+    await settle();
+    // The words reach the client while the model still writes.
+    const text = sink.frames().filter((f) => f.type === 'TEXT_MESSAGE_CONTENT').map((f) => f['delta']).join('');
+    expect(text).to.equal('You get 25 days of paid leave a year.');
+    expect(world.logged('projection.overflow_resync')).to.deep.equal([]);
+    world.commit(Number.MAX_SAFE_INTEGER);
+    await handle.done;
+    expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
   });
 
   it('L-5: with Redis down the stream falls back to the journal, message by message, and completes (logged)', async () => {
