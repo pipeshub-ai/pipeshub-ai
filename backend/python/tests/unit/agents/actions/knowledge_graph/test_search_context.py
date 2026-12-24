@@ -7,6 +7,7 @@ loading and graph enrichment are stood in for.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,6 +22,8 @@ from app.modules.retrieval.context.ordering import RELEVANCE_ORDERED_CONTEXT_ENV
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.image_admission import ImageAdmission, admission_from_state
 from app.utils.image_policy import permissive_policy
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 _SEARCH = "app.agents.actions.knowledge_graph.ops.search"
 _BUILDER = "app.modules.retrieval.context.builder"
@@ -181,6 +184,23 @@ class TestFitsTheToolResultCap:
         # Five hits, and the text either side of each in the slots they left.
         assert result.startswith("Top 15 blocks from 5 records (ranked sample — other records may match).")
         assert "left out" not in result
+
+    @pytest.mark.asyncio
+    async def test_a_result_that_cannot_fit_logs_the_sizes_that_say_why(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        state = _state(logger=logging.getLogger(_SEARCH))
+        unit = _unit("v0", 1, "v0 " + "x" * 5_000, 0.9)
+
+        with caplog.at_level(logging.WARNING, logger=_SEARCH):
+            result = await _search(state, {"v0": _record("v0")}, [unit], cap=3_000)
+
+        assert isinstance(result, str)
+        fields = log_record_fields(logged_line(caplog.records, logging.WARNING, "result still over 3000 chars"))
+        assert fields["blocks_shown"] == 1
+        assert fields["outside_dates_chars"] == 0
+        assert fields["records_chars"] > 5_000
+        assert fields["records_chars"] + fields["frame_chars"] == len(result)
 
 
 class TestVectorAndGrepHits:

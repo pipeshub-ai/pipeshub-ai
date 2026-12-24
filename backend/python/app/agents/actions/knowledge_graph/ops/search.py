@@ -1525,6 +1525,13 @@ async def _execute_search(
                     "knowledgegraph__search: result still over %d chars after %d fits; "
                     "the tool-result cap will cut it",
                     result_max_chars, _MAX_FIT_PASSES,
+                    # One block left: nothing more could be cut. Several: the text around them outgrew each cut.
+                    extra={
+                        "records_chars": selection.chars,
+                        "frame_chars": result_frame.chars,
+                        "outside_dates_chars": len(outside_dates_text),
+                        "blocks_shown": len(selection.ranked),
+                    },
                 )
         rendered = renderer.render(selection)
         pm_shown, pm_hint = keyword_hint(selection)
