@@ -32,6 +32,18 @@ def is_storage_outage(response: Any) -> bool:  # noqa: ANN401
     return isinstance(response, dict) and response.get("status") == Status.STORAGE_UNAVAILABLE.value
 
 
+def lost_to_storage(response: Any) -> bool:  # noqa: ANN401
+    """Storage could not read some or all of this answer's matches. The message is checked too: only one ``searchIncomplete``
+    notice survives a merge, and it may name another cause, while ``said_incomplete`` always words the message."""
+    if not isinstance(response, dict):
+        return False
+    return (
+        is_storage_outage(response)
+        or response.get("searchIncomplete") == STORAGE_INCOMPLETE_MESSAGE
+        or (response.get("message") or "").startswith(STORAGE_INCOMPLETE_MESSAGE)
+    )
+
+
 def said_incomplete(out: dict[str, Any]) -> dict[str, Any]:
     """``out`` lost passages to storage: its message says the results are incomplete, never "nothing found" or "retrieved"."""
     message = out.get("message") or ""
@@ -55,7 +67,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
         if not _is_success(response) and not _is_nothing_found(response) and not is_storage_outage(response):
             return response
     # Storage could not read some matches in a chunk (all of them, or some beside readable ones).
-    outage = any(is_storage_outage(r) or r.get("searchIncomplete") == STORAGE_INCOMPLETE_MESSAGE for r in responses)
+    outage = any(lost_to_storage(r) for r in responses)
     wins = [r for r in responses if _is_success(r)]
     if not wins:
         out = dict(next(r for r in responses if not is_storage_outage(r)))
@@ -129,6 +141,6 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
     if notices:
         out["accessNotices"] = notices if not all(isinstance(n, str) for n in notices) else list(dict.fromkeys(notices))
-    if any(r.get("searchIncomplete") == STORAGE_INCOMPLETE_MESSAGE for r in (final, earlier)):
+    if lost_to_storage(final) or lost_to_storage(earlier):
         return said_incomplete(out)
     return out

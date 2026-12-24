@@ -223,6 +223,13 @@ class TestJoinFlags:
         assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         assert final["message"].startswith("Query processed")
 
+    def test_storage_loss_behind_another_incomplete_notice_keeps_saying_so(self) -> None:
+        index_part = "1 of 3 parts of the search index could not be searched, so this search may have missed documents."
+        merged = merge_chunk_responses([_answer([_hit("p1", 0.5, "r1")], searchIncomplete=index_part), _outage()], 10)
+        assert merged["searchIncomplete"] == index_part
+        final = _answer([_hit("p1", 0.5, "r1")], message="Query processed successfully. Relevant records retrieved.")
+        assert join_flags(final, merged)["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
     def test_its_own_flags_win_and_the_inputs_are_not_changed(self) -> None:
         final = _answer([], searchIncomplete="mine")
         before = repr(final)
