@@ -263,6 +263,31 @@ def test_command_line(org_db, monkeypatch):
     assert run("close").returncode == 0 and org_db.violations() == []
 
 
+def test_command_line_restores_one_org_end_to_end(conns, tmp_path):
+    """open, load, sequences and close through the command line, on a dump of one org. `load` clears the sequences mark, so
+    `close` would refuse until `sequences` runs."""
+    org_db, admin, migrate, backup = conns
+    at = f"127.0.0.1:{org_db.cluster.port}/{org_db.name}"
+    env = {"PG_ADMIN_URL": f"postgresql://postgres@{at}", "PG_MIGRATE_URL": f"postgresql+psycopg://pipeshub_migrate@{at}",
+           "PG_BACKUP_URL": f"postgresql://pipeshub_backup@{at}", "PG_RESTORE_URL": f"postgresql://pipeshub_restore:{PASSWORD}@{at}",
+           "PG_RESTORE_PASSWORD": PASSWORD, "PYTHONPATH": str(BACKEND)}
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-m", "db.restore_window", *args], env=env, capture_output=True, text=True)
+    (tmp_path / "order.txt").write_text("kt.docs\n")
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},e1,t\n{NEW_ORG},e2,\\N\n")
+    r = run("open", "--org", NEW_ORG, "--hours", "1")
+    assert r.returncode == 0, r.stderr
+    r = run("load", "--org", NEW_ORG, "--dir", str(tmp_path))
+    assert r.returncode == 0 and "kt.docs=2" in r.stdout, r.stderr
+    assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone() == (False,)
+    assert run("close").returncode == restore_window.EXIT_REFUSED
+    assert run("sequences").returncode == 0
+    r = run("close")
+    assert r.returncode == 0, r.stderr
+    assert admin.execute("SELECT id, title FROM kt.docs WHERE org_id = %s ORDER BY id", (NEW_ORG,)).fetchall() == [("e1", "t"), ("e2", None)]
+
+
 def test_a_batch_with_another_orgs_row_is_refused_loudly_and_inserts_nothing(conns):
     org_db, admin, migrate, backup = conns
     restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
