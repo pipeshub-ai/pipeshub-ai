@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
 from harness_core.context.notes import (
+    REPLACED_NOTE,
     UNAVAILABLE_NOTE_ITEM,
     note_message,
     resolved_note_message,
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from harness_core.context.types import HostBands
+    from harness_core.kernel.core.messages import Message
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.ports import ModelCall, TurnShaper
     from harness_core.kernel.fold import RunState
@@ -92,6 +94,9 @@ def memory_slot(rendered: RenderedMemories, *, unavailable: bool = False) -> dic
             "refs": [HEADER_REF, *(memory_ref(m.memory_id) for m in shown)],
             "hash": content_digest(said.encode("utf-8")),
         }
+        # A worker that reads only ``text`` (an older one resuming the run) says memory could not be checked, never
+        # that nothing is remembered; a worker that reads the note ignores it.
+        slot["text"] = UNAVAILABLE_NOTE
     if unavailable:
         slot["unavailable"] = True
         # The model is told memory could not be checked: an outage is never shown to it as nothing remembered.
@@ -114,7 +119,7 @@ def memory_text(slots: Mapping[str, JsonValue]) -> str:
     """The text journaled in the slot: an older worker's rendered memories, or the note that memory could not be
     checked; empty for a slot that names a standing note or recalled nothing."""
     slot = slots.get(MEMORY_SLOT)
-    if not isinstance(slot, dict):
+    if not isinstance(slot, dict) or standing_note(slot) is not None:
         return ""
     text = slot.get("text")
     return text if isinstance(text, str) else ""
@@ -183,6 +188,11 @@ class MemoryNoteResolver:
         return texts
 
 
+def _is_standing_note(message: Message) -> bool:
+    """A resolved standing note in the history: every one names the header first, and no other note names it."""
+    return isinstance(message, UserMessage) and bool(message.note_refs) and message.note_refs[0] == HEADER_REF
+
+
 class MemoryContextShaper:
     """Wraps the product's turn shaper; adds the standing note before the run's input, resolved for this request."""
 
@@ -193,10 +203,18 @@ class MemoryContextShaper:
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         shaped = await self._inner.shape(call, turn, state)
+        # A standing note journaled while the compiler was on (its flag is read per attempt) is already in the
+        # history, resolved for this request: the model must read one standing note, from one recall.
+        held = [i for i, m in enumerate(shaped.messages) if _is_standing_note(m)]
+        note = standing_note(shaped.slots.get(MEMORY_SLOT))
+        if note is not None and any(shaped.messages[i].note_refs == note.refs for i in held):
+            return shaped
         message = await self._message(shaped.slots)
         if message is None:
             return shaped
         messages = list(shaped.messages)
+        for i in held:
+            messages[i] = UserMessage(content=note_message([REPLACED_NOTE]), injected=True)
         # Without a known input position the notes go first, never between a tool call and its result.
         at = shaped.input_index if shaped.input_index is not None else 0
         messages.insert(at, message)

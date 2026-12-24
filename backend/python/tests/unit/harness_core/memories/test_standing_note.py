@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness_core.context.notes import (
     MISSING_NOTE_ITEM,
+    REPLACED_NOTE,
     RESOLVED_NOTES_FOLD_VERSION,
     UNAVAILABLE_NOTE_ITEM,
     note_message,
@@ -31,11 +32,14 @@ from harness_core.memories.recall import (
     HEADER_REF,
     STANDING_NOTE_KEY,
     memory_ref,
+    memory_text,
     standing_note,
 )
 from harness_core.memories.render import HEADER
+from harness_core.memories.unavailable import UNAVAILABLE_NOTE
 from harness_core.testing.durable_ports import PassThroughTurnShaper
 from harness_core.testing.run_spec import minimal_run_spec
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.harness_core.context.kernel_support import (
     Host,
     answered,
@@ -95,7 +99,8 @@ async def test_sn1_compiler_at_fold_9_the_memories_are_one_resolved_note_and_the
     journal = await _journal_text(world)
     assert "Prefers answers in German." not in journal and "Atlas" not in journal
     slot = next(e.data["slots"][MEMORY_SLOT] for e in world.events("loop.state_saved") if MEMORY_SLOT in (e.data.get("slots") or {}))
-    assert "text" not in slot
+    assert slot["text"] == UNAVAILABLE_NOTE, "only the fixed note an older worker shows"
+    assert all(UNAVAILABLE_NOTE not in t for c in calls for t in _texts(c))
     assert [e["memoryId"] for e in slot["entries"]] == ["mem_pref", "mem_team"]
 
 
@@ -146,7 +151,8 @@ async def test_sn4_a_memory_store_that_cannot_answer_renders_unavailable_and_the
     with caplog.at_level(logging.DEBUG):
         assert (await world.run(kernel, "run-1")).status == "completed"
     assert note_message([UNAVAILABLE_NOTE_ITEM, UNAVAILABLE_NOTE_ITEM]) in _texts(port.calls[0])
-    assert all("German" not in r.getMessage() for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "context.notes_unavailable")
+    assert_not_logged(caplog.records, "Prefers answers in German", "German")
 
 
 async def test_sn5_without_the_compiler_the_shaper_resolves_the_same_items_before_the_input() -> None:
@@ -229,9 +235,8 @@ async def test_sn10_on_the_shaped_path_a_store_that_cannot_answer_renders_unavai
         kernel = world.kernel(port, pre_run=[MemoryRecallStep(source, log=LOG)], shaper=shaper)
         assert (await world.run(kernel, "run-1")).status == "completed"
     assert note_message([UNAVAILABLE_NOTE_ITEM, UNAVAILABLE_NOTE_ITEM]) in _texts(port.calls[0])
-    lines = [r for r in caplog.records if "memory.note_unavailable" in r.getMessage()]
-    assert len(lines) == 1
-    assert all("German" not in r.getMessage() for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "memory.note_unavailable")
+    assert_not_logged(caplog.records, "Prefers answers in German", "German")
 
 
 async def test_sn11_an_older_worker_s_slot_with_text_is_still_the_tail_s_first_part() -> None:
@@ -252,3 +257,53 @@ def test_sn12_a_memory_whose_id_could_not_be_a_reference_is_left_out_of_the_note
     note = standing_note(slot)
     assert note is not None and note.refs == (HEADER_REF, memory_ref("mem_pref"))
     assert [e["memoryId"] for e in slot["entries"]] == ["mem_pref"]  # type: ignore[index, union-attr]
+
+
+async def _shaped(world: World, source: InMemoryMemorySource, run_id: str) -> tuple[list[ModelCall], MemoryNoteResolver]:
+    """A run with the context compiler off, the kernel given the note resolver as assembly gives it."""
+    world.admit(run_id, text="and tomorrow?", spec=_spec())
+    _, port = scripted(answered(100))
+    resolver = MemoryNoteResolver(source, log=LOG)
+    kernel = world.kernel(
+        port,
+        pre_run=[MemoryRecallStep(source, log=LOG)],
+        shaper=MemoryContextShaper(PassThroughTurnShaper(), resolver),
+        notes=resolver,
+    )
+    assert (await world.run(kernel, run_id)).status == "completed"
+    return port.calls, resolver
+
+
+async def test_sn13_compiler_off_after_a_journaled_standing_note_the_model_reads_it_once_from_one_recall() -> None:
+    """The compiler flag is read per attempt: a session whose standing note was journaled under the compiler, then
+    shaped without it, holds that note in its history already; the shaper adds no second copy and asks no second time."""
+    world = World()
+    source = InMemoryMemorySource([PREF, TEAM])
+    await _compiled(world, source, answered(100), run_id="run-1")
+    calls, resolver = await _shaped(world, source, "run-2")
+    assert _texts(calls[0]).count(NOTE) == 1
+    assert sum(HEADER in t for t in _texts(calls[0])) == 1
+    assert resolver.asked == 1
+
+
+async def test_sn14_compiler_off_with_a_different_standing_note_journaled_the_earlier_one_reads_as_replaced() -> None:
+    world = World()
+    await _compiled(world, InMemoryMemorySource([PREF]), answered(100), run_id="run-1")
+    calls, _ = await _shaped(world, InMemoryMemorySource([PREF, TEAM]), "run-2")
+    texts = _texts(calls[0])
+    assert sum(HEADER in t for t in texts) == 1, "the model never reads two standing notes"
+    assert texts.count(NOTE) == 1
+    assert note_message([REPLACED_NOTE]) in texts
+    at = calls[0].input_index
+    assert at is not None and calls[0].messages[at - 1].content == NOTE
+
+
+def test_sn15_an_older_worker_resuming_a_reference_only_slot_says_memory_could_not_be_checked() -> None:
+    """A worker that reads only the slot's ``text`` cannot resolve the note: it tells the model memory could not be
+    checked (never "nothing remembered"), and the slot still holds no memory text. This build reads the note instead."""
+    slot = MemoryRecallStep.slot_for([PREF, TEAM])
+    old_worker_reads = slot["text"]
+    assert old_worker_reads == UNAVAILABLE_NOTE
+    assert "German" not in json.dumps(slot) and "Atlas" not in json.dumps(slot)
+    assert memory_text({MEMORY_SLOT: slot}) == ""
+    assert "text" not in MemoryRecallStep.slot_for([])

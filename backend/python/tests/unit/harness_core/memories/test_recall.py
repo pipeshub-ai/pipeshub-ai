@@ -86,7 +86,7 @@ class _Plain:
 async def test_py4_the_step_journals_entries_labels_and_the_standing_note_never_text() -> None:
     slot = await MemoryRecallStep(InMemoryMemorySource([PREF]), log=LOG).run("hi")
     assert isinstance(slot, dict)
-    assert "text" not in slot
+    assert slot["text"] == UNAVAILABLE_NOTE, "the fixed note a worker that reads only text shows; no memory text"
     assert slot["note"]["refs"] == [HEADER_REF, memory_ref("mem_pref")]  # type: ignore[index]
     assert "Prefers answers in German." not in str(slot)
     assert slot["entries"] == [
