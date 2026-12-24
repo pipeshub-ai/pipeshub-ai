@@ -16908,6 +16908,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_records_accumulation.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py",
      "level": "unit",
      "markers": []
@@ -21252,6 +21257,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/request-extras.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/resume-after-flags.test.ts",
      "level": "unit",
      "markers": []
     },
