@@ -8,11 +8,14 @@ the owner connects finds nothing to wait on.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
+from app.harness.assembly.needs_authentication import UnconnectedMcpTool
+from app.harness.assembly.tool_environment import UnavailableItem
+from app.harness.assembly.tool_sources import McpSource
 from app.harness.credentials.connect import CatalogConnectGate, declined_text
 from harness_core.contracts import validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
@@ -21,6 +24,7 @@ from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable import ToolContext
 from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
 from harness_core.testing.durable import ScriptedModelPort
+from harness_core.tools.registry import ToolRegistry
 
 from . import world as w
 from .test_assembler import JIRA_SEARCH, MCP_PRS, _build
@@ -123,6 +127,23 @@ async def test_ga07_an_all_tools_server_keeps_an_approved_tool_its_saved_list_la
         patched.setattr("app.agents.mcp.service.is_effective_auth_authenticated", lambda auth: False)
         runtime = await assembler.build(w.claim(w.pinned_spec(tool_ids=[JIRA_SEARCH, MCP_PRS], mcp=[w.MCP])))
     assert [name for name in runtime.tools.names if name.startswith("mcp_")] == ["mcp_github_list_prs"]  # type: ignore[attr-defined]
+
+
+async def test_ga07_of_two_tools_with_one_name_the_connected_one_keeps_it() -> None:
+    """Namespace ``a`` with ``b_find`` and namespace ``a_b`` with ``find`` read the same; a request to connect must not hide a tool that runs."""
+    name, registry, source = "mcp_a_b_find", ToolRegistry(), McpSource()
+    env = MagicMock(unavailable=(UnavailableItem("mcp", "s2", "Second", ((name, "find"), ("mcp_a_b_list", "list"))),))
+    runs = UnconnectedMcpTool(instance="s1", server="First", tool="b_find", name=name)
+
+    async def connected(_env: object, _run: object, into: ToolRegistry) -> list:
+        into.register_tool(runs)
+        return []
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(source, "_load_connected", connected)
+        stand_ins = await source.load(env, MagicMock(), registry)
+    assert registry.resolve_by_name(name) is runs
+    assert [tool.name for tool in stand_ins] == ["mcp_a_b_list"]
 
 
 async def test_ga07_once_connected_the_next_attempt_has_nothing_to_wait_on() -> None:

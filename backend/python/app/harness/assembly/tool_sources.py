@@ -227,13 +227,20 @@ class McpSource:
     async def load(
         self, env: ToolEnvironment, run: RunContext, registry: ToolRegistry
     ) -> list[SourcedTool]:
+        # The connected servers first: of two tools with one name, the one that can run keeps it.
+        connected = await self._load_connected(env, run, registry)
+        return [*_unconnected_mcp(env, registry), *connected]
+
+    async def _load_connected(
+        self, env: ToolEnvironment, run: RunContext, registry: ToolRegistry
+    ) -> list[SourcedTool]:
         from app.agents.agent_loop.mcp_tool_loader import (
             MCPToolProvider,
             answered_listings,
             mcp_digests,
         )
 
-        sourced = _unconnected_mcp(env, registry)
+        sourced: list[SourcedTool] = []
         self._granted = frozenset(run.tool_ids)
         if not env.context.mcp_servers:
             return sourced
