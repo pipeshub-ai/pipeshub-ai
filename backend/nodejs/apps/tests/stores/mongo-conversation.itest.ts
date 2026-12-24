@@ -1287,6 +1287,30 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect(await repo.redactRecordText(org.toHexString(), ['gone'])).to.deep.equal({ citations: 0, messages: 0 });
   });
 
+  it('rows a stopped copy of a legacy chat left behind are judged by the chat they came from', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const SECRET = 'Carol earns 185000';
+    const [cit] = await repo.createCitations([{
+      content: SECRET, chunkIndex: 1, citationType: 'vectordb|document',
+      metadata: { orgId: org.toHexString(), recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
+    }]);
+    const older = { messageType: 'bot_response', content: 'older', parts: [{ type: 'tool_call', toolName: 'search', resultPreview: SECRET }, { type: 'text', content: 'older' }] };
+    const chat = await Conversation.collection.insertOne({
+      orgId: org,
+      messages: [{ messageType: 'bot_response', content: SECRET, citations: [{ citationId: new mongoose.Types.ObjectId(cit!._id) }] }, older],
+    } as never);
+    // The copy stopped before the citing answer: only the legacy chat says that this session cites the record.
+    // row-writer-exempt: the test plays a copy that stopped half way
+    const row = await ChatSessionMessage.collection.insertOne({ orgId: org, sessionId: chat.insertedId, seq: 2, ...older } as never);
+
+    await repo.redactRecordText(org.toHexString(), ['gone']);
+
+    const raw = await ChatSessionMessage.collection.findOne({ _id: row.insertedId });
+    expect(JSON.stringify(raw)).to.not.include('185000');
+    expect(raw).to.deep.include({ content: '', sourceRemoved: true });
+  });
+
   it("a concurrent change to an answer's references is read again, never overwritten with what the redaction read before it", async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();

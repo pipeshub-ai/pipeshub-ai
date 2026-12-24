@@ -20,6 +20,12 @@ retries, with nothing redacted. In the sweep, an org whose graph holds no record
 a graph not filled yet (a store being moved or restored), except the records a redaction was already asked for (Node
 keeps them: the org's last records were deleted, and a run still going wrote their text after, cited or only read). A
 delete's own records are never left to this guard: its intent names them.
+
+A cited record no delete ever asked to redact was deleted before deletes did so. Emptying those answers cannot be undone,
+so the sweep only counts them (``skipped``) until an admin sets this task's ``dryRun`` switch to false (or
+``JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=false``) or runs the operator command. Until then every read hides an answer
+that cites a record the graph does not hold. The other walks stay live: no read hides an answer from its asker for a record
+it read without citing it.
 """
 
 from __future__ import annotations
@@ -90,9 +96,11 @@ class ConversationRecordRedactionTask:
 
     def __init__(
         self, transport: NodeTransport | None = None, *, page: int = PAGE, read_page: int = READ_PAGE,
-        only_org: str | None = None,
+        only_org: str | None = None, redact_unasked: bool = False,
     ) -> None:
         self._transport = transport
+        # The operator command's: a person asked for the whole sweep, the cited records no delete asked for included.
+        self._redact_unasked = redact_unasked
         self._pages = {
             "citations": page, "readers": read_page, "journalIndex": page, "journal": page, "unfinished": UNFINISHED_PAGE,
         }
@@ -189,6 +197,12 @@ class ConversationRecordRedactionTask:
                     ctx.logger.warning(
                         "janitor.conversation_redaction.empty_graph", extra={"records": len(record_ids) - len(gone)},
                     )
+            if gone and phase == "citations" and not ctx.dry_run and self._holds_unasked(ctx):
+                asked = set(await self._already_redacted(ctx, org, gone))
+                if held := len(gone) - len(asked):
+                    result.skipped += held
+                    ctx.logger.warning("janitor.conversation_redaction.held", extra={"records": held})
+                    gone = [r for r in gone if r in asked]
             if gone and ctx.dry_run:
                 result.deleted += len(gone)
             elif gone:
@@ -197,6 +211,10 @@ class ConversationRecordRedactionTask:
                 ctx.logger.info("janitor.conversation_redaction.redacted", extra={"records": len(gone)})
 
         return advance(orgs, phases, org, phase, nxt, page_full=nxt is not None) or None
+
+    def _holds_unasked(self, ctx: JanitorContext) -> bool:
+        """Whether nobody chose that this task also redacts the cited records no delete asked for."""
+        return not self._redact_unasked and ctx.settings.task(NAME, default_enabled=True, default_dry_run=True).dry_run
 
     async def _already_redacted(self, ctx: JanitorContext, org: str, record_ids: list[str]) -> list[str]:
         """The ids a redaction of the org was already asked for, as Node keeps them. Raises when Node cannot answer."""

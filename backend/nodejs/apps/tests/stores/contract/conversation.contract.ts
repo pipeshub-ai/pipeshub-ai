@@ -3224,6 +3224,53 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect(await rowOf({ org, s }, older!._id)).to.deep.include({ content: '', reasoning: [], sourceRemoved: true });
         });
 
+        /** One chat with rows that hold no `sourcesRead`: an answer citing the record, and answers that name nothing of it. */
+        const unreadWorld = async () => {
+          const org = fx.newId(), user = fx.newId();
+          const [gone, kept] = await repo.createCitations([
+            { content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') },
+            { content: 'Q3 grew 12%', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'kept') },
+          ]);
+          const s = await open(org, user);
+          const text = (content: string) => ({ type: 'text', content, isFinal: true });
+          const [citing, plain, steps, bare] = await repo.appendMessages(s._id, org, [
+            botMsg('Carol earns 185k [1].', {
+              contentFormat: 'MARKDOWN', citations: [{ citationId: gone!._id }], followUpQuestions: [],
+              parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', args: '{"q":"pay"}', resultPreview: 'Carol 185k' }, text('Carol earns 185k [1].')],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Paris is the capital of France.', {
+              contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [{ question: 'And of Italy?', confidence: 'High' }],
+              parts: [text('Paris is the capital of France.')],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Q3 grew 12% [1].', {
+              contentFormat: 'MARKDOWN', citations: [{ citationId: kept!._id }], followUpQuestions: [],
+              reasoning: [{ content: 'Look at Q3' }],
+              parts: [{ type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}', resultPreview: 'Q3 12%' }, text('Q3 grew 12% [1].')],
+              referenceData: [{ name: 'gone.pdf', webUrl: 'https://x.test/gone' }, { name: 'Q3 deck', id: 'kept' }],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Hello!', { contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [] } as unknown as Partial<NewMessage>),
+          ]);
+          return { org, s, citing: citing!, plain: plain!, steps: steps!, bare: bare! };
+        };
+
+        it('beside a citing answer, what is left of each answer that cannot say what it read', async () => {
+          const w = await unreadWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          expect(await rowOf(w, w.citing._id)).to.deep.include({ content: '', sourceRemoved: true });
+          for (const id of [w.plain._id, w.steps._id]) {
+            const row = await rowOf(w, id);
+            expect(row).to.deep.include({ content: '', sourceRemoved: true });
+            expect(textsOf(row.parts)).to.deep.equal(['']);
+          }
+          // It holds no step, reasoning, follow-up question or reference: nothing in it is looked at.
+          const bare = await rowOf(w, w.bare._id);
+          expect(bare.content).to.equal('Hello!');
+          expect(bare).to.not.have.property('sourceRemoved');
+          const question = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto).find((m) => m.messageType === 'user_query')!;
+          expect(question.content).to.equal('hi');
+          expect((await repo.redactRecordText(w.org, ['gone'])).messages).to.equal(0);
+        });
+
         it("clears the results of its run's cards, and of a card that names no run but names the record; another run's stay", async () => {
           const w = await proseWorld();
           await repo.redactRecordText(w.org, ['gone']);

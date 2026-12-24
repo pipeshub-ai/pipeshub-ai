@@ -447,6 +447,8 @@ services:
 
       # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
       - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
+      # Answers citing a record deleted before deletes cleaned conversations: "false" empties them, blank only counts them
+      - JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=${JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN:-}
 
       # Auth / tokens
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
