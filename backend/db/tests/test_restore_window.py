@@ -122,6 +122,25 @@ def test_open_reads_its_check_and_the_emptiness_in_one_snapshot(conns, monkeypat
         admin.execute("DROP TABLE public.backup_read_denials")
 
 
+def test_sequences_refuse_when_the_backup_login_may_not_read_the_window_org(conns):
+    """The restored maxima of the org tables are read as the backup login. Where kernel.backup_allows no longer admits the
+    window's org (a body that reads a table can change its answer after the load), those reads would see no rows and leave the
+    sequences behind the restored ids, so `sequences` refuses and leaves the window unfinished: `close` still refuses."""
+    org_db, admin, migrate, backup = conns
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    with as_restore(org_db) as r:
+        r.execute("INSERT INTO kt.events (org_id, id, created_at) OVERRIDING SYSTEM VALUE VALUES (%s, 900, '2026-02-01')", (NEW_ORG,))
+    backup_body(admin, f"SELECT p_org <> '{NEW_ORG}'")
+    try:
+        with pytest.raises(restore_window.Refused, match="backup login may not read"):
+            restore_window.restore_sequences(migrate, backup)
+        assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone()[0] is False
+        with pytest.raises(restore_window.Refused, match="sequences"):
+            restore_window.close_window(admin, migrate)
+    finally:
+        backup_body(admin, "SELECT true")
+
+
 def test_sequences_are_set_when_the_backup_login_may_not_read_global_tables(conns):
     """The backup login may be denied the global tables. Their maxima are read by the migrator (they have no row security, so it
     reads every row), so `sequences` still sets them and `close` is not refused."""

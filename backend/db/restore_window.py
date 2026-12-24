@@ -22,6 +22,8 @@ import os
 import re
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -71,6 +73,16 @@ def _backup_may_read(backup: psycopg.Connection, org: str) -> None:
         raise Refused(f"the backup login may not read {org} (kernel.backup_allows): its rows cannot be checked or exported")
 
 
+@contextmanager
+def _backup_snapshot(backup: psycopg.Connection, org: str) -> Iterator[None]:
+    """One REPEATABLE READ, READ ONLY snapshot of the backup login in which it may read ``org``: the check and the reads made inside
+    see the same rows, so a body that reads a table cannot deny the org between them and make its rows look absent."""
+    with backup.transaction():
+        backup.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        _backup_may_read(backup, org)
+        yield
+
+
 def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: psycopg.Connection,
                 org: str, password: str, hours: float = 4) -> None:
     s = _settings(migrate)
@@ -96,10 +108,7 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
         else:
             raise Refused(f"{left} application session(s) could not be disconnected")
         rels = [r for (r,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1")]
-        # the check again, and every emptiness probe, in one snapshot: a body that reads a table cannot be denied in between
-        with backup.transaction():
-            backup.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            _backup_may_read(backup, org)
+        with _backup_snapshot(backup, org):                 # the check again, with every emptiness probe
             for rel in rels:
                 if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(rel)), (org,)).fetchone():
                     raise Refused(f"{rel} already has rows for {org}: a restore needs an empty org")
@@ -123,16 +132,20 @@ def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -
         "AND d.deptype IN ('a', 'i') JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid "
         "JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname NOT IN ('kernel', 'pg_catalog') "
         "AND NOT EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'internal') ORDER BY 1").fetchall()
+    window = migrate.execute("SELECT org FROM kernel.restore_window").fetchone()
+    if window is None:
+        raise Refused("no restore window is open")
     done = []
-    for seq, rel, col, is_global in owned:
-        # a global table has no row security, so the migrator reads all of it; the backup login may be denied it
-        top = (migrate if is_global else backup).execute(sql.SQL("SELECT max({}) FROM {}").format(sql.Identifier(col), sql.SQL(rel))).fetchone()[0]
-        if top is None:
-            continue
-        last, called = migrate.execute(sql.SQL("SELECT last_value, is_called FROM {}").format(sql.SQL(seq))).fetchone()
-        if top > last or not called:
-            migrate.execute("SELECT setval(%s::regclass, %s)", (seq, top))
-            done.append(seq)
+    with _backup_snapshot(backup, window[0]):     # the restored org's rows are all read, or nothing is set
+        for seq, rel, col, is_global in owned:
+            # a global table has no row security, so the migrator reads all of it; the backup login may be denied it
+            top = (migrate if is_global else backup).execute(sql.SQL("SELECT max({}) FROM {}").format(sql.Identifier(col), sql.SQL(rel))).fetchone()[0]
+            if top is None:
+                continue
+            last, called = migrate.execute(sql.SQL("SELECT last_value, is_called FROM {}").format(sql.SQL(seq))).fetchone()
+            if top > last or not called:
+                migrate.execute("SELECT setval(%s::regclass, %s)", (seq, top))
+                done.append(seq)
     migrate.execute("UPDATE kernel.restore_window SET sequences_restored = true")
     return done
 
@@ -168,10 +181,8 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
         ordered += ready
         for t in ready:
             del deps[t]
-    _backup_may_read(backup, org)
     # one snapshot for every table: derived rows (counters, term frequencies) must agree with the rows they are derived from
-    with backup.transaction():
-        backup.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    with _backup_snapshot(backup, org):
         if not any(backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(t)), (org,)).fetchone() for t in ordered):
             raise Refused(f"{org} has no rows in any table; nothing to export")
         directory.mkdir(parents=True, exist_ok=True)
