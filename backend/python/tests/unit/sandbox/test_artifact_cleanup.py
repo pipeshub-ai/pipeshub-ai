@@ -492,12 +492,12 @@ class TestReconcilePendingArtifacts:
         assert call_args[0][2] == {"reason": None}
 
     @pytest.mark.asyncio
-    async def test_a_failed_artifact_read_keeps_the_marker(self):
+    async def test_a_failed_artifact_read_keeps_the_marker(self) -> None:
         """An outage is not an absence: only a read that answers "no such artifact" clears the marker."""
-        async def get_document(key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False):
+        async def get_document(key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> None:
+            """Answers nothing for a failed read it is not asked to raise for, as the providers do."""
             if raise_on_error:
                 raise RuntimeError("graph down")
-            return None     # what a provider answers for a failed read it is not asked to raise for
         gp = _make_graph_provider(get_documents_paginated=AsyncMock(return_value=[_PENDING_RECORD]), get_document=get_document)
 
         assert await reconcile_pending_artifacts(gp, _make_blob_store(), "org-1") == 0

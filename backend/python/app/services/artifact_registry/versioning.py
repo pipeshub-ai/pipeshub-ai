@@ -222,7 +222,9 @@ async def recover_and_persist_version_mapping(
     return storage_version
 
 
-async def complete_pending_version(*, graph_provider: Any, blob_store: Any, org_id: str, record: dict[str, Any]) -> bool:
+async def complete_pending_version(
+    *, graph_provider: Any, blob_store: Any, org_id: str, record: dict[str, Any],  # noqa: ANN401 - IGraphDBProvider, BlobStorage
+) -> bool:
     """Complete the version bump whose graph write failed after its blob write, on the `records` doc ``record`` that
     carries `PENDING_RECONCILE_REASON`: the `artifacts` doc still shows the old hash, size and bookkeeping, and the blob
     layer's `versionHistory` is the ground truth (the write did happen).
