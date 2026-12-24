@@ -85,13 +85,17 @@ class PaidCalls(unittest.TestCase):
 
     def test_the_table_row_budget_is_one_value_in_both_deployments(self) -> None:
         """The pod batches by INDEXING_TABLE_ROW_BATCH_SIZE and core derives the row ceiling from
-        MAX_TABLE_ROWS_FOR_LLM; a value on one Deployment only is refused at render, and one set on both reaches both."""
+        MAX_TABLE_ROWS_FOR_LLM. The parsing pod inherits extraEnv, so a value set there alone reaches both and is
+        accepted; a parsing.extraEnv value that differs from the inherited one is refused at render."""
         core = ("--set", "parsing.podMode=remotePaidCore")
         for name in ("MAX_TABLE_ROWS_FOR_LLM", "INDEXING_TABLE_ROW_BATCH_SIZE"):
             # remoteLegacy: core serves no pod call, so a value on one Deployment only is accepted, as before.
             parsing_pod(*ON, "--set-json", f'extraEnv=[{{"name":"{name}","value":"50"}}]')
-            only_app = render_error(*ON, *core, "--set-json", f'extraEnv=[{{"name":"{name}","value":"50"}}]')
-            self.assertIn("must use one value", only_app, name)
+            _, inherited = parsing_pod(*ON, *core, "--set-json", f'extraEnv=[{{"name":"{name}","value":"50"}}]')
+            self.assertEqual(inherited[name], "50", name)
+            differs = render_error(*ON, *core, "--set-json", f'extraEnv=[{{"name":"{name}","value":"50"}}]',
+                                   "--set-json", f'parsing.extraEnv=[{{"name":"{name}","value":"60"}}]')
+            self.assertIn("must use one value", differs, name)
             only_pod = render_error(*ON, *core, "--set-json", f'parsing.extraEnv=[{{"name":"{name}","value":"50"}}]')
             self.assertIn("must use one value", only_pod, name)
             both = (*core, "--set-json", f'extraEnv=[{{"name":"{name}","value":"50"}}]',

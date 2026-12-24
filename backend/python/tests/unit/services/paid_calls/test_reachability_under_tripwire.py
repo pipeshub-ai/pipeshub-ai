@@ -140,14 +140,18 @@ async def test_a_table_format_parses_remote_with_the_tripwire_armed(
 
 async def test_the_recorder_sees_a_raise_the_library_swallowed(armed: Armed) -> None:
     """The negative control of p1: a table call that bypasses ``PaidCalls`` in a remote record is recorded, whatever the
-    handler around it does with the error."""
-    from app.utils.streaming import invoke_with_structured_output_and_reflection
+    handler around it does with the error. Run with the provider installed as the format tests are: the stub that replaces
+    the guarded entry point must not let the call through."""
+    from app.utils import streaming, table_enrichment
 
+    provider = install_provider(armed.patch, Provider())
     remote = await open_armed_remote()
     with remote.record():
-        with contextlib.suppress(Exception):
-            await invoke_with_structured_output_and_reflection(object(), [], dict)
-    assert armed == ["app.utils.streaming.invoke_with_structured_output_and_reflection"]
+        for module in (streaming, table_enrichment):
+            with contextlib.suppress(Exception):
+                await module.invoke_with_structured_output_and_reflection(object(), [], dict)
+    assert armed == ["app.utils.streaming.invoke_with_structured_output_and_reflection"] * 2
+    assert provider.total == 0
 
 
 async def test_a_table_in_ocr_page_markdown_is_routed_or_absent(armed: Armed) -> None:

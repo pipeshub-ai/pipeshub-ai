@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.services.paid_calls.interface import (
-    PaidCallFailed,
     PaidCallRefused,
     PaidCeilingExceeded,
+    TableCeilingReached,
     TablePurpose,
 )
 
@@ -33,6 +33,9 @@ if TYPE_CHECKING:
 MAX_VARIABLE_CHARS = 4 << 20
 #: ``MAX_HEADER_COUNT_RETRIES`` of the Excel parser: the wrong answers a generation can carry into its next turn.
 MAX_PRIOR_ATTEMPTS = 2
+#: The most headers one earlier attempt can carry: a sheet's column limit (XFD), not the row limit. A prior attempt is a
+#: header list of a wide table, often one off its column count, so the 500-row limit refused a legitimate retry.
+MAX_PRIOR_HEADERS = 16384
 _KEY = re.compile(r"^[A-Z2-7]{4}$")
 
 
@@ -306,7 +309,7 @@ def check_variables(purpose: TablePurpose, variables: object) -> Site:
         elif name == "prior":
             # The header lists of the earlier attempts, at most two, each a list of strings.
             if len(value) > MAX_PRIOR_ATTEMPTS or not all(
-                isinstance(h, list) and all(isinstance(c, str) for c in h) and len(h) <= _max_rows() for h in value
+                isinstance(h, list) and all(isinstance(c, str) for c in h) and len(h) <= MAX_PRIOR_HEADERS for h in value
             ):
                 raise PaidCallRefused("bad_variables")
             total += sum(len(c) for h in value for c in h)
@@ -335,7 +338,7 @@ async def table_call(
             raw = await record.paid.table_purpose(record.run, purpose, variables)
         except PaidCeilingExceeded as exc:
             # Table enrichment is best-effort: this table gets plain text and the record completes.
-            raise PaidCallFailed(f"table ceiling: {exc.scope}") from exc
+            raise TableCeilingReached(exc.scope) from exc
         return None if raw is None else sites()[purpose].decode(raw)
     return await sites()[purpose].run(llm, variables, config_service)
 

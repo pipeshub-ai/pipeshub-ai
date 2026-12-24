@@ -87,10 +87,19 @@ class Provider:
         return KeyedRowDescriptions(descriptions=[KeyedRowDescription(key=k, description=f"row {n}") for n, (k, _r) in enumerate(rows)])
 
 
+_STRUCTURED = "app.utils.streaming.invoke_with_structured_output_and_reflection"
+
+
 def install_provider(monkeypatch: pytest.MonkeyPatch, provider: Provider) -> Provider:
     """The model every table site reaches: structured calls answer by schema, summaries answer text. Both are counted."""
 
     async def structured(_llm: Any, messages: list, schema: type, *_a: Any, **_k: Any) -> Any:
+        # The stub replaces a guarded entry point: with the tripwire installed it keeps the guard, so a call that bypasses
+        # ``PaidCalls`` still raises (and is recorded) instead of reaching the fake provider unseen.
+        from app.services.paid_calls import tripwire
+
+        if _STRUCTURED in tripwire._installed:
+            tripwire._guard(_STRUCTURED)
         return provider.answer(schema, messages)
 
     async def summary(_llm: Any, _messages: list) -> Any:

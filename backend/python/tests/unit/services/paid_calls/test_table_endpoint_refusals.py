@@ -116,3 +116,19 @@ async def test_a_purpose_core_does_not_know_is_a_wait_on_the_pod_not_a_failed_ca
     assert response.status_code == 400
     with pytest.raises(PaidCallsUnavailable):
         _raise_for(response)
+
+
+def test_an_earlier_header_attempt_of_a_wide_table_is_not_held_to_the_row_limit() -> None:
+    """A 502-column sheet whose first generation came back with 501 headers sends them as ``prior``: that list is bounded by
+    a sheet's column limit, not by the 500-row limit (which refused the retry the in-process path makes)."""
+    from app.services.paid_calls.table_sites import (
+        MAX_PRIOR_HEADERS,
+        _max_rows,
+        check_variables,
+    )
+
+    good = dict(variables()[TablePurpose.EXCEL_HEADER_GENERATION])
+    wide = [f"h{i}" for i in range(_max_rows() + 1)]
+    check_variables(TablePurpose.EXCEL_HEADER_GENERATION, {**good, "column_count": len(wide) + 1, "prior": [wide]})
+    with pytest.raises(PaidCallRefused):
+        check_variables(TablePurpose.EXCEL_HEADER_GENERATION, {**good, "prior": [["h"] * (MAX_PRIOR_HEADERS + 1)]})

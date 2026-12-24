@@ -159,6 +159,8 @@ def test_the_models_core_holds_per_org_are_bounded() -> None:
     class Built:
         pass
 
+    cfg = object()
+
     async def fill() -> None:
         import app.utils.llm as llm_mod
 
@@ -168,7 +170,6 @@ def test_the_models_core_holds_per_org_are_bounded() -> None:
         original = llm_mod.get_llm_for_role
         llm_mod.get_llm_for_role = fake  # type: ignore[assignment]
         try:
-            cfg = object()
             for n in range(endpoint.MAX_HELD_MODELS + 50):
                 await endpoint.acquire_table_model(cfg, f"org-{n}")
         finally:
@@ -176,7 +177,9 @@ def test_the_models_core_holds_per_org_are_bounded() -> None:
 
     asyncio.run(fill())
     assert len(endpoint._MODELS) == endpoint.MAX_HELD_MODELS
-    assert (id(object), "org-0") not in endpoint._MODELS
+    # The oldest orgs left, the newest stayed: a policy that evicted the newest entry fails here.
+    assert (id(cfg), "org-0") not in endpoint._MODELS
+    assert (id(cfg), f"org-{endpoint.MAX_HELD_MODELS + 49}") in endpoint._MODELS
     endpoint._MODELS.clear()
 
 

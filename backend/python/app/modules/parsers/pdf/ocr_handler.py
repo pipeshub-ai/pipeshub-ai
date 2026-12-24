@@ -162,11 +162,11 @@ class OCRHandler:
             logger=self.logger,
             config=cast("ConfigurationService", config),
             contain_page_refusals=bool(kwargs.get("contain_page_refusals", False)),
-            remote_pages=cast("Callable[[str, int, bool], Awaitable[str]] | None", kwargs.get("remote_pages")),
+            remote_pages=cast("Callable[[str, int, bool], Awaitable[tuple[str, bool]]] | None", kwargs.get("remote_pages")),
         )
 
     async def process_document(
-        self, content: bytes, *, remote_pages: "Callable[[str, int, bool], Awaitable[str]] | None" = None,
+        self, content: bytes, *, remote_pages: "Callable[[str, int, bool], Awaitable[tuple[str, bool]]] | None" = None,
     ) -> Dict[str, Any]:
         """
         Process document using a fresh OCR strategy instance.

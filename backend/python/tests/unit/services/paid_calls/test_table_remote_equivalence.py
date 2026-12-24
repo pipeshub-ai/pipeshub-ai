@@ -92,7 +92,10 @@ async def test_each_purpose_answers_the_same_in_process_and_remote(monkeypatch: 
         assert isinstance(handle, TableModelHandle) and handle.record is record
         served = await table_call(handle, purpose, dict(given))
     assert dump(served) == dump(local)
-    assert remote_provider.total == process_calls == 1 or purpose is TablePurpose.EXCEL_HEADER_GENERATION
+    # Core makes exactly the provider calls the process made, for every purpose: a remote side that regenerated an earlier
+    # attempt and landed on the same headers would differ here.
+    assert remote_provider.total == process_calls
+    assert process_calls == 1
 
 
 async def test_a_null_answer_stays_null_across_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:

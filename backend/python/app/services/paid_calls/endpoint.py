@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, File, Form, Header, Request, UploadFile
 from fastapi.responses import JSONResponse
 from langchain_core.exceptions import OutputParserException
+from redis.exceptions import RedisError
 
 from app import edition_services
 from app.config.constants.service import config_node_constants
@@ -86,6 +87,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 API_PREFIX = "/paid/v1"
+#: Retryable answers (503): the run's store could not be read or written, or an identical request is still being served.
+#: The caller waits and asks again; at its deadline the record is requeued, never given up on.
+STORE_UNAVAILABLE = "store_unavailable"
+IN_FLIGHT = "in_flight"
 OCR_PAGE_PATH = f"{API_PREFIX}/ocr/page"
 
 
@@ -201,6 +206,10 @@ def _bind_orphan_guard(deps: EndpointDeps, grant: GrantClaims, state: RunState) 
         bind_guard(guard)
 
 
+def _in_flight() -> JSONResponse:
+    return error(503, IN_FLIGHT, "An identical request is still being served", headers={"Retry-After": "1"})
+
+
 def _failure(exc: BaseException) -> JSONResponse:
     """Core's answer for an error of a paid call. The caller rebuilds the same exception from the code."""
     if isinstance(exc, GrantRejected):
@@ -217,6 +226,10 @@ def _failure(exc: BaseException) -> JSONResponse:
         )
     if isinstance(exc, MultimodalModelNotConfiguredError):
         return error(422, "no_multimodal_model", str(exc))
+    if isinstance(exc, RedisError):
+        # The run state, the reply memo and the ceilings live in Redis: an outage there says nothing about the model call,
+        # so it is a wait (the record is deferred), never ``paid_call_failed`` (which lets a table or page give up).
+        return error(503, STORE_UNAVAILABLE, "The run's store could not be reached", headers={"Retry-After": "2"})
     if isinstance(exc, AISettingsUnavailableError):
         return error(503, "ai_settings_unavailable", "The AI settings could not be read", headers={"Retry-After": "5"})
     if isinstance(exc, LLMNotConfiguredError):
@@ -226,6 +239,15 @@ def _failure(exc: BaseException) -> JSONResponse:
     if isinstance(exc, NonRetryableError):
         return error(422, "non_retryable", str(exc), error_type=type(exc).__name__)
     return error(500, "paid_call_failed", "The paid call failed", error_type=type(exc).__name__)
+
+
+async def _release(deps: EndpointDeps, run_id: str, digest: str) -> None:
+    """Frees the digest once the memo holds the answer (or the call failed, so a retry does the work again). A release
+    that fails is left to the claim's expiry: it must not replace the call's own answer."""
+    try:
+        await deps.run_store.release_inflight(run_id, digest)
+    except RedisError:
+        deps.log.warning("paid_calls.inflight_release_failed", exc_info=True)
 
 
 router = APIRouter(prefix=API_PREFIX)
@@ -318,24 +340,29 @@ async def ocr_page(
         memo = await deps.run_store.memo_get(_run_id, digest)
         if memo is not None:
             return JSONResponse(json.loads(memo))
-        async with scope_from_claims(
-            _scope_claims(grant), Workload.PARSING, fallback_service="parsing", config_service=deps.config_service,
-        ), edition_services.paid_call_scope(grant.raw):
-            _ambient_run.set(scope)
-            _bind_orphan_guard(deps, grant, state)
-            result = await deps.page_reader(
-                deps.config_service, deps.log, org_id=grant.org_id, image=data, media_type=media_type,
-                page=PageRef(page_number, attempt), charge=charge,
-            )
+        if not await deps.run_store.claim_inflight(_run_id, digest):
+            return _in_flight()
+        try:
+            async with scope_from_claims(
+                _scope_claims(grant), Workload.PARSING, fallback_service="parsing", config_service=deps.config_service,
+            ), edition_services.paid_call_scope(grant.raw):
+                _ambient_run.set(scope)
+                _bind_orphan_guard(deps, grant, state)
+                result = await deps.page_reader(
+                    deps.config_service, deps.log, org_id=grant.org_id, image=data, media_type=media_type,
+                    page=PageRef(page_number, attempt), charge=charge,
+                )
+            answer = {
+                "success": True, "kind": "vlm", "page_number": result.page_number, "markdown": result.markdown,
+                "truncated": result.truncated, "resend_possible": result.resend_possible, "sent": result.sent,
+            }
+            await deps.run_store.memo_set(_run_id, digest, json.dumps(answer))
+        finally:
+            await _release(deps, _run_id, digest)
     except Exception as exc:
         return _failure(exc)
     finally:
         deps.admission.release(content_length)
-    answer = {
-        "success": True, "kind": "vlm", "page_number": result.page_number, "markdown": result.markdown,
-        "truncated": result.truncated, "resend_possible": result.resend_possible,
-    }
-    await deps.run_store.memo_set(_run_id, digest, json.dumps(answer))
     return JSONResponse(answer)
 
 @router.post("/table/model")
@@ -383,16 +410,21 @@ async def table_call(
         async def charge(_kind: str) -> None:
             await deps.ceilings.charge_table(grant.jti, purpose, rows=rows)
 
-        async with scope_from_claims(
-            _scope_claims(grant), Workload.PARSING, fallback_service="parsing", config_service=deps.config_service,
-        ), edition_services.paid_call_scope(grant.raw):
-            _ambient_run.set(scope)
-            _bind_orphan_guard(deps, grant, _state)
-            llm = await deps.table_model(deps.config_service, grant.org_id)
-            with bound_miss_hook(charge):
-                answer = await site.run(llm, variables, deps.config_service)
-        encoded = None if answer is None else site.encode(answer)
-        await deps.run_store.memo_set(run_id, digest, json.dumps(encoded))
+        if not await deps.run_store.claim_inflight(run_id, digest):
+            return _in_flight()
+        try:
+            async with scope_from_claims(
+                _scope_claims(grant), Workload.PARSING, fallback_service="parsing", config_service=deps.config_service,
+            ), edition_services.paid_call_scope(grant.raw):
+                _ambient_run.set(scope)
+                _bind_orphan_guard(deps, grant, _state)
+                llm = await deps.table_model(deps.config_service, grant.org_id)
+                with bound_miss_hook(charge):
+                    answer = await site.run(llm, variables, deps.config_service)
+            encoded = None if answer is None else site.encode(answer)
+            await deps.run_store.memo_set(run_id, digest, json.dumps(encoded))
+        finally:
+            await _release(deps, run_id, digest)
     except Exception as exc:
         return _failure(exc)
     return JSONResponse({"success": True, "answer": encoded})

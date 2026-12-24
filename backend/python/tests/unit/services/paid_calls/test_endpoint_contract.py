@@ -24,6 +24,7 @@ from app.services.paid_calls.interface import (
     RunOutcome,
 )
 from app.services.paid_calls.remote import NoEndpoints, PaidCallFailed
+from tests.support.eventually import until
 from tests.unit.services.paid_calls.support import (
     Fabric,
     PageReaderSpy,
@@ -161,20 +162,24 @@ async def test_cache_hits_are_free_so_a_retry_never_reaches_the_ceiling() -> Non
 
 async def test_admission_by_bytes_answers_429_and_the_client_retries_within_its_deadline() -> None:
     release = asyncio.Event()
+    entered = asyncio.Event()
 
     async def gate() -> None:
+        entered.set()
         await release.wait()
 
     reader = PageReaderSpy(gate=gate)
     world = make_world(reader=reader, limit=len(IMAGE) + 600)         # one page in flight at a time
     paid, run, _ = await open_remote(world)
     first = asyncio.create_task(paid.ocr_page(run, IMAGE, "image/png", PageRef(1)))
-    await asyncio.sleep(0.05)
-    second = asyncio.create_task(paid.ocr_page(run, IMAGE, "image/png", PageRef(2)))
-    await asyncio.sleep(0.05)
-    assert world.deps.admission.rejected >= 1
-    assert not second.done(), second.exception() if second.done() and not second.cancelled() else None
-    release.set()
+    second: asyncio.Task | None = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)            # the first page holds the admission
+        second = asyncio.create_task(paid.ocr_page(run, IMAGE, "image/png", PageRef(2)))
+        assert await until(lambda: world.deps.admission.rejected >= 1)
+        assert not second.done(), second.exception() if second.done() and not second.cancelled() else None
+    finally:
+        release.set()
     assert (await first).page_number == 1 and (await second).page_number == 2
     assert paid.admission_retries >= 1
     assert world.deps.admission.held == 0
@@ -272,3 +277,144 @@ def test_the_editions_scope_is_a_working_async_context_manager_for_a_verified_gr
             return "ran"
 
     assert asyncio.run(use()) == "ran"
+
+
+class _StoreDown:
+    """A Redis client whose every command fails like an unreachable server."""
+
+    def __getattr__(self, _name: str) -> Any:
+        from redis.exceptions import ConnectionError as RedisConnectionError
+
+        async def fail(*_a: Any, **_k: Any) -> Any:
+            raise RedisConnectionError("store down")
+
+        return fail
+
+
+async def test_a_run_store_outage_is_a_wait_for_the_record_not_a_failed_call() -> None:
+    """The run state, memo and ceilings live in Redis. An outage there answered ``paid_call_failed``, which lets a page or a
+    table give up; it is a 503 wait, and at the caller's deadline the record is deferred (``PaidCallsUnavailable``)."""
+    world = make_world()
+    paid, run, fabric = await open_remote(world, page_deadline_s=0.05)
+    world.deps.run_store._client = lambda: _StoreDown()
+    response = await paid._client.post(
+        "http://core/paid/v1/ocr/page", headers={"X-PipesHub-Parse-Grant": paid._grant.token, "X-PipesHub-Run-Ref": run.token},
+        files={"image": ("page", IMAGE, "image/png")}, data={"media_type": "image/png", "page_number": "1"},
+    )
+    assert response.status_code == 503 and response.json()["error"]["code"] == "store_unavailable"
+    with pytest.raises(PaidCallsUnavailable):
+        await paid.ocr_page(run, IMAGE, "image/png", PageRef(1))
+    assert world.reader.calls == []
+
+
+async def test_an_identical_request_in_flight_is_served_once() -> None:
+    """A retry that overlaps the first request with the same digest waits for it and replays its answer: one provider call,
+    on any replica (the claim is in Redis)."""
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def gate() -> None:
+        entered.set()
+        await release.wait()
+
+    reader = PageReaderSpy(gate=gate)
+    world = make_world(reader=reader)
+    paid, run, _ = await open_remote(world)
+    first = asyncio.create_task(paid.ocr_page(run, IMAGE, "image/png", PageRef(1)))
+    retry: asyncio.Task | None = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        retry = asyncio.create_task(paid.ocr_page(run, IMAGE, "image/png", PageRef(1)))
+        assert await until(lambda: retry.done() or len(reader.calls) > 1, timeout=0.5) is False
+    finally:
+        release.set()
+    assert (await first).markdown == (await retry).markdown
+    assert len(reader.calls) == 1
+
+
+async def test_a_failed_call_frees_its_digest_for_the_retry() -> None:
+    calls = 0
+
+    async def flaky(*_a: Any, **_k: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("provider failed")
+        from app.services.paid_calls.vlm_page import VlmMarkdown
+
+        return VlmMarkdown(1, "md", resend_possible=False)
+
+    world = make_world(reader=flaky)
+    paid, run, _ = await open_remote(world)
+    with pytest.raises(PaidCallFailed):
+        await paid.ocr_page(run, IMAGE, "image/png", PageRef(1))
+    assert (await paid.ocr_page(run, IMAGE, "image/png", PageRef(1))).markdown == "md"
+
+
+def _opened(paid: Any) -> Any:
+    """``paid`` as if its run were open, so a call goes straight to the transport."""
+    context = grant_context()
+    paid._grant, paid._caps = context, context.caps
+    return type("Run", (), {"token": "run"})()
+
+
+async def test_a_stalled_resolver_is_bounded_by_the_call_deadline() -> None:
+    """Discovery is inside the deadline: a resolver that never answers is ``PaidCallsUnavailable`` at the deadline, and
+    cancelling the caller still cancels the lookup."""
+    from app.services.paid_calls.remote import RemotePaidCalls
+
+    stalled = asyncio.Event()
+
+    async def never() -> list[str]:
+        await stalled.wait()
+        return []
+
+    paid = RemotePaidCalls(base_urls=never, client=httpx.AsyncClient(), page_deadline_s=0.05)
+    with pytest.raises(PaidCallsUnavailable):
+        await paid.table_model(_opened(paid))
+    task = asyncio.create_task(paid._discover(30))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.parametrize("body", [[], {"error": "unavailable"}, {"error": {"code": "x", "details": []}}, "text"])
+async def test_a_malformed_server_error_is_unavailable_not_a_crash(body: Any) -> None:
+    """A 503 (or 500) whose body is not core's error shape (a proxy's answer) is a wait, never an ``AttributeError``."""
+    import json as _json
+
+    from app.services.paid_calls.remote import _code, _raise_for
+
+    for status in (500, 503):
+        response = httpx.Response(status, content=_json.dumps(body).encode(), headers={"content-type": "application/json"})
+        assert isinstance(_code(response), str)
+        with pytest.raises(PaidCallsUnavailable):
+            _raise_for(response)
+
+
+async def test_an_https_endpoint_is_verified_against_its_name_when_dialled_by_address() -> None:
+    """The resolver dials each pod's address; for HTTPS the certificate, SNI and ``Host`` stay the configured name (a
+    name-only certificate does not verify for an IP). Plain HTTP and literal IPs are dialled as written."""
+    from app.services.paid_calls.paths import tls_server_name
+    from app.services.paid_calls.remote import RemotePaidCalls
+
+    assert tls_server_name("https://paid.svc:8094") == "paid.svc"
+    assert tls_server_name("http://paid.svc:8094") is None
+    assert tls_server_name("https://10.0.0.7:8094") is None
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"success": True, "run_ref": "r"})
+
+    async def addresses() -> list[str]:
+        return ["https://10.0.0.7:8094"]
+
+    paid = RemotePaidCalls(
+        base_urls=addresses, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), tls_server_name="paid.svc",
+    )
+    await paid.open_run(grant_context(), orphan={})
+    assert seen[0].url.host == "10.0.0.7"
+    assert seen[0].headers["host"] == "paid.svc:8094"
+    assert seen[0].extensions["sni_hostname"] == "paid.svc"

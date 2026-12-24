@@ -83,11 +83,17 @@ async def test_parse_reads_no_ai_mode_for_a_remote_record() -> None:
 
 
 async def test_a_legacy_record_still_checks_the_mode_in_this_process() -> None:
+    """With the route's org bound, a legacy record reads the org's AI mode here and is refused for a private org: the
+    refusal comes from the mode, not from the missing-org guard."""
+    from app.core import org_context
+
     resolver = MagicMock()
     resolver.resolve_for_indexing = AsyncMock(return_value=MagicMock(private=True))
     ocr, handler = parser(resolver=resolver)
-    with pytest.raises(OcrRefusedInPrivateModeError):
+    with org_context.bind(org_context.OrgContext("org1", None, "service", "test", "-")), \
+            pytest.raises(OcrRefusedInPrivateModeError):
         await ocr.parse(b"%PDF", "a.pdf", {})
+    resolver.resolve_for_indexing.assert_awaited_once_with("org1")
     handler.process_document.assert_not_called()
 
 
@@ -98,7 +104,7 @@ async def test_the_page_reader_sends_the_decoded_image_and_maps_resend_and_cut_o
     url = "data:image/png;base64," + base64.b64encode(raw).decode()
     paid = FakePaid(caps(), VlmMarkdown(4, "text"))
     read = remote_page_reader(RemoteRecord(paid, RUN))
-    assert await read(url, 4, False) == "text"
+    assert await read(url, 4, False) == ("text", False)
     await read(url, 4, True)
     assert [(c[1], c[2], c[3]) for c in paid.calls] == [
         (raw, "image/png", PageRef(4, 0)), (raw, "image/png", PageRef(4, 1)),

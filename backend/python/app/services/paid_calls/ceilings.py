@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any, Protocol
 
+from app.services.paid_cache import locks as lock_limits
 from app.services.paid_calls.interface import PaidCeilingExceeded, TablePurpose
 
 if TYPE_CHECKING:
@@ -33,8 +34,10 @@ TABLE_ROWS_ENV = "PAID_CALLS_TABLE_ROWS_PER_RECORD"
 DEFAULT_TABLE_CALLS_PER_RECORD = 2500
 TABLE_CEILING_MARGIN = 2
 
-#: Counters outlive the longest record budget plus the grant's slack.
-COUNTER_TTL_S = 6 * 3600
+#: Counters outlive the longest grant: a record budget is capped at ``MAX_RECORD_BUDGET_S`` (the grant's ``exp`` is that
+#: plus its slack), which is inside the open-manifest window by its margin. A counter that expired first would let a
+#: grant still in date spend its ceiling again.
+COUNTER_TTL_S = lock_limits.OPEN_MANIFEST_PROTECTS_S
 
 
 def _env_int(name: str, default: int) -> int:

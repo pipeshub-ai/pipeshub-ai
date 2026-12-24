@@ -13,6 +13,7 @@ import logging
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from app.services.paid_cache.locks import MAX_RECORD_BUDGET_S
 from app.services.paid_calls.grant import GRANT_SLACK_SECONDS, new_jti
 
 if TYPE_CHECKING:
@@ -38,7 +39,9 @@ def current_grant_ttl_s() -> float | None:
 @contextlib.contextmanager
 def bound_grant_claims(claims: dict[str, Any], *, record_budget_s: float | None = None) -> Iterator[None]:
     token = _claims.set(claims)
-    ttl_token = _ttl_s.set(record_budget_s + GRANT_SLACK_SECONDS if record_budget_s is not None else None)
+    # Capped where the stage deadline is: a grant never outlives the run state and counters that bound its spend.
+    ttl = min(record_budget_s, MAX_RECORD_BUDGET_S) + GRANT_SLACK_SECONDS if record_budget_s is not None else None
+    ttl_token = _ttl_s.set(ttl)
     try:
         yield
     finally:

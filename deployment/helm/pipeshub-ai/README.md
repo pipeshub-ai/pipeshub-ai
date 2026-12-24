@@ -1017,7 +1017,15 @@ make them instead, in a small endpoint on port 8094 (`<fullname>-paid-calls` Ser
 application decides what a record may do (its AI mode and OCR route, signed into the parse grant), holds the model
 keys and counts the spend. A record the endpoint cannot take runs as before: no endpoints yet, an older application
 whose grant has no plan, or a format whose calls have not moved. A record that opened on the endpoint retries it
-(another pod if one refuses a connection) and, if it stays unavailable, is requeued, never failed.
+(another pod if one refuses a connection, or while the endpoint answers that it is busy or cannot reach Redis). If it
+stays unavailable, that parse fails as a transient error and is retried like any other: the retry counts toward
+`MAX_DELIVERY_ATTEMPTS` (default 3), because the parse had already started and the record itself may be what made the
+endpoint fail. An outage that outlasts those attempts fails the record; reindex it once the endpoint is back.
+
+The parsing pods call the endpoint over plain HTTP inside the cluster, as they do the chart's other internal services.
+The call carries a short-lived parse grant bound to one record, and page images or table text. Where pod-to-pod traffic
+must be encrypted, run a service mesh with mTLS between the parsing and application pods. An HTTPS endpoint is verified
+against its configured host name, never a pod's address.
 
 Upgrade in this order: roll the application first (it ships the endpoint, its Service and the pod label the Service
 selects, so a pod of the previous release never receives a call), then set `parsing.podMode=remotePaidCore`. To go back,

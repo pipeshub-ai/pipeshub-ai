@@ -22,10 +22,14 @@ parser asks for a purpose; it never names a model, a prompt or a cache key. Two 
 - **The path is decided once per record, at `open_run`.** A record never switches mid-record, so a run's keys are never
   split between a local and a remote manifest. A remote record retries 429 within the page deadline and another
   address when a Ready pod refuses a connection (its `paid_calls_main` is restarting); it never treats that as "no
-  endpoints". When it is exhausted the record fails transient (`PaidCallsUnavailable`) and is requeued.
+  endpoints". When it is exhausted the record fails transient (`PaidCallsUnavailable`) and is retried as a counted
+  attempt: the parse had started, so the record may be what made the endpoint fail.
+- **Only a model failure is `paid_call_failed`.** A Redis failure (run state, reply memo, ceilings) is 503
+  `store_unavailable`, and an identical request still being served is 503 `in_flight` (one claim per run and digest, in
+  Redis, so a retry on another replica waits for the first and replays its memo). The pod waits out both like a 429.
 - **A ceiling is final** (`PaidCeilingExceeded`, 429 `paid_ceiling`): never retried. Ceilings count cache misses; hits are free.
 - **A run's state is in Redis** (`run_state.py`) so any replica serves any call. Keep the manifest cadence of `paid_cache/run.py`.
-- **No parsing-side module imports a paid entry point.** `tests/unit/services/paid_calls/test_parsing_paid_imports_ratchet.py`
+- **No parsing-side module imports a paid entry point.** `tests/unit/services/paid_calls/test_parsing_paid_references.py`
   lists what still does (the baseline only shrinks). In a `remotePaidCore` process those entry points raise
   `PaidCallOutsideCore` unless a legacy record lifted the tripwire (`tripwire.py`).
 - A new purpose is additive: a closed enum value, a ceiling in `ceilings.py`, a golden prompt test.
@@ -40,4 +44,4 @@ parser asks for a purpose; it never names a model, a prompt or a cache key. Two 
 
 ## Tests
 
-`cd backend/python && python -m pytest tests/unit/services/paid_calls -q`; chart rules: `python3 -m unittest -s deployment/helm/tests -p test_paid_calls.py`.
+`(cd backend/python && python -m pytest tests/unit/services/paid_calls -q)`; chart rules, from the repository root: `python3 -m unittest discover -s deployment/helm/tests -p 'test_paid_calls.py'`.

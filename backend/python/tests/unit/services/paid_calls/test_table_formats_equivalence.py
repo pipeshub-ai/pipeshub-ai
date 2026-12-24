@@ -8,7 +8,6 @@ keys must be equal; then the remote parse is replayed against the cache the in-p
 from __future__ import annotations
 
 import io
-import logging
 import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -153,28 +152,51 @@ async def test_a_remote_record_equals_the_in_process_parse_and_replays_its_cache
 
 
 async def test_an_update_pays_only_for_new_rows(monkeypatch: pytest.MonkeyPatch, model: CountingModel) -> None:
-    """Rows an update keeps (``table_row_memory``) are still kept when the table's model is a handle, so only the
-    new rows are paid for."""
-    from app.utils import table_enrichment as te
-    from app.utils.table_row_memory import StoredTable
+    """An update of a CSV whose stored version described two of its three rows: the parser keeps their texts
+    (``table_row_memory``) on a remote record too, so the provider is sent only the new row, and the update's rows keep
+    the two stored descriptions."""
+    from app.models.blocks import BlockType
+    from app.modules.parsers.excel.prompt_template import (
+        KeyedRowDescription,
+        KeyedRowDescriptions,
+    )
+    from app.utils.table_row_memory import (
+        PreviousRows,
+        end_previous_rows,
+        offer_previous_rows,
+        row_texts_of,
+    )
+    from tests.support.table_model import keyed_rows
 
-    log = logging.getLogger("t")
-    old = [{"a": "1", "b": "2"}, {"a": "3", "b": "4"}]
-    new = [*old, {"a": "5", "b": "6"}]
-    provider = install_provider(monkeypatch, Provider())
+    old_bytes = "\n".join(",".join(str(c) for c in row) for row in ROWS[:3]).encode()
+    install_provider(monkeypatch, Provider())
     with paid_cache(monkeypatch), in_process():
-        await te.describe_row_dicts(model, old, "A table.", log)
-    first = provider.total
+        stored = (await CSVParser(config_service=_config()).parse(old_bytes, "b.csv", {})).block_container
+    tables = row_texts_of(stored)
+    kept = sorted(text for table in tables for texts in table.values() for text in texts)
+    assert len(kept) == 2
 
-    remote_provider = install_provider(monkeypatch, Provider())
+    sent: list[Any] = []
+
+    def record(schema: type, messages: list, _n: int) -> Any:  # noqa: ANN401
+        if schema.__name__ != "KeyedRowDescriptions":
+            return None
+        rows = keyed_rows(messages)
+        sent.extend(row for _key, row in rows)
+        return KeyedRowDescriptions(descriptions=[KeyedRowDescription(key=k, description="described now") for k, _r in rows])
+
+    remote_provider = install_provider(monkeypatch, Provider(behave=record))
     remote = await open_remote(model=model)
-    with paid_cache(monkeypatch), remote.record():
-        from app.services.paid_calls.accessors import indexing_table_model
-
-        handle = await indexing_table_model(object())
-        texts = await te.describe_row_dicts(handle, new, "A table.", log)
-    assert len(texts) == 3 and remote_provider.total == first
-    assert StoredTable is not None
+    offer_previous_rows(PreviousRows.already_read(tables, LOG, "rec1"))
+    try:
+        with paid_cache(monkeypatch), remote.record():
+            updated = (await CSVParser(config_service=_config()).parse(CSV_BYTES, "b.csv", {})).block_container
+    finally:
+        end_previous_rows()
+    assert remote_provider.total >= 1
+    assert [str(row) for row in sent] and all("Dingo D1" in str(row) for row in sent), sent
+    rows = [b.data["row_natural_language_text"] for b in updated.blocks if b.type == BlockType.TABLE_ROW]
+    assert len(rows) == 3 and sorted(rows[:2]) == kept and rows[2] == "described now"
 
 
 @pytest.mark.parametrize("plan_tables", [TablesPlan.ALLOWED, TablesPlan.PLAIN])

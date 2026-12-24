@@ -99,7 +99,7 @@ async def test_a_csv_with_three_tables_over_the_ceiling_completes_with_plain_tab
 async def test_a_refusal_is_a_failure_of_that_call_not_a_failed_model_that_retries_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
     """The negative control: if the table adapter let ``PaidCeilingExceeded`` through (it is a ``NonRetryableError``), the
     whole record would fail; it must come back as an ordinary failure of one call."""
-    from app.services.paid_calls.interface import PaidCallFailed
+    from app.services.paid_calls.interface import TableCeilingReached
     from app.services.paid_calls.table_sites import table_call
 
     monkeypatch.setenv("PAID_CALLS_TABLE_CALLS_PER_RECORD", "1")
@@ -111,8 +111,24 @@ async def test_a_refusal_is_a_failure_of_that_call_not_a_failed_model_that_retri
         handle = await indexing_table_model(object())
         await table_call(handle, TablePurpose.CSV_SUMMARY, dict(variables()[TablePurpose.CSV_SUMMARY]))
         other = {**variables()[TablePurpose.EXCEL_SUMMARY], "sample_data": "[]"}      # not a cache hit: a miss to be counted
-        with pytest.raises(PaidCallFailed):
+        with pytest.raises(TableCeilingReached):
             await table_call(handle, TablePurpose.EXCEL_SUMMARY, other)
+
+
+def test_tables_that_all_reached_the_ceiling_are_not_a_failed_model() -> None:
+    """With a ceiling of one call, a one-table record can spend it on an unusable answer and have its follow-up refused:
+    every table then "failed", and the all-failed escalation must not make that an error of the record. A model that
+    failed on another table still escalates."""
+    from app.services.paid_calls.interface import PaidCallFailed, TableCeilingReached
+
+    ceiling = TableCeilingReached("table_calls")
+    try:
+        raise RuntimeError("table failed") from ceiling
+    except RuntimeError as wrapped:
+        chained = wrapped
+    assert te._model_failed([ceiling, chained]) is None
+    outage = PaidCallFailed("model failed")
+    assert te._model_failed([ceiling, outage]) is outage
 
 
 async def test_no_caller_field_moves_a_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:

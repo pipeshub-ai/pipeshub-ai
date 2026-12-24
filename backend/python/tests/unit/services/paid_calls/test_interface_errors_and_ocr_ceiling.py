@@ -117,3 +117,38 @@ def test_the_parse_route_answers_each_interface_error_as_the_contract_says(exc, 
     assert body["error"]["details"]["reason"] == reason
     assert body["error"]["code"] == ("PARSE_BACKPRESSURE" if status == 424 else "PARSE_FAILED")
     assert response.headers.get("Retry-After") == retry_after
+
+
+@pytest.mark.parametrize(("first_sent", "counted"), [(True, True), (False, False)])
+async def test_a_remote_page_that_reached_the_provider_counts_against_a_later_refusal(first_sent: bool, counted: bool) -> None:
+    """Page 1 is read by core; page 2 is refused by the provider before anything left. When page 1 went to the provider,
+    that page may be what opened the circuit: the refusal is counted, as for a local send. When core answered page 1
+    from its cache, nothing was sent and the refusal stays an uncounted wait."""
+    from app.utils.llm import LLMUnavailableError
+
+    async def reader(_image: str, page_number: int, _resend: bool) -> tuple[str, bool]:
+        if page_number == 1:
+            return "page one", first_sent
+        raise LLMUnavailableError("circuit open", sent=False)
+
+    strategy = _strategy(reader, contain=False)
+    strategy._render_page_batch_to_base64 = lambda numbers: {  # type: ignore[method-assign]
+        n: "data:image/png;base64," + base64.b64encode(f"p{n}".encode()).decode() for n in numbers
+    }
+    with pytest.raises(LLMUnavailableError) as caught:
+        await strategy._preprocess_document()
+    assert caught.value.sent is counted
+
+
+async def test_core_says_whether_its_page_answer_cost_a_provider_request() -> None:
+    """``sent`` crosses the wire: a miss is sent, the same page again (core's cache hit, a new request) is not."""
+    from app.services.paid_calls.interface import PageRef, VlmMarkdown
+
+    async def page_reader(*_a, page, charge, **_k) -> VlmMarkdown:
+        return VlmMarkdown(page.page_number, "md", sent=page.page_number == 1)
+
+    world = make_world(reader=page_reader)
+    paid = remote_for(Fabric({"core": world.app}))
+    run = await paid.open_run(grant_context(), orphan={})
+    assert (await paid.ocr_page(run, b"img-1", "image/png", PageRef(1))).sent is True
+    assert (await paid.ocr_page(run, b"img-2", "image/png", PageRef(2))).sent is False

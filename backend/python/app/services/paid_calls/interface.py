@@ -77,6 +77,9 @@ class VlmMarkdown:
     truncated: bool = False
     #: A larger resend is possible for this model (core knows its configuration, the parser does not).
     resend_possible: bool = False
+    #: A request went to the model provider for this answer (a stored result is not one). The parser counts it as it
+    #: counts its own sends: after a page that went out, a later provider refusal is no longer an uncounted wait.
+    sent: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,15 @@ class PaidCallFailed(PaidCallsError):
     """The paid call failed in core for a reason that is not the record's to retry as a whole (a generic model failure, or a
     table ceiling). Not a ``NonRetryableError``: the site's own handlers treat it as any failed call (a page is retried, a
     table gets plain text)."""
+
+
+class TableCeilingReached(PaidCallFailed):
+    """A table call refused at the record's table ceiling. The table gets plain text like any failed call, but this is not
+    the model failing: it never makes "every table failed" an error of the record."""
+
+    def __init__(self, scope: str) -> None:
+        super().__init__(f"table ceiling: {scope}")
+        self.scope = scope
 
 
 class PaidCallsLeaves(PaidCallsError, NonRetryableError):

@@ -3918,6 +3918,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_parsing_routes_kinds.py` unit
 - `backend/python/tests/unit/api/routes/test_parsing_routes_lane_wait.py` unit
 - `backend/python/tests/unit/api/routes/test_parsing_routes_page_ocr.py` unit
+- `backend/python/tests/unit/api/routes/test_parsing_routes_paid_calls.py` unit
 - `backend/python/tests/unit/api/routes/test_parsing_routes_paid_manifest.py` unit
 - `backend/python/tests/unit/api/routes/test_parsing_routes_password.py` unit
 - `backend/python/tests/unit/api/routes/test_parsing_routes_pod_memory.py` unit
@@ -5435,6 +5436,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_node_logging.py` deployment
 - `deployment/helm/tests/test_node_metrics.py` deployment
 - `deployment/helm/tests/test_operator_settings.py` deployment
+- `deployment/helm/tests/test_paid_calls.py` deployment
 - `deployment/helm/tests/test_parsing_drain.py` deployment
 - `deployment/helm/tests/test_parsing_liveness_probes.py` deployment
 - `deployment/helm/tests/test_parsing_node_endpoint.py` deployment

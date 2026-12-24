@@ -49,17 +49,19 @@ entry of the same name replaces the chart's value and is the one that is checked
 {{- $cancelCleanup := 10 }}
 {{- /* The table row budget: core derives its per-record row ceiling from MAX_TABLE_ROWS_FOR_LLM and the pod batches by
 INDEXING_TABLE_ROW_BATCH_SIZE. A value set on one Deployment only would give the pod and core two budgets, and core would
-refuse the rows the pod legitimately sends. Both Deployments get one value. Checked only in remotePaidCore (in remoteLegacy
-core serves no pod call, so the two budgets are independent, as before). Only literal ``value`` entries are compared: an
-entry set with ``valueFrom`` (a ConfigMap or Secret) is not, so keep those two in step yourself. */}}
+refuse the rows the pod legitimately sends. The parsing pod inherits extraEnv (pipeshub-ai.appEnv) and parsing.extraEnv
+overrides it, so what is compared is that effective value: a value set in extraEnv alone reaches both, and only a
+parsing.extraEnv entry that differs is refused. Checked only in remotePaidCore (in remoteLegacy core serves no pod call, so
+the two budgets are independent, as before). Only literal ``value`` entries are compared: an entry set with ``valueFrom``
+(a ConfigMap or Secret) is not, so keep those two in step yourself. */}}
 {{- if eq (include "pipeshub-ai.podMode" .) "remotePaidCore" }}
 {{- range $name := list "MAX_TABLE_ROWS_FOR_LLM" "INDEXING_TABLE_ROW_BATCH_SIZE" }}
 {{- $app := "" }}
 {{- range $.Values.extraEnv }}{{- if and (kindIs "map" .) (eq (toString .name) $name) }}{{- $app = toString (.value | default "") }}{{- end }}{{- end }}
-{{- $pod := "" }}
+{{- $pod := $app }}
 {{- range $.Values.parsing.extraEnv }}{{- if and (kindIs "map" .) (eq (toString .name) $name) }}{{- $pod = toString (.value | default "") }}{{- end }}{{- end }}
 {{- if ne $app $pod }}
-{{- fail (printf "%s is %q in extraEnv and %q in parsing.extraEnv: the parsing pods and the application pods (which serve their paid calls) must use one value. Set it in both." $name $app $pod) }}
+{{- fail (printf "%s is %q in extraEnv and %q in parsing.extraEnv: the parsing pods and the application pods (which serve their paid calls) must use one value. Set it in extraEnv only (the parsing pods inherit it), or the same value in both." $name $app $pod) }}
 {{- end }}
 {{- end }}
 {{- end }}

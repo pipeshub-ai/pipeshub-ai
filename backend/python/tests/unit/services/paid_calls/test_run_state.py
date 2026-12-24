@@ -97,3 +97,39 @@ async def test_a_duplicate_key_is_one_entry_and_does_not_trigger_a_write() -> No
         await scope.note(blobs, "results/k1", opens=True)
     assert blobs.ops["replace"] == writes
     assert await run_store.keys(run_id) == ["results/k1"]
+
+
+async def test_a_refresh_confirmation_made_by_one_request_is_listed_by_another_requests_manifest() -> None:
+    """Every endpoint request builds its own scope. A refresh's own write confirmed by one request was kept only in that
+    scope, so the manifest another request (or the close) wrote did not list it, and a retry of the refresh paid again."""
+    redis = fakeredis.FakeAsyncRedis()
+    run_store = _store(redis)
+    blobs = MemoryResultStore()
+    await run_store.create("run-1", RunState(ORG, REC, REV, "jti-1", refresh=True, refresh_token="tok-1"))
+    first = await _replica(run_store, "run-1")
+    await first.note(blobs, "results/k-own", opens=True)
+    await first.confirm_stored("results/k-own")
+    del first                                                            # that request ends before any later flush
+    closer = await _replica(run_store, "run-1")
+    await closer.note(blobs, "results/k-other", opens=True)
+    await closer.finish(blobs)
+    manifest = json.loads(await blobs.get(ORG, REC, f"manifests/{REV}/parse.json"))
+    assert manifest["ownKeys"] == ["results/k-own"]
+    assert manifest["refreshToken"] == "tok-1"
+
+
+def test_a_run_and_its_counters_outlive_the_longest_grant() -> None:
+    """A record budget above the run's lifetime lost its run mid-record (410, then a requeue under a new grant): the
+    grant is capped at the longest record budget, and the run state and the spend counters outlive it."""
+    from app.services.paid_cache.locks import MAX_RECORD_BUDGET_S
+    from app.services.paid_calls.ceilings import COUNTER_TTL_S
+    from app.services.paid_calls.grant import GRANT_SLACK_SECONDS
+    from app.services.paid_calls.issuer import bound_grant_claims, current_grant_ttl_s
+    from app.services.paid_calls.run_state import RUN_TTL_S
+
+    longest = MAX_RECORD_BUDGET_S + GRANT_SLACK_SECONDS
+    assert RUN_TTL_S > longest and COUNTER_TTL_S > longest
+    with bound_grant_claims({"rec": "r"}, record_budget_s=10 * 24 * 3600.0):
+        assert current_grant_ttl_s() == longest
+    with bound_grant_claims({"rec": "r"}, record_budget_s=900.0):
+        assert current_grant_ttl_s() == 900.0 + GRANT_SLACK_SECONDS

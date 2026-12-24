@@ -69,7 +69,22 @@ def _imports(tree: ast.AST, module: str, is_package: bool) -> set[str]:
             found.update(f"{base}.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names if alias.name.startswith("app"))
+        elif (target := _dynamic_import_target(node)) is not None and target.startswith("app"):
+            # ``importlib.import_module("app.x")`` / ``__import__("app.x")``: the helper it loads is in the closure too.
+            found.add(target)
     return found
+
+
+def _dynamic_import_target(node: ast.AST) -> str | None:
+    """The literal module name of an ``importlib.import_module`` or ``__import__`` call, else None."""
+    if not isinstance(node, ast.Call) or not node.args:
+        return None
+    func = node.func
+    name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+    first = node.args[0]
+    if name in ("import_module", "__import__") and isinstance(first, ast.Constant) and isinstance(first.value, str):
+        return first.value
+    return None
 
 
 def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
@@ -90,10 +105,23 @@ def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
     return seen
 
 
+def _aliases(tree: ast.AST, paid_names: frozenset[str]) -> dict[str, str]:
+    """Other names a module gives a paid name: ``from m import get_llm_gateway as g`` and ``g = get_llm_gateway``. A use of
+    ``g`` in a function is that function's reference to the paid name, not only the module-level import's."""
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            found.update({a.asname: a.name for a in node.names if a.asname and a.name in paid_names})
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Name) and node.value.id in paid_names:
+            found.update({t.id: node.value.id for t in node.targets if isinstance(t, ast.Name)})
+    return found
+
+
 class _Scan(ast.NodeVisitor):
-    def __init__(self, module: str, paid_names: frozenset[str]) -> None:
+    def __init__(self, module: str, paid_names: frozenset[str], aliases: dict[str, str] | None = None) -> None:
         self.module = module
         self.names = paid_names
+        self.aliases = aliases or {}
         self.stack: list[str] = []
         self.found: list[Reference] = []
 
@@ -116,6 +144,8 @@ class _Scan(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if node.id in self.names:
             self._note(node.id)
+        elif node.id in self.aliases:
+            self._note(self.aliases[node.id])
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in self.names:
@@ -146,8 +176,9 @@ class _Scan(ast.NodeVisitor):
 
 
 def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
-    scan = _Scan(module, paid_names)
-    scan.visit(ast.parse(source))
+    tree = ast.parse(source)
+    scan = _Scan(module, paid_names, _aliases(tree, paid_names))
+    scan.visit(tree)
     return scan.found
 
 

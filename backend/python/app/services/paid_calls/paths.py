@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import ipaddress
 import logging
 import os
 from contextvars import ContextVar
@@ -97,7 +98,20 @@ def new_remote_client() -> RemotePaidCalls:
         # No kept-alive connection: each call is balanced again, so a pod that stopped serving is not pinned.
         limits=httpx.Limits(max_keepalive_connections=0),
     )
-    return RemotePaidCalls(base_urls=_endpoint_resolver(url), client=client)
+    return RemotePaidCalls(base_urls=_endpoint_resolver(url), client=client, tls_server_name=tls_server_name(url))
+
+
+def tls_server_name(url: str) -> str | None:
+    """The name an HTTPS endpoint's certificate is checked against when its resolved addresses are dialled; None for
+    plain HTTP and for a literal IP (dialled as written)."""
+    parsed = httpx.URL(url)
+    if parsed.scheme != "https":
+        return None
+    try:
+        ipaddress.ip_address(parsed.host)
+    except ValueError:
+        return parsed.host
+    return None
 
 
 async def open_remote_record(

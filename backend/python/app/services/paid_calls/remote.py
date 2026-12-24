@@ -98,6 +98,11 @@ def _json(response: httpx.Response, required: dict[str, type] | None = None) -> 
     return body
 
 
+#: Core's 503s that are a moment to wait out: unreadable AI settings, an unreachable run store, an identical request still
+#: being served (its memo answers the retry), and a 503 with no code (a proxy in front of core).
+_WAIT_CODES = ("ai_settings_unavailable", "store_unavailable", "in_flight", "")
+
+
 def _is_refused(exc: BaseException) -> bool:
     """Any failure that is not a status answer: a refused connection, a reset, every timeout (a Spot kill or a lost node gives
     no reset, only silence) and a body that does not decode (a broken middlebox). The caller tries another address and, at
@@ -112,8 +117,12 @@ class RemotePaidCalls:
         self, *, base_urls: Callable[[], Awaitable[Sequence[str]]], client: httpx.AsyncClient | None = None,
         page_deadline_s: float = DEFAULT_PAGE_DEADLINE_S, clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, rng: random.Random | None = None,
+        tls_server_name: str | None = None,
     ) -> None:
         self._base_urls = base_urls
+        #: The configured host name of an HTTPS endpoint whose addresses are dialled directly: its certificate, SNI and
+        #: ``Host`` are checked against this name, never the address (a name-only certificate fails for an IP).
+        self._tls_server_name = tls_server_name
         self._client = client or httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=3.0))
         self._deadline_s = page_deadline_s
         self._clock = clock
@@ -143,6 +152,26 @@ class RemotePaidCalls:
             pool=min(base.pool, left) if base.pool is not None else left,
         )
 
+    def _dials_by_address(self, base: str) -> bool:
+        return self._tls_server_name is not None and base.startswith("https://")
+
+    def _headers_for(self, base: str, headers: dict[str, str]) -> dict[str, str]:
+        if not self._dials_by_address(base):
+            return headers
+        port = httpx.URL(base).port
+        return {**headers, "Host": self._tls_server_name if port in (None, 443) else f"{self._tls_server_name}:{port}"}
+
+    def _extensions_for(self, base: str) -> dict[str, Any]:
+        return {"sni_hostname": self._tls_server_name} if self._dials_by_address(base) else {}
+
+    async def _discover(self, remaining: float) -> Sequence[str]:
+        """The endpoint's addresses, within the call's deadline: a stalled resolver is an unavailable endpoint, not a
+        wait past the deadline that holds the parse's admission. Cancelling the caller still cancels the lookup."""
+        try:
+            return await asyncio.wait_for(self._base_urls(), timeout=max(remaining, 0.001))
+        except TimeoutError:
+            raise PaidCallsUnavailable("paid-call endpoint discovery did not answer in time", retry_after=BACKOFF_CAP_S) from None
+
     async def _send(
         self, method_path: str, *, run: RunRef | None, deadline_s: float, opening: bool = False, **request: Any,
     ) -> httpx.Response:
@@ -158,7 +187,7 @@ class RemotePaidCalls:
         attempt = 0
         last: BaseException | None = None
         while True:
-            addresses = list(await self._base_urls())
+            addresses = list(await self._discover(deadline_s - (self._clock() - started)))
             if not addresses and opening:
                 raise NoEndpoints
             self._rng.shuffle(addresses)
@@ -172,7 +201,8 @@ class RemotePaidCalls:
                     )
                 try:
                     response = await self._client.post(
-                        f"{base}{method_path}", headers=headers, timeout=self._timeout_within(remaining), **request,
+                        f"{base}{method_path}", headers=self._headers_for(base, headers),
+                        timeout=self._timeout_within(remaining), extensions=self._extensions_for(base), **request,
                     )
                 except Exception as exc:
                     if not _is_refused(exc):
@@ -186,7 +216,7 @@ class RemotePaidCalls:
                     last = None
                     wait = _retry_after(response)
                     break
-                if response.status_code == 503 and _code(response) in ("ai_settings_unavailable", ""):
+                if response.status_code == 503 and _code(response) in _WAIT_CODES:
                     wait = _retry_after(response)
                     last = PaidCallsUnavailable("endpoint answered 503", retry_after=wait)
                     break
@@ -231,7 +261,7 @@ class RemotePaidCalls:
         body = _json(response, _PAGE_ANSWER)
         return VlmMarkdown(
             body["page_number"], body["markdown"], truncated=bool(body.get("truncated")),
-            resend_possible=bool(body.get("resend_possible")),
+            resend_possible=bool(body.get("resend_possible")), sent=body.get("sent") is True,
         )
 
     async def table_model(self, run: RunRef) -> bool:
@@ -283,11 +313,22 @@ def _bad_answer(error_type: str, message: str) -> Exception:
     return classes.get(error_type, OutputParserException)(message)
 
 
-def _code(response: httpx.Response) -> str:
+def _error_of(response: httpx.Response) -> tuple[str, str, dict[str, Any]]:
+    """``(code, message, details)`` of an error answer; empty parts for any body that is not core's error shape (a list, a
+    string ``error``, a proxy's HTML), so a malformed answer falls to the status rules and never raises here."""
     try:
-        return str((response.json().get("error") or {}).get("code") or "")
+        body = response.json()
     except ValueError:
-        return ""
+        return "", "", {}
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return "", "", {}
+    details = error.get("details")
+    return str(error.get("code") or ""), str(error.get("message") or ""), details if isinstance(details, dict) else {}
+
+
+def _code(response: httpx.Response) -> str:
+    return _error_of(response)[0]
 
 
 def _retry_after(response: httpx.Response) -> float | None:
@@ -303,11 +344,7 @@ def _raise_for(response: httpx.Response) -> None:
         return
     from app.services.paid_cache.orphan import RecordGone
 
-    try:
-        error = (response.json().get("error") or {})
-    except ValueError:
-        error = {}
-    code, message, details = str(error.get("code") or ""), str(error.get("message") or ""), error.get("details") or {}
+    code, message, details = _error_of(response)
     if code == "paid_ceiling":
         raise PaidCeilingExceeded(str(details.get("scope") or ""))
     if code == "record_gone":

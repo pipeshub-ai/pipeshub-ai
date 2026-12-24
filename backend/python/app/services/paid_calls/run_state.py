@@ -16,13 +16,18 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.services.paid_cache import locks as lock_limits
 from app.services.paid_cache.run import FLUSH_KEYS, FLUSH_SECONDS, RunScope
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-#: A run that is never closed expires like an open manifest does (``run.OPEN_PROTECTS_MS``).
-RUN_TTL_S = 6 * 3600
+#: A run that is never closed expires like an open manifest does (``run.OPEN_PROTECTS_MS``), which is past the longest
+#: grant (``MAX_RECORD_BUDGET_S`` plus slack): a run still in its grant's lifetime is never lost to its own expiry.
+RUN_TTL_S = lock_limits.OPEN_MANIFEST_PROTECTS_S
+#: How long one request's claim on its digest holds when the replica serving it dies without releasing it: a caller's
+#: whole deadline for one call, so a retry after it may start the work again.
+INFLIGHT_TTL_S = 300
 
 
 @dataclass
@@ -83,6 +88,20 @@ class RunStore:
         # One writer per window: whichever replica takes the time gate writes.
         return bool(await redis.set(self._k(run_id, "tick"), "1", nx=True, ex=int(FLUSH_SECONDS)))
 
+    async def note_own(self, run_id: str, path: str) -> None:
+        """A refresh's own write of ``path``, kept with the run so the next manifest any replica writes lists it. It counts
+        toward the manifest cadence like a new key."""
+        redis = self._client()
+        added = int(await redis.sadd(self._k(run_id, "own"), path))
+        await redis.expire(self._k(run_id, "own"), RUN_TTL_S)
+        if added:
+            await redis.incr(self._k(run_id, "unflushed"))
+            await redis.expire(self._k(run_id, "unflushed"), RUN_TTL_S)
+
+    async def own_keys(self, run_id: str) -> list[str]:
+        members = await self._client().smembers(self._k(run_id, "own"))
+        return sorted(m.decode() if isinstance(m, bytes) else str(m) for m in members)
+
     async def mark_flushed(self, run_id: str, noted: int) -> None:
         redis = self._client()
         await redis.set(self._k(run_id, "opened"), "1", ex=RUN_TTL_S)
@@ -101,6 +120,14 @@ class RunStore:
         raw = await self._client().get(self._k(run_id, f"memo:{digest}"))
         return None if raw is None else (raw.decode() if isinstance(raw, bytes) else str(raw))
 
+    async def claim_inflight(self, run_id: str, digest: str) -> bool:
+        """Takes this request's digest for the run, on every replica at once. False while another request with the same
+        digest is being served: the caller answers a wait, and the retry finds that request's memo."""
+        return bool(await self._client().set(self._k(run_id, f"busy:{digest}"), "1", nx=True, ex=INFLIGHT_TTL_S))
+
+    async def release_inflight(self, run_id: str, digest: str) -> None:
+        await self._client().delete(self._k(run_id, f"busy:{digest}"))
+
     async def memo_set(self, run_id: str, digest: str, answer: str) -> None:
         redis = self._client()
         await redis.set(self._k(run_id, f"memo:{digest}"), answer, ex=RUN_TTL_S)
@@ -115,7 +142,7 @@ class RunStore:
         if memo_keys:
             await redis.delete(*memo_keys)       # one command, not a round trip per memo
         await redis.delete(self._k(run_id, "memos"))
-        await redis.delete(*(self._k(run_id, p) for p in ("state", "keys", "unflushed", "opened", "tick")))
+        await redis.delete(*(self._k(run_id, p) for p in ("state", "keys", "own", "unflushed", "opened", "tick")))
 
 
 class RedisRunScope(RunScope):
@@ -148,11 +175,20 @@ class RedisRunScope(RunScope):
         await self._write_open(store)
         await self._run_store.mark_flushed(self.run_id, noted)
 
+    async def confirm_stored(self, path: str) -> None:
+        # Each request of the run has its own scope: a confirmation kept only here was lost unless this same request
+        # wrote the next manifest.
+        if self.refresh:
+            await self._run_store.note_own(self.run_id, path)
+        self.confirm(path)
+
     async def _merge(self) -> None:
         for path in await self._run_store.keys(self.run_id):
             if path not in self._seen:
                 self._seen.add(path)
                 self._keys.append(path)
+        if self.refresh:
+            self._own.update(await self._run_store.own_keys(self.run_id))
 
     async def flush(self, store: Any) -> None:
         if await self._run_store.unflushed(self.run_id):

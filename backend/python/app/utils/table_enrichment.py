@@ -55,7 +55,7 @@ from app.services.model_identity.call_context import peek_call_context
 from app.services.paid_cache.access import cached_model_call, remember_cache
 from app.services.paid_cache.keys import KIND_TABLE_ROWS, KIND_TABLE_SUMMARY
 from app.services.paid_calls.accessors import indexing_table_model, tables_allowed
-from app.services.paid_calls.interface import TablePurpose
+from app.services.paid_calls.interface import TableCeilingReached, TablePurpose
 from app.services.paid_calls.table_sites import table_call
 
 # Imported as a module, not by name: ~30 tests patch
@@ -1354,7 +1354,19 @@ def _model_failed(causes: Sequence[BaseException]) -> BaseException | None:
     down, a rejected key, an error of unknown kind) is kept, so the record is retried and its
     reason names the model's problem (see ``to_user_reason``).
     """
-    return next((c for c in causes if not _is_bad_answer(c)), None)
+    return next((c for c in causes if not _is_bad_answer(c) and not _is_table_ceiling(c)), None)
+
+
+def _is_table_ceiling(exc: BaseException) -> bool:
+    """The table was refused at the record's table ceiling: plain text by design, not the model's failure."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, TableCeilingReached):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
 
 
 def _is_bad_answer(exc: BaseException) -> bool:

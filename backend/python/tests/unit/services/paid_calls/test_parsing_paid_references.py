@@ -118,3 +118,36 @@ def test_site_functions_and_support_are_the_only_registered_scopes() -> None:
     assert "app.utils.table_enrichment:summary_headers_site" in scopes
     assert "app.services.paid_calls.table_sites:csv_header_detection" in scopes
     assert not any(":_call_llm" in scope for scope in scopes)
+
+
+def test_a_use_of_an_aliased_paid_name_inside_a_site_module_is_that_functions_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A site module may import paid names at module level (its sites call them). An alias of one (``as g``, or ``g =``)
+    used in a function outside the registry is that function's reference, and fails the registry check."""
+    module = "app.utils.table_enrichment"
+    real = scan_closure
+    for source in (
+        "from app.services.llm_gateway.gateway import get_llm_gateway as g\ndef not_a_site():\n    return g()\n",
+        "from app.services.llm_gateway.gateway import get_llm_gateway\ng = get_llm_gateway\ndef not_a_site():\n    return g()\n",
+    ):
+        planted = references(source, module)
+        assert Reference(module, "not_a_site", "get_llm_gateway") in planted, source
+        monkeypatch.setattr(f"{__name__}.scan_closure", lambda planted=planted: [*real(), *planted])
+        assert f"{module}:not_a_site" in outside_registry(), source
+
+
+def test_a_helper_loaded_by_a_literal_dynamic_import_is_in_the_closure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``importlib.import_module("app.x")`` and ``__import__("app.x")`` bring ``app.x`` into the closure, so a paid call in
+    that helper is scanned."""
+    from tests.unit.services.paid_calls import paid_references as pr
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "__init__.py").write_text("")
+    (tmp_path / "app" / "entry.py").write_text(
+        "import importlib\ndef load():\n    importlib.import_module('app.planted')\n    __import__('app.other')\n",
+    )
+    (tmp_path / "app" / "planted.py").write_text("from app.utils import llm\nasync def f(c):\n    return await llm.get_llm_for_role(c, 'x')\n")
+    (tmp_path / "app" / "other.py").write_text("")
+    monkeypatch.setattr(pr, "BACKEND", tmp_path)
+    modules = pr.closure(("app.entry",))
+    assert {"app.planted", "app.other"} <= set(modules)
+    assert any(ref.where == "app.planted:f" for ref in pr.scan_closure(("app.entry",)))

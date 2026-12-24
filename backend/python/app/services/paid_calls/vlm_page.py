@@ -74,11 +74,14 @@ async def read_vlm_page(
             raise PaidCallRefused("resend_not_possible")
     image_data_url = to_data_url(image, media_type)
     resend_possible = strategy._retry_cap() is not None
+    strategy._attempt_sent = False      # set by the strategy when this call reaches the provider; a cache hit leaves it
     try:
         markdown = await strategy._call_llm_for_markdown(image_data_url, page.page_number, max_tokens=cap)
     except VlmOutputTruncated as cut:
-        return VlmMarkdown(page.page_number, cut.partial, truncated=True, resend_possible=resend_possible)
-    return VlmMarkdown(page.page_number, markdown, resend_possible=resend_possible)
+        return VlmMarkdown(
+            page.page_number, cut.partial, truncated=True, resend_possible=resend_possible, sent=strategy._attempt_sent,
+        )
+    return VlmMarkdown(page.page_number, markdown, resend_possible=resend_possible, sent=strategy._attempt_sent)
 
 
 def reset_held_models() -> None:
