@@ -107,7 +107,7 @@ def run_transports(
     from app.agents.agent_loop.factory import DIRECT_TRANSPORT, LANGCHAIN_TRANSPORT
     from app.agents.agent_loop.prompt_cache_metrics import CacheMetricsRequest
     from app.agents.agent_loop.usage_transport import with_usage_reporting
-    from app.harness.assembly.model import build_transport
+    from app.harness.assembly.model import build_transport, run_cache_principal
     from harness_core.models.transports.opik_tracing import traced_transport_factory
     from harness_core.models.transports.registry import TransportRegistry
 
@@ -116,7 +116,7 @@ def run_transports(
     transport: LLMTransport = model.transport or traced_transport_factory(
         lambda: build_transport(
             model.raw_llm, model_name=model_name(run), model_key=run.model.model_key,
-            cache_scope=(run.org_id, run.session_id),
+            cache_scope=(run.org_id, run.session_id), cache_principal=run_cache_principal(run),
         )[0],
         opik_active=traced,
         project_name=project,

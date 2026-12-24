@@ -220,7 +220,7 @@ export function FilePreviewMobile({
             </Button>
           )}
           {canDownload && (
-            <IconButton className="touch-hit"
+            <IconButton className="touch-size"
               variant="ghost"
               color="gray"
               size="1"
@@ -237,7 +237,7 @@ export function FilePreviewMobile({
               <MaterialIcon name="download" size={16} color="var(--slate-11)" />
             </IconButton>
           )}
-          <IconButton className="touch-hit"
+          <IconButton className="touch-size"
             variant="ghost"
             color="gray"
             size="1"

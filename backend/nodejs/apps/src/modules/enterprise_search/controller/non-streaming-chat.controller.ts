@@ -1,4 +1,5 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { requireUsableAgent } from '../utils/agent-turn-access';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import { NextFunction, Response } from 'express';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
@@ -128,6 +129,14 @@ const nonStreamingTurn =
       const target = targetOf(req);
       let preparation: FirstSendPreparation | undefined;
       if (mode === 'create') {
+        // Before anything is stored: an agent the caller cannot run gets no conversation.
+        await requireUsableAgent(
+          req,
+          target,
+          { userId: String(userId), orgId: String(orgId) },
+          appConfig,
+          deps.agentAccess,
+        );
         preparation = await turns.prepareFirstSend({
           req: req,
           deps,

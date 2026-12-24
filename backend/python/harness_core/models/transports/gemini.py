@@ -49,6 +49,7 @@ from harness_core.kernel.core.streaming import (
     ThinkingDeltaEvent,
     ToolCallDeltaEvent,
 )
+from harness_core.models.call_options import call_cache_salt
 from harness_core.models.output_bound import thinking_within, within
 from harness_core.models.provider_state import (
     GEMINI_GENERATE_CONTENT,
@@ -228,9 +229,12 @@ class GeminiTransport(LLMTransport):
         timeout: float | None = None,
         model_key: str | None = None,
         single_attempt: bool = False,
+        cache_salt: str = "",
     ) -> None:
         """``single_attempt``: the SDK sends each request once. google-genai otherwise repeats a request after a
-        dropped connection by itself; a caller that owns its retries (the indexing gateway) turns that off."""
+        dropped connection by itself; a caller that owns its retries (the indexing gateway) turns that off.
+        ``cache_salt``: the line the system instruction starts with, keyed to whose request it is (Gemini caches
+        prefixes on its own; see ``OpenAICachePlan.salt``)."""
         super().__init__()
         try:
             from google import genai
@@ -248,6 +252,7 @@ class GeminiTransport(LLMTransport):
         self._thinking_budget = thinking_budget
         self._max_output_tokens = max_output_tokens
         self._model_key = model_key
+        self._cache_salt = cache_salt
         # http_options carries the timeout in milliseconds; LangChain pins
         # DEFAULT_LLM_TIMEOUT, so a slow turn must fail at the same point.
         http_options = (
@@ -288,7 +293,7 @@ class GeminiTransport(LLMTransport):
 
     @classmethod
     def from_langchain_model(
-        cls, llm: Any, model_name: str = "", model_key: str | None = None,
+        cls, llm: Any, model_name: str = "", model_key: str | None = None, cache_salt: str = "",
     ) -> "GeminiTransport":
         """Build from an already-configured `ChatGoogleGenerativeAI`.
 
@@ -325,6 +330,7 @@ class GeminiTransport(LLMTransport):
             or getattr(llm, "max_tokens", None),
             timeout=timeout if isinstance(timeout, (int, float)) else None,
             model_key=model_key,
+            cache_salt=cache_salt,
         )
 
     @property
@@ -518,6 +524,9 @@ class GeminiTransport(LLMTransport):
         types = self._types
         if system_blocks and not system:
             system = "\n\n".join(b for b in system_blocks if b)
+        salt = call_cache_salt(self._cache_salt)
+        if salt:
+            system = salt + (system or "")
 
         thinking = None
         if self._thinking_level or self._thinking_budget:

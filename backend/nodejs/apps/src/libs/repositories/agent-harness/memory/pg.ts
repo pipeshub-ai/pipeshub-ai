@@ -1,6 +1,10 @@
-import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
+import {
+  MemoryEntry,
+  citingLimit,
+} from '../../../../modules/agent-harness/domain/memory';
 import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
 import {
+  CitingPage,
   MemoryChange,
   MemoryEraser,
   MemoryFilter,
@@ -19,6 +23,16 @@ import {
 } from '../pg-documents/pg';
 
 const REASON = 'memories';
+
+/**
+ * `citing`'s statement: $1 org, $2 record, $3 limit, $4 the last id answered. Equality on `memory_cited_records`' btree
+ * (harness_0017), which row security lets the planner use; a containment test over `doc->'citations'` it cannot.
+ */
+export const citingQuery = (after: boolean): string =>
+  `/* pipeshub:harness.memories_citing */ SELECT m.doc FROM harness.memory_cited_records r
+   JOIN harness.memories m ON m.org_id = r.org_id AND m.memory_id = r.memory_id
+   WHERE r.org_id = $1 AND r.record_id = $2${after ? ' AND r.memory_id > $4 AND m.memory_id > $4' : ''}
+   ORDER BY r.memory_id LIMIT $3`;
 
 const entryOf = (doc: unknown): MemoryEntry => decodeDoc<MemoryEntry>(doc);
 
@@ -43,13 +57,31 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
          ON CONFLICT (org_id, memory_id) DO NOTHING`,
           [entry.orgId, entry.memoryId, docParam(entry), rowRegion()],
         );
-        if (rowCount === 1)
+        if (rowCount === 1) {
+          await this.indexCitations(k, entry);
           return { memory: structuredClone(entry), created: true };
+        }
         const stored = await this.one(k, entry.orgId, entry.memoryId);
         if (stored === null)
           throw new Error('memory vanished between insert and read');
         return { memory: stored, created: false };
       },
+    );
+  }
+
+  /** Memory's reverse index (`harness.memory_cited_records`), in the unit that writes the memory; it goes with the memory by cascade. */
+  private async indexCitations(
+    k: PgKernelTx,
+    entry: MemoryEntry,
+  ): Promise<void> {
+    const records = [
+      ...new Set((entry.citations ?? []).map((c) => c.recordId)),
+    ].filter((r): r is string => typeof r === 'string');
+    if (records.length === 0) return;
+    await k.query(
+      `/* pipeshub:harness.memory_cited_records_add */ INSERT INTO harness.memory_cited_records (org_id, record_id, memory_id, region)
+       SELECT $1, r, $2, $3 FROM unnest($4::text[]) AS r ON CONFLICT DO NOTHING`,
+      [entry.orgId, entry.memoryId, rowRegion(), records],
     );
   }
 
@@ -74,6 +106,33 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
           `/* pipeshub:harness.memories_by_ids */ SELECT doc FROM harness.memories
           WHERE org_id = $1 AND memory_id = ANY($2::text[]) ORDER BY memory_id`,
           [orgId, [...new Set(memoryIds)]],
+        );
+        return rows.map((row) => entryOf(row.doc));
+      },
+    );
+  }
+
+  citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]> {
+    const limit = citingLimit(page.limit);
+    if (limit === 0) return Promise.resolve([]);
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: false },
+      async (k) => {
+        const { rows } = await k.query<{ doc: unknown }>(
+          citingQuery(page.after !== undefined),
+          [
+            orgId,
+            recordId,
+            limit,
+            ...(page.after !== undefined ? [page.after] : []),
+          ],
         );
         return rows.map((row) => entryOf(row.doc));
       },

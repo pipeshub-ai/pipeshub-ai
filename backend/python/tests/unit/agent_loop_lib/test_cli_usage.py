@@ -1,4 +1,5 @@
-"""USAGE1 U1-16: the CLI's usage line prices a run from the one price table, cached tokens once."""
+"""USAGE1 U1-16: the CLI's usage line prices a run from the one price table, cached tokens once; and its
+skill-learning default."""
 
 from __future__ import annotations
 
@@ -63,3 +64,16 @@ def test_importing_the_cli_leaves_logging_on() -> None:
         assert logging.root.manager.disable == before
     finally:
         logging.disable(before)
+
+
+def test_cli_skill_learning_needs_review_unless_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dev CLI queues learned skills for review by default; auto-approval is an explicit opt-in."""
+    silenced = logging.root.manager.disable
+    _skill_manager_config_from_env = importlib.import_module("app.agent_loop_lib.cli")._skill_manager_config_from_env
+    logging.disable(silenced)
+    monkeypatch.delenv("AGENT_LOOP_SKILLS_DISABLE", raising=False)
+    monkeypatch.delenv("AGENT_LOOP_SKILLS_AUTO_APPROVE", raising=False)
+    assert _skill_manager_config_from_env().auto_approve is False
+    for value, expected in (("", False), ("maybe", False), ("false", False), ("true", True), ("1", True)):
+        monkeypatch.setenv("AGENT_LOOP_SKILLS_AUTO_APPROVE", value)
+        assert _skill_manager_config_from_env().auto_approve is expected, value
