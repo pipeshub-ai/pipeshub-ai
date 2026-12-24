@@ -60,9 +60,10 @@ class TestTheRule:
                          r": \(.* : team_member\.role\)", AQL_RULE)
 
     def test_on_project_files_a_grant_without_a_role_reads(self) -> None:
-        """Not the member's role in the team; a flag that is neither missing nor false counts as set."""
-        assert "WHEN coalesce(kb.isHidden, false) <> false THEN 'READER' ELSE team_member.role END" in CYPHER_RULE
-        assert '((kb.isHidden != null AND kb.isHidden != false) ? "READER" : team_member.role)' in AQL_RULE
+        """Not the member's role in the team; a flag that is neither missing nor false counts as set. No grant is no role:
+        two Neo4j queries look for the grant with an optional match."""
+        assert "WHEN team_grant IS NOT NULL AND coalesce(kb.isHidden, false) <> false THEN 'READER' ELSE team_member.role END" in CYPHER_RULE
+        assert '((team_grant != null AND kb.isHidden != null AND kb.isHidden != false) ? "READER" : team_member.role)' in AQL_RULE
         assert sql_is_project_files("k.doc") == (
             "(coalesce(k.doc->'isHidden', 'false'::jsonb) NOT IN ('false'::jsonb, 'null'::jsonb))")
 
@@ -87,10 +88,10 @@ class TestTheRule:
     def test_any_other_role_reads_as_no_role(self) -> None:
         assert CYPHER_RULE.endswith("IN ['OWNER', 'WRITER', 'READER'] THEN (CASE WHEN team_grant.role IS NOT NULL "
                                     "AND team_grant.role <> '' THEN team_grant.role "
-                                    "WHEN coalesce(kb.isHidden, false) <> false THEN 'READER' ELSE team_member.role END) "
+                                    "WHEN team_grant IS NOT NULL AND coalesce(kb.isHidden, false) <> false THEN 'READER' ELSE team_member.role END) "
                                     "ELSE null END)")
         assert AQL_RULE.endswith('IN ["OWNER", "WRITER", "READER"] ? ((team_grant.role != null AND '
-                                 'team_grant.role != "") ? team_grant.role : ((kb.isHidden != null AND kb.isHidden != false) '
+                                 'team_grant.role != "") ? team_grant.role : ((team_grant != null AND kb.isHidden != null AND kb.isHidden != false) '
                                  '? "READER" : team_member.role)) : null)))')
 
     def test_a_retired_role_reads_as_reader(self) -> None:

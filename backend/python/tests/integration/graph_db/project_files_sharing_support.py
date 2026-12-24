@@ -132,7 +132,7 @@ async def check_what_a_project_gives_its_teams(graph: IGraphDBProvider, service:
     """The level the project gives a team is every member's, whatever they are inside the team; a grant made before levels
     were stored only reads, until the project's own level is set on it. An ordinary collection keeps the members' own roles."""
     run = uuid.uuid4().hex[:10]
-    owner, lead, reader, named = people = [f"{who}-gives-{run}" for who in ("owner", "lead", "reader", "named")]
+    owner, lead, reader, named, stranger = people = [f"{who}-gives-{run}" for who in ("owner", "lead", "reader", "named", "stranger")]
     team, second, everyone = f"team-gives-{run}", f"second-gives-{run}", f"all_{org_id}"
     made: list[str] = []
     folders: list[str] = []
@@ -194,6 +194,15 @@ async def check_what_a_project_gives_its_teams(graph: IGraphDBProvider, service:
         refused = await service.create_kb_permissions(files, lead, [], [second], "WRITER", by_project=True)
         assert (refused["success"], refused["code"]) == (False, 403), refused
 
+        # In no team and not named: no role, and nothing they may change.
+        async def closed_to(kb_id: str, user: str) -> None:
+            assert await roles(kb_id, user) == {user.split("-")[0]: None}
+            context = await graph.get_knowledge_hub_context_permissions(f"key-{user}", org_id, kb_id, parent_type="app")
+            assert not context.get("canUpload") and not context.get("canEdit"), context
+
+        await closed_to(files, stranger)
+        await closed_to(await new_project(), stranger)
+
         # "Can view" and back counts at once.
         await share(files, [team], "READER")
         assert await roles(files) == {"lead": "READER", "reader": "READER"}
@@ -219,12 +228,14 @@ async def check_what_a_project_gives_its_teams(graph: IGraphDBProvider, service:
         # Taken off, or out of the team: closed at once.
         assert (await service.remove_kb_permission(files, owner, [], [team, everyone], by_project=True))["success"]
         assert await roles(files) == {"lead": None, "reader": None}
+        await closed_to(files, lead)
 
         # Shared before levels were stored and not touched since: everybody reads, also the first of the organization.
         old = await new_project(team_ids=[team, second, everyone])
         await as_before_levels(old, team, second, everyone)
         assert await roles(old, lead, reader, named) == {"lead": "READER", "reader": "READER", "named": "READER"}
         assert not await may_add_a_folder(old, lead)
+        await closed_to(old, stranger)
         context = await graph.get_knowledge_hub_context_permissions(f"key-{lead}", org_id, old, parent_type="app")
         assert (context["role"], context["canUpload"], context["canEdit"]) == ("READER", False, False), context
 

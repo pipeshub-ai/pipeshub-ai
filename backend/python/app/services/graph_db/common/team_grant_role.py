@@ -12,7 +12,8 @@ straight to the team edge.
 
 A project's file collection (``isHidden``) is the exception: the project says for each team whether it may
 change the files or only read them, and stores that as the grant's role. There a grant without a role means
-READER, never the member's role in the team. A flag that is neither missing nor false counts as set.
+READER, never the member's role in the team. A flag that is neither missing nor false counts as set. No grant is no
+role: a query that looks for the grant with an optional match asks with a null one.
 
 Every backend builds the rule from here so it has one definition.
 """
@@ -54,7 +55,7 @@ def cypher_team_grant_role(grant_var: str, member_var: str, target_var: str) -> 
     base = (
         f"(CASE WHEN {grant_var}.role IS NOT NULL AND {grant_var}.role <> '' "
         f"THEN {grant_var}.role "
-        f"WHEN coalesce({target_var}.isHidden, false) <> false THEN '{PROJECT_FILES_TEAM_ROLE}' "
+        f"WHEN {grant_var} IS NOT NULL AND coalesce({target_var}.isHidden, false) <> false THEN '{PROJECT_FILES_TEAM_ROLE}' "
         f"ELSE {member_var}.role END)"
     )
     return (
@@ -69,7 +70,7 @@ def aql_team_grant_role(grant_var: str, member_var: str, target_var: str) -> str
     base = (
         f'(({grant_var}.role != null AND {grant_var}.role != "") '
         f"? {grant_var}.role "
-        f': (({target_var}.isHidden != null AND {target_var}.isHidden != false) ? "{PROJECT_FILES_TEAM_ROLE}" '
+        f': (({grant_var} != null AND {target_var}.isHidden != null AND {target_var}.isHidden != false) ? "{PROJECT_FILES_TEAM_ROLE}" '
         f": {member_var}.role))"
     )
     return (
