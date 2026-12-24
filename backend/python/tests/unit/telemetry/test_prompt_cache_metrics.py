@@ -938,7 +938,7 @@ async def test_nothing_is_kept_without_the_admins_consent(
     inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
     transport = UsageReportingTransport(inner, lambda *_: None, model_calls=_request(conversation_id="conv-c", principal="org:alice"))
     read: list[object] = []
-    monkeypatch.setattr(pcm, "sent_tools", lambda list_id: read.append(list_id))
+    monkeypatch.setattr("app.agents.agent_loop.model_call_events.sent_tools", lambda list_id: read.append(list_id))
     await transport.complete([UserMessage(content="hi")], _TOOLS)
     assert pcm.SENDERS.drains() == 0
     assert instruments["CALLS"].calls == []

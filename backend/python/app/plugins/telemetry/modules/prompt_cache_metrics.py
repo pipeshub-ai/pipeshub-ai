@@ -43,7 +43,6 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.agents.agent_loop.model_call_events import sent_tools
 from app.plugins.telemetry.backend import METRICS_BACKEND
 from app.plugins.telemetry.flag import telemetry_collecting
 from harness_core.contracts.canonical_json import canonical_sha256
@@ -536,6 +535,9 @@ def call_started(_name: str, payload: Mapping[str, Any]) -> None:
     # Every main call that carries the tools registers its sender, so a colleague's call mid-conversation counts.
     if route != MAIN_SOURCE or list_id is None or not principal or not explicit_cache_model(model):
         return
+    # Imported here: every service loads this plug-in, and one that makes no agent call must not load the agents.
+    from app.agents.agent_loop.model_call_events import sent_tools
+
     tools = sent_tools(list_id)
     if tools:
         SENDERS.offer(
