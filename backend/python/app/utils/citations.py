@@ -9,10 +9,12 @@ from urllib.parse import urlsplit
 from app.models.blocks import BlockType, GroupType
 from app.models.entities import answered_link
 from app.utils.chat_helpers import (
+    IMAGE_PLACEHOLDER_TEXT,
     as_blob_record,
     generate_text_fragment_url,
     get_enhanced_metadata,
     group_child_results,
+    image_block_text,
     is_base64_image,
     valid_group_labels,
 )
@@ -1216,6 +1218,17 @@ def _safe_stringify_content(value: Any) -> str:
         return ""
 
 
+def _shown_content(content: str, doc: dict[str, Any]) -> str:
+    """A search result's content as a citation shows it: an image's pixels as the words read off it, if any."""
+    if not is_base64_image(content):
+        return content
+    metadata = doc.get("metadata") or {}
+    for text in (doc.get("image_description"), metadata.get("blockText")):
+        if isinstance(text, str) and text.strip() and text != IMAGE_PLACEHOLDER_TEXT:
+            return text
+    return "Image"
+
+
 def _resolve_fragment_content(
     blocks: list[dict[str, Any]], container_index: int
 ) -> tuple[str, str]:
@@ -1233,7 +1246,7 @@ def _resolve_fragment_content(
     text_parts: list[str] = []
     for child in _fragment_children(blocks, container_index):
         if child.get("type") == BlockType.IMAGE.value:
-            display_parts.append("Image")
+            display_parts.append(image_block_text(child) or "Image")
         elif _contributes_fragment_text(child):
             text = child["data"].strip()
             display_parts.append(text)
@@ -1241,7 +1254,8 @@ def _resolve_fragment_content(
     if not display_parts:
         return "", ""
     if not text_parts:
-        return "Image", ""
+        read = [p for p in display_parts if p != "Image"]
+        return " ".join(read) or "Image", ""
     return " ".join(display_parts), " ".join(text_parts)
 
 
@@ -1487,7 +1501,7 @@ def _normalize_markdown_link_citations(
         if block_type == BlockType.TABLE_ROW.value:
             data = data.get("row_natural_language_text", "")
         elif block_type == BlockType.IMAGE.value:
-            data = data.get("uri", "")
+            data = image_block_text(block) or data.get("uri", "")
 
         if not data:
             display, fragment_text = _resolve_fragment_content(blocks, block_index)
@@ -1543,7 +1557,7 @@ def _normalize_markdown_link_citations(
                 continue
 
             new_citations.append({
-                "content": "Image" if is_base64_image(content) else content,
+                "content": _shown_content(content, doc),
                 "chunkIndex": new_citation_num,
                 "metadata": doc.get("metadata", {}),
                 "citationType": "vectordb|document",
@@ -1758,7 +1772,7 @@ def _normalize_markdown_link_citations_for_agent(
                 continue
 
             new_citations.append({
-                "content": "Image" if is_base64_image(content) else content,
+                "content": _shown_content(content, doc),
                 "chunkIndex": new_citation_num,
                 "metadata": metadata,
                 "citationType": "vectordb|document",
@@ -1803,7 +1817,7 @@ def _normalize_markdown_link_citations_for_agent(
                             if bt == BlockType.TABLE_ROW.value:
                                 data = data.get("row_natural_language_text", "")
                             elif bt == BlockType.IMAGE.value:
-                                data = data.get("uri", "")
+                                data = image_block_text(block) or data.get("uri", "")
                             if not data:
                                 display, fragment_text = _resolve_fragment_content(
                                     blocks, block_index
@@ -1852,7 +1866,7 @@ def _normalize_markdown_link_citations_for_agent(
                                 if bt == BlockType.TABLE_ROW.value:
                                     data = data.get("row_natural_language_text", "")
                                 elif bt == BlockType.IMAGE.value:
-                                    data = data.get("uri", "")
+                                    data = image_block_text(block) or data.get("uri", "")
                                 if not data:
                                     display, fragment_text = _resolve_fragment_content(
                                         blocks, block_index
