@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 import httpx
 import requests
@@ -127,6 +127,12 @@ class GLProject:
     iterations: list[dict[str, Any]] = field(default_factory=list)
     # 403 is what a GitLab without iterations (no Premium) answers.
     iterations_status: int = 200
+    # What the payload says of each feature; None leaves the key out, as GitLab does for a token that
+    # cannot see it. ``disabled`` also makes the merge request listing answer 403 (the issue listing answers 200 with no items) and the payload drop ``default_branch``.
+    repository_access_level: str | None = "enabled"
+    issues_access_level: str | None = "enabled"
+    merge_requests_access_level: str | None = "enabled"
+    omit_default_branch: bool = False
 
     @property
     def namespace_path(self) -> str:
@@ -144,7 +150,7 @@ class GLProject:
         return f"{BASE_URL}/{self.path_with_namespace}"
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id, "name": self.name, "path": self.name,
             "path_with_namespace": self.path_with_namespace,
             "name_with_namespace": self.path_with_namespace.replace("/", " / "),
@@ -152,6 +158,12 @@ class GLProject:
             "default_branch": self.default_branch, "visibility": self.visibility,
             "archived": self.archived, "web_url": self.web_url(),
         }
+        if self.omit_default_branch or self.repository_access_level == "disabled":
+            del out["default_branch"]
+        for key in ("repository_access_level", "issues_access_level", "merge_requests_access_level"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
+        return out
 
 
 @dataclass
@@ -213,6 +225,7 @@ class FakeGitLab:
         self.uploads: dict[str, bytes] = {}
         self.valid_tokens: set[str] = {"token-1"}
         self.current_user_by_token: dict[str, int] = {}
+        self.awaiting: set[int] = set()  # members whose membership waits for a seat (no access until approved)
         self.max_per_page = 100
         self.graphql_page_size = 100
         # GitLab leaves X-Total (and X-Total-Pages) out of a listing of more items than this.
@@ -473,11 +486,12 @@ class FakeGitLab:
         rows = []
         for uid, level in sorted(levels.items()):
             row = {k: v for k, v in self.users[uid].to_json().items() if k != "public_email"}
-            rows.append({**row, "access_level": level})
+            rows.append({**row, "access_level": level, **({"membership_state": "awaiting"} if uid in self.awaiting else {})})
         return rows
 
     def _level_for(self, user: GLUser | None, project: GLProject) -> int:
-        return 0 if user is None else self.project_members_all(project).get(user.id, 0)
+        # A membership awaiting approval is listed but gives no access.
+        return 0 if user is None or user.id in self.awaiting else self.project_members_all(project).get(user.id, 0)
 
     # -- groups
 
@@ -575,6 +589,10 @@ class FakeGitLab:
         return _not_found()
 
     def _readable_items(self, viewer: GLUser | None, project: GLProject, kind: str) -> list[dict[str, Any]]:
+        level = project.issues_access_level if kind == "issues" else project.merge_requests_access_level
+        if level == "disabled":
+            # GitLab shows no item of a feature that is off, to REST and GraphQL alike (a count of 0).
+            return []
         items = project.issues if kind == "issues" else project.merge_requests
         if kind == "issues" and not (viewer and viewer.is_admin) and self._level_for(viewer, project) < REPORTER:
             items = [i for i in items if not i["confidential"]]
@@ -591,6 +609,10 @@ class FakeGitLab:
 
     def _work_items(self, req: SeenRequest, project: GLProject, tail: list[str], raw_path: str) -> Reply:
         kind = tail[0]
+        # With issues off gitlab.com answers an empty list (X-Total: 0) and 404 for one issue (``_readable_items``);
+        # with merge requests off it answers 403.
+        if kind == "merge_requests" and project.merge_requests_access_level == "disabled":
+            return _json({"message": "403 Forbidden"}, status=403)
         items = self._readable_items(self._viewer(req), project, kind)
         if len(tail) == 1:
             selected = list(items)
@@ -634,6 +656,8 @@ class FakeGitLab:
         return None
 
     def _repository(self, req: SeenRequest, project: GLProject, tail: list[str], raw_path: str) -> Reply:
+        if project.repository_access_level == "disabled":
+            return _json({"message": "403 Forbidden"}, status=403)
         if tail[:1] == ["branches"]:
             if tail[1] != project.default_branch or project.head is None:
                 return _not_found("Branch")
@@ -652,11 +676,14 @@ class FakeGitLab:
             base = req.params.get("path") or ""
             return self._offset_page(_tree_entries(snap.files, base), req, raw_path)
         if tail[:1] == ["files"] and len(tail) >= 2:
-            file_path = "/".join(tail[1:])
+            raw = tail[-1] == "raw" and len(tail) >= 3
+            file_path = "/".join(tail[1:-1] if raw else tail[1:])
             snap = self._snapshot(project, req.params.get("ref"))
             if snap is None or file_path not in snap.files:
                 return _not_found("File")
             content = snap.files[file_path]
+            if raw:      # the file itself, with its size in the headers, as GitLab sends it
+                return Reply(200, content, {"Content-Type": "text/plain; charset=utf-8", "X-Gitlab-Size": str(len(content))})
             return _json({"file_name": file_path.rsplit("/", 1)[-1], "file_path": file_path,
                           "content": base64.b64encode(content).decode(), "encoding": "base64",
                           "blob_id": blob_sha(content), "ref": req.params.get("ref")})
@@ -684,7 +711,7 @@ class FakeGitLab:
         snap = self._snapshot(project, variables.get("branch"))
         if snap is None:
             return _json({"data": {"project": {"name": project.name, "repository": {"rootRef": None, "paginatedTree": None}}}})
-        entries = _recursive_entries(project.path_with_namespace, snap.files)
+        entries = _recursive_entries(project.path_with_namespace, snap.files, variables.get("branch") or "HEAD")
         start = int(variables.get("afterCursor") or 0)
         page = entries[start:start + self.graphql_page_size]
         end = start + len(page)
@@ -783,15 +810,23 @@ def _tree_entries(files: dict[str, bytes], base: str) -> list[dict[str, Any]]:
     return trees + blobs
 
 
-def _recursive_entries(project_path: str, files: dict[str, bytes]) -> list[dict[str, Any]]:
+def gitlab_escape_path(path: str) -> str:
+    """How GitLab writes a repository path into ``webPath``/``webUrl`` (Rails ``escape_path``): the RFC 3986
+    path characters stay, everything else is percent-encoded as UTF-8 (live: ``with space`` -> ``with%20space``,
+    ``C++.yml`` and ``R&D (FP).md`` unchanged, ``テスト`` -> ``%E3%83%86...``)."""
+    return quote(path, safe="/-._~!$&'()*+,;=:@")
+
+
+def _recursive_entries(project_path: str, files: dict[str, bytes], ref: str = "HEAD") -> list[dict[str, Any]]:
+    """GraphQL ``paginatedTree`` entries: ``webPath`` names the ref the walk asked for, path encoded."""
     entries: list[dict[str, Any]] = []
     for folder in sorted(_folders_of(files)):
-        web_path = f"/{project_path}/-/tree/HEAD/{folder}"
+        web_path = f"/{project_path}/-/tree/{ref}/{gitlab_escape_path(folder)}"
         entries.append({"name": folder.rsplit("/", 1)[-1], "path": folder, "type": "tree",
                         "sha": hashlib.sha1(folder.encode()).hexdigest(), "webPath": web_path,
                         "webUrl": f"{BASE_URL}{web_path}"})
     for path, content in sorted(files.items()):
-        web_path = f"/{project_path}/-/blob/HEAD/{path}"
+        web_path = f"/{project_path}/-/blob/{ref}/{gitlab_escape_path(path)}"
         entries.append({"name": path.rsplit("/", 1)[-1], "path": path, "type": "blob", "sha": blob_sha(content),
                         "webPath": web_path, "webUrl": f"{BASE_URL}{web_path}"})
     return entries

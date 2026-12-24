@@ -1,4 +1,4 @@
-"""CIT-2: conversation_0015 (citation verifications) and harness_0015 (memory's reverse index of cited records) go down
+"""conversation_0021 (citation verifications) and harness_0017 (memory's reverse index of cited records) go down
 and up again cleanly, a rerun at head is a no-op, and the reverse index is dropped with its memory."""
 from .conftest import run_migrate
 from .test_integration import BUILT_HEADS, MIGRATE, connect, epochs
@@ -8,7 +8,7 @@ def test_both_revisions_downgrade_upgrade_and_rerun(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
     assert run_migrate(url).returncode == 0
-    for target in ("conversation_0014", "harness_0014"):
+    for target in ("conversation_0020", "harness_0016"):
         r = run_migrate(url, "downgrade", target, PG_MIGRATE_ALLOW_DOWNGRADE="1")
         assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:

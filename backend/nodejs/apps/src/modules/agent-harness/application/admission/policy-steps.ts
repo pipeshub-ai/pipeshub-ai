@@ -23,6 +23,7 @@ import {
   HarnessModelAccessRefusedError,
   HarnessUnavailableError,
   HarnessOperatorControlRefusedError,
+  MemoryCheckUnavailableError,
 } from '../../domain/errors';
 import {
   assistantAgentLoopMode,
@@ -34,6 +35,9 @@ import {
   ExecutorResolver,
   grantedModel,
   OPAQUE_ID,
+  namedAfterMcpServer,
+  pickedMcpTools,
+  sharedMcpNames,
 } from '../../domain/run-spec';
 import { OUTPUT_LOCALE_FEATURE } from '../../domain/output-locale';
 import { KEYWORD_SEARCH_BUDGET_FEATURE } from '../../domain/worker-input';
@@ -61,6 +65,7 @@ import type { EngineProfileCeilings } from '../../ports/engine-profiles';
 import type { SessionRoleLookup } from '../../ports/session-roles';
 import { elapsedMs, harnessLogMeta, HarnessLogger } from '../harness-log';
 import { codeOf, type AdmissionCodingEngine } from '../coding-engine-service';
+import { memoryPins, unavailableMemoryPins } from '../../domain/memory';
 import type { MemoryService } from '../memory-service';
 import type { SessionRepositoryService } from '../session-repository-service';
 import type { ModelAccessService } from '../model-access-service';
@@ -112,34 +117,67 @@ export const definitionKeyFor = (
     ? ASSISTANT_AGENT_DEFINITION_KEY
     : undefined);
 
+/** The MCP tools the turn picked that the run does not get; undefined: the turn picked none by name. */
+const missedMcpPicks = (
+  definition: AgentRunDefinition,
+  requested: readonly string[] | undefined,
+): string[] | undefined => {
+  if (requested === undefined) return undefined;
+  const named = new Set(
+    definition.mcpServers.flatMap((server) =>
+      server.tools.map((tool) => tool.fullName),
+    ),
+  );
+  const shared = sharedMcpNames(definition);
+  return [...new Set(pickedMcpTools(requested))].filter(
+    (name) => !named.has(name) || shared.has(name),
+  );
+};
+
 /**
  * MCP servers the system definition names with no tool: the run gets none of them, and the person reads each one, why,
  * and which server to sign in to (a sign-in only they can redo, here) or an admin approves (`not_approved`)
- * (MCPNOTE-1). An older authority sends no reason: the server is still named.
+ * (MCPNOTE-1). An older authority sends no reason: the server is still named. A turn that picked its tools is told
+ * only of a server one of its unanswered picks is named after: a server it did not pick is not missing. A pick the run
+ * did not get for another reason (its server no longer has the tool, or two servers share its name) is told by its name.
  */
 export const unlistedMcpNotices = (
   definition: AgentRunDefinition,
-): McpUnavailableNotice[] =>
-  definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY
-    ? definition.mcpServers
-        // A server granted whole names its tools at the run's first use of it (D-LAZY-2): nothing to tell yet.
-        .filter(
-          (server) => server.tools.length === 0 && server.atFirstUse !== true,
-        )
-        .map((server) => {
-          const why = server.unavailable;
-          return {
-            code: 'mcp_unavailable' as const,
-            item: noticeText(server.name),
-            ...(why === undefined ? {} : { reason: why.reason }),
-            ...(((why?.reason === 'sign_in' && why.signInHere === true) ||
-              why?.reason === 'not_approved') &&
-            OPAQUE_ID.test(server.instanceId)
-              ? { instance: server.instanceId }
-              : {}),
-          };
-        })
-    : [];
+  requested?: readonly string[],
+): McpUnavailableNotice[] => {
+  if (definition.agentKey !== ASSISTANT_AGENT_DEFINITION_KEY) return [];
+  const missed = missedMcpPicks(definition, requested);
+  // A server granted whole names its tools at the run's first use of it (D-LAZY-2): nothing to tell yet.
+  const unlisted = definition.mcpServers.filter(
+    (server) =>
+      server.tools.length === 0 &&
+      server.atFirstUse !== true &&
+      (missed === undefined ||
+        missed.some((name) => namedAfterMcpServer(name, server))),
+  );
+  const unmatched = (missed ?? []).filter(
+    (name) => !unlisted.some((server) => namedAfterMcpServer(name, server)),
+  );
+  return [
+    ...unlisted.map((server) => {
+      const why = server.unavailable;
+      return {
+        code: 'mcp_unavailable' as const,
+        item: noticeText(server.name),
+        ...(why === undefined ? {} : { reason: why.reason }),
+        ...(((why?.reason === 'sign_in' && why.signInHere === true) ||
+          why?.reason === 'not_approved') &&
+        OPAQUE_ID.test(server.instanceId)
+          ? { instance: server.instanceId }
+          : {}),
+      };
+    }),
+    ...unmatched.slice(0, MAX_HELD_NAMED).map((name) => ({
+      code: 'mcp_unavailable' as const,
+      item: noticeText(name),
+    })),
+  ];
+};
 
 const NOTICE_ITEM_MAX = 200;
 const noticeText = (value: string): string =>
@@ -297,7 +335,12 @@ export class AgentAuthorizer implements PolicyStep {
   private noteUnlistedMcp(context: PolicyContext): void {
     const definition = context.agentDefinition;
     const held = definition === null ? [] : heldMcpNotices(definition);
-    const notices = definition === null ? [] : unlistedMcpNotices(definition);
+    // With Actions switched off no picked tool is missing: the turn asked for none of them.
+    const notices =
+      definition === null ||
+      context.request.input.agentCapabilities?.actions === false
+        ? []
+        : unlistedMcpNotices(definition, context.request.input.tools);
     if (held.length > 0) {
       this.logger?.info(
         'run.mcp_tools_held',
@@ -354,6 +397,8 @@ export class AgentAuthorizer implements PolicyStep {
       );
     }
     if (!request.authorization) throw new HarnessForbiddenError();
+    const picked = pickedMcpTools(request.input.tools);
+    const actionsOff = request.input.agentCapabilities?.actions === false;
     let definition: AgentRunDefinition | null;
     try {
       definition = await this.agentAccess.authorizeRun({
@@ -365,6 +410,14 @@ export class AgentAuthorizer implements PolicyStep {
           ? { agentVersion: request.agentVersion }
           : {}),
         ...(mcpFirstUse ? { mcpFirstUse } : {}),
+        ...(actionsOff ? { actionsOff } : {}),
+        // Only the assistant's servers are granted whole; a saved agent's always name their tools.
+        ...(mcpFirstUse &&
+        !actionsOff &&
+        agentKey === ASSISTANT_AGENT_DEFINITION_KEY &&
+        picked.length > 0
+          ? { mcpNames: picked }
+          : {}),
       });
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');
@@ -1321,7 +1374,9 @@ export class OwnerOnlyStep implements PolicyStep {
 /**
  * Governed memory (P7.3), decided with the sender's own credential and never
  * remembered; a steering message starts no run and gets none. Any failure
- * recalls nothing and grants no write. A turn whose host pinned its earlier
+ * (the policy or the person's switch cannot be read) makes memory unavailable
+ * for the run: nothing recalled, nothing written, and the run and the person
+ * are told so (`unavailable` pin, `memory_unavailable` notice). A turn whose host pinned its earlier
  * turns (a group chat) gets none either: today's loop gives it no memory, and
  * a memory could carry what the pinned turns leave out.
  */
@@ -1343,30 +1398,42 @@ export class MemoryStep implements PolicyStep {
       return;
     }
     try {
-      context.memory = await this.memory.admission({
-        orgId: request.orgId,
-        actorId: request.actorId,
-        ...(request.agentKey !== undefined
-          ? { agentKey: request.agentKey }
-          : {}),
-        ...(request.sessionId !== undefined
-          ? { sessionId: request.sessionId }
-          : {}),
-        ...(request.authorization !== undefined
-          ? { authorization: request.authorization }
-          : {}),
-        query: request.regenerate?.query ?? request.input.query,
-        ...(request.trigger !== undefined ? { unattended: true } : {}),
-      });
+      context.memory = memoryPins(
+        await this.memory.admission({
+          orgId: request.orgId,
+          actorId: request.actorId,
+          ...(request.agentKey !== undefined
+            ? { agentKey: request.agentKey }
+            : {}),
+          ...(request.sessionId !== undefined
+            ? { sessionId: request.sessionId }
+            : {}),
+          ...(request.authorization !== undefined
+            ? { authorization: request.authorization }
+            : {}),
+          query: request.regenerate?.query ?? request.input.query,
+          ...(request.trigger !== undefined ? { unattended: true } : {}),
+        }),
+      );
     } catch (error) {
+      // Never read as "off" (an outage is not an absence): the run is told memory could not be checked.
+      context.memory = unavailableMemoryPins();
+      context.notices = [
+        ...(context.notices ?? []).filter(
+          (notice) => notice !== 'memory_unavailable',
+        ),
+        'memory_unavailable',
+      ];
+      const cause =
+        error instanceof MemoryCheckUnavailableError ? error.cause : error;
       this.logger.warn(
         'memory.recall_failed',
         harnessLogMeta('memory.recall_failed', {
           orgId: request.orgId,
           sessionId: request.sessionId,
           actorId: request.actorId,
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'memory_off',
+          errorType: cause instanceof Error ? cause.name : typeof cause,
+          choice: 'memory_unavailable',
         }),
       );
     }

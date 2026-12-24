@@ -195,6 +195,24 @@ class TestFilterAuthenticatedOAuthConnectors:
         result = await svc._filter_authenticated_oauth_connectors(connectors)
         assert len(result) == 0
 
+    @pytest.mark.asyncio
+    async def test_one_unreadable_config_skips_that_connector_not_the_scan(self) -> None:
+        from app.utils.encryption.encryption_service import SecretUnavailable
+
+        async def config(key: str) -> dict:
+            if "/c1/" in key:
+                raise SecretUnavailable(key, "tag_failure")
+            return {"credentials": {"refresh_token": "rt"}}
+
+        cs = MagicMock()
+        cs.get_config = AsyncMock(side_effect=config)
+        svc = _make_service(config_service=cs)
+
+        result = await svc._filter_authenticated_oauth_connectors(
+            [{"_key": "c1", "authType": "OAUTH"}, {"_key": "c2", "authType": "OAUTH"}],
+        )
+        assert [c["_key"] for c in result] == ["c2"]
+
 
 # ---------------------------------------------------------------------------
 # Processing connector tracking

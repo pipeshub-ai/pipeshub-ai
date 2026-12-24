@@ -54,6 +54,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     # Off, as it ships: a rig's tool list has no schedule_create unless a case turns scheduled runs on.
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
     CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
+    CONFIG.ENABLE_SEARCH_RERANK: False,
 }
 
 
@@ -140,6 +141,7 @@ class FakeConfigurationService:
 
     async def set_config(
         self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
     ) -> bool:
         self._nodes[key] = copy.deepcopy(value)
         return True

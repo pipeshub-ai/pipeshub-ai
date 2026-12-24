@@ -4,6 +4,7 @@ Run: KERNEL_TEST_PG_BINS=<pg bin> KERNEL_TEST_PGBOUNCER=<pgbouncer> pytest tests
 """
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import uuid
 from typing import TYPE_CHECKING
@@ -17,7 +18,7 @@ from app.services.vector_db.models import (
     SparseVector,
     VectorPoint,
 )
-from app.services.vector_db.pgvector import dense
+from app.services.vector_db.pgvector import dense, validate
 from app.services.vector_db.pgvector.config import PgVectorConfig
 from app.services.vector_db.pgvector.errors import (
     CollectionNotFoundError,
@@ -27,6 +28,7 @@ from app.services.vector_db.pgvector.errors import (
 )
 from app.services.vector_db.pgvector.pgvector import PgVectorService
 from app.services.vector_db.pgvector.scope import org_scope
+from app.services.vector_db.pgvector.visibility import Scope
 from tests.integration.db.conftest import cluster, env  # noqa: F401  (fixtures)
 
 if TYPE_CHECKING:
@@ -307,6 +309,104 @@ async def test_the_quantisation_check_stores_a_verdict_for_the_orgs_space(store)
     finally:
         await conn.close()
     assert row is not None and row["recall"] == pytest.approx(recall) and row["samples"] > 0
+
+
+async def _index_query(store) -> tuple[dense.Query, int]:
+    """A vector-index query of org A's space, as a search hands it to the quantisation check."""
+    await store.upsert_points("records", [point(A, n) for n in range(1, 61)])
+    coll = await store._catalog.require_collection("records")
+    with org_scope(A):
+        space = await store._catalog.active_space(A)
+    return dense.Query(A, coll.collection_id, space.space_id, 4, "cosine", "[1,0,0,0]", Scope(), 20), space.space_id
+
+
+async def test_four_search_processes_finding_the_check_due_run_it_once(store, monkeypatch) -> None:
+    q, space_id = await _index_query(store)
+    real, started = validate.bit_recall, []
+    claim, barrier = validate.claim, asyncio.Barrier(4)
+
+    async def counted(*args, **kw) -> float | None:
+        started.append(1)
+        return await real(*args, **kw)
+
+    async def together(*args, **kw) -> bool:
+        await asyncio.wait_for(barrier.wait(), 30)    # all four have read "due" before any claims
+        return await claim(*args, **kw)
+
+    monkeypatch.setattr(validate, "bit_recall", counted)
+    monkeypatch.setattr(validate, "claim", together)
+    dsn = store.env.dsn("query", store.env.start_bouncer())
+    procs = [await PgVectorService.create(PgVectorConfig(dsn=dsn, pool_max=4, placement="none")) for _ in range(4)]
+    try:
+        await asyncio.gather(*(p._check_space(q, space_id, 60) for p in procs))
+        assert len(started) == 1                       # one check for the install, not one per process
+        await asyncio.gather(*(p._check_space(q, space_id, 60) for p in procs))
+        assert len(started) == 1                       # its stored verdict is current: nobody checks again
+        assert all(p._bq[(A, space_id)] for p in procs)
+    finally:
+        for p in procs:
+            await p.disconnect()
+    conn = await store.env.admin()
+    try:
+        row = await conn.fetchrow("SELECT recall, attempts, next_try_at FROM retrieval.space_checks WHERE org_id = $1", A)
+    finally:
+        await conn.close()
+    assert row["recall"] >= 0.9 and row["attempts"] == 0 and row["next_try_at"] is None
+
+
+async def test_a_claim_after_a_peer_stored_a_verdict_is_refused(store) -> None:
+    q, space_id = await _index_query(store)
+    t = store._cfg.search
+    with org_scope(A):
+        assert (await validate.load(store._db, t, A, space_id)).due     # this process read "due" ...
+        await validate.save(store._db, A, space_id, 0.99, 5)             # ... a peer finished its check meanwhile ...
+        assert await validate.claim(store._db, t, A, space_id) is None  # ... so this one does not scan again
+
+
+async def test_a_claim_holds_for_as_long_as_its_check_can_run_whatever_the_back_off(store) -> None:
+    q, space_id = await _index_query(store)
+    t = dataclasses.replace(store._cfg.search, check_backoff_s=1.0)                  # the smallest back-off the setting allows
+    with org_scope(A):
+        assert await validate.claim(store._db, t, A, space_id) is not None
+        await asyncio.sleep(1.2)                                         # past the back-off, while that check may still be scanning
+        assert await validate.claim(store._db, t, A, space_id) is None
+
+
+async def test_a_check_that_began_earlier_does_not_replace_a_newer_stored_verdict(store) -> None:
+    q, space_id = await _index_query(store)
+    t = store._cfg.search
+    with org_scope(A):
+        started = await validate.claim(store._db, t, A, space_id)        # a background check starts ...
+        assert started
+        await validate.save(store._db, A, space_id, 0.99, 5)             # ... a check on demand stores its verdict ...
+        assert not await validate.save(store._db, A, space_id, 0.10, 5, started_at=started)   # ... the older one then is not stored
+    conn = await store.env.admin()
+    try:
+        row = await conn.fetchrow("SELECT recall FROM retrieval.space_checks WHERE org_id = $1 AND space_id = $2", A, space_id)
+    finally:
+        await conn.close()
+    assert row["recall"] == pytest.approx(0.99)
+
+
+async def test_a_read_only_search_process_never_runs_the_check_and_keeps_the_stored_verdict(store, monkeypatch) -> None:
+    q, space_id = await _index_query(store)
+    real, started = validate.bit_recall, []
+
+    async def counted(*args, **kw) -> float | None:
+        started.append(1)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(validate, "bit_recall", counted)
+    ro = await PgVectorService.create(PgVectorConfig(dsn=store.env.dsn("query") + "?default_transaction_read_only=on", pool_max=2, placement="none", pooler="none"))
+    try:
+        for _ in range(3):                            # every verdict_ttl_s of a long-lived process
+            await ro._check_space(q, space_id, 60)
+        assert started == []                           # no exact scan from a process that cannot record it
+        assert await store.validate_space("records", A) >= 0.9         # a writable process stores a verdict ...
+        await ro._check_space(q, space_id, 60)
+        assert ro._bq[(A, space_id)] is True and started == [1]         # ... which the read-only one applies (that one check was validate_space's)
+    finally:
+        await ro.disconnect()
 
 
 async def test_the_lexical_leg_ranks_by_terms_stays_in_its_org_and_honours_membership_and_deletes(store) -> None:

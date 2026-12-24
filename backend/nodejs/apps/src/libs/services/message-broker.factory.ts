@@ -244,8 +244,14 @@ const NOTIFICATION_CONSUMER_LIVENESS_MS = 120_000;
 export interface DedicatedConsumerTuning {
   kafka?: Partial<KafkaConfig>;
   redis?: Partial<RedisBrokerConfig>;
-  /** The PostgreSQL group, when not the notification group every other dedicated consumer still shares there. */
-  pg?: Partial<PgQueueConsumerConfig>;
+  /**
+   * PostgreSQL: run in the caller's own group. Without it a dedicated consumer keeps the group it has always used on
+   * this broker, the notifications' (an existing install's pending deliveries live there, and a new group would start
+   * at the tail without them).
+   */
+  postgresOwnGroup?: boolean;
+  /** PostgreSQL settings on top of the group (which `postgresOwnGroup` picks). */
+  pg?: Partial<Omit<PgQueueConsumerConfig, 'clientId' | 'groupId'>>;
 }
 
 /** A consumer in its own consumer group (Kafka) / stream group (Redis), so it sees every message. */
@@ -264,8 +270,12 @@ export function createDedicatedMessageConsumer(
       undefined,
       logger,
       {
-        clientId: NOTIFICATION_CLIENT_ID,
-        groupId: NOTIFICATION_CONSUMER_GROUP,
+        ...(tuning.postgresOwnGroup === true
+          ? { clientId, groupId }
+          : {
+              clientId: NOTIFICATION_CLIENT_ID,
+              groupId: NOTIFICATION_CONSUMER_GROUP,
+            }),
         ...tuning.pg,
       },
     );
@@ -349,9 +359,8 @@ export function createCitationVerifyMessageConsumer(
         claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
         readCount: 1,
       },
+      postgresOwnGroup: true,
       pg: {
-        clientId: CITATION_VERIFY_CONSUMER_GROUP,
-        groupId: CITATION_VERIFY_CONSUMER_GROUP,
         claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
       },
     },

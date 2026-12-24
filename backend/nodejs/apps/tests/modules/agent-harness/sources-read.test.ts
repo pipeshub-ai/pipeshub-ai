@@ -36,8 +36,6 @@ describe('sourcesRead: what a durable run read', () => {
           finalResults: [
             { metadata: { recordId: PRIVATE } },
             { metadata: { recordId: 'https://x', origin: 'WEB_SEARCH' } },
-            // A chat message names no graph record a deletion could take away (MEM-V2-CIT-1a).
-            { metadata: { recordId: 'chat-1', sourceKind: 'chat' } },
           ],
         }),
         recorded('run-1', { callId: 'c2', toolRecords: [{ record_id: 'rec-b' }], knownRecordIds: ['rec-c'] }),
@@ -48,6 +46,17 @@ describe('sourcesRead: what a durable run read', () => {
       expect(sourcesReadOfRun([], 'run-1')).to.equal(undefined);
     });
 
+    it("a chat message leaves it incomplete and is never listed: its access is its conversation's, not a record's", () => {
+      for (const sourceKind of ['chat', ' Chat ']) {
+        const chat = { metadata: { recordId: 'chat-1', sourceKind } };
+        expect(sourcesReadOfRun([recorded('r', { records: { v1: { id: PRIVATE } }, finalResults: [chat] })], 'r')).to.deep.equal({
+          recordIds: [PRIVATE],
+          complete: false,
+        });
+        expect(sourcesReadOfRun([recorded('r', { toolRecords: [chat] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
+      }
+    });
+
     it('an item naming no record, a child nobody could read or too many ids leave it incomplete', () => {
       expect(sourcesReadOfRun([recorded('r', { finalResults: [{ content: 'text' }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
       expect(sourcesReadOfRun([], 'r', [null])).to.deep.equal({ recordIds: [], complete: false });
@@ -56,6 +65,21 @@ describe('sourcesRead: what a durable run read', () => {
       const read = sourcesReadOfRun([recorded('r', { knownRecordIds: many })], 'r');
       expect(read?.recordIds).to.have.length(MAX_SOURCES_READ);
       expect(read?.complete).to.equal(false);
+    });
+
+    it('the entry a worker leaves for what it could not name makes the list incomplete, whatever else is named', () => {
+      const events = [recorded('r', { knownRecordIds: ['rec-a'], toolRecords: [{ trimmed: true }] }), recorded('r', { knownRecordIds: ['rec-b'] })];
+      expect(sourcesReadOfRun(events, 'r')).to.deep.equal({ recordIds: ['rec-a', 'rec-b'], complete: false });
+    });
+
+    it('says the run read as the agent only when every record was: one read as the person counts for them', () => {
+      const asAgent = recorded('r', { records: { v1: { id: 'a' } }, asAgent: true });
+      expect(sourcesReadOfRun([asAgent], 'r')).to.deep.equal({ recordIds: ['a'], complete: true, asAgent: true });
+      expect(sourcesReadOfRun([asAgent, recorded('r', { knownRecordIds: ['b'] })], 'r')).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
+      expect(sourcesReadOfRun([asAgent], 'r', [{ recordIds: ['c'], complete: true }])).to.deep.equal({ recordIds: ['a', 'c'], complete: true });
+      const stored = { recordIds: ['a'], complete: true, asAgent: true };
+      expect(parseSourcesRead(stored)).to.deep.equal(stored);
+      expect(parseSourcesRead({ ...stored, asAgent: 'yes' })).to.deep.equal({ recordIds: ['a'], complete: true });
     });
 
     it('reads a stored one back; a malformed one is never read as complete', () => {

@@ -282,16 +282,15 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
   });
 
   describe('setSharing', () => {
-    it('stores the sharing fields and returns the row as it was before', async () => {
+    it('stores the sharing fields and returns the row after the change', async () => {
       const s = await make(org, alice);
-      const before = await asOrg(org, () => repo.setSharing(s._id, {
+      const returned = await asOrg(org, () => repo.setSharing(s._id, {
         isShared: true,
         shareLink: 'https://x/api/v1/search/' + s._id,
         sharedWith: [{ userId: bob, accessLevel: 'write' }],
       }));
-      expect(before!.isShared).to.equal(false);
-      expect(before!.sharedWith).to.deep.equal([]);
       const after = await repo.findVisible(org, alice, s._id);
+      expect(returned).to.deep.equal(after);
       expect(after!.isShared).to.equal(true);
       expect(after!.shareLink).to.equal('https://x/api/v1/search/' + s._id);
       expect(after!.sharedWith.map((m) => [m.userId, m.accessLevel])).to.deep.equal([[bob, 'write']]);
@@ -300,9 +299,9 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     it('can switch sharing off and keep the old link out of the update when none is given', async () => {
       const s = await make(org, alice);
       await asOrg(org, () => repo.setSharing(s._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
-      const prev = await asOrg(org, () => repo.setSharing(s._id, { isShared: false, sharedWith: [] }));
-      expect(prev!.sharedWith).to.have.length(1);
-      expect(prev!.shareLink).to.equal('l');
+      const returned = await asOrg(org, () => repo.setSharing(s._id, { isShared: false, sharedWith: [] }));
+      expect(returned!.sharedWith).to.deep.equal([]);
+      expect(returned!.shareLink).to.equal('l');
       const now = await repo.findVisible(org, alice, s._id);
       expect(now!.isShared).to.equal(false);
       expect(now!.sharedWith).to.deep.equal([]);
@@ -371,15 +370,16 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
   describe('archive and unarchive', () => {
     it('archives, then unarchives only archived rows the viewer can see', async () => {
       const s = await make(org, alice);
-      const prev = await asOrg(org, () => repo.archive(s._id, alice));
-      expect(prev!.isArchived).to.equal(false);
+      const returned = await asOrg(org, () => repo.archive(s._id, alice));
+      expect(returned!.isArchived).to.equal(true);
       const archived = await repo.findVisible(org, alice, s._id, { archived: true });
       expect(archived!.isArchived).to.equal(true);
+      expect(returned!.updatedAt).to.deep.equal(archived!.updatedAt);
       expect(archived!.archivedBy).to.equal(alice);
       expect(await repo.unarchive(org, bob, s._id)).to.equal(null);
       expect(await repo.unarchive(fx.newId(), alice, s._id)).to.equal(null);
-      const was = await repo.unarchive(org, alice, s._id);
-      expect(was!.isArchived).to.equal(true);
+      const restored = await repo.unarchive(org, alice, s._id);
+      expect(restored!.isArchived).to.equal(false);
       const back = await repo.findVisible(org, alice, s._id);
       expect(back!.isArchived).to.equal(false);
       expect(back!.archivedBy ?? null).to.equal(null);

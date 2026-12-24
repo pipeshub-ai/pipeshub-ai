@@ -29,6 +29,7 @@ from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.citation_verifier.indexed_events import publish_record_indexed_later
 from app.modules.indexing import keep_old_copy
+from app.modules.indexing.connector_off_events import indexed_revision_fields
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.modules.indexing.parse_now_marker import (
@@ -100,6 +101,7 @@ from app.services.graph_db.conditions import NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.parsing.wait_reason import clearing_fields
+from app.utils.error_class import error_text
 from app.utils.image_utils import INDEX_RECORD_IMAGE_BYTES, fit_image_for_index
 from app.utils.indexing_timing import note, stage
 from app.utils.llm import LLMUnavailableError
@@ -469,7 +471,7 @@ class SinkOrchestrator(Transformer):
                     record_id,
                 )
                 return
-            self.logger.info(
+            self.logger.debug(
                 "Sink-only mode completed for record %s (vector indexing skipped)",
                 record_id,
             )
@@ -695,7 +697,7 @@ class SinkOrchestrator(Transformer):
             return (await item_types_of(self.graph_provider, [record.id])).get(record.id), True
         except Exception as exc:
             self.logger.warning("Item type of record %s not read; its entity point is kept as stored: %s",
-                                record.id, exc)
+                                record.id, error_text(exc))
             return None, False
 
     async def _sync_record_identity_entities(self, ctx: TransformContext, reads: "_IdentityReads | None" = None) -> None:
@@ -735,7 +737,7 @@ class SinkOrchestrator(Transformer):
             except Exception as exc:
                 group_doc = None
                 self.logger.warning(
-                    "Record group lookup failed for record %s (non-fatal): %s", record.id, exc,
+                    "Record group lookup failed for record %s (non-fatal): %s", record.id, error_text(exc),
                 )
             group_name = (group_doc or {}).get("groupName") or (group_doc or {}).get("name")
             if isinstance(group_name, str) and group_name.strip():
@@ -754,7 +756,7 @@ class SinkOrchestrator(Transformer):
             except PrecisionFlip:
                 raise
             except Exception as exc:
-                self.logger.warning("Record entity sync failed for record %s (non-fatal): %s", record.id, exc)
+                self.logger.warning("Record entity sync failed for record %s (non-fatal): %s", record.id, error_text(exc))
         await self._sync_record_linked_entities(
             record.id, record.org_id, record.connector_id, record.record_group_id, record.record_type,
             people=reads.people if reads is not None else None,
@@ -787,7 +789,7 @@ class SinkOrchestrator(Transformer):
                 with stage("entities.linked_read"):
                     nodes = await (people if people is not None and entity_type is EntityType.PERSON else lookup(record_id, org_id))
             except Exception as exc:
-                self.logger.warning("%s lookup failed for record %s (non-fatal): %s", entity_type.value, record_id, exc)
+                self.logger.warning("%s lookup failed for record %s (non-fatal): %s", entity_type.value, record_id, error_text(exc))
                 failed += 1
                 continue
             if entity_type is EntityType.ORGANIZATION and nodes:
@@ -798,7 +800,7 @@ class SinkOrchestrator(Transformer):
                         self.graph_provider, org_id, [n["id"] for n in nodes if n.get("id")],
                     )
                 except Exception as exc:
-                    self.logger.warning("organization reach lookup failed for record %s (non-fatal): %s", record_id, exc)
+                    self.logger.warning("organization reach lookup failed for record %s (non-fatal): %s", record_id, error_text(exc))
                     failed += 1
                     continue
                 nodes = [n for n in nodes if n.get("id") in searchable]
@@ -818,7 +820,7 @@ class SinkOrchestrator(Transformer):
             except PrecisionFlip:
                 raise
             except Exception as exc:
-                self.logger.warning("%s entity sync failed for record %s (non-fatal): %s", entity_type.value, record_id, exc)
+                self.logger.warning("%s entity sync failed for record %s (non-fatal): %s", entity_type.value, record_id, error_text(exc))
                 failed += len(entities)
                 continue
             if outcome.failed:
@@ -972,7 +974,7 @@ class SinkOrchestrator(Transformer):
             self.logger.warning(
                 "Entity vector sync failed for deduplicated record %s (non-fatal): %s",
                 record_key,
-                exc,
+                error_text(exc),
             )
             return False
 
@@ -1210,6 +1212,10 @@ class SinkOrchestrator(Transformer):
         status.update(parser_identity.indexed_parser_fields(
             getattr(ctx, "parser_identity", None), getattr(ctx, "parser_identity_source", None), at=timestamp, vrid=record.virtual_record_id,
         ))
+        if not ctx.settings.get("skip_blob"):
+            # Only a run that read the source stamps its revision: a vector-only rebuild re-embeds the stored blob, which may be older
+            # than the record's revision now, and stamping it would make the queued content update look already indexed.
+            status.update(indexed_revision_fields(record.id))
         if current_attempt() is not None:
             status.update(cleared_fields())
         # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.
@@ -1388,7 +1394,7 @@ class SinkOrchestrator(Transformer):
                 self.logger.warning(
                     "Entity vector sync failed for record %s (non-fatal): %s",
                     ctx.record.id,
-                    exc,
+                    error_text(exc),
                 )
 
     async def extract_named_entities(self, ctx: TransformContext, *, client=None, reextract: bool = False):
@@ -1513,7 +1519,7 @@ class SinkOrchestrator(Transformer):
             )
             return
         if outcome in ("date", "redate", "revert"):
-            self.logger.info("Content dates for record %s: %s", ctx.record.id, outcome)
+            self.logger.debug("Content dates for record %s: %s", ctx.record.id, outcome)
 
     async def _schedule_named_entity_reextract(self, record: "Record", extraction: "NamedEntityExtraction") -> None:
         """After the write: the write itself drops any pending job for the record."""

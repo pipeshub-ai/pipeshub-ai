@@ -30,17 +30,21 @@ if TYPE_CHECKING:
 _GROUPS = """/* pipeshub:queue.groups */
 SELECT group_id FROM platform.queue_groups WHERE topic = $1 FOR SHARE"""
 _INSERT = """/* pipeshub:queue.publish */
-WITH m AS (
-  INSERT INTO platform.queue_messages (topic, msg_key, value)
-  SELECT $1, u.k, u.v FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS u(k, v, ord) ORDER BY u.ord
-  RETURNING id, msg_key)
-INSERT INTO platform.queue_deliveries (group_id, topic, message_id, msg_key)
-SELECT g, $1, m.id, m.msg_key FROM m CROSS JOIN unnest($4::text[]) AS g"""
+WITH m AS (  -- clock_timestamp(), not the column's now(): a publish that joins a longer transaction is as old as its row, not as the transaction
+  INSERT INTO platform.queue_messages (topic, msg_key, value, created_at)
+  SELECT $1, u.k, u.v, clock_timestamp() FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS u(k, v, ord) ORDER BY u.ord
+  RETURNING id, msg_key),
+l AS (  -- ids are assigned in ord order, so the n-th id is the n-th message
+  SELECT m.id, m.msg_key, ($5::text[])[row_number() OVER (ORDER BY m.id)] AS lane_key FROM m)
+INSERT INTO platform.queue_deliveries (group_id, topic, message_id, msg_key, lane_key)
+SELECT g, $1, l.id, l.msg_key, l.lane_key FROM l CROSS JOIN unnest($4::text[]) AS g"""
 _LOCK_GROUPS = """/* pipeshub:queue.lockgroups */
 LOCK TABLE platform.queue_groups IN EXCLUSIVE MODE"""
 _ADD_GROUP = """/* pipeshub:queue.addgroup */
 INSERT INTO platform.queue_groups (topic, group_id, ephemeral) VALUES ($1, $2, $3)
 ON CONFLICT (topic, group_id) DO UPDATE SET seen_at = now() RETURNING (xmax = 0) AS created"""
+# shortcut: a backfilled delivery has no lane (the lane lives on deliveries only), so a new replaying group claims its backlog
+# oldest first; store the lane on queue_messages if replaying groups ever carry indexing load.
 _BACKFILL = """/* pipeshub:queue.backfill */
 INSERT INTO platform.queue_deliveries (group_id, topic, message_id, msg_key)
 SELECT $2, topic, id, msg_key FROM platform.queue_messages WHERE topic = $1 ORDER BY id"""
@@ -50,19 +54,56 @@ _DROP_GROUP = """/* pipeshub:queue.dropgroup */
 DELETE FROM platform.queue_groups WHERE group_id = $1 AND topic = $2"""
 _TOUCH = """/* pipeshub:queue.touch */
 UPDATE platform.queue_groups SET seen_at = now() WHERE group_id = $1 AND topic = ANY($2::text[])"""
-_CLAIM = """/* pipeshub:queue.claim */
-WITH picked AS (
-  SELECT group_id, topic, message_id FROM platform.queue_deliveries
-  WHERE group_id = $1 AND topic = ($2::text[])[1]
-    AND ((status = 'ready' AND visible_at <= now()) OR (status = 'claimed' AND locked_until <= now()))
-  ORDER BY message_id LIMIT $3 FOR UPDATE SKIP LOCKED),
+# Fair claims. A delivery's lane is its '<org>/<connector>' (NULL: one lane of its own). The claim walks the distinct lanes
+# of the group's open deliveries (a skip scan of queue_deliveries_lane), reads the oldest claimable few of each, and hands
+# them out round-robin: orgs take turns, and within an org its connectors take turns, so one connector's backlog no longer
+# holds back everything queued behind it. $6 rotates who goes first: the org every claim, an org's connectors once
+# per round of orgs ($6 / orgs), so one-row claims reach every connector of every org. Candidates are read without a lock and locked at the end
+# in that order (FOR UPDATE ... SKIP LOCKED under the LIMIT), so two claimers take different rows, as the plain scan did.
+def _fair_claim(name: str, claimable: str) -> str:
+    return f"""/* pipeshub:queue.{name} */
+WITH RECURSIVE lanes(l) AS (
+  (SELECT coalesce(lane_key, '') FROM platform.queue_deliveries
+   WHERE group_id = $1 AND topic = ($2::text[])[1] AND status IN ('ready', 'claimed') ORDER BY 1 LIMIT 1)
+  UNION ALL
+  SELECT (SELECT coalesce(d.lane_key, '') FROM platform.queue_deliveries d
+          WHERE d.group_id = $1 AND d.topic = ($2::text[])[1] AND d.status IN ('ready', 'claimed') AND coalesce(d.lane_key, '') > lanes.l
+          ORDER BY 1 LIMIT 1)
+  FROM lanes WHERE lanes.l IS NOT NULL),
+cand AS (
+  SELECT lanes.l, c.message_id, row_number() OVER (PARTITION BY lanes.l ORDER BY c.message_id) AS r
+  FROM lanes CROSS JOIN LATERAL (
+    SELECT d.message_id FROM platform.queue_deliveries d
+    WHERE d.group_id = $1 AND d.topic = ($2::text[])[1] AND coalesce(d.lane_key, '') = lanes.l AND d.status IN ('ready', 'claimed')
+      AND ((d.status = 'ready' AND d.visible_at <= now()) OR (d.status = 'claimed' AND d.locked_until <= now())){claimable}
+    ORDER BY d.message_id LIMIT $3) c
+  WHERE lanes.l IS NOT NULL),
+lanes_of AS (
+  SELECT l, split_part(l, '/', 1) AS org, dense_rank() OVER (PARTITION BY split_part(l, '/', 1) ORDER BY l) AS i,
+         count(*) OVER (PARTITION BY split_part(l, '/', 1)) AS n, dense_rank() OVER (ORDER BY split_part(l, '/', 1)) AS o
+  FROM (SELECT DISTINCT l FROM cand) x),
+orgs_of AS (SELECT *, max(o) OVER () AS m FROM lanes_of),
+ranked AS (
+  SELECT c.message_id, (c.r - 1) * f.n + (f.i - 1 + $6::bigint / f.m) % f.n AS turn, (f.o - 1 + $6::bigint) % f.m AS org_turn
+  FROM cand c JOIN orgs_of f ON f.l = c.l),
+picked AS (
+  SELECT d.group_id, d.topic, d.message_id FROM ranked t JOIN platform.queue_deliveries d
+    ON d.group_id = $1 AND d.topic = ($2::text[])[1] AND d.message_id = t.message_id
+  -- the ANY lets the planner see a few primary-key probes, not a join it might hash over the whole backlog
+  WHERE d.message_id = ANY(ARRAY(SELECT message_id FROM ranked))
+    AND ((d.status = 'ready' AND d.visible_at <= now()) OR (d.status = 'claimed' AND d.locked_until <= now()))
+  ORDER BY t.turn, t.org_turn, t.message_id LIMIT $3 FOR UPDATE OF d SKIP LOCKED),
 upd AS (
   UPDATE platform.queue_deliveries d
   SET status = 'claimed', attempts = d.attempts + 1, locked_until = now() + make_interval(secs => $4::double precision), consumer = $5
   FROM picked p WHERE d.group_id = p.group_id AND d.topic = p.topic AND d.message_id = p.message_id
   RETURNING d.topic, d.message_id, d.attempts, d.admission_ms, d.admission_mac)
-SELECT u.topic, u.message_id, u.attempts, m.value, m.msg_key, u.admission_ms, u.admission_mac
+SELECT u.topic, u.message_id, u.attempts, m.value, m.msg_key, u.admission_ms, u.admission_mac,
+  extract(epoch FROM m.created_at)::double precision AS accepted_at
 FROM upd u JOIN platform.queue_messages m ON m.id = u.message_id ORDER BY u.message_id"""
+
+
+_CLAIM = _fair_claim("claim", "")
 # Per-key order. Serialised per group by a transaction-scoped advisory lock, so a claimer sees what the previous one claimed and
 # committed. A delivery is handed out only when no other delivery of its key (same group and topic) is open AND earlier, and none is
 # held by a live claim whatever its id (ids follow the sequence, not commit order: a late-committing earlier message must not start
@@ -71,24 +112,12 @@ FROM upd u JOIN platform.queue_messages m ON m.id = u.message_id ORDER BY u.mess
 # and walks the whole backlog for each candidate.
 _LOCK_ORDERED = """/* pipeshub:queue.lockordered */
 SELECT pg_advisory_xact_lock(7401, hashtext($1 || '/' || $2))"""
-_CLAIM_ORDERED = """/* pipeshub:queue.claimordered */
-WITH picked AS (
-  SELECT d.group_id, d.topic, d.message_id FROM platform.queue_deliveries d
-  WHERE d.group_id = $1 AND d.topic = ($2::text[])[1]
-    AND ((d.status = 'ready' AND d.visible_at <= now()) OR (d.status = 'claimed' AND d.locked_until <= now()))
-    AND (d.msg_key IS NULL OR NOT EXISTS (
-      SELECT 1 FROM platform.queue_deliveries e
-      WHERE e.msg_key = d.msg_key AND (e.group_id || '') = $1 AND (e.topic || '') = ($2::text[])[1] AND e.message_id <> d.message_id
-        AND e.status <> 'dead'   -- open: ready or claimed (an acked row is gone); not IN (...), see queue_deliveries_key
-        AND (e.message_id < d.message_id OR (e.status = 'claimed' AND e.locked_until > now()))))
-  ORDER BY d.message_id LIMIT $3 FOR UPDATE OF d SKIP LOCKED),
-upd AS (
-  UPDATE platform.queue_deliveries d
-  SET status = 'claimed', attempts = d.attempts + 1, locked_until = now() + make_interval(secs => $4::double precision), consumer = $5
-  FROM picked p WHERE d.group_id = p.group_id AND d.topic = p.topic AND d.message_id = p.message_id
-  RETURNING d.topic, d.message_id, d.attempts, d.admission_ms, d.admission_mac)
-SELECT u.topic, u.message_id, u.attempts, m.value, m.msg_key, u.admission_ms, u.admission_mac
-FROM upd u JOIN platform.queue_messages m ON m.id = u.message_id ORDER BY u.message_id"""
+_CLAIM_ORDERED = _fair_claim("claimordered", """
+      AND (d.msg_key IS NULL OR NOT EXISTS (
+        SELECT 1 FROM platform.queue_deliveries e
+        WHERE e.msg_key = d.msg_key AND (e.group_id || '') = $1 AND (e.topic || '') = ($2::text[])[1] AND e.message_id <> d.message_id
+          AND e.status <> 'dead'   -- open: ready or claimed (an acked row is gone); not IN (...), see queue_deliveries_key
+          AND (e.message_id < d.message_id OR (e.status = 'claimed' AND e.locked_until > now()))))""")
 # Seconds until the next delivery of this group becomes claimable (a retry backoff ending, or a claim expiring); NULL when none is open.
 _NEXT_DUE = """/* pipeshub:queue.nextdue */
 SELECT extract(epoch FROM min(CASE WHEN status = 'ready' THEN visible_at ELSE locked_until END) - now())::double precision AS secs
@@ -184,6 +213,7 @@ class Delivery:
     key: str | None
     admission_ms: int | None = None   # when a consumer admitted this delivery's message, and the MAC that proves it (see app.core.envelope)
     admission_mac: str | None = None
+    accepted_at: float | None = None   # when the queue took the message, by the database's clock (epoch seconds)
 
 
 class PgQueue:
@@ -193,27 +223,30 @@ class PgQueue:
     async def _write(self):  # noqa: ANN202
         return (await self.rt.db()).runtime_uow(write=True)
 
-    async def publish(self, topic: str, items: list[tuple[str | None, str]]) -> None:
-        """Append messages in order; one transaction, one NOTIFY. Inside :func:`joined_to`, the joined transaction instead."""
+    async def publish(self, topic: str, items: list[tuple[str | None, str]], lanes: list[str | None] | None = None) -> None:
+        """Append messages in order; one transaction, one NOTIFY. Inside :func:`joined_to`, the joined transaction instead.
+        ``lanes``: each message's lane ('<org>/<connector>'), which the claim takes in turn; None for none."""
         if not items:
             return
         if (run := _JOINED.get()) is not None:
             async def at_commit(tx: Any) -> None:  # noqa: ANN401 - the unit of work
                 # Written last, right before COMMIT: the group read's FOR SHARE, which a group being created waits for (ensure_group),
                 # is then held no longer than by a publish in a transaction of its own, not for the rest of the joined write.
-                tx.before_commit.append(lambda t: self.publish_in(t, topic, items))
+                tx.before_commit.append(lambda t: self.publish_in(t, topic, items, lanes))
 
             await run(at_commit)
             return
         async with await self._write() as tx:
-            await self.publish_in(tx, topic, items)
+            await self.publish_in(tx, topic, items, lanes)
 
     @staticmethod
-    async def publish_in(tx: Any, topic: str, items: list[tuple[str | None, str]]) -> None:  # noqa: ANN401 - the unit of work
+    async def publish_in(
+        tx: Any, topic: str, items: list[tuple[str | None, str]], lanes: list[str | None] | None = None  # noqa: ANN401 - the unit of work
+    ) -> None:
         # FOR SHARE on the group rows conflicts with add_group's table lock: a group is either seen here or backfilled from this
         # message, never neither.
         groups = [r["group_id"] for r in await tx.fetch(_GROUPS, topic)]
-        await tx.execute(_INSERT, topic, [k for k, _ in items], [v for _, v in items], groups)
+        await tx.execute(_INSERT, topic, [k for k, _ in items], [v for _, v in items], groups, lanes or [None] * len(items))
         await notify(tx, QUEUE_CHANNEL, topic)  # sent at COMMIT, so a consumer wakes only for what committed
 
     async def ensure_group(
@@ -248,7 +281,8 @@ class PgQueue:
     ) -> list[Delivery]:
         """``ordered``: nothing is handed out while an earlier delivery with the same message key is open (per-record or per-connector order).
         One topic at a time (a single-topic predicate lets the planner walk the group's open deliveries in message order and stop at the
-        limit; an ``ANY`` over topics makes it sort the whole backlog); with several topics the starting one rotates."""
+        limit; an ``ANY`` over topics makes it sort the whole backlog); with several topics the starting one rotates, and so does
+        the org and connector that a topic's claim serves first."""
         out: list[Delivery] = []
         self._rr = (getattr(self, "_rr", -1) + 1) % max(len(topics), 1)
         for topic in topics[self._rr :] + topics[: self._rr]:
@@ -274,6 +308,10 @@ class PgQueue:
         *,
         ordered: bool,
     ) -> list[Delivery]:
+        # One rotation per group and topic: a counter shared across topics would give each backlogged topic a fixed
+        # parity, and one-row claims would then always start at the same org there.
+        turns: dict[tuple[str, str], int] = self.__dict__.setdefault("_rr_lanes", {})
+        turn = turns[group_id, topic] = turns.get((group_id, topic), -1) + 1
         async with await self._write() as tx:
             if ordered:
                 await tx.fetchval(_LOCK_ORDERED, group_id, topic)
@@ -284,10 +322,12 @@ class PgQueue:
                 limit,
                 visibility_s,
                 consumer,
+                turn,
             )
         return [
             Delivery(
-                r["topic"], r["message_id"], r["attempts"], r["value"], r["msg_key"], r["admission_ms"], r["admission_mac"]
+                r["topic"], r["message_id"], r["attempts"], r["value"], r["msg_key"], r["admission_ms"], r["admission_mac"],
+                r["accepted_at"],
             )
             for r in rows
         ]

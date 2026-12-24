@@ -113,6 +113,14 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
     excluded:
       "a user's or agent's memories are principal data (P7.3); restoring a session never brings back a memory erased since",
   },
+  agentMemoryParts: {
+    excluded:
+      'the parts registry is derived from the conversation store; a restore asks the part reconciler to rebuild it',
+  },
+  agentMemoryPartHolders: {
+    excluded:
+      'the parts registry is derived from the conversation store; a restore asks the part reconciler to rebuild it',
+  },
   agentMemoryTombstones: {
     excluded:
       'what a person deleted from their memories (ADR-MEM-03 D4) is principal data, as their memories are',

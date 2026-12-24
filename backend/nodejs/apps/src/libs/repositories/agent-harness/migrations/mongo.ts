@@ -94,6 +94,10 @@ import {
   PENDING_MEMORIES_INDEX,
 } from '../memory/schema/memory.schema';
 import {
+  AgentMemoryPartHolderModel,
+  AgentMemoryPartModel,
+} from '../memory-parts/schema/memory-parts.schema';
+import {
   AgentMemoryTombstoneModel,
   TOMBSTONES_BY_OWNER_INDEX,
   TOMBSTONES_BY_SESSION_INDEX,
@@ -586,6 +590,25 @@ export const MEMORY_TOMBSTONES_MIGRATION = indexMigration('memory-tombstones', [
   },
 ]);
 
+/** MEM-V2 V1.1: a person's erasure takes their contents; a conversation's holders and a content's holders are read by key. */
+export const MEMORY_PARTS_MIGRATION = indexMigration('memory-parts', [
+  {
+    collection: AgentMemoryPartModel.collection.collectionName,
+    name: 'org_author',
+    key: { orgId: 1, authorId: 1 },
+  },
+  {
+    collection: AgentMemoryPartHolderModel.collection.collectionName,
+    name: 'org_session',
+    key: { orgId: 1, sessionId: 1, messageId: 1 },
+  },
+  {
+    collection: AgentMemoryPartHolderModel.collection.collectionName,
+    name: 'org_content',
+    key: { orgId: 1, contentKey: 1 },
+  },
+]);
+
 const nextRuns = AgentNextRunModel.collection.collectionName;
 
 /**
@@ -802,7 +825,15 @@ export async function typedReviewMessages(db: Db): Promise<number> {
       'command.typed': { $type: 'string' },
       $expr: { $ne: ['$content', '$command.typed'] },
     },
-    [{ $set: { content: '$command.typed' } }],
+    // New text is a new version of the row (its content revision moves); the reconciliation finds it by its hash.
+    [
+      {
+        $set: {
+          content: '$command.typed',
+          contentRev: { $add: [{ $ifNull: ['$contentRev', 0] }, 1] },
+        },
+      },
+    ],
   );
   return done.modifiedCount;
 }
@@ -991,6 +1022,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   RUN_LISTS_MIGRATION,
   INBOX_MIGRATION,
   JOURNAL_RECORD_INDEX_MIGRATION,
+  MEMORY_PARTS_MIGRATION,
   MEMORY_CITATIONS_MIGRATION,
   MEMORY_CITATION_IDS_MIGRATION,
 ];

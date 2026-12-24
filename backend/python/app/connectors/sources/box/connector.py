@@ -8,7 +8,7 @@ import weakref
 from collections import Counter
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -29,7 +29,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 # Base connector and service imports
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -191,6 +191,7 @@ from app.sources.client.box.box import (
 from app.sources.external.box.box import BoxDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -330,7 +331,9 @@ async def _keep_service_account_id(
 ) -> None:
     """Keep the app's own Box id for the next run. A store that cannot keep it logs that itself; that run then asks
     Box again."""
-    await config_service.set_config(path, {**app, "userId": user_id}, keep_in_cache=False)
+    kept = {**app, "userId": user_id}
+    with suppress(ConnectionError):  # the store logs it; the next run asks Box again
+        await config_service.update_config(path, lambda _current: kept, keep_in_cache=False)
 
 
 def box_person(user: dict | None) -> SourcePerson | None:
@@ -1408,7 +1411,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
 
         except Exception as e:
-            self.logger.error(f"Error processing Box entry {entry.get('id')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing Box entry {entry.get('id')}: {e}")
             self._mark_read_incomplete(e)
             return None
 
@@ -1466,7 +1469,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         try:
             stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, item_id)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.scope.lookup_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.lookup_failed", e, include_error_text=False)
             self._read_complete = False
             return
         if stored is not None and (stored.parent_external_record_id or None) != (place.parents[0] if place.parents else None):
@@ -1490,7 +1493,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             ) is not None
         except Exception as e:
             # Unknown whether it is stored: not written, and this run's read is not complete.
-            error_class.log_failure(self.logger, "box.scope.lookup_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.lookup_failed", e, include_error_text=False)
             self._read_complete = False
             return False
 
@@ -1626,7 +1629,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 ])
 
         except Exception as e:
-            self.logger.error(f"Error handling record update: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error handling record update: {e}")
             self._mark_read_incomplete(e)
 
     async def _sync_users(self, *, full_sync: bool = False) -> List[AppUser]:
@@ -1662,7 +1665,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 (can_sign_in if entry['status'] in SIGN_IN_STATUSES else cannot_sign_in)[box_id] = entry
             if without_status:
                 # Every Box user has a status; an answer without one says nothing about who may sign in.
-                self.logger.error(
+                self.logger.warning(
                     "Box listed users without a status; the user list is taken as not read in full",
                     extra={"users_without_status": without_status},
                 )
@@ -1708,7 +1711,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
         except Exception as e:
             # Nobody is linked or withdrawn on a run that could not tell who is linked now.
-            error_class.log_failure(self.logger, "box.users.sync_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.users.sync_failed", e, include_error_text=False)
             self._read_complete = False
             self._user_list_complete = False
             return []
@@ -1788,7 +1791,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 limit=USERS_PAGE, usemarker=True, marker=marker, user_type='managed', fields=USER_FIELDS,
             )
             if not response.success:
-                self.logger.error(f"Failed to fetch users: {response.error}")
+                self.logger.warning(f"Failed to fetch users: {response.error}")
                 if response.status == 403:
                     self.logger.error(
                         "Box refused to list users (403), so no one's files can be synced. In the Box "
@@ -1804,7 +1807,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             if marker is None:
                 return entries, True
             if marker in seen_markers:
-                self.logger.error("Box gave the same user-list marker twice; the list is taken as not read to the end")
+                self.logger.warning("Box gave the same user-list marker twice; the list is taken as not read to the end")
                 return entries, False
             seen_markers.add(marker)
 
@@ -1846,7 +1849,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
         except Exception as e:
             # Without its text: a store's error can quote the address it was asked for.
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.app_users.lookup_failed", e, include_error_text=False, accounts=len(emails)
             )
             self._mark_read_incomplete(e)
@@ -1885,7 +1888,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             self.logger.info("Box record groups sync completed")
 
         except Exception as e:
-            self.logger.error(f"Error syncing Box record groups: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error syncing Box record groups: {e}")
             self._mark_read_incomplete(e)
         return unwalked
 
@@ -1969,7 +1972,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 # Box refusing the app itself here ends the run at its next step.
                 self._mark_read_incomplete(response)
         except Exception as e:
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.account_status.read_failed", e, include_error_text=False, source_user_id=user.source_user_id
             )
         if status and status not in SIGN_IN_STATUSES:
@@ -2024,7 +2027,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         With ``readers``, the account's stored records the walk did not reach are then read again by the sweep's rule
         (``_sweep_returning``): while the account could not be acted as, no sweep could read them."""
         try:
-            self.logger.info("Starting the walk of a Box account's files", extra={"source_user_id": user.source_user_id})
+            self.logger.debug("Starting the walk of a Box account's files", extra={"source_user_id": user.source_user_id})
             walk = BoxWalk(
                 self, [user], {**self._linked_users, user.source_user_id: user}, await self.data_source.service_account_id(),
                 budget=self._walk_budget,
@@ -2037,7 +2040,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             self.logger.info("Finished the walk of a Box account's files", extra={"source_user_id": user.source_user_id})
         except Exception as e:
             # Without its text: a store's or the SDK's error can quote what it was given, emails among it.
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.user_walk.failed", e, include_error_text=False, source_user_id=user.source_user_id
             )
             self._mark_read_incomplete(e)
@@ -2050,7 +2053,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 self.connector_id, [user.email], [user.source_user_id],
             )
         except Exception as e:
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.owned_records.read_failed", e, include_error_text=False, source_user_id=user.source_user_id,
             )
             self._read_complete = False
@@ -2111,7 +2114,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                         self.connector_id, [user.email], [user.source_user_id],
                     )
                 except Exception as e:
-                    error_class.log_failure(
+                    error_class.log_skipped_failure(
                         self.logger, "box.owned_records.read_failed", e, include_error_text=False,
                         source_user_id=user.source_user_id,
                     )
@@ -2192,9 +2195,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
     async def _note_hold_told(self, *, told: bool) -> None:
         try:
-            saved = await self.config_service.set_config(
-                self._hold_told_path(), {"told": told, "at": get_epoch_timestamp_in_ms()}, keep_in_cache=False,
-            )
+            note = {"told": told, "at": get_epoch_timestamp_in_ms()}
+            saved = await self.config_service.update_config(self._hold_told_path(), lambda _current: note, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.accounts.hold_notice_write_failed", e, include_error_text=False)
             saved = False
@@ -2213,7 +2215,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 self._owner_edges_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
         except Exception as e:
-            error_class.log_failure(self.logger, "box.owner_edges.read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.owner_edges.read_failed", e, include_error_text=False)
             return False
         return isinstance(marker, dict) and marker.get("complete") is True
 
@@ -2226,9 +2228,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             self.logger.info("box.owner_edges.not_noted_records_kept")
             return
         try:
-            saved = await self.config_service.set_config(
-                self._owner_edges_path(), {"complete": True, "at": get_epoch_timestamp_in_ms()}, keep_in_cache=False,
-            )
+            note = {"complete": True, "at": get_epoch_timestamp_in_ms()}
+            saved = await self.config_service.update_config(self._owner_edges_path(), lambda _current: note, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.owner_edges.write_failed", e, include_error_text=False)
             saved = False
@@ -2273,7 +2274,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         except Exception as e:
             # Nobody is restored again this run; the next run reads it again. A full sync that cannot tell whose records
             # are owed a read unlinks nothing.
-            error_class.log_failure(self.logger, "box.drive_grants.read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.drive_grants.read_failed", e, include_error_text=False)
             if full_sync:
                 self._read_complete = False
             return frozenset()
@@ -2309,7 +2310,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             readers = await self._pipeshub_emails(everyone=True)
         except Exception as e:
             # Nobody is restored this run: none of them holds its drive grant yet, so the next run restores them.
-            error_class.log_failure(self.logger, "box.account_restore.users_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.account_restore.users_read_failed", e, include_error_text=False)
             return
         walked = {u.source_user_id for u in returning if u.email and u.email.lower() in active and self._may_act_as(u.source_user_id)}
         run_complete = self._read_complete
@@ -2330,7 +2331,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                         await self.data_entities_processor.on_new_record_groups([(g, self._drive_owner(user)) for g in groups])
                         continue
                 except Exception as e:
-                    error_class.log_failure(
+                    error_class.log_skipped_failure(
                         self.logger, "box.account_restore.failed", e, include_error_text=False, source_user_id=user.source_user_id,
                     )
                 self.logger.warning(
@@ -2407,7 +2408,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     break
                 node = parent
         except Exception as e:
-            error_class.log_failure(self.logger, "box.sweep.grantees_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.sweep.grantees_read_failed", e, include_error_text=False)
             return None
         if held is not None and groups and await self._copies_no_source_access():
             held.add(item_id)
@@ -2600,7 +2601,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     self.connector_id, [user.email], [user.source_user_id],
                 )
             except Exception as e:
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "box.owned_records.read_failed", e, include_error_text=False, source_user_id=user.source_user_id,
                 )
                 self._read_complete = False
@@ -2693,7 +2694,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 return True
             await flush()
         except Exception as e:
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.owned_records.reread_failed", e, include_error_text=False, source_user_id=user.source_user_id,
             )
             if sweep is not None:
@@ -2776,7 +2777,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                                            or record.parent_external_record_id == placed[external_id]):
                     kept.append(record.id)
         except Exception as e:
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.owned_records.keep_failed", e, include_error_text=False, source_user_id=user.source_user_id,
             )
             return False
@@ -2821,7 +2822,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         try:
             stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, record.external_record_id)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.owned_records.lookup_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.owned_records.lookup_failed", e, include_error_text=False)
             self._read_complete = False
             return False
         return stored is not None and (
@@ -2859,7 +2860,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     self.connector_id, [user.email], [user.source_user_id],
                 )
             except Exception as e:
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "box.sweep.read_failed", e, include_error_text=False, source_user_id=user.source_user_id,
                 )
                 self._read_complete = False
@@ -2911,7 +2912,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             try:
                 self._asks = await self._walk_state.read_asks()
             except Exception as e:
-                error_class.log_failure(self.logger, "box.sweep.asks_read_failed", e, include_error_text=False)
+                error_class.log_skipped_failure(self.logger, "box.sweep.asks_read_failed", e, include_error_text=False)
                 self._read_complete = False
                 return set(failed)
         self._asks_failed |= failed
@@ -2948,7 +2949,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             try:
                 self._asks = await self._walk_state.read_asks()
             except Exception as e:
-                error_class.log_failure(self.logger, "box.sweep.asks_read_failed", e, include_error_text=False)
+                error_class.log_skipped_failure(self.logger, "box.sweep.asks_read_failed", e, include_error_text=False)
                 return
         before = dict(self._asks.failures)
         counts = {k: v for k, v in before.items() if k not in answered}
@@ -2984,7 +2985,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             try:
                 record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id)
             except Exception as e:
-                error_class.log_failure(self.logger, "box.sweep.lookup_failed", e, include_error_text=False)
+                error_class.log_skipped_failure(self.logger, "box.sweep.lookup_failed", e, include_error_text=False)
                 self._read_complete = False
                 continue
             if record is not None:
@@ -3019,7 +3020,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             try:
                 children = await self.data_entities_processor.get_records_by_parent(self.connector_id, parent)
             except Exception as e:
-                error_class.log_failure(self.logger, "box.sweep.children_read_failed", e, include_error_text=False)
+                error_class.log_skipped_failure(self.logger, "box.sweep.children_read_failed", e, include_error_text=False)
                 self._read_complete = False
                 continue
             for child in children:
@@ -3168,7 +3169,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 self._chosen_owners_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
         except Exception as e:  # only a hint: a folder not stored is then not found this run, and the filter holds
-            error_class.log_failure(self.logger, "box.scope.chosen_owners_unread", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.chosen_owners_unread", e, include_error_text=False)
             return None
         owners = state.get("owners") if isinstance(state, dict) else None
         return {str(k): str(v) for k, v in owners.items() if v} if isinstance(owners, dict) else {}
@@ -3177,11 +3178,21 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         wanted = set(folder_ids)
         return {k: v for k, v in (await self._read_owner_hints() or {}).items() if k in wanted}
 
-    async def _write_owner_hints(self, owners: dict[str, str]) -> None:
-        # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
-        kept = dict(list(owners.items())[-_MAX_OWNER_HINTS:])
+    async def _change_owner_hints(self, change: Callable[[dict[str, str]], dict[str, str]]) -> None:
+        """``change`` applied to the hints as stored, not to an earlier read: a hint a picker or a run in another process
+        saved meanwhile stays. Best effort."""
+
+        def apply(current: object) -> object:
+            owners = current.get("owners") if isinstance(current, dict) else None
+            stored = {str(k): str(v) for k, v in owners.items() if v} if isinstance(owners, dict) else {}
+            changed = change(dict(stored))
+            if changed == stored:
+                return NO_CHANGE
+            # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
+            return {"owners": dict(list(changed.items())[-_MAX_OWNER_HINTS:])}
+
         try:
-            await self.config_service.set_config(self._chosen_owners_path(), {"owners": kept}, keep_in_cache=False)
+            await self.config_service.update_config(self._chosen_owners_path(), apply, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
 
@@ -3193,14 +3204,14 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         read = self._chosen_owner_hints_read
         learned = {k: v for k, v in self._chosen_owner_hints.items() if k in wanted and read.get(k) != v}
         learned.update({k: v for k, v in self._chosen_folder_owners.items() if k in wanted})
+        if not learned:
+            return
+        def keep_newer(stored: dict[str, str]) -> dict[str, str]:
+            # Only over a hint as this run read it: one a picker saved since is newer than what the run learned.
+            return {**stored, **{k: v for k, v in learned.items() if stored.get(k) == read.get(k)}}
+
         async with self._owner_hints_lock:
-            stored = await self._read_owner_hints()
-            if stored is None:
-                return
-            merged = {**stored, **learned}
-            if merged == stored:
-                return
-            await self._write_owner_hints(merged)
+            await self._change_owner_hints(keep_newer)
 
     async def remember_picked_owner(self, folder_id: str, owner_id: str) -> None:
         """The owner a picker read a folder as, where it found the folder by that owner's path: a run reads a chosen
@@ -3208,12 +3219,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         hint: the run still reads the folder as them and checks they own it, and while they have no active PipesHub
         account the folder waits for them and holds the filter, as any folder not stored does (``_held_for_owner``).
         Best effort."""
-        async with self._owner_hints_lock:
-            stored = await self._read_owner_hints()
-            if stored is None or stored.get(folder_id) == owner_id:
-                return
+        def picked(stored: dict[str, str]) -> dict[str, str]:
             stored.pop(folder_id, None)
-            await self._write_owner_hints({**stored, folder_id: owner_id})
+            return {**stored, folder_id: owner_id}
+
+        async with self._owner_hints_lock:
+            await self._change_owner_hints(picked)
 
     async def _read_browsed_owners(self) -> dict[str, str]:
         """Every browsed owner kept, by folder ID, the most recent last. A failed read raises."""
@@ -3229,7 +3240,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             try:
                 self._browsed_owners = await self._read_browsed_owners()
             except Exception as e:  # only a shortcut: the look among the users no walk reads still finds the folder
-                error_class.log_failure(self.logger, "box.scope.browsed_owners_unread", e, include_error_text=False)
+                error_class.log_skipped_failure(self.logger, "box.scope.browsed_owners_unread", e, include_error_text=False)
                 self._browsed_owners = {}
         return self._browsed_owners.get(folder_id)
 
@@ -3264,7 +3275,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         try:
             return await self._pipeshub_emails() or None
         except Exception as e:
-            error_class.log_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
             return None
 
     async def _held_for_owner(self, folder_id: str, owner: str, login: str) -> bool:
@@ -3317,7 +3328,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             tried.add(owner)
             response = await self.data_source.for_user(owner).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
             if not response.success:
-                self.logger.info("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
+                self.logger.debug("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
                 if response.status == 404 and response.code == 'trashed':
                     self._trashed_chosen(folder_id)
                 continue
@@ -3353,7 +3364,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         try:
             active = await self._pipeshub_emails()
         except Exception as e:
-            error_class.log_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
             return []
         if not active:
             return []
@@ -3406,7 +3417,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
             if isinstance(state, dict) and state and state.get("filter") != key:
-                await self.config_service.set_config(self._unfound_path(), {}, keep_in_cache=False)
+                await self.config_service.update_config(self._unfound_path(), lambda _current: {}, keep_in_cache=False)
         except Exception as e:  # ``_read_unfound`` still keeps them only for the filter they were kept for
             error_class.log_failure(self.logger, "box.scope.unfound_unforgotten", e, include_error_text=False)
 
@@ -3420,7 +3431,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
         except Exception as e:  # each folder is then looked for again this run
-            error_class.log_failure(self.logger, "box.scope.unfound_unread", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.unfound_unread", e, include_error_text=False)
             return frozenset()
         if not isinstance(state, dict) or not state:
             return frozenset()
@@ -3437,7 +3448,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 "filter": key, "readers": self._readers_mark(readers), "at": get_epoch_timestamp_in_ms(),
                 "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS],
             }
-            await self.config_service.set_config(self._unfound_path(), kept, keep_in_cache=False)
+            await self.config_service.update_config(self._unfound_path(), lambda _current: kept, keep_in_cache=False)
         except Exception as e:  # looked for again next full sync
             error_class.log_failure(self.logger, "box.scope.unfound_unsaved", e, include_error_text=False)
 
@@ -3684,7 +3695,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 await self.data_entities_processor.on_record_deleted(record_id=record.id)
                 removed += 1
             except Exception as e:
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "box.file_filter.removal_failed", e, include_error_text=False, item_id=external_id,
                 )
         if removed:
@@ -3870,7 +3881,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         saved: dict[str, list[str]] = {"told": now, "left_out": left_out}
         if waiting or told_pending:
             saved["pending"] = waiting
-        await self.config_service.set_config(path, saved, keep_in_cache=False)
+        await self.config_service.update_config(path, lambda _current: saved, keep_in_cache=False)
 
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
         """Folder IDs as saved, or parsed from folder links (``scope.box_folder_id``)."""
@@ -3949,7 +3960,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to create virtual groups: {e}")
+            log_skipped_part(self.logger, e, f"Failed to create virtual groups: {e}")
             self._mark_read_incomplete(e)
 
     async def run_sync(self) -> None:
@@ -3981,12 +3992,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             if moved and not (ended and self.full_sync_coverage().complete):
                 await self._write_rereads(moved, [])
         except Exception as e:
-            error_class.log_failure(self.logger, "box.placement_check.failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.placement_check.failed", e, include_error_text=False)
         try:
             await self._settle_asks(ended=ended)
         except Exception as e:
             # The counts stay as they were; the next run counts again.
-            error_class.log_failure(self.logger, "box.sweep.asks_settle_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.sweep.asks_settle_failed", e, include_error_text=False)
 
     async def _unplace_under_unvouched(self) -> set[str]:
         """Each walk of the run writes again at the top what it placed anew under a stored folder whose grants a re-read
@@ -4001,7 +4012,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     self.logger.info("box.walk.unplaced_under_unvouched", extra={"records": len(unplaced)})
                 failed |= walk.unplace_failed
             except Exception as e:
-                error_class.log_failure(self.logger, "box.placement_check.failed", e, include_error_text=False)
+                error_class.log_skipped_failure(self.logger, "box.placement_check.failed", e, include_error_text=False)
                 failed |= set(walk.arrivals)
         if failed:
             self._read_complete = False
@@ -4009,163 +4020,158 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
     async def _run_sync(self) -> None:
         self._start_run()
+        self.logger.info("🔍 [Smart Sync] Checking sync state...")
+
+        await self._load_scope()
+
+        # 1. Check if we have an existing cursor, and whether a walk is owed
+        key = "event_stream_cursor"
+
         try:
-            self.logger.info("🔍 [Smart Sync] Checking sync state...")
-
-            await self._load_scope()
-
-            # 1. Check if we have an existing cursor, and whether a walk is owed
-            key = "event_stream_cursor"
-
-            try:
-                cursor_data = await self.box_cursor_sync_point.read_sync_point(key)
-                owed = await self._walk_state.read_owed()
-            except Exception as e:
-                # A first run reads an empty dict; treating a failed read as one would re-anchor
-                # at "now" and drop every event since the stored position.
-                self.logger.error(f"❌ [Smart Sync] Could not read the saved event-stream position; skipping this run: {e}")
-                raise
-            if not (cursor_data and cursor_data.get("cursor")) and owed.position is not None and not owed.walk_reasons:
-                # Marks that narrow access are pending: the position is kept under v2 alone, so a build rolled back to
-                # walks, and this one reads on from it.
-                cursor_data = owed.position.as_v1(owed.scope_key)
-
-            # 2. DECISION LOGIC
-            if cursor_data and cursor_data.get("cursor"):
-                cursor_val = cursor_data.get("cursor")
-                cursor_updated_at_ms = cursor_data.get("cursor_updated_at")
-                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-                retention_ms = self.BOX_EVENT_STREAM_RETENTION_DAYS * 24 * 3600 * 1000
-
-                if cursor_updated_at_ms is not None and (now_ms - cursor_updated_at_ms) < retention_ms:
-                    if not owed.walk_reasons and await self._walk_state.repair_done() is False:
-                        # No walk has completed under this build: the first one places again what an earlier build
-                        # stored with no parent, before any change is applied from events.
-                        owed.reasons.add(V2_REPAIR)
-                    if not owed.walk_reasons and (cursor_data.get("scope_key") or "") != self._scope.key():
-                        # Content a widened filter now takes in is found only by a walk.
-                        owed.reasons.add(SCOPE_CHANGED)
-                    if not owed.walk_reasons:
-                        self.logger.info(f"✅ [Smart Sync] Found existing cursor: {cursor_val} (within retention window)")
-                        self.logger.info("🚀 [Smart Sync] Switching to INCREMENTAL SYNC path.")
-                        await self.run_incremental_sync()
-                        if not self._stream_gap:
-                            return
-                        # Box refused the stream position: a walk in this run, from an anchor taken now.
-                        owed = OwedWalk({GAP})
-                        await self._walk_state.owe(owed)
-                    else:
-                        self.logger.info("⚪ [Smart Sync] A walk is owed", extra={"walk_reasons": sorted(owed.reasons)})
-                else:
-                    self.logger.info(
-                        f"⚪ [Smart Sync] Cursor too old or missing timestamp (> {self.BOX_EVENT_STREAM_RETENTION_DAYS} days). "
-                        "Box retains events only 2 weeks. Starting FULL SYNC."
-                    )
-                    owed.reasons.add(GAP)
-
-            # NO CURSOR OR CURSOR TOO OLD: PROCEED WITH FULL SYNC
-            if not (cursor_data and cursor_data.get("cursor")):
-                self.logger.info("⚪ [Smart Sync] No cursor found. Starting FULL SYNC & Anchoring.")
-
-            # SYNC RESOURCES (Full Scan)
-            self._read_complete = True
-            self._walk_covered = False
-            self._place_unknown = False
-            reconciler = EventReconciler(self)
-            marks_loaded = await reconciler.load()
-            if marks_loaded:
-                await self._retry_kept_removals(reconciler)
-            self.logger.info("📦 [Full Sync] Syncing users...")
-            users = await self._sync_users(full_sync=True)
-            if await self._stopped_by_refused_sign_in():
-                return
-            await self.data_entities_processor.on_new_app_users(users)
-            self._find_chosen_owners()
-
-            self.logger.info("📦 [Full Sync] Creating virtual groups...")
-            await self._ensure_virtual_groups()
-
-            self.logger.info("📦 [Full Sync] Syncing user groups...")
-            await self._sync_user_groups()
-            if await self._stopped_by_refused_sign_in():
-                return
-            await self._write_folders_above_chosen()
-
-            await self._withhold_hidden_content()
-            if marks_loaded:
-                # Narrowing goes first, before any step of the walk, so a walk that cannot run or finish holds nothing
-                # back. The changes since an unfinished walk's anchor are read now (an unrelated fault may keep that
-                # walk unfinished for runs), and every narrowing mark, those kept in KV across a platform full sync's
-                # prep among them, is applied: a walk that cannot read an item keeps what is stored. What widens waits
-                # for the walk.
-                unfinished = await self._walk_state.read_checkpoint()
-                if unfinished is not None and self._resumable(owed, unfinished):
-                    await self._read_events_since_anchor(reconciler, unfinished.anchor)
-                if reconciler.marks and self._read_complete:
-                    await reconciler.apply(narrowing_only=True)
-                await reconciler.save()
-            if await self._stopped_by_refused_sign_in():
-                return
-
-            self.logger.info("📦 [Full Sync] Syncing user drives...")
-            readers = await self._pipeshub_emails()
-            walked = {u.source_user_id for u in await self._users_to_walk(users, readers)}
-            # The walk's anchor is taken when it starts (or kept from the run that started it): it reads Box as it is,
-            # so the changes it may miss all come after the anchor, and the event stream replays them afterwards.
-            self._walk_reasons = set(owed.reasons)
-            checkpoint = self._walk_checkpoint = await self._start_walk(owed)
-            self._walk_after_gap = checkpoint.after_gap
-            restored = await self._owed_a_restore(walked, checkpoint)
-            unwalked = await self._sync_record_groups(users, walked=walked - restored)
-            if await self._stopped_by_refused_sign_in():
-                return
-
-            self.logger.info("📦 [Full Sync] Syncing user files and folders...")
-            walk = await self._walk_users(users, readers, checkpoint)
-            if await self._stopped_by_refused_sign_in():
-                return
-            if restored:
-                unwalked = {k: v for k, v in unwalked.items() if k not in restored}
-            reread = await self._reread_returning_accounts(users, unwalked, walk.reached)
-            if await self._stopped_by_refused_sign_in():
-                return
-            if restored:
-                await self._restore_newly_linked(users, only=restored)
-                if await self._stopped_by_refused_sign_in():
-                    return
-            # A full sync that does not sweep is incomplete (a walk not finished, a read incomplete, or one resumed past
-            # finished roots), so its unlink takes nothing the sweep would rescue.
-            if walk.report.finished and self._read_complete and not checkpoint.swept:
-                # What it writes is read by every PipesHub user, active or not, as the re-read's is. A failed read fails the run.
-                everyone = await self._pipeshub_emails(everyone=True)
-                checkpoint.swept = await self._sweep_unreached(users, walk, everyone, skip=reread | restored)
-                if await self._stopped_by_refused_sign_in():
-                    return
-            reported = await self._apply_found_after_walk()
-            await self._remove_out_of_scope(full_pass=True)
-            await self._remove_filtered_files()
-            await self._save_owner_state()
-            await self._report_held(full=True, scope=reported)
-
-            self.logger.info("📦 [Full Sync] Replaying the share history...")
-            await self._replay_share_history(reconciler, walk.reached)
-            if await self._stopped_by_refused_sign_in():
-                return
-            await self._settle_owner_edges(full_sync=True)
-            if failed := await self._unplace_under_unvouched():
-                # The walk does not settle, and a resumed one would skip the roots that hold these, and its sweep, which
-                # finds the folders it cannot vouch for: it is done again in full, these counted as arrived.
-                checkpoint.arrivals = sorted(set(checkpoint.arrivals) | failed)
-                checkpoint.completed_roots, checkpoint.swept = [], False
-                await self._owe_arrivals(failed, checkpoint)
-            await self._write_unplaced()
-            await self._finish_walk(walk, checkpoint)
-
-            self.logger.info("✅ [Full Sync] Completed successfully.")
-
-        except Exception as ex:
-            self.logger.error(f"❌ [Run Sync] Error in Box connector run: {ex}", exc_info=True)
+            cursor_data = await self.box_cursor_sync_point.read_sync_point(key)
+            owed = await self._walk_state.read_owed()
+        except Exception as e:
+            # A first run reads an empty dict; treating a failed read as one would re-anchor
+            # at "now" and drop every event since the stored position.
+            self.logger.warning(f"[Smart Sync] Could not read the saved event-stream position; skipping this run: {e}")
             raise
+        if not (cursor_data and cursor_data.get("cursor")) and owed.position is not None and not owed.walk_reasons:
+            # Marks that narrow access are pending: the position is kept under v2 alone, so a build rolled back to
+            # walks, and this one reads on from it.
+            cursor_data = owed.position.as_v1(owed.scope_key)
+
+        # 2. DECISION LOGIC
+        if cursor_data and cursor_data.get("cursor"):
+            cursor_val = cursor_data.get("cursor")
+            cursor_updated_at_ms = cursor_data.get("cursor_updated_at")
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            retention_ms = self.BOX_EVENT_STREAM_RETENTION_DAYS * 24 * 3600 * 1000
+
+            if cursor_updated_at_ms is not None and (now_ms - cursor_updated_at_ms) < retention_ms:
+                if not owed.walk_reasons and await self._walk_state.repair_done() is False:
+                    # No walk has completed under this build: the first one places again what an earlier build
+                    # stored with no parent, before any change is applied from events.
+                    owed.reasons.add(V2_REPAIR)
+                if not owed.walk_reasons and (cursor_data.get("scope_key") or "") != self._scope.key():
+                    # Content a widened filter now takes in is found only by a walk.
+                    owed.reasons.add(SCOPE_CHANGED)
+                if not owed.walk_reasons:
+                    self.logger.info(f"✅ [Smart Sync] Found existing cursor: {cursor_val} (within retention window)")
+                    self.logger.info("🚀 [Smart Sync] Switching to INCREMENTAL SYNC path.")
+                    await self.run_incremental_sync()
+                    if not self._stream_gap:
+                        return
+                    # Box refused the stream position: a walk in this run, from an anchor taken now.
+                    owed = OwedWalk({GAP})
+                    await self._walk_state.owe(owed)
+                else:
+                    self.logger.info("⚪ [Smart Sync] A walk is owed", extra={"walk_reasons": sorted(owed.reasons)})
+            else:
+                self.logger.info(
+                    f"⚪ [Smart Sync] Cursor too old or missing timestamp (> {self.BOX_EVENT_STREAM_RETENTION_DAYS} days). "
+                    "Box retains events only 2 weeks. Starting FULL SYNC."
+                )
+                owed.reasons.add(GAP)
+
+        # NO CURSOR OR CURSOR TOO OLD: PROCEED WITH FULL SYNC
+        if not (cursor_data and cursor_data.get("cursor")):
+            self.logger.info("⚪ [Smart Sync] No cursor found. Starting FULL SYNC & Anchoring.")
+
+        # SYNC RESOURCES (Full Scan)
+        self._read_complete = True
+        self._walk_covered = False
+        self._place_unknown = False
+        reconciler = EventReconciler(self)
+        marks_loaded = await reconciler.load()
+        if marks_loaded:
+            await self._retry_kept_removals(reconciler)
+        self.logger.info("📦 [Full Sync] Syncing users...")
+        users = await self._sync_users(full_sync=True)
+        if await self._stopped_by_refused_sign_in():
+            return
+        await self.data_entities_processor.on_new_app_users(users)
+        self._find_chosen_owners()
+
+        self.logger.info("📦 [Full Sync] Creating virtual groups...")
+        await self._ensure_virtual_groups()
+
+        self.logger.info("📦 [Full Sync] Syncing user groups...")
+        await self._sync_user_groups()
+        if await self._stopped_by_refused_sign_in():
+            return
+        await self._write_folders_above_chosen()
+
+        await self._withhold_hidden_content()
+        if marks_loaded:
+            # Narrowing goes first, before any step of the walk, so a walk that cannot run or finish holds nothing
+            # back. The changes since an unfinished walk's anchor are read now (an unrelated fault may keep that
+            # walk unfinished for runs), and every narrowing mark, those kept in KV across a platform full sync's
+            # prep among them, is applied: a walk that cannot read an item keeps what is stored. What widens waits
+            # for the walk.
+            unfinished = await self._walk_state.read_checkpoint()
+            if unfinished is not None and self._resumable(owed, unfinished):
+                await self._read_events_since_anchor(reconciler, unfinished.anchor)
+            if reconciler.marks and self._read_complete:
+                await reconciler.apply(narrowing_only=True)
+            await reconciler.save()
+        if await self._stopped_by_refused_sign_in():
+            return
+
+        self.logger.info("📦 [Full Sync] Syncing user drives...")
+        readers = await self._pipeshub_emails()
+        walked = {u.source_user_id for u in await self._users_to_walk(users, readers)}
+        # The walk's anchor is taken when it starts (or kept from the run that started it): it reads Box as it is,
+        # so the changes it may miss all come after the anchor, and the event stream replays them afterwards.
+        self._walk_reasons = set(owed.reasons)
+        checkpoint = self._walk_checkpoint = await self._start_walk(owed)
+        self._walk_after_gap = checkpoint.after_gap
+        restored = await self._owed_a_restore(walked, checkpoint)
+        unwalked = await self._sync_record_groups(users, walked=walked - restored)
+        if await self._stopped_by_refused_sign_in():
+            return
+
+        self.logger.info("📦 [Full Sync] Syncing user files and folders...")
+        walk = await self._walk_users(users, readers, checkpoint)
+        if await self._stopped_by_refused_sign_in():
+            return
+        if restored:
+            unwalked = {k: v for k, v in unwalked.items() if k not in restored}
+        reread = await self._reread_returning_accounts(users, unwalked, walk.reached)
+        if await self._stopped_by_refused_sign_in():
+            return
+        if restored:
+            await self._restore_newly_linked(users, only=restored)
+            if await self._stopped_by_refused_sign_in():
+                return
+        # A full sync that does not sweep is incomplete (a walk not finished, a read incomplete, or one resumed past
+        # finished roots), so its unlink takes nothing the sweep would rescue.
+        if walk.report.finished and self._read_complete and not checkpoint.swept:
+            # What it writes is read by every PipesHub user, active or not, as the re-read's is. A failed read fails the run.
+            everyone = await self._pipeshub_emails(everyone=True)
+            checkpoint.swept = await self._sweep_unreached(users, walk, everyone, skip=reread | restored)
+            if await self._stopped_by_refused_sign_in():
+                return
+        reported = await self._apply_found_after_walk()
+        await self._remove_out_of_scope(full_pass=True)
+        await self._remove_filtered_files()
+        await self._save_owner_state()
+        await self._report_held(full=True, scope=reported)
+
+        self.logger.info("📦 [Full Sync] Replaying the share history...")
+        await self._replay_share_history(reconciler, walk.reached)
+        if await self._stopped_by_refused_sign_in():
+            return
+        await self._settle_owner_edges(full_sync=True)
+        if failed := await self._unplace_under_unvouched():
+            # The walk does not settle, and a resumed one would skip the roots that hold these, and its sweep, which
+            # finds the folders it cannot vouch for: it is done again in full, these counted as arrived.
+            checkpoint.arrivals = sorted(set(checkpoint.arrivals) | failed)
+            checkpoint.completed_roots, checkpoint.swept = [], False
+            await self._owe_arrivals(failed, checkpoint)
+        await self._write_unplaced()
+        await self._finish_walk(walk, checkpoint)
+
+        self.logger.info("✅ [Full Sync] Completed successfully.")
 
     async def raise_seer_marks(self, box_ids: list[str], trigger: str) -> bool:
         """Owe these users a read of their root (an event added them to a group that holds a share, say): the next run
@@ -4192,7 +4198,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         try:
             readers = await self._pipeshub_emails()
         except Exception as e:
-            error_class.log_failure(self.logger, "box.seer_marks.users_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.seer_marks.users_read_failed", e, include_error_text=False)
             return
         in_scope = await self._users_to_walk(users, readers)
         scope_now = {u.source_user_id for u in in_scope}
@@ -4238,7 +4244,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     ):
                         marks.pop(user.source_user_id)
                 except Exception as e:
-                    error_class.log_failure(
+                    error_class.log_skipped_failure(
                         self.logger, "box.seer_marks.walk_failed", e, include_error_text=False,
                         source_user_id=user.source_user_id,
                     )
@@ -4272,7 +4278,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     self.connector_id, group, at_root,
                 )
         except Exception as e:
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.shared_with_me.settle_failed", e, include_error_text=False, source_user_id=box_id,
             )
             return False
@@ -4355,7 +4361,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             owed.arrivals = sorted(set(owed.arrivals) | failed)
             await self._walk_state.owe(owed)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.arrivals_not_owed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.arrivals_not_owed", e, include_error_text=False)
 
     async def _retry_kept_removals(self, reconciler: Optional[EventReconciler] = None) -> None:
         """Removals kept on marks from earlier runs (the graph refused them, or could not find the grantee) are graph
@@ -4477,7 +4483,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         try:
             saved = await self.box_cursor_sync_point.read_sync_point(self.SHARE_HISTORY_KEY)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.replay.position_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.replay.position_read_failed", e, include_error_text=False)
             self._read_complete = False
             return
         if not reconciler._loaded and not await reconciler.load():
@@ -4532,7 +4538,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             await reconciler.save()
             self.logger.info("box.replay.done", extra={"events": total, "marks_pending": len(reconciler.marks)})
         except Exception as e:
-            error_class.log_failure(self.logger, "box.replay.failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.replay.failed", e, include_error_text=False)
             self._mark_read_incomplete(e)
 
     async def run_incremental_sync(self) -> None:
@@ -4579,14 +4585,14 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
         except Exception as e:
             # Without its text: a store's error can quote what it was given, emails among it.
-            error_class.log_failure(self.logger, "box.incremental.refresh_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.incremental.refresh_failed", e, include_error_text=False)
             self._read_complete = False
         # Hiding needs only a complete user list, so it is not held back with the changes below.
         await self._withhold_hidden_content()
         await self._settle_owner_edges(full_sync=False)
         if not users_complete:
             # Without the user list no share or removal in a batch can be applied, so nothing is passed over.
-            self.logger.error(
+            self.logger.warning(
                 "❌ [Incremental] The Box user list could not be read, so no changes are applied this run and "
                 "the event-stream position is kept until it can be read."
             )
@@ -4609,7 +4615,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 # The share history a full sync could not finish is paged on here.
                 await self._replay_share_history(EventReconciler(self), None, only_if_pending=True)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.incremental.failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.incremental.failed", e, include_error_text=False)
             self._mark_read_incomplete(e)
 
         # The whole pass a filter change owes, when no run finished it yet: after the events, so what they moved is
@@ -4646,7 +4652,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         try:
             position = await self._stream_position()
         except Exception as e:
-            error_class.log_failure(self.logger, "box.incremental.position_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.incremental.position_read_failed", e, include_error_text=False)
             return
         reconciler = EventReconciler(self)
         if not await reconciler.load():
@@ -4867,7 +4873,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 if updates_to_push:
                     await self.data_entities_processor.on_new_records(updates_to_push)
             except Exception as e:
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "box.shared_with_me.failed", e, include_error_text=False, source_user_id=collab_box_id
                 )
                 self._mark_read_incomplete(e)
@@ -4925,7 +4931,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             return False
         if str(box_user_id) in self._refused_ids:
             self._read_complete = False
-        self.logger.info(
+        self.logger.debug(
             "Not reading changed items as a Box account that cannot be acted as this run",
             extra={"source_user_id": str(box_user_id), "items": count},
         )
@@ -4961,7 +4967,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             await self._write_owner_entries(owner_id, file_entries, ds=ds)
         except Exception as e:
             # Without its text: a store's error can quote what it was given, emails among it.
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.owner_files.sync_failed", e, include_error_text=False,
                 source_user_id=owner_id, items=len(file_ids),
             )
@@ -5013,7 +5019,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
         except Exception as e:
             # Without its text: a store's error can quote what it was given, emails among it.
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self.logger, "box.owner_files.sync_failed", e, include_error_text=False,
                 source_user_id=owner_id, items=len(file_entries),
             )
@@ -5036,7 +5042,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     continue  # Folder already exists, skip
 
                 # Fetch folder from Box and create it
-                self.logger.info(f"📁 Parent folder {folder_id} not found in DB, fetching and creating...")
+                self.logger.debug(f"📁 Parent folder {folder_id} not found in DB, fetching and creating...")
                 folder_response = await ds.folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
 
                 if not folder_response.success:
@@ -5068,10 +5074,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 if update_obj:
                     # Create folder record immediately (not batched)
                     await self.data_entities_processor.on_new_records([(update_obj.record, update_obj.new_permissions)])
-                    self.logger.info(f"✅ Created parent folder {folder_id} in database")
+                    self.logger.debug(f"✅ Created parent folder {folder_id} in database")
 
             except Exception as e:
-                self.logger.error(f"Error ensuring parent folder {folder_id} exists: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error ensuring parent folder {folder_id} exists: {e}")
                 self._mark_read_incomplete(e)
 
     async def _fetch_and_sync_folders_for_owner(self, owner_id: str, folder_ids: List[str]) -> None:
@@ -5130,16 +5136,16 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     )
 
                 except Exception as e:
-                    self.logger.error(f"Error processing folder {folder_id}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error processing folder {folder_id}: {e}")
                     self._mark_read_incomplete(e)
 
             # 5. Commit any remaining records
             if batch_records:
-                self.logger.info(f"Processing batch of {len(batch_records)} records from folder sync")
+                self.logger.debug(f"Processing batch of {len(batch_records)} records from folder sync")
                 await self.data_entities_processor.on_new_records(batch_records)
 
         except Exception as e:
-            self.logger.error(f"Error syncing folders for owner {owner_id}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error syncing folders for owner {owner_id}: {e}")
             self._mark_read_incomplete(e)
 
     async def _sync_folder_contents_recursively(
@@ -5176,7 +5182,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
 
                 if not response.success:
-                    self.logger.error(f"Failed to fetch items for folder {folder_id}: {response.error}")
+                    self.logger.warning(f"Failed to fetch items for folder {folder_id}: {response.error}")
                     self._mark_read_incomplete(response)
                     break
 
@@ -5207,26 +5213,26 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
                         # Process batch if it gets too large
                         if len(batch_records) >= self.batch_size:
-                            self.logger.info(f"Processing batch of {len(batch_records)} records")
+                            self.logger.debug(f"Processing batch of {len(batch_records)} records")
                             await self.data_entities_processor.on_new_records(batch_records)
                             batch_records.clear()
                             await asyncio.sleep(0.1)
 
                     except Exception as e:
-                        self.logger.error(f"Error processing item in folder {folder_id}: {e}", exc_info=True)
+                        log_skipped_part(self.logger, e, f"Error processing item in folder {folder_id}: {e}")
                         self._mark_read_incomplete(e)
 
                 marker = data.get('next_marker') or None
                 if marker is None:
                     break
                 if marker in seen_markers:
-                    self.logger.error("box.folder_listing.marker_repeated", extra={"folder_id": folder_id})
+                    self.logger.warning("box.folder_listing.marker_repeated", extra={"folder_id": folder_id})
                     self._read_complete = False
                     break
                 seen_markers.add(marker)
 
             except Exception as e:
-                self.logger.error(f"Error in _sync_folder_contents_recursively for folder {folder_id}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error in _sync_folder_contents_recursively for folder {folder_id}: {e}")
                 self._mark_read_incomplete(e)
                 break
 
@@ -5249,7 +5255,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
                 if existing_record and existing_record.mime_type != MimeTypes.FOLDER.value:
                     await self.data_entities_processor.on_record_deleted(record_id=existing_record.id)
-                    self.logger.info(f"🗑️ Removed {existing_record.record_name} (Box {external_id}), deleted or moved to trash in Box")
+                    self.logger.debug(f"🗑️ Removed {existing_record.record_name} (Box {external_id}), deleted or moved to trash in Box")
                     continue
                 if existing_record:
                     root_ids = [existing_record.id]
@@ -5266,15 +5272,15 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
                 # The graph reports a failed cascade in the result ({success: False, reason}) rather than raising.
                 if not result or not result.get("success") or result.get("failed_count"):
-                    self.logger.error(
+                    self.logger.warning(
                         f"❌ Could not remove deleted Box folder {external_id} and everything in it: "
                         f"{(result or {}).get('reason') or result}; it will be retried on the next sync."
                     )
                     self._read_complete = False
                     continue
-                self.logger.info(f"🗑️ Removed Box folder {external_id} and its contents, deleted or moved to trash in Box")
+                self.logger.debug(f"🗑️ Removed Box folder {external_id} and its contents, deleted or moved to trash in Box")
             except Exception as e:
-                self.logger.error(f"❌ Failed to remove deleted Box item {external_id}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Failed to remove deleted Box item {external_id}: {e}")
                 self._mark_read_incomplete(e)
 
     async def get_signed_url(self, record: Record) -> Optional[str]:
@@ -5422,10 +5428,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Box records")
+            self.logger.debug(f"Starting reindex for {len(records)} Box records")
             # Read now and strictly: this instance's own may be stale, or empty in a process that never synced. What
             # the filters leave out by a fresh read is not published; the change's event removes it.
             saved_sync, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
@@ -5492,7 +5498,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                                 non_updated_records_batch.append(record)
 
                 except Exception as ex:
-                    self.logger.error(f"Error reindexing batch for owner {owner_id}: {ex}")
+                    log_skipped_part(self.logger, ex, f"Error reindexing batch for owner {owner_id}: {ex}")
 
             if held_by_cap:
                 # Left as they are: a reindex asked for again next month, or after the cap is raised, reads them.
@@ -5500,12 +5506,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
             # 3. Commit Updates
             if updated_records_batch:
-                self.logger.info(f"📝 Updating {len(updated_records_batch)} records that changed at source.")
+                self.logger.debug(f"📝 Updating {len(updated_records_batch)} records that changed at source.")
                 await self.data_entities_processor.on_new_records(updated_records_batch)
 
             # 4. Non-Updated Records
             if non_updated_records_batch:
-                self.logger.info(f"✅ Verified {len(non_updated_records_batch)} records (no changes).")
+                self.logger.debug(f"✅ Verified {len(non_updated_records_batch)} records (no changes).")
                 await self.data_entities_processor.reindex_existing_records(non_updated_records_batch)
 
         except Exception as e:
@@ -5530,10 +5536,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -5541,10 +5547,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 

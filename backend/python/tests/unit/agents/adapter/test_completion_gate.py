@@ -4,6 +4,8 @@ calls). See the module docstring for the full rationale."""
 
 from __future__ import annotations
 
+import pytest
+
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.context import RunContext
 from app.agent_loop_lib.core.messages import AssistantMessage, ToolCall, UserMessage
@@ -11,7 +13,10 @@ from app.agent_loop_lib.core.scope import RunScope, TurnScope
 from app.agent_loop_lib.core.types import Goal
 from app.agent_loop_lib.runtime.runtime import AgentRuntime
 from app.agents.agent_loop.context import AgentContext
-from app.agents.agent_loop.hooks.completion_gate import completion_gate
+from app.agents.agent_loop.hooks.completion_gate import (
+    completion_gate,
+    is_only_a_promise,
+)
 from tests.unit.agents.adapter.support.hook_helpers import run_post_model
 
 
@@ -101,3 +106,78 @@ class TestCompletionGate:
         gate = completion_gate(context)
         ctx = await run_post_model(gate, AssistantMessage(content="some text, no tool call"))
         assert ctx.recovery_message is None
+
+    async def test_nudges_when_the_reply_only_promises_a_search(self) -> None:
+        context = _make_context()
+        message = AssistantMessage(content=_PROMISE)
+        gate = completion_gate(context, max_nudges=1)
+        ctx = await run_post_model(gate, message, scope=_turn_scope(["web_search"]))
+        assert ctx.recovery_message is not None
+        assert "no tool was called" in ctx.recovery_message.content
+        assert ctx.discard_text is True
+
+        again = await run_post_model(gate, message, scope=_turn_scope(["web_search"]))
+        assert again.recovery_message is None
+
+    async def test_a_promise_given_again_after_its_nudge_is_the_answer(self) -> None:
+        context = _make_context()
+        gate = completion_gate(context)
+        scope = _turn_scope(["web_search"])
+        message = AssistantMessage(content="I will check the report tomorrow.")
+        first = await run_post_model(gate, message, turn_index=0, scope=scope)
+        assert first.recovery_message is not None
+
+        again = await run_post_model(gate, message, turn_index=1, scope=scope)
+        assert again.recovery_message is None
+        assert again.discard_text is False
+        assert context.completion_gate_nudges == 1
+
+    @pytest.mark.parametrize("own_run", [True, False])
+    async def test_a_later_or_another_runs_promise_is_still_nudged(self, own_run: bool) -> None:
+        context = _make_context()
+        gate = completion_gate(context)
+        message = AssistantMessage(content=_PROMISE)
+        scope = _turn_scope(["web_search"])
+        await run_post_model(gate, message, turn_index=0, scope=scope)
+        # The nudge worked (turn 1 called its tool), or the promise is a sub-agent's: this one is unfinished again.
+        ctx = await run_post_model(
+            gate, message, turn_index=2 if own_run else 1, scope=scope if own_run else _turn_scope(["web_search"]),
+        )
+        assert ctx.recovery_message is not None
+
+    async def test_a_promise_next_to_its_tool_call_is_left_alone(self) -> None:
+        ctx = await run_post_model(
+            completion_gate(_make_context()), AssistantMessage(content=_PROMISE),
+            tool_calls=[ToolCall(id="1", name="web_search", arguments={})],
+            scope=_turn_scope(["web_search"]),
+        )
+        assert ctx.recovery_message is None
+
+
+_PROMISE = (
+    "I am searching for information about recent IPO activities, the status of IPOs from last week, "
+    "and upcoming unlisted IPOs."
+)
+
+
+@pytest.mark.parametrize("text", [
+    _PROMISE,
+    "Let me look that up for you.",
+    "Sure! I'll check the latest filings. One moment please.",
+    "I\u2019m going to search the web for this:",
+])
+def test_promises(text: str) -> None:
+    assert is_only_a_promise(text)
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "The answer is 42.",
+    "Let me know if you need anything else.",
+    "Let me check. The office is closed on Friday.",
+    "I'll look into it. Which quarter do you mean?",
+    "I am unable to find any IPOs from last week.",
+    "I searched the web and found three IPOs.",
+])
+def test_not_promises(text: str) -> None:
+    assert not is_only_a_promise(text)

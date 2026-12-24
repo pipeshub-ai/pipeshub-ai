@@ -6,6 +6,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import jwt from 'jsonwebtoken';
+import { handleBackendError } from '../../../src/libs/errors/backend-error';
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
 import {
   ArtifactErasureFailedError,
@@ -21,7 +22,11 @@ const config = {
 describe('E7 HarnessArtifactEraser', () => {
   afterEach(() => sinon.restore());
 
-  const capture = (answer: { statusCode: number; data: unknown }) => {
+  const capture = (answer: {
+    statusCode: number;
+    data: unknown;
+    headers?: Record<string, string>;
+  }) => {
     const calls: Array<Record<string, unknown>> = [];
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (
       this: AIServiceCommand<unknown>,
@@ -47,6 +52,61 @@ describe('E7 HarnessArtifactEraser', () => {
     expect(claims['orgId']).to.equal('org-1');
     expect(claims['scopes']).to.deep.equal(['conversation:erase']);
     expect(claims).to.not.have.property('userId');
+  });
+
+  it("a record delete's artifacts: every page of the org, the run ids in turns, and a failure throws", async () => {
+    const pages = [
+      { artifacts: 2, blobs: 2, next: 'art-50' },
+      { artifacts: 1, blobs: 1, next: null },
+      { artifacts: 0, blobs: 0, next: null },
+    ];
+    const calls: Array<{ uri: string; body: string }> = [];
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: AIServiceCommand<unknown>) {
+      calls.push(this as unknown as { uri: string; body: string });
+      return Promise.resolve({ statusCode: 200, data: pages.shift() } as never);
+    });
+    const runIds = Array.from({ length: 5001 }, (_, i) => `run-${String(i)}`);
+    const out = await new HarnessArtifactEraser(() => config).redactRecords('org-1', ['gone'], runIds);
+    expect(out).to.deep.equal({ artifacts: 3 });
+    expect(calls.map((c) => c.uri)).to.deep.equal(Array(3).fill('http://query:8000/api/v1/chat/artifacts/redact'));
+    const bodies = calls.map((c) => JSON.parse(c.body) as { recordIds: string[]; runIds: string[]; after?: string });
+    // Each turn of run ids walks the org from its first artifact, then after the last key a page looked at.
+    expect(bodies.map((b) => [b.runIds.length, b.after])).to.deep.equal([[5000, undefined], [5000, 'art-50'], [1, undefined]]);
+    expect(bodies.every((b) => b.recordIds.join() === 'gone')).to.equal(true);
+
+    sinon.restore();
+    capture({ statusCode: 500, data: {} });
+    let failed: unknown;
+    try {
+      await new HarnessArtifactEraser(() => config).redactRecords('org-1', ['gone'], []);
+    } catch (error) {
+      failed = error;
+    }
+    expect(failed).to.be.instanceOf(ArtifactErasureFailedError);
+  });
+
+  it('a busy answer keeps its Retry-After for the caller', async () => {
+    capture({ statusCode: 503, data: {}, headers: { 'retry-after': '7' } });
+    const refused: unknown = await new HarnessArtifactEraser(() => config)
+      .eraseConversation('org-1', 'ses-1')
+      .catch((error: unknown) => error);
+    const mapped = handleBackendError(refused, 'delete the files of this chat', { credential: 'service' });
+    expect(mapped).to.deep.include({ statusCode: 503 });
+    expect((mapped as { metadata?: unknown }).metadata).to.deep.include({ retryAfter: '7' });
+  });
+
+  it("a record delete's artifacts: more record ids than a call takes go in turns of 200, each over the whole org", async () => {
+    const calls: Array<{ body: string }> = [];
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: AIServiceCommand<unknown>) {
+      calls.push(this as unknown as { body: string });
+      return Promise.resolve({ statusCode: 200, data: { artifacts: 1, blobs: 1, next: null } } as never);
+    });
+    const recordIds = Array.from({ length: 201 }, (_, i) => `rec-${String(i)}`);
+    const out = await new HarnessArtifactEraser(() => config).redactRecords('org-1', recordIds, ['run-1']);
+    const bodies = calls.map((c) => JSON.parse(c.body) as { recordIds: string[]; runIds: string[]; after?: string });
+    expect(out).to.deep.equal({ artifacts: 2 });
+    expect(bodies.map((b) => [b.recordIds.length, b.runIds, b.after])).to.deep.equal([[200, ['run-1'], undefined], [1, [], undefined]]);
+    expect(bodies.flatMap((b) => b.recordIds)).to.deep.equal(recordIds);
   });
 
   it('CLEANUP-G5: lists waiting uploads from a cursor and marks carried ones sent, with the same org-scoped token', async () => {

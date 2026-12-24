@@ -28,6 +28,7 @@ _ROUTERS = {
     "toolsets": ("app.api.routes.toolsets", "router"),
     "health": ("app.api.routes.health", "router"),
     "record_access": ("app.api.routes.record_access", "router"),
+    "record_rows": ("app.api.routes.record_rows", "router"),
     "control_plane_drivers": ("app.api.routes.control_plane_drivers", "router"),
     "ai_models_registry": ("app.api.routes.ai_models_registry", "router"),
     "code_graph": ("app.api.routes.code_graph", "router"),
@@ -72,6 +73,8 @@ _SERVICE_TOKEN_ROUTES = {
     ("chatbot", "DELETE", "/chat/artifacts/permissions"): {"conversation:permissions"},
     # Node's erasure job (E7): a deleted conversation's artifacts, discarded drafts.
     ("chatbot", "POST", "/chat/artifacts/erase"): {"conversation:erase"},
+    # ...and a record delete's artifacts: those made from the record, or by a run that read it, lose their content.
+    ("chatbot", "POST", "/chat/artifacts/redact"): {"conversation:erase"},
     # ...and the chat attachments its messages carried (QA15-F4).
     ("chatbot", "POST", "/chat/attachments/erase"): {"conversation:erase"},
     # Node's unsent-upload collector (CLEANUP-G5): the token's org's uploads waiting for a message, and marking

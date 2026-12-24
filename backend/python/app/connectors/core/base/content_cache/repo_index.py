@@ -162,7 +162,7 @@ class RepoIndex:
             held: list[tuple[bytes, str]] = []
             decided: list[tuple[Decision, KeptEntry]] = []
             for row in page:
-                kept = KeptEntry(bytes(row[0]), row[1], row[2])
+                kept = KeptEntry(bytes(row[0]), row[1], row[2], row[3])
                 stored = None if row[3] is None else _stored(bytes(row[0]), row[3:])
                 decision = (
                     Decision.HOLD
@@ -245,6 +245,22 @@ class RepoIndex:
             self.db.execute(
                 f"UPDATE held SET chunk=? WHERE sha IN ({marks})", (chunk, *part)
             )
+
+    def stored_record_ids(self, *, kept_only: bool, batch: int = 5000) -> Iterator[list[str]]:
+        """The record ids of the stored rows, in path order, a page at a time: those whose path the listing kept
+        (``kept_only``), or every stored row. What a full sync notes as kept when it does not write a record (see
+        ``GitSync._note_kept``). Refused until the index is complete."""
+        self._need_complete()
+        last = b""
+        join = "JOIN kept k ON k.path = s.path" if kept_only else ""
+        while True:
+            page = self.db.execute(
+                f"SELECT s.path, s.record_id FROM stored s {join} WHERE s.path > ? ORDER BY s.path LIMIT ?", (last, batch)
+            ).fetchall()
+            if not page:
+                return
+            last = page[-1][0]
+            yield [row[1] for row in page]
 
     def prune_set(self) -> Iterator[StoredRow]:
         """Stored rows whose path the listing did not keep. Refused until the index is complete."""

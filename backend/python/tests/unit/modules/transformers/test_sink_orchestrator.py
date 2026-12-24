@@ -1617,3 +1617,27 @@ class TestStoreWritesOutlastACancel:
             assert keep_old_copy.current_swap() is None
         finally:
             keep_old_copy.end_swap()
+
+
+class TestRevisionStampFollowsTheSource:
+    """The COMPLETED write stamps the revision the run read from the source; a vector-only rebuild re-embeds the stored blob,
+    which may be older, so it leaves the stamp as it is (else a queued content update would look already indexed)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("skip_blob", "stamped"), [(False, True), (True, False)])
+    async def test_only_a_run_that_read_the_source_stamps_its_revision(self, skip_blob: bool, stamped: bool) -> None:
+        from app.modules.indexing.connector_off_events import (
+            INDEXED_REVISION_FIELD,
+            begin_run_revision,
+        )
+
+        orch = _make_orchestrator()
+        ctx = _make_ctx()
+        ctx.settings = {"skip_blob": True} if skip_blob else {}
+        begin_run_revision({"_key": "rec-001", "externalRevisionId": "rev-2"})
+
+        await orch._update_indexing_status(ctx)
+
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
+        assert (row.get(INDEXED_REVISION_FIELD) == "rev-2") is stamped
+        assert (INDEXED_REVISION_FIELD in row) is stamped

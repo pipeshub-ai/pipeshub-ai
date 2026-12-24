@@ -102,7 +102,7 @@ class World:
             node_ids_in_scope=readable,
         )
 
-    async def _records_by_ids(self, record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def _records_by_ids(self, record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [
             {"_key": rid, "virtualRecordId": "v" + rid[1:], "origin": "CONNECTOR", "recordName": rid,
              "mimeType": "text/plain", "connectorName": "KB", "webUrl": "http://x/" + rid}
@@ -245,6 +245,7 @@ async def test_rs7_flag_off_reads_no_publication_and_searches_as_today(world: Wo
     assert (await world.search("creator", caller_user_id="bob"))[0] == {"v-secret"}
 
 
+@pytest.mark.usefixtures("container_filter_on")
 async def test_rs8_a_publication_takes_the_record_id_path(world: World, mock_graph_provider: Any) -> None:  # noqa: ANN401
     world.own["alice"] = {"v-own": "r-own"}
     # The container filter is always on since main #4255: only a publication sends a search down the record-id path.

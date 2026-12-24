@@ -60,8 +60,8 @@ from app.agents.agent_loop.skills.builtin_seeder import (
     builtin_pack_roots,
 )
 from app.agents.agent_loop.skills.graph_store import (
-    SharedSkillRights,
     SkillVisibility,
+    member_teams,
 )
 from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
 from app.agents.agent_loop.skills.offer import skill_viewers
@@ -76,6 +76,7 @@ from app.utils.env_flags import (
     env_flag,
 )
 from app.utils.logging_fields import log_event, log_once
+from app.utils.user_lookup import is_live_identity
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -98,6 +99,8 @@ __all__ = [
     "reset_builtin_reconcile_state",
     "build_runtime_skill_manager",
     "build_management_skill_manager",
+    "agent_grant",
+    "agent_grant_owners",
     "runtime_visibility",
     "run_user_key",
     "vetted_owner_aliases",
@@ -313,7 +316,6 @@ async def _build_manager(
     retrieval_service: Any,
     extractor_transport: "TransportRegistry | None",
     visibility: SkillVisibility,
-    rights: SharedSkillRights | None = None,
     provenance: Callable[[], SkillProvenance] | None = None,
     origins: "SkillOrigins | None" = None,
     own_skills: bool = True,
@@ -323,7 +325,7 @@ async def _build_manager(
     from app.edition_services import skill_store
 
     store = skill_store(
-        graph_provider, org_id, user_id, visibility=visibility, rights=rights, provenance=provenance,
+        graph_provider, org_id, user_id, visibility=visibility, provenance=provenance,
         also_visible=visibility.shared, origins=origins, own_skills=own_skills,
         is_admin=is_admin, reserved_names=_reserved_skill_names,
         **store_options,
@@ -351,7 +353,7 @@ async def _build_manager(
 
 def runtime_visibility(context: "AgentContext") -> SkillVisibility:
     """The same on both loops: the durable worker fills `AgentContext` as the query service does."""
-    return SkillVisibility.of(skill_viewers(context), shared=context.agent_skills or ())
+    return SkillVisibility.of(skill_viewers(context), shared=_assigned_skills(context))
 
 
 async def _is_callers_user_here(context: "AgentContext", key: str) -> bool:
@@ -405,10 +407,62 @@ async def run_user_key(context: "AgentContext") -> str | None:
     return key
 
 
+async def agent_grant_owners(graph: "IGraphDBProvider", org_id: str | None, owner: object) -> tuple[str, ...]:
+    """The ids of an agent's owner ``owner`` (graph key or account id), as which the skills the agent assigns are
+    seen. No id (``()``) when the owner is missing, not of this org, removed or disabled, so nothing assigned loads.
+    A read that fails raises: an unreadable owner is not a gone one."""
+    from app.core.org_context import org_of
+
+    if not owner or not isinstance(owner, str):
+        return ()
+    doc = await graph.get_document(owner, CollectionNames.USERS.value, raise_on_error=True)
+    if not doc and org_id:
+        # A durable run pins the owner's account id, not their graph key: read this org's user by it.
+        doc = await graph.get_user_by_user_id(owner, raise_on_error=True, org_id=org_id)
+        owner = doc.get("_key") if isinstance(doc, dict) else None
+    if not owner:
+        return ()
+    # A grant ends with its owner: an owner who was removed or switched off sees nothing, and
+    # a record with no org, or in another org, is not this org's owner.
+    if not isinstance(doc, dict) or org_of(doc) != org_id or not is_live_identity(doc):
+        return ()
+    # The owner's account id, which a skill stored before owner keys may still carry.
+    return (owner, *await vetted_owner_aliases(graph, owner, (doc.get("userId"),)))
+
+
+def _assigned_skills(context: "AgentContext") -> tuple[str, ...]:
+    """The skills the run's agent assigns: a durable run's `agent_skills` also hold the asker's own."""
+    assigned = getattr(context, "agent_assigned_skills", None)
+    if assigned is None:
+        assigned = getattr(context, "agent_skills", None)
+    return tuple(n for n in assigned or () if isinstance(n, str) and n)
+
+
+async def _agent_grant_owners(context: "AgentContext") -> tuple[str, ...] | None:
+    """`agent_grant_owners` for the run's agent owner (`context.agent_owner_key`); `None` without an assignment
+    (`_assigned_skills`)."""
+    if not _assigned_skills(context):
+        return None
+    return await agent_grant_owners(context.graph_provider, context.org_id, getattr(context, "agent_owner_key", None))
+
+
+async def agent_grant(graph: "IGraphDBProvider", org_id: str, agent_key: str | None) -> dict[str, Any]:
+    """The `GraphSkillStore` options under which what the agent ``agent_key`` assigns is seen only while its owner
+    can still see it (`agent_grant_owners`, `agent_grant_teams`), as `build_runtime_skill_manager` passes them.
+    No agent: none. A read that fails raises."""
+    if not agent_key:
+        return {}
+    agent = await graph.get_document(agent_key, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True)
+    owners = await agent_grant_owners(graph, org_id, agent.get("createdBy") if isinstance(agent, dict) else None)
+    teams = await member_teams(graph, org_id, owners[:1]) if owners else ()
+    return {"agent_grant_owners": owners, "agent_grant_teams": teams}
+
+
 async def build_runtime_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
     *, provenance: "Callable[[], SkillProvenance] | None" = None,
     origins: "SkillOrigins | None" = None, own_skills: bool = True,
+    pinned: "Collection[str]" = (), held_back: "dict[str, str] | None" = None,
 ) -> SkillManager | None:
     """Full profile for the agent loop. `None` when this request has no
     graph provider wired — the store hard-depends on `IGraphDBProvider`,
@@ -418,7 +472,13 @@ async def build_runtime_skill_manager(
     write is stamped with (a durable run's label and conversation,
     FOLLOWUPS1-1). `origins` is told where each skill the store reads came
     from, for the answer's label. `own_skills=False` leaves the person's own
-    skills out of a run whose answer others read."""
+    skills out of a run whose answer others read. An imported skill the trust
+    check does not admit is not listed or loaded: `held_back` gets what a load
+    of its name is told.
+    `pinned`: the skills the run reads at their pinned content, which
+    `PinnedSkills` checks instead."""
+    from app.harness.supply_chain.skills import SkillTrust
+
     if context.graph_provider is None:
         if log_once("agent_wiring.skills_no_graph_provider"):
             log_event(logger, "skills.unavailable", level=logging.WARNING, reason="no_graph_provider")
@@ -433,17 +493,36 @@ async def build_runtime_skill_manager(
     if not owner_key and config.learning_enabled:
         log_event(logger, "skills.learning_skipped", level=logging.INFO, reason="runner_unresolved")
     aliases = await vetted_owner_aliases(context.graph_provider, owner_key, (context.user_id,)) if owner_key else ()
+    grant_owners = await _agent_grant_owners(context)
+    if grant_owners is not None:
+        from app.agents.agent_loop.skills_wiring import _saved_agent_key
+
+        if _saved_agent_key(context) is None and not getattr(context, "agent_owner_key", None):
+            # The assistant is no saved agent and has no owner: what its run pins is the person's own offer, so the
+            # person grants it. A saved agent's owner who is gone or switched off grants nothing.
+            grant_owners = (owner_key, *aliases) if owner_key else ()
     manager = await _build_manager(
         context.graph_provider, context.org_id, owner_key or "", config,
         retrieval_service=context.retrieval_service,
         extractor_transport=transport_registry,
         # Never the raw account id unvetted, and never the org-wide view: a skill reaches another
         # person's run only through the agent's assignment.
-        visibility=SkillVisibility.of([owner_key, *aliases], shared=getattr(context, "agent_skills", None) or ()),
+        visibility=SkillVisibility.of(
+            [owner_key, *aliases], shared=_assigned_skills(context),
+            teams=await member_teams(context.graph_provider, context.org_id, [owner_key]),
+        ),
         provenance=provenance,
         origins=origins,
         own_skills=own_skills,
         account_id=aliases[0] if aliases else None,
+        agent_grant_owners=grant_owners,
+        # The owner's teams: a skill shared with one of them stays granted as the owner's own does.
+        agent_grant_teams=await member_teams(context.graph_provider, context.org_id, grant_owners[:1]) if grant_owners else (),
+        # A run's writes are the model's: it changes no shared skill (`GraphSkillStore._check_writable`).
+        run_writes=True,
+        trust=SkillTrust(getattr(context, "config_service", None)),
+        pinned=pinned,
+        held_back=held_back,
     )
     schedule_builtin_skill_reconcile(context.graph_provider, context.org_id)
     return manager
@@ -456,20 +535,18 @@ async def build_management_skill_manager(
     retrieval_service: Any,
     *,
     visibility: SkillVisibility | None = None,
-    rights: SharedSkillRights | None = None,
     is_admin: bool = False,
     **store_options: object,
 ) -> SkillManager:
-    """Management profile for the REST API: creator-scoped reads (see
-    `SkillVisibility`; the routes widen them to the caller's team and org
-    commands), no learning-loop extractor, no
+    """Management profile for the REST API: the caller's own skills and those
+    shared with them (see `SkillVisibility`), no learning-loop extractor, no
     builtin-pack seeding side effect. Never returns `None` — routes call
     this only once `graph_provider` is already known to exist (same
     `get_services()` guard every other agent route uses).
 
     `is_admin` is passed only by a route that has checked the caller's live
-    organization role. An admin's manager sees every skill in the org, so it
-    can change the availability of, or delete, one a member created.
+    organization role. It lets the manager change a builtin's availability;
+    it gives no access to a member's skill.
 
     `store_options` are what the edition's store takes beyond these
     (`app.edition_services.skill_store`)."""
@@ -479,7 +556,6 @@ async def build_management_skill_manager(
         retrieval_service=retrieval_service,
         extractor_transport=None,
         visibility=visibility or SkillVisibility.of([user_id]),
-        rights=rights,
         is_admin=is_admin,
         **store_options,
     )

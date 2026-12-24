@@ -157,5 +157,59 @@ async def test_a_head_is_never_handed_out_as_the_whole_record() -> None:
         assert full == RECORD
         # The whole record is cached across turns and also answers a head_only call.
         assert await asyncio.create_task(turn(True)) == RECORD
+        bs_mod._DECODED_RECORDS.clear()
+        downloads.clear()
+        # A head is kept across turns too, and a call for the whole record still downloads it.
+        assert await asyncio.create_task(turn(True)) == HEAD
+        assert await asyncio.create_task(turn(True)) == HEAD
+        assert await asyncio.create_task(turn(False)) == RECORD
     assert [getattr(d, "__wrapped__", d) for d in downloads] == [_decode_record_head, _decode_json]
+    bs_mod._DECODED_RECORDS.clear()
+
+
+@pytest.mark.asyncio
+async def test_turns_that_want_one_record_at_once_share_its_download() -> None:
+    import asyncio
+
+    from app.utils import turn_memo
+
+    bs_mod._DECODED_RECORDS.clear()
+    blob = BlobStorage(logger=MagicMock(), config_service=MagicMock(), graph_provider=MagicMock())
+    blob._get_auth_and_config = AsyncMock(return_value=({}, "http://storage", ""))
+    blob._cached_signed_url = AsyncMock(return_value=None)
+    raw = _raw({"record": RECORD})
+    release, downloads = asyncio.Event(), []
+
+    async def fetch(session, url, headers, vrid, decode=_decode_json) -> dict:
+        downloads.append(vrid)
+        await release.wait()
+        if len(downloads) == 1:
+            return decode(raw)
+        raise RuntimeError("storage down")
+
+    blob._fetch_record_envelope = fetch
+
+    async def turn(updated_at: int) -> dict:
+        tasks = turn_memo.begin_turn()
+        try:
+            return await blob.get_record_from_storage(
+                "vr-1", "org-1", lookup_result={"record_doc_id": "doc-1", "fileSizeBytes": len(raw), "updatedAt": updated_at})
+        finally:
+            await turn_memo.end_turn(tasks)
+
+    with patch.object(bs_mod, "get_shared_session", return_value=MagicMock()):
+        turns = [asyncio.create_task(turn(1)) for _ in range(5)]
+        await asyncio.sleep(0.01)
+        turns[0].cancel()  # the turn that started the download ends first
+        await asyncio.sleep(0.01)
+        release.set()
+        results = await asyncio.gather(*turns, return_exceptions=True)
+        assert isinstance(results[0], asyncio.CancelledError)
+        assert results[1:] == [RECORD] * 4 and len(downloads) == 1
+        assert results[1] is not results[2]
+        # A rewritten record (another mapping version) is another download, and a failure is not kept.
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                await asyncio.create_task(turn(2))
+        assert len(downloads) == 3 and not bs_mod._DOWNLOADS
     bs_mod._DECODED_RECORDS.clear()

@@ -19,6 +19,9 @@ from fastapi.responses import StreamingResponse
 from app.config.constants.arangodb import MimeTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    ReindexSuperseded,
+)
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
     mark_connector_paused,
@@ -26,6 +29,7 @@ from app.connectors.core.base.error.stream_errors import (
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.sources.external.github.github_async import rate_limit_reserve_exempt
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 
@@ -172,7 +176,7 @@ class StreamingHelper:
             if not c.data_source:
                 raise Exception("DataSource not initialized. Call init() first.")
 
-            self.logger.info("Starting reindex for %s GitHub records", len(records))
+            self.logger.debug("Starting reindex for %s GitHub records", len(records))
 
             updated_pairs = []
             non_updated: list[Record] = []
@@ -187,12 +191,20 @@ class StreamingHelper:
                     else:
                         non_updated.append(record)
                 except Exception as e:
-                    self.logger.error("Error checking GitHub record %s at source: %s", record.id, e)
+                    log_skipped_part(self.logger, e, "Error checking GitHub record %s at source: %s", record.id, e)
                     continue
 
+            # A write of the changed records that fails (a graph read for their links, say) still lets the unchanged
+            # ones go back to the queue; it is raised once they have.
+            write_failure: Exception | None = None
             if updated_pairs:
-                await c.data_entities_processor.on_new_records(updated_pairs)
-                self.logger.info("Updated %s GitHub records in DB that changed at source", len(updated_pairs))
+                try:
+                    await c.data_entities_processor.on_new_records(updated_pairs)
+                    self.logger.debug("Updated %s GitHub records in DB that changed at source", len(updated_pairs))
+                except ReindexSuperseded:
+                    raise  # a newer sync ran: the caller requeues what is left as that sync stored it
+                except Exception as e:
+                    write_failure = e
 
             if non_updated:
                 reindexable: list[Record] = []
@@ -213,13 +225,20 @@ class StreamingHelper:
                 if reindexable:
                     try:
                         await c.data_entities_processor.reindex_existing_records(reindexable)
-                        self.logger.info("Published reindex events for %s GitHub records", len(reindexable))
+                        self.logger.debug("Published reindex events for %s GitHub records", len(reindexable))
                     except NotImplementedError as e:
                         self.logger.warning("Cannot reindex records — to_kafka_record not implemented: %s", e)
+                    except Exception as e:
+                        if write_failure is None:
+                            raise
+                        raise e from write_failure  # both failed: the log and the caller see both
                 if skipped_untyped:
                     self.logger.warning("Skipped reindex for %s records that are not properly typed", skipped_untyped)
                 if skipped_folders:
-                    self.logger.info("Skipped reindex for %s folder records (no streamable content)", skipped_folders)
+                    self.logger.debug("Skipped reindex for %s folder records (no streamable content)", skipped_folders)
+
+            if write_failure is not None:
+                raise write_failure
 
         except Exception as e:
             self.logger.error("Error during GitHub reindex: %s", e, exc_info=True)

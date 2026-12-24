@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import math
 import random
 import time
 from collections.abc import Awaitable, Callable
@@ -41,6 +42,8 @@ from app.sources.client.gitlab.gitlab import (
     take_rate_limit_signal,
 )
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 
 from .constants import (
     GITLAB_CLOUD_URL,
@@ -52,6 +55,7 @@ from .constants import (
     _GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS,
     _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS,
     _GITLAB_RATE_LIMIT_RESERVE,
+    _GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS,
     _GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS,
 )
 
@@ -59,6 +63,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from app.connectors.sources.gitlab.connector import GitLabConnector
+
+
+# A rate-limit window is minutes, or an hour on a self-managed instance. A reset farther away than this is not a window.
+_MAX_PLAUSIBLE_RESET_SECONDS = _GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS
 
 
 class CallsStopped(BaseException):
@@ -206,6 +214,10 @@ class RuntimeHelper:
         # Until when (monotonic) new calls hold: a refusal or a nearly spent window ends there. Shared by every
         # call of this connector, so they do not each spend a request to learn that the limit is reached.
         self._calls_held_until = 0.0
+        # Until when (monotonic) an answer said the account has no requests left in this window: no call can
+        # succeed before then, whatever it asks for. Narrower than ``_calls_held_until``, which also covers a nearly
+        # spent window and a refusal of one endpoint.
+        self._quota_spent_until = 0.0
         self._monotonic: Callable[[], float] = time.monotonic
         self._sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
@@ -230,7 +242,39 @@ class RuntimeHelper:
             _number(getattr(response, "rate_limit_reset_in", None)),
         )
 
+    def paused_for(self) -> float | None:
+        """Seconds until the account's request window resets while an answer said none are left, else None."""
+        left = self._quota_spent_until - self._monotonic()
+        return left if left > 0 else None
+
+    def paused_until(self) -> float | None:
+        """``paused_for`` as an epoch time (``time.time()`` scale), else None."""
+        left = self.paused_for()
+        return None if left is None else time.time() + left
+
+    def _note_spent(self, remaining: float | None, reset_in: float | None) -> None:
+        """Arm or lift the quota-spent pause from what one answer said about the window.
+
+        Nothing left: pause until the window's reset, never longer than a window can last (``_MAX_PLAUSIBLE_RESET``);
+        a reset that is missing, not a number, not positive or farther than that (a millisecond epoch, a skewed clock)
+        gives the default wait instead. Requests left: whatever paused before is over.
+        """
+        if remaining is None:
+            return
+        if remaining > 0:
+            self._quota_spent_until = 0.0
+            return
+        plausible = reset_in is not None and math.isfinite(reset_in) and 0 < reset_in <= _MAX_PLAUSIBLE_RESET_SECONDS
+        wait = reset_in if plausible else _GITLAB_RATE_LIMIT_DEFAULT_WAIT_SECONDS
+        self._quota_spent_until = max(self._quota_spent_until, self._monotonic() + wait)
+
+    def note_rate_limit(self, signal: RateLimitSignal | None) -> None:
+        """Take in what a call made outside the runtime (an attachment download) learned about the rate limit."""
+        if signal is not None:
+            self._note_window(signal.remaining, signal.reset_in)
+
     def _note_window(self, remaining: float | None, reset_in: float | None) -> None:
+        self._note_spent(remaining, reset_in)
         if remaining is None or reset_in is None or remaining > _GITLAB_RATE_LIMIT_RESERVE:
             return
         hold = min(reset_in + 1.0, _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS)
@@ -318,6 +362,8 @@ class RuntimeHelper:
                 self.logger.debug("Updating GitLab client with refreshed OAuth token")
                 self._apply_access_token_to_clients(fresh_token)
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning("Could not refresh GitLab token: %s", e)
             return False
@@ -418,6 +464,8 @@ class RuntimeHelper:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             self._cannot_refresh = "GitLab also rejected the refresh token"
             return False
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False
@@ -514,7 +562,7 @@ class RuntimeHelper:
         try:
             return await asyncio.wait_for(coro, timeout=budget)
         except asyncio.TimeoutError:
-            self.logger.error(
+            self.logger.warning(
                 "GitLab op %s exceeded %.0fs wall-clock budget; abandoning the "
                 "in-flight worker and returning success=False. "
                 "Increase the budget or narrow sync_filters if this fires under normal load.",
@@ -705,7 +753,7 @@ class RuntimeHelper:
                     timeout=_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
-                self.logger.error(
+                self.logger.warning(
                     "%s: page batch exceeded %.0fs wall-clock budget after %s items; "
                     "abandoning the worker thread. Increase the budget or narrow sync_filters.",
                     progress_label,
@@ -722,7 +770,7 @@ class RuntimeHelper:
             if signal is not None:
                 self._note_window(signal.remaining, signal.reset_in)
             if items:
-                self.logger.info("%s: fetched %s so far", progress_label, len(items))
+                self.logger.debug("%s: fetched %s so far", progress_label, len(items))
             status = getattr(err, "response_code", None)
             limited = err is not None and (
                 status == _TOO_MANY
@@ -732,18 +780,12 @@ class RuntimeHelper:
             if limited and await waits.after_refusal(signal.wait if signal is not None else None) is None:
                 continue
             if err is not None:
-                self.logger.error(
-                    "%s: error after %s items: %s",
-                    progress_label,
-                    len(items),
-                    err,
-                    exc_info=err,
-                )
+                log_skipped_part(self.logger, err, "%s: error after %s items: %s", progress_label, len(items), err)
                 if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
                     self.c.run_state.rate_limited = True
                 return GitLabResponse(success=False, data=items, error=str(err))
             if done:
                 break
 
-        self.logger.info("%s: complete, total=%s", progress_label, len(items))
+        self.logger.debug("%s: complete, total=%s", progress_label, len(items))
         return GitLabResponse(success=True, data=items)
