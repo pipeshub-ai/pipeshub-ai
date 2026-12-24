@@ -46786,7 +46786,7 @@ paths:
                   maximum: 1000
       responses:
         '200':
-          description: The seats changed and the new key is installed
+          description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
           content:
             application/json:
               schema:
@@ -46816,7 +46816,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute) or `license_wrong_instance` (the key belongs to another installation). Without a `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -46872,7 +46872,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `license_wrong_instance` (the key belongs to another installation). Without a `reasonCode`: this installation's registration with the billing service is missing, as for `POST /license/subscription/seats`."
+          description: "`reasonCode` `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing, as for `POST /license/subscription/seats`."
           content:
             application/json:
               schema:
