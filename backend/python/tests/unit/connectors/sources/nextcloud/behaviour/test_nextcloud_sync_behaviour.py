@@ -1174,7 +1174,8 @@ class TestIncrementalSync:
 
         assert refused
         owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
-        assert ("/Docs", docs.file_id) in owed
+        # Its ID replaces the path: another folder at /Docs by the retry must not be walked for it.
+        assert ("/Docs", docs.file_id) in owed and ("/Docs", "") not in owed
 
     async def test_a_new_folder_under_an_unread_parent_waits_for_its_contents(self, server, db, store) -> None:
         # Saved under the parent the index has while that parent can't be read, its place is unverified.
@@ -1193,6 +1194,25 @@ class TestIncrementalSync:
 
         assert db.path_of("inside.txt") == "Docs/New/inside.txt"
         assert not store.checkpoint().get("pending_subtrees")
+
+    async def test_an_owed_folder_under_an_unread_parent_is_looked_up_by_its_id(self, server, db, store) -> None:
+        # Docs can't be read, but the owed folder has moved to Photos: no need to wait for Docs.
+        connector = await synced(server, db, store)
+        handover = server.move_in("Docs/Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert ("/Docs/Handover", handover.file_id) in owed
+        db.fail_write_for.clear()
+        server.move("Docs/Handover", "Photos/Handover")
+        server.activities.pop()  # only the owed ID can find it
+        server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/files/alice/Docs"), lambda: httpx.Response(503))
+
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Photos/Handover/plan.txt"
+        owed = set(zip(store.checkpoint().get("pending_subtrees", []), store.checkpoint().get("pending_subtree_ids", [])))
+        assert not {s for s in owed if s[1] == handover.file_id}
 
     async def test_a_followed_folder_that_moves_again_is_still_owed_where_it_went(self, server, db, store) -> None:
         connector = await synced(server, db, store)

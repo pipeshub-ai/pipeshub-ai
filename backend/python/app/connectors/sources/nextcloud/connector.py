@@ -2524,6 +2524,8 @@ class NextcloudConnector(BaseConnector):
             resolved: set[str] = set()
             # Those whose contents were all saved.
             completed: set[str] = set()
+            # Paths whose folder this attempt identified and left owed by its real ID.
+            identified: set[str] = set()
             owed = restored_paths if isinstance(restored_paths, dict) else {}
             # A folder before anything inside it: saved as a missing parent of one of those
             # paths, it would look already stored and its contents would not be listed.
@@ -2550,7 +2552,16 @@ class NextcloudConnector(BaseConnector):
                         if owed_ids:
                             # Owed by ID, found by a walk or an earlier attempt rather than an activity:
                             # saved under the parent the index has, a deletion of that folder would take
-                            # it along. Left owed until the folders above it are read.
+                            # it along. Left owed until the folders above it are read, unless its ID
+                            # finds it elsewhere: the follow-up checks the folders above where it is now.
+                            for owed_id in sorted(owed_ids):
+                                found, href = await self._find_in_nextcloud_by_id(owed_id)
+                                now_at = "/" + path_inside_user_home(href, user_id) if found else ""
+                                if found is False:
+                                    resolved.add(owed_id)
+                                elif found and now_at.rstrip("/") != path.rstrip("/"):
+                                    resolved.add(owed_id)
+                                    moved_away.setdefault(now_at, set()).add(owed_id)
                             continue
 
                     # Now fetch and process the actual file
@@ -2645,6 +2656,7 @@ class NextcloudConnector(BaseConnector):
                         # wait, owed by its ID, until the folders above it are read.
                         if unfinished_subtrees is not None:
                             unfinished_subtrees.add((path, folder_id))
+                            identified.add(path)
                     elif new_folder or restored:
                         walking_contents = True
                         reason = await self._save_folder_contents(
@@ -2658,12 +2670,14 @@ class NextcloudConnector(BaseConnector):
                             failed[path] = reason
                             if unfinished_subtrees is not None:
                                 unfinished_subtrees.add((path, folder_id))
+                                identified.add(path)
                         elif folder_id not in unsaved_ids:
                             completed.add(folder_id)
                         elif unfinished_subtrees is not None:
                             # Done only with its own record saved too: a folder whose update failed
                             # stays owed by its ID, which finds it wherever it is when retried.
                             unfinished_subtrees.add((path, folder_id))
+                            identified.add(path)
 
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error processing modified file {path}: {e}")
@@ -2697,6 +2711,10 @@ class NextcloudConnector(BaseConnector):
                     (p, i) for p, ids in owed.items() if p in failed
                     for i in ids if i not in resolved and i not in completed
                 )
+                # Owed by its path alone (a restore names no ID) until its folder was identified: its ID
+                # replaces the path, which another folder may hold by the retry and must not be walked.
+                known = {p for p, i in unfinished_subtrees if i and p in identified}
+                unfinished_subtrees.difference_update({(p, "") for p in known})
 
             return failed
 
