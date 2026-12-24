@@ -5,7 +5,19 @@ import pathlib
 
 import pytest
 
-from tests.unit.deployment.test_process_monitor_kh_read import _run
+from tests.unit.deployment.test_process_monitor_kh_read import _run as _run_monitor
+
+#: The bound on one run, under the test's own 30 s timeout; a run normally ends at startup in about a second.
+BOUND_S = 20
+
+
+def _started(_lines: list[str], out: str) -> bool:
+    return "All services started" in out
+
+
+def _run(tmp_path: pathlib.Path, count: str, env: dict[str, str] | None = None) -> tuple[int, list[str], str]:
+    """Runs the monitor until it has started every service (or exited), never for a fixed time."""
+    return _run_monitor(tmp_path, count, env, seconds=BOUND_S, until=_started)
 
 
 def _paid_calls_starts(lines: list[str]) -> list[str]:
@@ -15,6 +27,7 @@ def _paid_calls_starts(lines: list[str]) -> list[str]:
 def test_off_by_default_starts_nothing(tmp_path: pathlib.Path) -> None:
     code, lines, out = _run(tmp_path, "0")
     assert code == -1, out
+    assert _started(lines, out), "startup finished before the check, so an absent start is not just a late one"
     assert not _paid_calls_starts(lines), out
     assert not any(":8094/health" in ln for ln in lines)
 
@@ -29,7 +42,7 @@ def test_enabled_starts_it_once_and_waits_for_its_health(tmp_path: pathlib.Path,
 
 
 def test_a_malformed_flag_stops_the_container_before_anything_is_waited_for(tmp_path: pathlib.Path) -> None:
-    code, lines, out = _run(tmp_path, "0", {"PAID_CALLS_ENABLED": "maybe"}, seconds=3)
+    code, lines, out = _run(tmp_path, "0", {"PAID_CALLS_ENABLED": "maybe"})
     assert code == 1, out
     assert "PAID_CALLS_ENABLED='maybe' is not a boolean" in out
     assert not _paid_calls_starts(lines)
