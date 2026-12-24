@@ -30,6 +30,7 @@ HEAVY = {
     "pgvector-provider.yml": "ci:db",
     "db-migrations.yml": "ci:db",
     "docstore-migrate.yml": "ci:db",
+    "graph-migrate.yml": "ci:db",
     "permission-conformance.yml": "ci:db",
     "node-pg-runtime.yml": "ci:db",
     "postgres-image.yml": "ci:db",
