@@ -42,6 +42,10 @@ class FakeGraph:
     async def get_org_apps(self, org_id, *, active_only=True, raise_on_error=False, **_kw) -> list[dict]:
         return [d for d in self.docs.get(APPS, []) if d.get("orgId") == org_id and not d.get("unlinked")]
 
+    async def get_edges_to_node(self, node_id, collection, *, raise_on_error) -> list[dict]:
+        assert collection == CollectionNames.ORG_APP_RELATION.value and raise_on_error
+        return [{"from_id": src.partition("/")[2]} for edge, src, dst in self.edges if edge == collection and dst == node_id]
+
     async def get_nodes_by_filters(self, collection, filters, raise_on_error=False, **_kw) -> list[dict]:
         return [d for d in self.docs.get(collection, []) if all(d.get(k) == v for k, v in filters.items())]
 
@@ -303,3 +307,29 @@ async def test_pg_erases_only_the_bound_org(monkeypatch) -> None:
     p = _pg(PgTx([]), monkeypatch)
     with for_org("o2", job="t"), pytest.raises(ValueError):
         await p.delete_org_data_page("o1", 10)
+
+
+@pytest.mark.asyncio
+async def test_what_names_only_an_app_that_another_org_links_too_is_kept() -> None:
+    class Graph(FakeGraph):
+        async def get_org_apps(self, org_id: str, **_kw: object) -> list[dict]:
+            linked = {dst.partition("/")[2] for edge, src, dst in self.edges if src == f"{ORGS}/{org_id}"}
+            return [d for d in self.docs[APPS] if d["_key"] in linked and d.get("orgId") in (None, "", org_id)]
+
+    blocks = CollectionNames.BLOCKS.value
+    graph = Graph({
+        APPS: [{"_key": "shared"}, {"_key": "own"}],
+        blocks: [{"_key": "b1", "connectorId": "shared"}, {"_key": "b2", "connectorId": "own"}],
+        RECORDS: [{"_key": "r1", "orgId": "o2", "connectorId": "shared"}, {"_key": "r2", "orgId": "o1", "connectorId": "shared"}],
+    })
+    link = CollectionNames.ORG_APP_RELATION.value
+    graph.edges = [(link, f"{ORGS}/{org}", f"{APPS}/{app}") for org, app in (("o1", "shared"), ("o2", "shared"), ("o1", "own"))]
+
+    assert await count_org_nodes_generic(graph, "o1") == 3
+    while await sweep_org_page(graph, "o1", 100):
+        pass
+
+    assert graph.docs[blocks] == [{"_key": "b1", "connectorId": "shared"}]
+    assert [r["_key"] for r in graph.docs[RECORDS]] == ["r1"]
+    assert {"_key": "shared"} in graph.docs[APPS]
+    assert await count_org_nodes_generic(graph, "o1") == 0

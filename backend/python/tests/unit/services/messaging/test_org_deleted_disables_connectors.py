@@ -16,6 +16,7 @@ from app.services.messaging.kafka.handlers.entity import EntityEventService
 def _service(apps: list[dict]) -> tuple[EntityEventService, AsyncMock]:
     graph = AsyncMock()
     graph.get_org_apps = AsyncMock(return_value=apps)
+    graph.get_edges_to_node = AsyncMock(return_value=[{"from_id": "o1"}])
     container = MagicMock()
     container.messaging_producer = AsyncMock()
     return EntityEventService(logger=MagicMock(), graph_provider=graph, app_container=container), container.messaging_producer
@@ -40,6 +41,26 @@ async def test_publishes_app_disabled_per_active_non_kb_app() -> None:
         ("c2", "appDisabled", ["jira"]),
     ]
     assert all(s["message"]["payload"]["orgId"] == "o1" for s in sent)
+
+
+@pytest.mark.asyncio
+async def test_a_connector_that_names_no_org_stays_on_while_another_org_links_it() -> None:
+    svc, producer = _service([{"_key": "own", "type": "Jira"}, {"_key": "shared", "type": "Jira"}])
+    links = {"apps/own": ["o1"], "apps/shared": ["o2", "o1"]}
+    svc.graph_provider.get_edges_to_node = AsyncMock(side_effect=lambda node, *_a, **_kw: [{"from_id": org} for org in links[node]])
+
+    assert await svc._disable_org_connectors("o1") == 1
+    assert [c.kwargs["key"] for c in producer.send_message.await_args_list] == ["own"]
+
+
+@pytest.mark.asyncio
+async def test_links_that_cannot_be_read_switch_nothing_off_and_the_event_is_tried_again() -> None:
+    svc, producer = _service([{"_key": "c1", "type": "Jira"}])
+    svc.graph_provider.get_edges_to_node = AsyncMock(side_effect=RuntimeError("down"))
+
+    with pytest.raises(RuntimeError):
+        await svc._disable_org_connectors("o1")
+    producer.send_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

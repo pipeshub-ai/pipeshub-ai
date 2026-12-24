@@ -1181,15 +1181,13 @@ def jira_issue_browse_url_regex(issue_key: str) -> str:
     return f".*{re.escape(f'/browse/{issue_key}')}(?:[/?#].*)?$"
 
 
-async def org_id_from_app_edge(
-    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = False
-) -> str | None:
-    """The org an app belongs to, from its org-app edge.
+async def app_linking_orgs(
+    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = True
+) -> list[str]:
+    """The orgs whose org-app edge leads to the app, each once, in the store's order.
 
-    Connector apps created before ``orgId`` was stored on the document have
-    their org only on this edge. Neo4j returns a bare id in ``from_id``;
-    Arango a document handle in ``_from`` ("organizations/<key>").
-    ``raise_on_error=True`` raises a failed edge read instead of answering None.
+    Neo4j returns a bare id in ``from_id``; Arango a document handle in ``_from`` ("organizations/<key>"). A store that
+    scopes reads by org tells only the bound org's edge. ``raise_on_error=False`` answers a failed read with no org.
     """
     node_id = f"{CollectionNames.APPS.value}/{app_id}"
     # Only passed when set, so the default call is unchanged for every caller and test double.
@@ -1197,10 +1195,42 @@ async def org_id_from_app_edge(
         edges = await graph_provider.get_edges_to_node(node_id, CollectionNames.ORG_APP_RELATION.value, raise_on_error=True)
     else:
         edges = await graph_provider.get_edges_to_node(node_id, CollectionNames.ORG_APP_RELATION.value)
-    for edge in edges or []:
-        if not isinstance(edge, dict):
-            continue
-        source = edge.get("from_id") or edge.get("_from")
-        if source:
-            return str(source).rsplit("/", 1)[-1]
-    return None
+    sources = [e.get("from_id") or e.get("_from") for e in edges or [] if isinstance(e, dict)]
+    return list(dict.fromkeys(str(source).rsplit("/", 1)[-1] for source in sources if source))
+
+
+async def org_id_from_app_edge(
+    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = False
+) -> str | None:
+    """The org an app that stores no ``orgId`` belongs to: the one org that links it, None when none or several do.
+
+    ``raise_on_error=True`` raises a failed edge read instead of answering None.
+    """
+    orgs = await app_linking_orgs(graph_provider, app_id, raise_on_error=raise_on_error)
+    return orgs[0] if len(orgs) == 1 else None
+
+
+async def run_org_from_app_edge(graph_provider: "IGraphDBProvider", app_id: str) -> str | None:
+    """The org a schedule or a settings upgrade of an app that stores no ``orgId`` runs under: the first that links it, or,
+    when several do, the first of them that is active, so the app keeps running for the others when one is deleted. It never
+    decides who may open, change or delete the app (``org_id_from_app_edge``). Raises a failed read."""
+    orgs = await app_linking_orgs(graph_provider, app_id)
+    if len(orgs) > 1:
+        for org in orgs:
+            if ((await graph_provider.get_document(org, CollectionNames.ORGS.value, raise_on_error=True)) or {}).get("isActive"):
+                return org
+    return orgs[0] if orgs else None
+
+
+async def held_by_another_org(graph_provider: "IGraphDBProvider", app_id: str, app: dict[str, Any], org_id: str) -> bool:
+    """Whether the app is not ``org_id``'s to switch off or delete: it names another org, or it names none and another
+    org links it. Asked by whatever does either for an org: a store that does not scope reads by org answers an app for
+    any caller, and ``get_org_apps`` lists one that names no org for every org that links it.
+
+    An app that names no org and that no org links is not another's: a delete that stopped part way may have removed the
+    link already. Raises when the links cannot be read, so nothing is deleted on a guess.
+    """
+    owner = app.get("orgId")
+    if owner:
+        return owner != org_id
+    return any(org != org_id for org in await app_linking_orgs(graph_provider, app_id))

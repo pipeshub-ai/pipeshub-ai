@@ -40,6 +40,10 @@ from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import licence_lift
 from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import AppUserGroup
+from app.services.graph_db.common.utils import (
+    held_by_another_org,
+    org_id_from_app_edge,
+)
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.services.permissions.structure_generation import structure_generation_of
 from app.services.principal_lifecycle import org_purge
@@ -1168,3 +1172,99 @@ async def test_erasing_an_org_leaves_a_connector_that_names_another_org_in_place
         await graph.delete_nodes_and_edges([file], RECORDS)
         await graph.delete_nodes_and_edges([own_kb, blank_kb, foreign_kb, blank, foreign], CollectionNames.APPS.value)
         await graph.delete_nodes_and_edges([org_id], CollectionNames.ORGS.value)
+
+
+@pytest.mark.parametrize("in_graph", [False, True], ids=["connector-deletes", "graph-only"])
+async def test_erasing_an_org_leaves_what_names_no_org_and_another_org_links_too(
+    sync: _Sync, in_graph: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connector and a collection that name no org, linked by the erased org and another one, stay as they are with all they hold; those
+    that only the erased org links go, also when a pass that stopped part way had removed their link."""
+    graph, org_id, now = sync.graph, sync.org_id, sync.now
+    if type(graph).__module__.startswith("app.services.graph_db.postgres"):
+        pytest.skip("PostgreSQL keeps each org's connectors and links in the org's own partition: two orgs cannot link one")
+    run, kb, slack = uuid.uuid4().hex[:10], Connectors.KNOWLEDGE_BASE.value, Connectors.SLACK_WORKSPACE.value
+    other = f"org-other-{run}"
+    apps, orgs, links = CollectionNames.APPS.value, CollectionNames.ORGS.value, CollectionNames.ORG_APP_RELATION.value
+    roles = CollectionNames.ROLES.value
+    shared, shared_kb, own, own_kb = (f"{name}-{run}" for name in ("shared", "sharedKb", "own", "ownKb"))
+    stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+    connectors = {shared: slack, own: slack}
+
+    async def erase_app(key: str) -> None:
+        await graph.delete_nodes_and_edges([f"role-{key}"], roles)
+        await graph.delete_nodes_and_edges([key], apps)
+
+    async def finish_delete(_org: str, kb_id: str) -> dict:
+        await erase_app(kb_id)
+        return {"success": True}
+
+    monkeypatch.setattr(org_purge, "delete_org_vectors", AsyncMock())
+    monkeypatch.setattr(org_purge, "count_org_vectors", AsyncMock(return_value=0))
+    paid = AsyncMock(side_effect=[RuntimeError("stopped part way"), None])
+    requested = AsyncMock()
+    kb_service = MagicMock(_mark_deleting=AsyncMock(return_value=("ACTIVE",)), finish_delete=AsyncMock(side_effect=finish_delete))
+    deps = org_purge.OrgPurgeDeps(
+        logger=logger, graph=graph, config_service=InMemoryConfigService(), kb_service=kb_service, release_storage=AsyncMock(return_value=True),
+        registry=MagicMock(), vector_db=MagicMock(), entity_store=None, purge_paid_results=paid,
+        request_connector_delete=requested, remove_org_kv=AsyncMock(), local_repo_base=tmp_path,
+    )
+    keys = (shared, shared_kb, own, own_kb)
+    try:
+        assert await graph.batch_upsert_nodes(
+            [{"id": key, "name": key, "type": connectors.get(key, kb), "appGroup": connectors.get(key, kb), "scope": "team", "isActive": True,
+              "createdBy": sync.alice, **stamps} for key in keys], collection=apps,
+        )
+        await graph.batch_upsert_nodes([{"id": org_id, "isActive": False, "accountType": "enterprise", **stamps},
+                                        {"id": other, "isActive": True, "accountType": "enterprise", **stamps}], collection=orgs)
+        await graph.batch_create_edges(
+            [{"from_id": org, "from_collection": orgs, "to_id": key, "to_collection": apps, "createdAtTimestamp": now}
+             for org, linked in ((org_id, (sync.connector_id, *keys)), (other, (shared, shared_kb))) for key in linked], collection=links,
+        )
+        await graph.batch_upsert_nodes(
+            [{"id": f"{org}-{key}", "orgId": org, "recordName": key, "externalRecordId": f"{org}-{key}", "recordType": "FILE", "origin": "UPLOAD",
+              "connectorId": key, "connectorName": connectors.get(key, kb), "version": 0, "indexingStatus": "COMPLETED", **stamps}
+             for org, held in ((other, (shared, shared_kb)), (org_id, (shared, own))) for key in held], collection=RECORDS,
+        )
+        # Names its connector only, never an org.
+        await graph.batch_upsert_nodes(
+            [{"id": f"role-{key}", "name": key, "externalRoleId": key, "connectorId": key, "connectorName": connectors.get(key, kb), **stamps}
+             for key in keys], collection=roles,
+        )
+
+        for key in keys:
+            doc = await graph.get_document(key, apps)
+            both = key in (shared, shared_kb)
+            assert await held_by_another_org(graph, key, doc, org_id) is both
+            assert await org_id_from_app_edge(graph, key, raise_on_error=True) == (None if both else org_id)
+
+        container = MagicMock()
+        container.messaging_producer = AsyncMock()
+        await EntityEventService(logger, graph, container)._disable_org_connectors(org_id)
+        assert {c.kwargs["key"] for c in container.messaging_producer.send_message.await_args_list} == {sync.connector_id, own}
+
+        if not in_graph:
+            first = await org_purge.purge_org(deps, org_id, dry_run=False)
+            assert (first["state"], first.get("reason")) == ("busy", "connectors"), first
+            assert {c.args[1].get("_key") or c.args[1].get("id") for c in requested.await_args_list} == {sync.connector_id, own}
+            await erase_app(sync.connector_id)
+        stopped = await org_purge.purge_org(deps, org_id, dry_run=False, connectors_in_graph=True)
+        assert stopped["state"] == "failed", stopped
+        await graph.delete_edge(org_id, orgs, own, apps, links)
+        done = await org_purge.purge_org(deps, org_id, dry_run=False, connectors_in_graph=in_graph)
+        assert done["state"] == "done", done
+
+        for key in (own, own_kb):
+            assert await graph.get_document(key, apps) is None and await graph.get_document(f"role-{key}", roles) is None
+        assert await graph.get_document(f"{org_id}-{own}", RECORDS) is None and await graph.get_document(f"{org_id}-{shared}", RECORDS) is None
+        for key in (shared, shared_kb):
+            left = await graph.get_document(key, apps)
+            assert left is not None and left["isActive"] is True and left.get("status") != "DELETING" and not left.get("orgId")
+            assert await graph.get_document(f"{other}-{key}", RECORDS) is not None
+            assert await graph.get_document(f"role-{key}", roles) is not None
+            assert await org_id_from_app_edge(graph, key, raise_on_error=True) == other
+    finally:
+        await graph.delete_nodes_and_edges([f"{org}-{key}" for org in (other, org_id) for key in keys], RECORDS)
+        await graph.delete_nodes_and_edges([f"role-{key}" for key in keys], roles)
+        await graph.delete_nodes_and_edges([*keys], apps)
+        await graph.delete_nodes_and_edges([org_id, other], orgs)

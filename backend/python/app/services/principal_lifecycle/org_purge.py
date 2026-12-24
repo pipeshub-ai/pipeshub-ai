@@ -18,6 +18,7 @@ from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.modules.indexing.deleted_org import settle_deleted_org_records
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.principal_lifecycle.purge_results import org_purge_requested
 from app.services.vector_db.collection_epoch import (
     EPOCH_DIRECTORY,
@@ -191,8 +192,18 @@ async def _apps(
         await graph.get_org_apps(org_id, active_only=False, raise_on_error=True) if has_org_node
         else await graph.get_nodes_by_filters(CollectionNames.APPS.value, {"orgId": org_id}, raise_on_error=True)
     )
+    # One that names no org and that another org links too is not this org's to erase.
+    apps = [a for a in apps if not await held_by_another_org(graph, _id(a), a, org_id)]
     kb = Connectors.KNOWLEDGE_BASE.value
     return [a for a in apps if a.get("type") != kb], [a for a in apps if a.get("type") == kb]
+
+
+async def _stamp_org(graph: IGraphDBProvider, org_id: str, apps: list[dict[str, Any]]) -> None:
+    """Write the org on its apps that name none, before anything of them goes: a delete that stops part way may have removed
+    the link, and the next pass then still finds the app, and what names only the app, by the org it names."""
+    for app in apps:
+        if not app.get("orgId") and not await graph.update_node(_id(app), CollectionNames.APPS.value, {"orgId": org_id}):
+            raise RuntimeError(f"connector {_id(app)} could not be marked as the org's")
 
 
 async def _counts(deps: OrgPurgeDeps, org_id: str) -> dict[str, int]:
@@ -308,6 +319,7 @@ async def purge_org(
         if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
             return waiting
         connectors, kbs = await _apps(deps.graph, org_id, has_org_node=org is not None)
+        await _stamp_org(deps.graph, org_id, [*connectors, *kbs])
         # Before the connectors go (their ids go with them): the ids of the org's records waiting for a version-time read.
         await drop_version_time_demand([_id(a) for a in connectors])
 

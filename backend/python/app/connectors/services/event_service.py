@@ -61,7 +61,6 @@ from app.connectors.core.sync.sync_runner import (
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.connectors.services.connector_intents import (
     exists_in_any_org,
-    held_by_another_org,
 )
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
@@ -101,6 +100,7 @@ from app.services.cache.invalidation_hooks import (
     notify_connector_deleted,
     notify_principals_changed,
 )
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
@@ -2039,6 +2039,11 @@ class EventService:
         except Exception as e:
             self.logger.warning(f"Could not cancel the token refresh of connector {connector_id}: {e}")
 
+    async def _app_to_delete(self, connector_id: str, org_id: str) -> tuple[dict | None, bool]:
+        """The connector as stored, None when it is gone, and whether it is another org's. Raises when either cannot be read."""
+        app = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        return app, app is not None and await held_by_another_org(self.graph_provider, connector_id, app, org_id)
+
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
         Handle the async connector deletion event.
@@ -2079,16 +2084,12 @@ class EventService:
             # Before anything is stopped, recorded or deleted: not every store scopes this read by org.
             # Read again once when it fails; a second failure fails the delete, whose connector could be anyone's.
             try:
-                current = await self.graph_provider.get_document(
-                    connector_id, CollectionNames.APPS.value, raise_on_error=True
-                )
+                current, foreign = await self._app_to_delete(connector_id, org_id)
             except Exception as read_err:
                 self.logger.warning("Connector %s not read before its delete: %s", connector_id, type(read_err).__name__)
-                current = await self.graph_provider.get_document(
-                    connector_id, CollectionNames.APPS.value, raise_on_error=True
-                )
+                current, foreign = await self._app_to_delete(connector_id, org_id)
             elsewhere = current is None and await exists_in_any_org(self.graph_provider, connector_id)
-            if elsewhere or (current and held_by_another_org(current, org_id)):
+            if elsewhere or foreign:
                 self.logger.error("Connector delete refused: the connector is another org's | org=%s connector=%s", org_id, connector_id)
                 return False
             await self._write_cache_marks(org_id, connector_id)
@@ -2269,7 +2270,7 @@ class EventService:
                 app = await self.graph_provider.get_document(
                     connector_id, CollectionNames.APPS.value, raise_on_error=True
                 )
-                if app is None or held_by_another_org(app, org_id):
+                if app is None or await held_by_another_org(self.graph_provider, connector_id, app, org_id):
                     self.logger.warning(f"Connector {connector_id} is not in this org's graph; nothing to revert")
                     return False
                 await self.graph_provider.batch_upsert_nodes(

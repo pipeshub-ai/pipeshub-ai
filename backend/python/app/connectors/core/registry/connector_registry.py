@@ -403,7 +403,8 @@ class ConnectorRegistry:
         Instances are fetched by id alone, so without this a TEAM connector's
         gate reduces to `is_admin` — and an administrator of one organization
         who learns an id belonging to another would pass it. Instances created
-        before August 2026 carry no ``orgId``, so for those the org edge decides.
+        before August 2026 carry no ``orgId``, so for those the org edge decides:
+        one that several organizations link belongs to none of them.
         """
         instance_org_id = connector_instance.get("orgId") or await self._org_id_from_edge(
             connector_instance
@@ -419,7 +420,7 @@ class ConnectorRegistry:
         return True
 
     async def _org_id_from_edge(self, connector_instance: dict[str, Any]) -> str | None:
-        """The org on the app's org-app edge; an edge read the store could not answer just now is a 503 (other
+        """The one org on the app's org-app edges; an edge read the store could not answer just now is a 503 (other
         failures are raised as they are)."""
         connector_id = connector_instance.get("_key") or connector_instance.get("id")
         if not connector_id:

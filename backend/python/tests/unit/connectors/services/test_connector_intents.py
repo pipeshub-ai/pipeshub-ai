@@ -1,12 +1,14 @@
 """Every delete request has an entry of its own, and settling an intent removes what was read and nothing else."""
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.connectors.services.connector_intents import (
     KEYS,
     ConnectorIntentStore,
-    held_by_another_org,
 )
+from app.services.graph_db.common.utils import held_by_another_org
 
 from .test_late_write_sweep import Config
 
@@ -228,11 +230,23 @@ async def test_a_malformed_group_list_does_not_stop_the_listing() -> None:
     assert {i["orgId"] for i in await STORE.list(config)} == {"org-a", "org-b"}
 
 
-@pytest.mark.parametrize(("app", "other"), [
-    ({"orgId": "org-b"}, True), ({"orgId": "org-a"}, False), ({"orgId": None}, False), ({}, False),
+@pytest.mark.parametrize(("app", "links", "other"), [
+    ({"orgId": "org-b"}, ["org-a"], True), ({"orgId": "org-a"}, ["org-b"], False),
+    *(({"orgId": blank}, links, other) for blank in (None, "") for links, other in (
+        ([], False), (["org-a"], False), (["org-a", "org-a"], False), (["org-a", "org-b"], True), (["org-b"], True),
+    )),
 ])
-def test_an_app_with_no_org_is_not_another_orgs(app: dict, other: bool) -> None:
-    assert held_by_another_org(app, "org-a") is other
+async def test_an_app_that_names_no_org_is_another_orgs_when_another_org_links_it(app: dict, links: list[str], other: bool) -> None:
+    for edges in ([{"from_id": org} for org in links], [{"_from": f"organizations/{org}"} for org in links]):
+        graph = AsyncMock(get_edges_to_node=AsyncMock(return_value=edges))
+        assert await held_by_another_org(graph, "c1", app, "org-a") is other
+
+
+async def test_links_that_cannot_be_read_raise() -> None:
+    graph = AsyncMock(get_edges_to_node=AsyncMock(side_effect=RuntimeError("down")))
+    with pytest.raises(RuntimeError):
+        await held_by_another_org(graph, "c1", {}, "org-a")
+    assert graph.get_edges_to_node.await_args.kwargs == {"raise_on_error": True}
 
 
 async def test_a_malformed_request_time_does_not_stop_the_listing() -> None:

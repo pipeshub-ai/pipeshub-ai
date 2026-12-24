@@ -39,6 +39,30 @@ async def _delete(svc: EventService, refresh_service: object, redis: object = No
         return await svc._handle_delete("web", {"orgId": "o1", "connectorId": "c1"})
 
 
+class TestDeleteOfAnAppThatNamesNoOrg:
+    @pytest.mark.parametrize(("links", "deleted"), [(["o1", "o2"], False), (["o2"], False), (["o1"], True), ([], True)])
+    @pytest.mark.asyncio
+    async def test_it_goes_only_when_no_other_org_links_it(self, links: list[str], deleted: bool) -> None:
+        svc = _service({"success": True})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB", "status": "DELETING"})
+        svc.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+
+        assert await _delete(svc, None) is deleted
+
+        assert svc.graph_provider.delete_connector_instance.await_count == int(deleted)
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_it_stays_when_its_links_cannot_be_read(self) -> None:
+        svc = _service({"success": True})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB", "status": "DELETING"})
+        svc.graph_provider.get_edges_to_node = AsyncMock(side_effect=RuntimeError("down"))
+
+        assert await _delete(svc, None) is False
+
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+
+
 class TestDeleteStopsTheTokenRefresh:
     @pytest.mark.asyncio
     async def test_delete_cancels_refresh_task(self) -> None:

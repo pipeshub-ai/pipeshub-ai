@@ -288,7 +288,7 @@ from app.services.artifact_registry.viewer_access import (
 from app.services.cache.invalidation_hooks import notify_kb_records_changed
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import read_platform_feature_flag
-from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
+from app.services.graph_db.common.utils import api_record, run_org_from_app_edge
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
@@ -4769,7 +4769,7 @@ async def _connector_schedule_state(
     if not org_id:
         # A legacy app has its org only on its org-app edge; the first org is the last resort.
         try:
-            org_id = await org_id_from_app_edge(graph_provider, connector_id, raise_on_error=True)
+            org_id = await run_org_from_app_edge(graph_provider, connector_id)
         except Exception as e:
             log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
@@ -4846,9 +4846,7 @@ async def _active_connectors_of_every_org(
             try:
                 stored = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
                 # As the lookup by id: a legacy app's org is on its org-app edge before the first org.
-                edge_org = None if _app_org(stored, None) else await org_id_from_app_edge(
-                    graph_provider, connector_id, raise_on_error=True,
-                )
+                edge_org = None if _app_org(stored, None) else await run_org_from_app_edge(graph_provider, connector_id)
             except Exception as exc:
                 logger.warning("connector schedule listing: lookup of %s failed error=%s", connector_id, type(exc).__name__)
                 failed += [read_by] if read_by not in failed else []

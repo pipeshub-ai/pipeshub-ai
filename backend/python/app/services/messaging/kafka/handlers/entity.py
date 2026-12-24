@@ -68,6 +68,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
 )
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.departments import (
     ensure_org_departments,
     link_org_departments,
@@ -447,6 +448,9 @@ class EntityEventService(BaseEventService):
         for app in apps:
             connector_id = app.get("_key") or app.get("id")
             if not connector_id or app.get("type") == Connectors.KNOWLEDGE_BASE.value:
+                continue
+            if await held_by_another_org(self.graph_provider, connector_id, app, org_id):
+                self.logger.info(f"Connector {connector_id} of deleted org {org_id} stays on: another org links it")
                 continue
             await producer.send_message(topic="entity-events", key=connector_id, message={
                 "eventType": "appDisabled",

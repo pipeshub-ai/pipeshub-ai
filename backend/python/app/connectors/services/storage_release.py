@@ -32,7 +32,6 @@ from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     exists_in_any_org,
-    held_by_another_org,
 )
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
@@ -59,6 +58,7 @@ from app.services.cache.invalidation_hooks import (
     notify_principals_changed,
     retire_connector_epoch,
 )
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.services.messaging.utils import MessagingUtils
@@ -295,6 +295,7 @@ class StorageReleaseReconciler:
             try:
                 with for_org(org_id, job="storage_release"):
                     app = await self.graph.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                    foreign = app is not None and await held_by_another_org(self.graph, connector_id, app, org_id)
                 if app is None:
                     # Credentials are keyed by the connector alone, so an id another org holds keeps them: the read
                     # above answers None for it in a store that scopes reads by org. Only whether it exists is used.
@@ -308,7 +309,7 @@ class StorageReleaseReconciler:
                 )
                 continue
             read_any = True
-            if app is not None and held_by_another_org(app, org_id):
+            if foreign:
                 self.logger.warning(
                     "Storage release skipped; the connector is another org's | org=%s connector=%s", org_id, connector_id,
                 )

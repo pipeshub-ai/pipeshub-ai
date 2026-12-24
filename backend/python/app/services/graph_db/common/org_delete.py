@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.conditions import IS_NULL, Cond, EdgeSpec
 
 if TYPE_CHECKING:
@@ -45,7 +46,11 @@ def _keys(rows: list[dict[str, Any]] | None) -> list[str]:
 
 async def _app_ids(graph: IGraphDBProvider, org_id: str) -> list[str]:
     apps = await graph.get_org_apps(org_id, active_only=False, raise_on_error=True)
-    found = {str(i) for a in apps or [] if (i := a.get("_key") or a.get("id"))}
+    # Not one that names no org and that another org links too: what names only that app may be the other org's.
+    found = {
+        str(i) for a in apps or []
+        if (i := a.get("_key") or a.get("id")) and not await held_by_another_org(graph, str(i), a, org_id)
+    }
     # An app whose org link is gone still names the org.
     found |= set(_keys(await graph.get_nodes_by_filters(APPS, {"orgId": org_id}, raise_on_error=True)))
     return sorted(found)

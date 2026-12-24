@@ -612,7 +612,7 @@ class _Graph:
         self.broken: set[str] = set()
         self.inactive: set[str] = set()
         self.holder: dict[str, str] = {}      # scoped only: the org an app without orgId is stored in, which a lookup by id gives
-        self.edges: dict[str, str | Exception] = {}  # the org an app's org-app edge names, or the error reading it raises
+        self.edges: dict[str, str | list[str] | Exception] = {}  # the orgs an app's org-app edges name, or the error reading them raises
         self.reads: list[str] = []
 
     async def get_all_orgs(self, *, active: bool = True, **_kw: object) -> list[dict]:
@@ -630,6 +630,8 @@ class _Graph:
 
     async def get_document(self, key: str, collection: str, transaction: object = None, *, raise_on_error: bool = False) -> dict | None:
         assert current_or_system().kind == "system", "a lookup by id names no org"
+        if collection == "organizations":
+            return {"_key": key, "isActive": key not in self.inactive}
         doc = next((dict(a) for a in self.apps if a["_key"] == key), None)
         return {**doc, "orgId": self.holder[key]} if doc and self.scoped and key in self.holder else doc
 
@@ -637,7 +639,8 @@ class _Graph:
         edge = self.edges.get(node_id.rsplit("/", 1)[-1])
         if isinstance(edge, Exception):
             raise edge
-        return [{"_from": f"organizations/{edge}"}] if edge else []  # no edge: the first org on both paths
+        orgs = [edge] if isinstance(edge, str) else edge or []  # no edge: the first org on both paths
+        return [{"_from": f"organizations/{org}"} for org in orgs]
 
 
 def _graph_request(graph: _Graph) -> MagicMock:
@@ -696,6 +699,19 @@ class TestAllScheduledPerOrg:
 
         assert [(i["connectorId"], i["orgId"]) for i in listed["items"]] == [("legacy", ORG_B)]
         assert [i["orgId"] for i in by_id["items"]] == [ORG_B]
+
+    @pytest.mark.asyncio
+    async def test_an_app_without_an_org_that_two_orgs_link_goes_to_the_one_that_is_active_on_both_paths(self) -> None:
+        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph.edges["legacy"] = [ORG_B, ORG_A]
+        request = _graph_request(graph)
+
+        for deleted, expected in (((), ORG_B), ((ORG_B,), ORG_A)):
+            graph.inactive = set(deleted)
+            with bind(SWEEP_TOKEN):
+                listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
+                by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
+            assert [i["orgId"] for i in listed["items"]] == [i["orgId"] for i in by_id["items"]] == [expected]
 
     @pytest.mark.asyncio
     async def test_an_app_whose_edge_names_a_deleted_org_is_not_scheduled(self) -> None:
