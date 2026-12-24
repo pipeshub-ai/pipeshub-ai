@@ -7,7 +7,8 @@ export interface SyncRunCounts {
   new: number;
   changed: number;
   unchanged: number;
-  removed: number;
+  /** Removed records the counts held. Absent on a run recorded before this was counted: show nothing for it. */
+  removedCounted?: number;
   filtered: number;
   containers: number;
 }

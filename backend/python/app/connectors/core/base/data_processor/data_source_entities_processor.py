@@ -814,6 +814,11 @@ def _note_people_phase() -> None:
         progress.touch()
 
 
+def _counted(removed: list[dict] | None) -> int:
+    """How many of the records a store removed the connector's counts held (``counted_in_stats``, said by the store)."""
+    return sum(1 for r in removed or [] if r.get("counted"))
+
+
 def _note_removed(connector_id: str | None, count: int) -> None:
     if not connector_id or count <= 0:
         return
@@ -5843,7 +5848,7 @@ class DataSourceEntitiesProcessor:
                 await self._reparent_orphans(tx_store, orphans)
                 published = await self._publish_with_commit(tx_store, self._delete_messages((result or {}).get("eventData")))
         if not trashed:
-            _note_removed(existing.get("connectorId"), 1)
+            _note_removed(existing.get("connectorId"), _counted((result or {}).get("deleted_records")))
         if trashed:
             # Turning the trash off changes new deletes only: what is already
             # there stays for the purge, on its schedule.
@@ -6239,7 +6244,7 @@ class DataSourceEntitiesProcessor:
         else:
             _count_deleted(result)
             if delete_source == DeleteSource.CONNECTOR:
-                _note_removed(connector_id, len((result or {}).get("deleted_records") or []))
+                _note_removed(connector_id, _counted((result or {}).get("deleted_records")))
         if (result or {}).get("successfully_deleted"):
             # Before publishing: the transaction has committed, so the records are
             # already gone, and _publish_delete_events can fail. Invalidating
@@ -6374,7 +6379,7 @@ class DataSourceEntitiesProcessor:
         result["softDeleted"] = True
         _count_deleted(result)
         if DeleteSource(delete_source) == DeleteSource.CONNECTOR:
-            _note_removed(connector_id, len(result["deleted_records"]))
+            _note_removed(connector_id, _counted(result["deleted_records"]))
         await self._finish_soft_delete(
             connector_id=connector_id,
             org_id=result.get("org_id"),
