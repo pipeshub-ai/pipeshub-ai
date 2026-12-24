@@ -32,6 +32,7 @@ from app.models.entities import (
     deserialize_artifact_versions,
     serialize_artifact_versions,
 )
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.engines.durable.inputs import input_name
 from harness_core.workspace.safe_names import safe_name
@@ -282,14 +283,16 @@ async def complete_pending_version(
     if not carried:
         new_version += 1
     newest = max(recorded, default=1)
+    # Versions between: a bump whose artifact write and marker were both lost. Where the history holds one entry per
+    # version, its length proves where each lives (as the read path's recovery does); otherwise they stay for that path.
+    if newest < new_version - 1 and len(version_history) == new_version and all(st == r - 1 for r, st in recorded.items()):
+        versions += [e for e in rebuild_version_bookkeeping(new_version - 1) if e["registryVersion"] not in recorded]
     again = newest == new_version and recorded[new_version] == storage_version
-    if not (newest == new_version - 1 or again) or any(
-        r != new_version and st >= storage_version for r, st in recorded.items()
-    ):
-        logger.warning(
-            "complete_pending_version: artifact %s is at version %d, which version %d does not follow; clearing the marker",
-            artifact_id, newest, new_version,
-        )
+    # The marker's version is the newest, at an index no other version holds; anything else means the record moved
+    # back under a version already completed, which the guarded marker write in add_version no longer does.
+    if not (newest < new_version or again) or any(r != new_version and st >= storage_version for r, st in recorded.items()):
+        log_event(logger, "artifact_version.marker_cleared", level=logging.ERROR, record_id=artifact_id,
+                  outcome="failure")
         await graph_provider.update_node_fields_if_match(
             artifact_id, CollectionNames.RECORDS.value, cleared,
             {"version": record.get("version"), "reason": PENDING_RECONCILE_REASON},
@@ -577,10 +580,12 @@ class VersionManager:
         )
         record_update = {"version": new_version, "sizeInBytes": len(content), "updatedAtTimestamp": now,
                          "isLatestVersion": True, "mimeType": effective_mime}
+        records_written = False
         try:
             await self._graph_provider.update_node(
                 artifact_id, CollectionNames.RECORDS.value, {**record_update, "reason": None},
             )
+            records_written = True
             await self._graph_provider.update_node(
                 artifact_id, CollectionNames.ARTIFACTS.value,
                 {"contentHash": content_hash, "sizeInBytes": len(content), "mimeType": effective_mime,
@@ -600,9 +605,14 @@ class VersionManager:
                 # this version and never makes another.
                 # shortcut: the marker does not write PENDING_VERSION_RUN_KEY yet, so a repaired version's run stays unknown; the
                 # record schema accepts the field from this release (expand-then-contract), and the next release writes it here.
-                await self._graph_provider.update_node(
-                    artifact_id, CollectionNames.RECORDS.value, {**record_update, "reason": PENDING_RECONCILE_REASON},
-                )
+                # Only on the record as this bump left it: a later bump that moved it on keeps its version.
+                left = {"version": new_version, "reason": None} if records_written else {
+                    "version": record.get("version"), "reason": record.get("reason")}
+                if not await self._graph_provider.update_node_fields_if_match(
+                    artifact_id, CollectionNames.RECORDS.value, {**record_update, "reason": PENDING_RECONCILE_REASON}, left,
+                ):
+                    log_event(logger, "artifact_version.marker_refused", level=logging.ERROR, record_id=artifact_id,
+                              outcome="failure")
             except Exception:
                 logger.critical("Failed to even mark artifact %s as PENDING_RECONCILE", artifact_id, exc_info=True)
             raise VersionSyncError(
