@@ -15,6 +15,17 @@ At start a service reads the flag (`scope_fields_enabled`):
 - **off**: record enabled=False when it was True; otherwise write nothing, and read nothing else (a deployment that never enabled the
   fields writes no key and reads no graph).
 
+The deployment's default mode is a second switch (`ACL_FILTER_MODE=scopes`: every connector that inherits it is read with its stamps). A process
+that tracks no structure (one of the release before the fields were on) can run beside the pass that follows an upgrade, so a pass is trusted
+for the default only from a generation created when serving was switched on:
+
+- `/services/scopeFields/serving/<n>`: one key per off-to-on of serving, holding the generation it created; `create_config_if_absent` picks one
+  value among processes that start together, and each of them creates that generation.
+- `/services/scopeFields/servingOffAt`: the last cycle a process started with the default off saw, so the next switch on is cycle `n+1`.
+
+A process that creates the serving key in the same start that first turned the fields on warns (`permission.serving.switched_on_with_fields`):
+both changed in one upgrade, the case the generation cannot cover. The remedy is the `ACL_SCOPE_GENERATION` floor once the rollout is over.
+
 A crash between the two writes leaves enabled=False, so the next start bumps again: an extra bump only makes older stamps stale. If the
 state cannot be read the process uses `UNAVAILABLE_GENERATION`, whose stamps are never trusted. The flag is read at start; a service whose flag
 changes must be restarted, which is also how the environment changes. A reader that stays up across a bump should re-read `current_generation`.
@@ -24,7 +35,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.services.permissions.mode import scope_fields_enabled
+from app import platform_events
+from app.services.permissions.mode import AclFilterMode, scope_fields_enabled
 from app.services.permissions.scope_fields import (
     UNAVAILABLE_GENERATION,
     env_scope_generation,
@@ -42,6 +54,8 @@ GENERATION_DIR = "/services/scopeFields/generation/"
 # The generation that was current when the fields were last switched off. The next switch on creates the one after it, so services that
 # switch on together all name the same generation, whichever of them has already created it.
 OFF_AT_KEY = "/services/scopeFields/offAt"
+SERVING_DIR = "/services/scopeFields/serving/"
+SERVING_OFF_AT_KEY = "/services/scopeFields/servingOffAt"
 
 
 def _recorded_generation(value: object) -> int:
@@ -62,6 +76,25 @@ async def current_generation(config: ConfigurationService) -> int:
 
 async def _create(config: ConfigurationService, n: int) -> None:
     await config.create_config_if_absent(f"{GENERATION_DIR}{n}", {"generation": n})
+
+
+async def _serving(config: ConfigurationService, *, serving: bool) -> bool:
+    """Bring the serving record in line with this process's default mode; True when this call created the key of a new cycle."""
+    cycles = [int(k.rsplit("/", 1)[-1]) for k in await config.list_keys_in_directory(SERVING_DIR) if k.rsplit("/", 1)[-1].isdigit()]
+    latest = max(cycles, default=0)
+    off_at = int((await config.get_config(SERVING_OFF_AT_KEY, use_cache=False, raise_on_error=True) or {}).get("cycle", 0))
+    if not serving:
+        if latest > off_at and not await config.set_config(SERVING_OFF_AT_KEY, {"cycle": latest}):
+            raise RuntimeError("the serving switch-off was not recorded")
+        return False
+    cycle = latest if latest > off_at else off_at + 1
+    key = f"{SERVING_DIR}{cycle}"
+    created = cycle != latest and await config.create_config_if_absent(key, {"generation": await current_generation(config) + 1})
+    held = await config.get_config(key, use_cache=False, raise_on_error=True)
+    if not isinstance(held, dict) or not isinstance(held.get("generation"), int):
+        raise RuntimeError("the serving record does not read")
+    await _create(config, held["generation"])      # also after a crash between the two writes
+    return created
 
 
 async def init_scope_generation(config: ConfigurationService, logger: logging.Logger, env: Mapping[str, str] | None = None) -> int | None:
@@ -87,6 +120,9 @@ async def init_scope_generation(config: ConfigurationService, logger: logging.Lo
             await _create(config, _recorded_generation(off_at) + 1)
             if not await config.update_config(ENABLED_KEY, lambda _current: True):
                 raise RuntimeError("enabled=True was not recorded")
+        if await _serving(config, serving=AclFilterMode.from_env(env) is AclFilterMode.SCOPES) and not was_on:
+            platform_events.emit("permission.serving.switched_on_with_fields")
+            logger.warning("scope_generation.serving_on_with_fields")
         floor = env_scope_generation(env)  # optional: forces a bump past the recorded generation
         if floor > generation:
             await _create(config, floor)

@@ -6939,10 +6939,13 @@ components:
     ConnectorPermissionFilterBlocker:
       type: string
       description: |
-        Why this deployment cannot search any connector with its stored permissions: `serving_off`
+        Why this connector is not searched with its stored permissions. For the whole deployment: `serving_off`
         (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; the stored permissions are
-        still written ahead of it) or `store_unsupported` (the vector store cannot filter by them).
-      enum: [serving_off, store_unsupported]
+        still written ahead of it) or `store_unsupported` (the vector store cannot filter by them). For this
+        connector: `switch_again` (it holds `scopes` that this endpoint did not write, for example one written
+        during a rolling upgrade, so it is read with the classic check until an admin switches it again). A
+        PATCH is refused only for the deployment's blockers.
+      enum: [serving_off, store_unsupported, switch_again]
     ConnectorPermissionFilter:
       type: object
       required: [mode, effective, blockers]

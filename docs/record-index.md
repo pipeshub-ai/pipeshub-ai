@@ -63,18 +63,35 @@ marker, and a marker that does not land raises. The writers are on by default (`
 
 The release that turns the writers on runs, during a rolling upgrade, beside processes of the previous release. Those processes
 track no structural change, and nothing tells the new ones when the last of them has stopped. So the sweep's first pass can
-finish while an old process still moves records without marking the connector stale, and those stamps stay stale after the
-rollout ends: switching a connector to `scopes` does not by itself start a new pass. While the filter mode is `legacy` (the
-default), nothing reads the stamps and this costs nothing. Before you turn on scoped reads, for a connector or the deployment:
+finish while an old process still moves records without marking the connector stale. While the filter mode is `legacy` (the
+default), nothing reads the stamps and this costs nothing.
 
-1. Wait until the rollout has finished and no pod of the previous release is running. Do not set `ACL_FILTER_MODE=scopes` in
-   the same upgrade that brings this release.
-2. Set `ACL_SCOPE_GENERATION` above the current generation and restart the services. Every stamp of an older generation is
-   stale, so each connector is served legacy until the sweep has finished a new pass for it.
-3. Then switch to `scopes`.
+The switch to scoped reads is where trust starts:
 
-If you switched before doing step 2, do it now: until then a stamp left stale by the rollout can leave a readable record out of
-scoped results. Scoped search still checks every hit against the graph, so a stale stamp costs recall, never access.
+- **A connector.** The mode route (`PATCH /api/v1/connectors/{id}/permissions/filter`) stores the mode as `scopes:marked`
+  (`currency.SWITCHED_SCOPES`) and a new unsafe mark in one write. The connector's stamps are read only from a pass that started
+  after the switch, which the sweep runs in the background. Every switch into `scopes` costs one such pass. The API still answers
+  `scopes`; the stored value never leaves `currency.py`.
+- **A plain `scopes`.** This covers one written by an older release's route, one stored before this release, and a hand edit.
+  Such a connector is read legacy, and its status names `switch_again`. The proof of the switch is the mode value itself, not a
+  field beside it: an older release's route writes only the mode, so its writes replace the proof, and a legacy-then-scopes pair
+  of them cannot leave an earlier switch trusted. A `legacy` or `inherit` from any release is honoured. An older pod reads a
+  switched connector as legacy (fail closed). Nothing but the route writes the switched value: a sweep or a start-up repair would
+  run inside the rollout.
+- **The deployment default.** When `ACL_FILTER_MODE=scopes` is first set, and again after each time it was off, the scope
+  generation moves once (`generation._serving`). Each such move re-passes every connector.
+
+Before you turn on scoped reads:
+
+- Switch a connector, or the deployment, to `scopes` only after the rollout has finished and no pod of the previous release is
+  running.
+- Do not set `ACL_FILTER_MODE=scopes` in the same upgrade that brings this release. A process that does both in one start emits
+  `permission.serving.switched_on_with_fields`.
+- If you did either, wait for the rollout to finish, then recover:
+  - for a connector, switch it again;
+  - for the deployment, set `ACL_SCOPE_GENERATION` above the current generation and restart the services.
+
+Scoped search still checks every hit against the graph, so until you recover, a stale stamp costs recall, never access.
 
 ## Backends
 

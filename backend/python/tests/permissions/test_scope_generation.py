@@ -13,6 +13,7 @@ import pytest
 from app.services.permissions import mode
 from app.services.permissions.generation import (
     ENABLED_KEY,
+    SERVING_DIR,
     current_generation,
 )
 from app.services.permissions.generation import (
@@ -125,3 +126,48 @@ async def test_a_process_that_starts_after_another_created_the_generation_but_be
     second = await init_scope_generation(b, log, ON)
     release.set()
     assert (await first, second) == (1, 1) and await current_generation(a) == 1
+
+
+SERVING = {**ON, "ACL_FILTER_MODE": "scopes"}
+
+
+async def test_processes_starting_together_with_the_default_scopes_move_the_generation_once_and_again_after_off_then_on() -> None:
+    """The deployment's default switched to `scopes` (fields already on) is a cutover of its own: a pass that started before it may predate the
+    end of a rollout. However many processes start with it, the generation moves once; a later start moves nothing; off then on moves it again."""
+    a = config_service()
+    assert await init_scope_generation(a, log, ON) == 1
+    procs = [another_process(a) for _ in range(6)]
+    assert await asyncio.gather(*(init_scope_generation(p, log, SERVING) for p in procs)) == [2] * 6
+    assert await current_generation(a) == 2 and await a.list_keys_in_directory(SERVING_DIR) == [f"{SERVING_DIR}1"]
+    assert await init_scope_generation(another_process(a), log, SERVING) == 2      # a later start
+    assert await init_scope_generation(procs[0], log, ON) == 2                    # the default back to legacy moves nothing
+    assert await asyncio.gather(*(init_scope_generation(p, log, SERVING) for p in procs)) == [3] * 6
+    assert await current_generation(a) == 3
+
+
+async def test_a_crash_between_the_serving_record_and_its_generation_is_finished_by_the_next_start() -> None:
+    a = config_service()
+    await init_scope_generation(a, log, ON)
+    await a.create_config_if_absent(f"{SERVING_DIR}1", {"generation": 2})      # recorded, generation 2 never created
+    assert await init_scope_generation(another_process(a), log, SERVING) == 2
+
+
+async def test_one_warning_only_when_the_same_start_turned_the_fields_on_and_created_the_serving_record(caplog: pytest.LogCaptureFixture) -> None:
+    """Image and default changed in one upgrade: the pass after it may predate the rollout's end, which no generation can cover."""
+    from app import platform_events
+
+    seen: list[str] = []
+    unsubscribe = platform_events.on("permission.serving.switched_on_with_fields", lambda name, payload: seen.append(name))
+    try:
+        a = config_service()
+        procs = [a, *(another_process(a) for _ in range(3))]
+        await asyncio.gather(*(init_scope_generation(p, log, SERVING) for p in procs))      # one upgrade did both
+        assert seen == ["permission.serving.switched_on_with_fields"]
+        b = config_service()
+        await init_scope_generation(b, log, ON)
+        await init_scope_generation(another_process(b), log, SERVING)                        # the default switched in a later upgrade
+        await init_scope_generation(another_process(b), log, {**SERVING})                    # a later start
+        assert seen == ["permission.serving.switched_on_with_fields"]
+    finally:
+        unsubscribe()
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == ["scope_generation.serving_on_with_fields"]
