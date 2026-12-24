@@ -16,6 +16,7 @@ import {
   isLabsFlagOn,
   reasoningEffortChoice,
   requireLabsFlag,
+  scheduleReasoningEffortChoice,
   setLabsFlagSettingsSource,
 } from '../../../src/modules/configuration_manager/utils/labs-flag';
 import {
@@ -137,6 +138,34 @@ describe('Labs switches for the OpenAI-compatible API and the reasoning effort c
       expect(await send({ query: 'hi' })).to.deep.equal({ query: 'hi' });
       expect(await send(undefined)).to.equal(undefined);
       expect(reads).to.equal(0);
+    });
+  });
+
+  describe("a new schedule's reasoning effort", () => {
+    const create = async (body: unknown) => {
+      const req = { body } as never as { body: unknown };
+      const next = sinon.spy();
+      await scheduleReasoningEffortChoice(req as never, {} as never, next);
+      expect(next.calledOnceWithExactly()).to.equal(true);
+      return req.body;
+    };
+
+    it('drops it from the schedule input while the choice is off, and keeps everything else', async () => {
+      setLabsFlagSettingsSource(savedWith({ [REASONING]: false }));
+      expect(await create({ name: 's', input: { query: 'q', reasoningEffort: 'max', modelKey: 'm1' } })).to.deep.equal({
+        name: 's',
+        input: { query: 'q', modelKey: 'm1' },
+      });
+    });
+
+    it('keeps it while the choice is on, and leaves a body without an input alone', async () => {
+      setLabsFlagSettingsSource(settingsSource(null));
+      expect(await create({ input: { query: 'q', reasoningEffort: 'low' } })).to.deep.equal({
+        input: { query: 'q', reasoningEffort: 'low' },
+      });
+      setLabsFlagSettingsSource(savedWith({ [REASONING]: false }));
+      expect(await create({ name: 's', reasoningEffort: 'low' })).to.deep.equal({ name: 's', reasoningEffort: 'low' });
+      expect(await create({ input: 'not an object' })).to.deep.equal({ input: 'not an object' });
     });
   });
 

@@ -55,22 +55,26 @@ export async function isLabsFlagOn(
   }
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
 /**
- * Removes `field` from the request body while the flag is off, so the request goes on as if it had not sent it.
- * Runs after sign-in (a build with settings per workspace reads the caller's workspace) and before validation.
+ * Removes `field` from the request body (or from the object `holder` names in it) while the flag is off, so the
+ * request goes on as if it had not sent it. Runs after sign-in (a build with settings per workspace reads the
+ * caller's workspace).
  */
 export const dropBodyFieldWhileLabsFlagOff =
-  (key: string, field: string, whenUnreadable: boolean) =>
+  (key: string, field: string, whenUnreadable: boolean, holder?: string) =>
   async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
-      const body = req.body as Record<string, unknown> | undefined;
+      const body: unknown = req.body;
+      const target = holder === undefined ? body : isRecord(body) ? body[holder] : undefined;
       if (
-        body !== null &&
-        typeof body === 'object' &&
-        field in body &&
+        isRecord(target) &&
+        field in target &&
         !(await isLabsFlagOn(key, whenUnreadable))
       ) {
-        delete body[field];
+        delete target[field];
       }
       next();
     } catch (error) {
@@ -83,6 +87,14 @@ export const reasoningEffortChoice = dropBodyFieldWhileLabsFlagOff(
   'ENABLE_REASONING_EFFORT_CHOICE',
   'reasoningEffort',
   true,
+);
+
+/** The same for the chat a new schedule starts: its effort sits in the schedule's `input`. */
+export const scheduleReasoningEffortChoice = dropBodyFieldWhileLabsFlagOff(
+  'ENABLE_REASONING_EFFORT_CHOICE',
+  'reasoningEffort',
+  true,
+  'input',
 );
 
 /** Refuses the request with 403 `message` while the flag is off. */

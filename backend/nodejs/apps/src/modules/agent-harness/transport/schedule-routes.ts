@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/unbound-method -- AuthMiddleware handlers follow the repository's Express middleware contract and are registered by reference. */
+import { scheduleReasoningEffortChoice } from '../../configuration_manager/utils/labs-flag';
 import express, {
   NextFunction,
   Request,
@@ -410,6 +411,7 @@ export function createScheduleRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     requireIdentifiedCaller,
     schedulesOn,
+    scheduleReasoningEffortChoice,
     ValidationMiddleware.validate(createScheduleSchema),
     handle(async (req, res) => {
       const { fromConversation: made, ...body } = req.body as z.infer<
