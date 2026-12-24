@@ -147,8 +147,10 @@ read_k8s_secret() {
   # this works on both older Macs and Linux without spawning a probe.
   local b64_decode_flag="-d"
   [[ "${OSTYPE}" == darwin* ]] && b64_decode_flag="-D"
-  kubectl -n "${NAMESPACE}" get secret "${secret_name}" \
-    -o "jsonpath={.data.${secret_key}}" 2>/dev/null | base64 "${b64_decode_flag}" 2>/dev/null || true
+  # A missing Secret or entry is empty; a read that fails stops the script.
+  local value
+  value="$(query_cluster get secret "${secret_name}" --ignore-not-found -o "jsonpath={.data.${secret_key}}")" || return 1
+  [[ -z "${value}" ]] || base64 "${b64_decode_flag}" <<<"${value}"
 }
 
 # The queries below decide what may be overwritten or deleted, so a query that fails stops the script: it is not
@@ -160,9 +162,9 @@ query_cluster() {
   }
 }
 
-# The release status, empty when there is no such release.
+# "<status> <revision>" of the release, empty when there is no such release.
 release_status() {
-  local output status
+  local output status revision
   if ! output="$(helm status "${RELEASE_NAME}" -n "${NAMESPACE}" 2>&1)"; then
     [[ "${output}" == *"release: not found"* ]] && return 0
     printf '%s\n' "${output}" >&2
@@ -170,30 +172,33 @@ release_status() {
     return 1
   fi
   status="$(printf '%s\n' "${output}" | awk -F': ' '/^STATUS:/{print $2}')"
-  if [[ -z "${status}" ]]; then
-    echo "Error: 'helm status ${RELEASE_NAME}' reported no status; nothing was changed." >&2
+  revision="$(printf '%s\n' "${output}" | awk -F': ' '/^REVISION:/{print $2}')"
+  if [[ -z "${status}" || ! "${revision}" =~ ^[0-9]+$ ]]; then
+    echo "Error: 'helm status ${RELEASE_NAME}' reported no status or revision; nothing was changed." >&2
     return 1
   fi
-  printf '%s\n' "${status}"
+  printf '%s %s\n' "${status}" "${revision}"
 }
 
-stop_for_stuck_release() {
-  local status="$1" revision=""
-  echo "Error: Helm release ${RELEASE_NAME} is in status '${status}' and the namespace holds data; nothing was deleted."
+# The commands below are copied and run later, so they name the cluster, namespace and release themselves.
+print_restore_command() { # revision
+  # Rolling back to the revision that was interrupted applies its own manifest again. Helm then deletes nothing, because
+  # it only removes what the target lacks, and it creates what is missing, the app Secret with its original key included.
+  printf '  helm rollback %q %q -n %q --kube-context %q\n' "${RELEASE_NAME}" "$1" "${NAMESPACE}" "${KUBECTL_CONTEXT}"
+}
+
+print_fresh_command() {
+  printf '  CLUSTER_NAME=%q NAMESPACE=%q RELEASE_NAME=%q FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh\n' \
+    "${CLUSTER_NAME}" "${NAMESPACE}" "${RELEASE_NAME}"
+}
+
+stop_for_stuck_release() { # status, revision
+  echo "Error: Helm release ${RELEASE_NAME} is in status '$1' and the namespace holds data; nothing was deleted."
   echo "Make sure no other helm command is still working on this release, then run:"
-  if [[ "${status}" == pending-upgrade || "${status}" == pending-rollback ]]; then
-    revision="$(helm history "${RELEASE_NAME}" -n "${NAMESPACE}" 2>/dev/null \
-      | awk -F'\t' '{ gsub(/ /, "", $3) } $3 == "deployed" || $3 == "superseded" { r = $1 + 0 } END { if (r) print r }')" \
-      || revision=""
-  fi
-  if [[ -n "${revision}" ]]; then
-    echo "  helm rollback ${RELEASE_NAME} ${revision} -n ${NAMESPACE}"
-  else
-    # Removes only Helm's record of the interrupted operation; the next install takes over the existing objects.
-    echo "  kubectl -n ${NAMESPACE} delete secret -l owner=helm,name=${RELEASE_NAME},status=${status}"
-  fi
+  print_restore_command "$2"
   echo "and run this script again."
-  echo "To delete the data and start over instead: FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"
+  echo "To delete the data and start over instead:"
+  print_fresh_command
   exit 1
 }
 
@@ -247,7 +252,8 @@ if [[ "${FORCE_FRESH}" == "1" ]]; then
 fi
 
 APP_SECRET_NAME="${RELEASE_NAME}-secrets"
-EXISTING_STATUS="$(release_status)"
+RELEASE_STATE="$(release_status)"
+read -r EXISTING_STATUS EXISTING_REVISION <<<"${RELEASE_STATE}"
 if [[ "${EXISTING_STATUS}" == pending-* || "${EXISTING_STATUS}" == uninstalling ]]; then
   APP_SECRET="$(query_cluster get secret "${APP_SECRET_NAME}" --ignore-not-found -o name)"
   CLAIM_PHASES="$(query_cluster get pvc -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}')"
@@ -257,7 +263,7 @@ if [[ "${EXISTING_STATUS}" == pending-* || "${EXISTING_STATUS}" == uninstalling 
     echo "Found an interrupted first install with no data, cleaning it up..."
     reset_namespace_for_fresh_install
   else
-    stop_for_stuck_release "${EXISTING_STATUS}"
+    stop_for_stuck_release "${EXISTING_STATUS}" "${EXISTING_REVISION}"
   fi
 fi
 
@@ -272,6 +278,10 @@ if [[ -n "${APP_SECRET}" ]]; then
   REUSE_SECRETS=1
   echo "Reusing credentials from existing ${APP_SECRET_NAME} (matches PVC-initialized passwords)."
   SECRET_KEY="$(read_k8s_secret "${APP_SECRET_NAME}" secret-key)"
+  if [[ -z "${SECRET_KEY}" ]]; then
+    echo "Error: Secret ${APP_SECRET_NAME} has no secret-key; nothing was changed. A new key could not read the stored data."
+    exit 1
+  fi
   MONGO_ROOT_PASSWORD="$(read_k8s_secret "${APP_SECRET_NAME}" mongodb-password)"
   REDIS_PASSWORD="$(read_k8s_secret "${APP_SECRET_NAME}" redis-password)"
   NEO4J_PASSWORD="$(read_k8s_secret "${APP_SECRET_NAME}" neo4j-password)"
@@ -285,13 +295,18 @@ if [[ -n "${APP_SECRET}" ]]; then
     echo "Warning: could not recover MongoDB app-user password from previous install."
     echo "         Falling back to the root password for mongodb.auth.passwords[0]."
     echo "         If MongoDB rejects app-user auth after upgrade, re-run with:"
-    echo "           FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"
+    print_fresh_command
     MONGO_APP_PASSWORD="${MONGO_ROOT_PASSWORD}"
   fi
 elif grep -qE 'mongodb|neo4j|redis' <<<"${CLAIMS}"; then
   echo "Error: MongoDB/Neo4j/Redis PVCs exist but ${APP_SECRET_NAME} is missing."
   echo "Reinstalling with new passwords will cause authentication failures."
-  echo "  FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"
+  if [[ -n "${EXISTING_STATUS}" ]]; then
+    echo "Helm still holds the Secret in its record of the release. To put it back, run this and then this script again:"
+    print_restore_command "${EXISTING_REVISION}"
+  fi
+  echo "To delete the data and start over instead:"
+  print_fresh_command
   exit 1
 fi
 
