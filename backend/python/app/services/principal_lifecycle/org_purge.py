@@ -236,13 +236,14 @@ def org_keyed_directories() -> tuple[str, ...]:
 
     return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
             f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS, WATERMARK_DIRECTORY, f"{ATTRIBUTE_CATALOG_ROOT}/",
-            f"{COVERAGE_ROOT}/")
+            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/")
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
     """Keys outside the org's own prefix that are named by it: those of ``org_keyed_directories`` (points repair and
     storage migration state, demo data choices, harness credentials, the record index's attribute catalog
-    and backfill checkpoints, the conversation redaction intents of deleted connectors, the memory index's projection watermarks,
+    and backfill checkpoints, the record index projector's watermarks, the conversation redaction intents of deleted connectors,
+    the memory index's projection watermarks,
     the attribute catalog and coverage), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""

@@ -652,6 +652,14 @@ def test_every_key_written_under_an_org_is_erased_with_it() -> None:
     assert not missed, f"keys named by an org that the org erase leaves: {missed}"
 
 
+
+def test_the_record_index_projectors_state_is_erased_with_the_org() -> None:
+    # Its keys (projector_state.py) are built from a joined path the write scan above does not read, so name them here.
+    from app.modules.record_index.projector_state import PROJECTOR_ROOT
+    from app.services.principal_lifecycle.org_purge import org_keyed_directories
+
+    assert f"{PROJECTOR_ROOT}/" in org_keyed_directories()
+
 class _RecordIndexOnly:
     """A vector store whose only data of the org is in the record index, which the collection registry does not list."""
 
