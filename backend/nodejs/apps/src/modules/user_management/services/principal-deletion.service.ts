@@ -250,7 +250,8 @@ export class PrincipalDeletionService {
       );
       if (moved.length === 0) continue;
       await this.workspaces.retireRoots(orgId, moved, receiver, now, tx);
-      for (const sessionId of moved) transfers.push({ sessionId, to: receiver });
+      for (const sessionId of moved)
+        transfers.push({ sessionId, to: receiver });
     }
     return transfers;
   }
