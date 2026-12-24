@@ -18048,9 +18048,9 @@ components:
           description: |
             Natural language search query. The system understands
             semantic meaning, not just keywords. Surrounding whitespace is
-            trimmed; a blank query is refused with `400`. A query containing HTML
-            markup or a printf-style format specifier (`%s`, `%x`, `%n`) is
-            refused with `400` `HTTP_BAD_REQUEST`.
+            trimmed; a blank query is refused with `400`. Markup such as `<id>`
+            and printf-style text such as `%s` are free text here and are not
+            refused.
           example: "employee onboarding procedures"
         filters:
           $ref: '#/components/schemas/Filters'
@@ -64552,10 +64552,9 @@ paths:
             empty`, `A date filter must be at most 64 characters`), or the body has a field the request
             does not take (`These fields aren't accepted here: foo.`).
             `HTTP_BAD_REQUEST` when the query is longer than 100,000 characters (the app-wide filter
-            below refuses it first), contains a format specifier (`retrieve query contains
-            potentially dangerous format specifiers. ...`), or from the search service when a date bound
-            is not a date it accepts. Markup in `query` is not refused: the app-wide markup filter skips
-            this one field.
+            below refuses it first), or from the search service when a date bound is not a date it
+            accepts. Markup and format specifiers such as `%s` in `query` are not refused: the app-wide
+            markup filter skips this one field, and the query is never used as a format string.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -64731,9 +64730,9 @@ paths:
             `createdBefore`, `modifiedAfter`, `modifiedBefore`) is empty or longer than 64
             characters. The gateway validates before the search service, so clients see 400
             for these, never 422.
-            `HTTP_BAD_REQUEST` when the query contains a format specifier, or from the search
-            service when a date bound is not a date it accepts, an after bound is later than
-            its before bound, or an after bound is in the future. Markup in `query` is
+            `HTTP_BAD_REQUEST` from the search service when a date bound is not a date it
+            accepts, an after bound is later than its before bound, or an after bound is in
+            the future. Markup and format specifiers such as `%s` in `query` are
             not refused: the app-wide markup filter skips this one field (see "Behaviour common
             to every route" in the API description). Unknown body fields are dropped, not refused.
 
