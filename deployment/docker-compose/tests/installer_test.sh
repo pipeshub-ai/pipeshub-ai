@@ -3064,7 +3064,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
 (
   for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
             mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
-            mongo_root_user_state ensure_mongo_root_user; do
+            mongo_root_user_state give_mongo_app_login ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -3165,6 +3165,21 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   PIPESHUB_HARDENED=false ensure_mongo_root_user >/dev/null 2>&1
   check_exact "no volume, compatibility profile: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
   unset NOVOL
+
+  # --upgrade --store-users on a volume that needed its root user: the opt-in found no MongoDB password to give the app a
+  # login under (store_user_credentials), so the repair that adds the root user gives the app its own login as well.
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""; MOCK_USERS=0; MONGO_APP_PASSWORD=""; MONGO_APP_USERNAME=""
+  out="$(FLAG_STORE_USERS=true ensure_mongo_root_user 2>&1; echo "APP=$MONGO_APP_USERNAME:$MONGO_APP_PASSWORD")"
+  app_pw="$(grep '^MONGO_APP_PASSWORD=' "$ENV_FILE" | cut -d= -f2)"
+  [[ "$app_pw" =~ ^[a-f0-9]{32}$ ]] && pass "--store-users with the root user repair: the app gets a MongoDB password" \
+    || fail "--store-users with the root user repair: the app gets a MongoDB password"
+  check_exact "and the login's name" "$(grep '^MONGO_APP_USERNAME=' "$ENV_FILE" | cut -d= -f2)" "pipeshub_app"
+  check "and Compose gets both from the shell" "$out" "APP=pipeshub_app:$app_pw"
+  [[ -n "$app_pw" && "$(sed "s/APP=pipeshub_app:$app_pw//" <<<"$out")" != *"$app_pw"* ]] && pass "without printing it" \
+    || fail "without printing it"
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""; MONGO_APP_PASSWORD=""; MONGO_APP_USERNAME=""
+  FLAG_STORE_USERS=false ensure_mongo_root_user >/dev/null 2>&1
+  check_exact "without --store-users the repair gives the app no login" "$(grep -c '^MONGO_APP_' "$ENV_FILE")" "0"
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1
