@@ -19,12 +19,16 @@ tools resolve as in an uninterrupted run.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import traceback
+from copy import copy
 from typing import TYPE_CHECKING, Any, cast
 
 from app.models.citation_source import is_live_record_id
+from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
-from harness_core.contracts import canonical_digest
+from harness_core.journal.bounds import CONTAINER_MAX_ITEMS, json_items
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.kernel.durable.driver import (
     _journal_usage,  # pyright: ignore[reportPrivateUsage]
@@ -36,6 +40,7 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
+    from app.harness.labels import LabelSource
     from harness_core.journal.types import JournalEvent
 
 EVENT = "x.pipeshub.citations.recorded"
@@ -48,13 +53,29 @@ TELEMETRY_EVENT = "x.pipeshub.telemetry.recorded"
 # One delta as journaled. Tool output fills it (a page's blocks, a tool's records), and a journal write over the content
 # store's 8 MiB is refused (WP-62); past this the newest blocks are not recorded, and cannot be cited after a resume.
 DELTA_MAX_BYTES = 4 * 1024 * 1024
+# What one delta may hold of the array items and object keys Node reads in a commit (``COMMIT_EVENTS_MAX_ITEMS``): the
+# rest is for the outcome and the run's ending, which may have to commit with it.
+DELTA_MAX_ITEMS = 60_000
+# What one field of a delta may hold: a place is left for the entry that says something is missing (``_LeftOut``).
+_FIELD_MAX_ITEMS = CONTAINER_MAX_ITEMS - 1
+# What a stub may hold of a delta's bounds: one over either (its attributes, say) keeps only who wrote it.
+_STUB_MAX_ITEMS = 1_000
+_STUB_MAX_BYTES = 64 * 1024
+# What indexing keeps on a block for itself and nothing reads after retrieval: a source file's unresolved references and
+# name tables (the code graph reads them from the stored record), a table row's second copy of its cells.
+_INDEXING_CODE_KEYS = ("pending_edges", "type_table", "macro_table")
+_INDEXING_ROW_KEY = "cell_details"
 # Dropped from in this order: the blocks first, then whole records (a record's blob holds the document's blocks) and
 # the citation refs, which nothing upstream bounds either.
 _BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "records", "refs")
+# Lists that hold ids, not content, cut last: nothing in the delta can stand in for what goes, so it is incomplete.
+_ID_FIELDS = ("knownRecordNames", "shortIds", "fetchSelectedRecords", "skillLabels", "knownRecordIds")
 # The fields a call's label and integrity are read from (``labels.citation_sources``, ``provenance.untrusted_in``).
 _SOURCE_FIELDS = frozenset({"toolRecords", "finalResults", "records"})
 # What a trimmed web record keeps: enough to say a web page was read.
 _WEB_STUB_KEYS = ("url", "sourceKind", "origin")
+# What says who wrote an entry (``provenance.source_label``).
+_WRITER_KEYS = ("connector", "connector_name", "connectorName", "sourceKind", "origin")
 # A trimmed record or block keeps what names it (ids, connector, kind, publication, attributes), not what it says.
 _CONTENT_KEYS = frozenset({"content", "block_containers", "blocks", "data", "text"})
 _STUB_VALUE_MAX_BYTES = 1024
@@ -70,6 +91,8 @@ TRIMMED_KEY = "trimmed"
 # The tool-state key that holds the trimmed entries a run restored or adopted, apart from the content the tools read,
 # so the run's later citation data (a child's export to its parent among it) names them too.
 STUBS_STATE_KEY = "citation_stubs"
+# What a ``CitationJournal`` holds besides its place in the state: a delta that fails puts only that place back.
+_NOT_COUNTED = frozenset({"_context", "_registry", "_log"})
 
 
 def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
@@ -95,13 +118,167 @@ def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
 
 
 def _entries(data: dict[str, Any], field: str) -> list[tuple[Any, Any]]:
-    """``(key, entry)`` of a list or dict field, newest first."""
+    """``(key, entry)`` of a list or dict field, newest first; but the newest ref, which always stays: a resumed run
+    numbers on from it, so no number is given twice."""
     items = data.get(field)
     if isinstance(items, dict):
         return [(k, items[k]) for k in reversed(items)]
     if isinstance(items, list):
-        return [(i, items[i]) for i in range(len(items) - 1, -1, -1)]
+        last = len(items) - (2 if field == "refs" else 1)
+        return [(i, items[i]) for i in range(last, -1, -1)]
     return []
+
+
+def _cut_down(field: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """``entry`` as its stub; one whose names alone are too many keeps only who wrote it, which reads as incomplete."""
+    from harness_core.contracts import canonical_json
+
+    stub = _web_stub(entry) if field == "webRecords" else _stub(entry)
+    if json_items(stub)[0] <= _STUB_MAX_ITEMS and len(canonical_json(stub)) <= _STUB_MAX_BYTES:
+        return stub
+    metadata = entry.get("metadata")
+    written = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else {}
+    return {**{k: v for k in _WRITER_KEYS if isinstance(v := written.get(k) or entry.get(k), str)}, TRIMMED_KEY: True}
+
+
+class _LeftOut:
+    """What the entries a bound drops leave in the delta, so that none goes unnoticed: the record id of each joins
+    ``knownRecordIds``; when it has none, the bare id is not the same source or that list is full, the delta says it is
+    incomplete (an entry that names nothing, which every reader of its sources takes as a source nobody can check)."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._data = data
+        self._seen = set(data.get("knownRecordIds") or ())
+        self._lost: dict[LabelSource, bool] = {}
+        self.incomplete = False
+
+    def note(self, entry: object) -> str | None:
+        """Accounts for the dropped ``entry``; the record id it added to ``knownRecordIds``, if it did."""
+        from app.harness.labels import classify_record
+
+        record_id = _named_id(entry)
+        if record_id is not None:
+            if record_id in self._seen:
+                return None
+            named = self._data.setdefault("knownRecordIds", [])
+            if len(named) < CONTAINER_MAX_ITEMS:
+                self._seen.add(record_id)
+                named.append(record_id)
+                return record_id
+        metadata = entry.get("metadata") if isinstance(entry, dict) else None
+        source = classify_record(metadata if isinstance(metadata, dict) else entry) if isinstance(entry, dict) else None
+        if source is None:
+            self.incomplete = True
+        elif source != "web":  # a web page names no record
+            self._lost[source] = self._lost.get(source, False) or bool(source.attributes)
+        return None
+
+    def mark(self) -> bool:
+        """Marks the delta when a source it dropped is named by nothing it kept; whether it added the mark."""
+        from app.harness.labels import citation_sources
+
+        if self._lost and not self.incomplete:
+            kept = {source: bool(source.attributes) for source in citation_sources({**self._data, "skillLabels": None}).sources}
+            self.incomplete = any(s not in kept or (attributed and not kept[s]) for s, attributed in self._lost.items())
+        mark = {TRIMMED_KEY: True}
+        if not self.incomplete or mark in (tools := self._data.setdefault("toolRecords", [])):
+            return False
+        tools.append(mark)
+        return True
+
+
+def _drop_while(
+    over: Callable[[], bool], data: dict[str, Any], fields: Sequence[str], drop: Callable[[str, Any, Any], None]
+) -> None:
+    """Drops the newest entries of ``fields`` while ``over``: first those a bare id can stand in for. The first entry
+    of each outside-written source stays."""
+    if not over():
+        return
+    keep = _first_outsiders(data)
+    for nameable in (True, False):
+        for field in fields:
+            for key, entry in _entries(data, field):
+                if not over():
+                    return
+                if id(entry) in keep or (nameable and field in _SOURCE_FIELDS and _named_id(entry) is None):
+                    continue
+                drop(field, key, entry)
+
+
+def _halve_ids(over: Callable[[], bool], data: dict[str, Any], left: _LeftOut) -> int:
+    """Cuts the lists of ids to their newer half while ``over``; how many went. The last short id stays,
+    as the newest ref does."""
+    cut = 0
+    for field in _ID_FIELDS:
+        while len(data.get(field) or ()) > (field == "shortIds") and over():
+            half = (len(data[field]) + 1) // 2
+            data[field] = data[field][half:]
+            left.incomplete = True
+            cut += half
+    return cut
+
+
+def _bound_items(data: dict[str, Any]) -> int:
+    """Trims ``data`` toward ``DELTA_MAX_ITEMS`` in place; how many entries it trimmed.
+
+    A record's blob holds nearly all of them, so whole records go down to their stub first, the largest first: the
+    blocks a search answered (``finalResults``) keep the text an answer cites. An entry with a longer array than Node
+    reads always goes down to its stub, and a field with more entries than that loses its newest. What is dropped is
+    accounted for (``_LeftOut``)."""
+    total, longest = json_items(data)
+    if total <= DELTA_MAX_ITEMS and longest <= _FIELD_MAX_ITEMS:
+        return 0
+    trimmed = 0
+    for field in _ID_FIELDS:
+        # The newest are kept: the names are in the order shown, and the last short id is where numbering goes on.
+        listed = data.get(field) or []
+        kept = [e for e in listed if json_items(e)[1] <= CONTAINER_MAX_ITEMS][-CONTAINER_MAX_ITEMS:]
+        if len(kept) < len(listed):
+            data[field] = kept
+            trimmed += len(listed) - len(kept)
+    left = _LeftOut(data)
+    left.incomplete = trimmed > 0
+
+    def drop(field: str, key: Any, entry: Any) -> None:  # noqa: ANN401 - a JSON value
+        nonlocal total, trimmed
+        del data[field][key]
+        total -= json_items(entry)[0] + 1
+        trimmed += 1
+        if field in _SOURCE_FIELDS and left.note(entry) is not None:
+            total += 1
+
+    for field in _BOUNDED_FIELDS:
+        _drop_while(lambda f=field: len(data.get(f) or ()) > _FIELD_MAX_ITEMS, data, (field,), drop)
+    total, _ = json_items(data)
+    most = DELTA_MAX_ITEMS - 4  # room for what ``mark`` adds, and the key of ``knownRecordIds``
+    entries: list[tuple[bool, int, bool, str, Any, Any]] = []
+    for field in ("records", "toolRecords", "webRecords", "finalResults"):
+        for key, entry in _entries(data, field):
+            items, longest = json_items(entry)
+            fits = longest <= CONTAINER_MAX_ITEMS
+            if isinstance(entry, dict):
+                entries.append((field not in ("records", "toolRecords"), -items, fits, field, key, entry))
+            elif not fits:
+                drop(field, key, entry)
+    for _, items, fits, field, key, entry in sorted(entries, key=lambda e: e[:2]):
+        if fits and total <= most:
+            continue
+        stub = _cut_down(field, entry)
+        saved = -items - json_items(stub)[0]
+        if saved > 0:
+            data[field][key] = stub
+            total -= saved
+            trimmed += 1
+    fields = ("webLinks", "refs", "webRecords", "toolRecords", "records", "finalResults")
+    _drop_while(lambda: total > most, data, fields, drop)
+    if total > most:
+        trimmed += _halve_ids(lambda: json_items(data)[0] > most, data, left)
+    left.mark()
+    return trimmed
+
+
+def _web_stub(entry: dict[str, Any]) -> dict[str, Any]:
+    return {**{k: entry[k] for k in _WEB_STUB_KEYS if k in entry}, TRIMMED_KEY: True}
 
 
 def _named_id(entry: object) -> str | None:
@@ -117,7 +294,8 @@ def _named_id(entry: object) -> str | None:
         return None
     record_id = next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
     # Only where the bare id names the same source: a publication, attributes or another kind would be lost.
-    return record_id if record_id is not None and classify_record({"id": record_id}) == source else None
+    same = record_id is not None and not source.attributes and classify_record({"id": record_id}) == source
+    return record_id if same else None
 
 
 def _first_outsiders(data: dict[str, Any]) -> set[int]:
@@ -125,7 +303,7 @@ def _first_outsiders(data: dict[str, Any]) -> set[int]:
     from app.harness.knowledge.provenance import source_label
 
     seen: set[str] = set()
-    first: set[int] = set()
+    first: set[int] = {id(entry) for entry in (data.get("webRecords") or [])[:1]}
     for field in ("records", "toolRecords", "finalResults"):
         items = data.get(field)
         for entry in items.values() if isinstance(items, dict) else items if isinstance(items, list) else ():
@@ -141,20 +319,28 @@ def _first_outsiders(data: dict[str, Any]) -> set[int]:
     return first
 
 
+def _size(value: object) -> int:
+    """The bytes ``value`` takes in the journal, near enough for a bound: a float may be written a few characters longer
+    or shorter. ``canonical_json`` is ten times slower, and a delta can hold a large file."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
 def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
     """Trims ``data`` toward ``DELTA_MAX_BYTES`` in place; ``(entries trimmed, bytes before, bytes after)``.
 
     In turn, while it is over: web records go down to their address; records, blocks and tool records go down to a
     stub that names them as the whole entry did (``_stub``); the newest web links and refs go. Only if the stubs
-    still do not fit, the newest stubs go too, each leaving its record id in ``knownRecordIds``; a stub no bare id
-    can stand in for (``_named_id``), and the first stub of each outside-written source, stay.
+    still do not fit, the newest stubs go too (``_drop_while``), then ids, each accounted for (``_LeftOut``).
     """
     from harness_core.contracts import canonical_json
 
-    before = size = len(canonical_json(data))
+    before = size = _size(data)
     if size <= DELTA_MAX_BYTES:
+        _ = canonical_json(data)  # what the journal cannot hold fails here, not in the commit
         return 0, before, size
     trimmed = 0
+    left = _LeftOut(data)
+    most = DELTA_MAX_BYTES - 64  # room for what ``mark`` adds
 
     def swap(field: str, key: Any, stub: Any, saved: int) -> None:  # noqa: ANN401 - a JSON value
         nonlocal size, trimmed
@@ -166,45 +352,33 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
         nonlocal size, trimmed
         items = data[field]
         del items[key]
-        size -= len(canonical_json(entry)) + (len(canonical_json(key)) + 1 if isinstance(items, dict) else 0)
+        size -= _size(entry) + (_size(key) + 1 if isinstance(items, dict) else 0)
         size -= 1 if items else 0  # the comma that went with it
         trimmed += 1
+        first = "knownRecordIds" not in data
+        if field in _SOURCE_FIELDS and (record_id := left.note(entry)) is not None:
+            named = data["knownRecordIds"]
+            size += _size(record_id) + (1 if len(named) > 1 else 0) + (len(',"knownRecordIds":[]') if first else 0)
 
     for field in _BOUNDED_FIELDS:
         for key, entry in _entries(data, field):
-            if size <= DELTA_MAX_BYTES:
+            if size <= most:
                 break
             if field == "webRecords" or field in _SOURCE_FIELDS:
                 if isinstance(entry, dict) and not entry.get(TRIMMED_KEY):
-                    stub = (
-                        {**{k: entry[k] for k in _WEB_STUB_KEYS if k in entry}, TRIMMED_KEY: True}
-                        if field == "webRecords"
-                        else _stub(entry)
-                    )
-                    saved = len(canonical_json(entry)) - len(canonical_json(stub))
+                    stub = _cut_down(field, entry)
+                    saved = _size(entry) - _size(stub)
                     if saved > 0:
                         swap(field, key, stub, saved)
             else:
                 drop(field, key, entry)
-    if size > DELTA_MAX_BYTES:
-        keep = _first_outsiders(data)
-        known = data.get("knownRecordIds")
-        named = list(known) if isinstance(known, list) else []
-        seen = set(named)
-        for field in ("toolRecords", "finalResults", "records"):
-            for key, entry in _entries(data, field):
-                if size <= DELTA_MAX_BYTES:
-                    break
-                record_id = _named_id(entry)
-                if record_id is None or id(entry) in keep:
-                    continue
-                drop(field, key, entry)
-                if record_id not in seen:
-                    seen.add(record_id)
-                    named.append(record_id)
-                    size += len(canonical_json(record_id)) + (1 if len(named) > 1 else len('"knownRecordIds":[],'))
-        if len(named) > (len(known) if isinstance(known, list) else 0):
-            data["knownRecordIds"] = named
+    _drop_while(lambda: size > most, data, ("webRecords", "toolRecords", "finalResults", "records"), drop)
+    if size > most:
+        trimmed += _halve_ids(lambda: _size(data) > most, data, left)
+        size = _size(data)
+    if left.mark():
+        size = _size(data)
+    _ = canonical_json(data)
     return trimmed, before, size
 
 
@@ -268,7 +442,16 @@ def _any_id(entry: dict[str, Any]) -> str | None:
 
 
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
-    """``data`` held to ``DELTA_MAX_BYTES`` in place (``_bound``), logged with its size after whenever it was over."""
+    """``data`` held to ``DELTA_MAX_ITEMS`` and ``DELTA_MAX_BYTES`` in place, logged whenever it was over."""
+    trimmed_items = _bound_items(data)
+    if trimmed_items:
+        log.warning(
+            "citations.delta_items_bounded",
+            callId=call_id,
+            trimmed=trimmed_items,
+            maxItems=DELTA_MAX_ITEMS,
+            itemsAfter=json_items(data)[0],
+        )
     trimmed, before, after = _bound(data)
     if before > DELTA_MAX_BYTES:
         log.warning(
@@ -286,6 +469,47 @@ def _plain(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of tool state
     return json.loads(json.dumps(value, default=str))
 
 
+def _plain_record(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of a record
+    """``_plain`` without what its blocks carry for indexing alone, which can be most of a large file's record."""
+    record = _plain(value)
+    containers = record.get("block_containers") if isinstance(record, dict) else None
+    if not isinstance(containers, dict):
+        return record
+    for bucket in ("blocks", "block_groups"):
+        blocks = containers.get(bucket)
+        for block in blocks if isinstance(blocks, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if isinstance(code := block.get("code_metadata"), dict):
+                for key in _INDEXING_CODE_KEYS:
+                    code.pop(key, None)
+            if isinstance(row := block.get("data"), dict):
+                row.pop(_INDEXING_ROW_KEY, None)
+    return record
+
+
+def _digest(plain: object) -> str:
+    """Tells two copies of a record apart within this process; not the contract's digest, which is ten times slower."""
+    return hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+
+
+def _mark(record: object) -> tuple[Any, ...] | None:
+    """What changes when ``record`` does, without reading its text again: its fields, and which blocks it holds. Every
+    call looks at every record the run has read. The tools change a record's fields and swap its blocks, never what is
+    inside one. ``None`` for what has no such mark: it is copied every time."""
+    if not isinstance(record, dict):
+        return None
+    fields = dict(record)
+    blocks: list[tuple[Any, ...]] = []
+    if isinstance(containers := fields.get("block_containers"), dict):
+        fields["block_containers"] = rest = dict(containers)
+        blocks.extend((key, *rest.pop(key)) for key in ("blocks", "block_groups") if isinstance(rest.get(key), list))
+    try:
+        return (json.dumps(fields, default=str), *blocks)
+    except Exception:  # an object's own text may raise anything; its copy says what is wrong with it
+        return None
+
+
 class CitationJournal:
     """The run's citation state: what to journal after a call, and its restore."""
 
@@ -295,16 +519,21 @@ class CitationJournal:
         *,
         registry: Any = None,  # noqa: ANN401 - the run's ToolRegistry
         log: HarnessLog | None = None,
+        names_reader: bool = False,
     ) -> None:
+        """``names_reader``: the claim's journal accepts ``asAgent`` (``AGENT_READS``), whose records these are."""
         self._context = context
+        self._names_reader = names_reader
         self._registry = registry
         self._log = log or HarnessLog.named("app.harness.citations")
         self._refs = 0
         self._shorts = 0
         self._records: dict[str, str] = {}
+        self._marks: dict[str, tuple[Any, ...] | None] = {}
         self._blocks = 0
         self._tool_records = 0
         self._known: set[str] = set()
+        self._named: set[str] = set()
         self._web = 0
         self._web_links = 0
         self._names: list[tuple[str, str]] = []
@@ -328,8 +557,31 @@ class CitationJournal:
     # ---- recording ----
 
     def delta(self, call_id: str | None = None) -> dict[str, JsonValue] | None:
-        """What changed since the last delta, held to ``DELTA_MAX_BYTES``; ``None`` when nothing did."""
-        return self._delta(call_id, bounded=True)
+        """What changed since the last delta, held to its bounds (``bound_delta``); ``None`` when nothing did.
+
+        One that cannot be built names a source nobody can check, so the run's label and the sources its answer read
+        are incomplete rather than empty; what it would have carried goes with the next delta that can be built."""
+        before = {name: copy(value) for name, value in vars(self).items() if name not in _NOT_COUNTED}
+        try:
+            return self._delta(call_id, bounded=True)
+        except Exception as exc:
+            vars(self).update(before)
+            at = traceback.extract_tb(exc.__traceback__)[-1]
+            self._log.warning(
+                "citations.delta_failed", callId=call_id, errorType=type(exc).__name__, at=f"{at.name}:{at.lineno}",
+            )
+            unnamed: dict[str, JsonValue] = {"toolRecords": [{TRIMMED_KEY: True}], **self._last_numbers()}
+            return unnamed if call_id is None else {**unnamed, "callId": call_id}
+
+    def _last_numbers(self) -> dict[str, JsonValue]:
+        """The newest ref and short id not saved yet: the model was shown them, so a resumed run numbers on from them."""
+        last: dict[str, JsonValue] = {}
+        mapper, shortener = self._state.get("citation_ref_mapper"), self._state.get("record_id_shortener")
+        if mapper is not None and len(refs := list(mapper.url_to_ref.items())) > self._refs:
+            last["refs"] = [{"url": refs[-1][0], "ref": refs[-1][1]}]
+        if shortener is not None and len(ids := shortener.entries()) > self._shorts:
+            last["shortIds"] = [{"full": ids[-1][0], "short": ids[-1][1]}]
+        return last
 
     def cited(self, narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]]) -> dict[str, JsonValue] | None:
         """The state since the last delta narrowed by ``narrow`` to what an answer cites, then bounded: narrowing comes
@@ -363,9 +615,13 @@ class CitationJournal:
             records = {**stubs["records"], **(records if isinstance(records, dict) else {})}
         if isinstance(records, dict) and records:
             changed: dict[str, Any] = {}
+            marks, self._marks = self._marks, {}
             for vrid, record in records.items():
-                plain = _plain(record)
-                digest = canonical_digest(plain)
+                mark = self._marks[str(vrid)] = _mark(record)
+                if mark is not None and mark == marks.get(str(vrid)):
+                    continue
+                plain = _plain_record(record)
+                digest = _digest(plain)
                 if self._records.get(str(vrid)) != digest:
                     self._records[str(vrid)] = digest
                     changed[str(vrid)] = plain
@@ -379,7 +635,8 @@ class CitationJournal:
             items = state.get(key)
             seen = getattr(self, attr)
             if isinstance(items, list) and len(items) > seen:
-                data[field] = [_plain(item) for item in items[seen:]]
+                plain_item = _plain_record if key == "tool_records" else _plain
+                data[field] = [plain_item(item) for item in items[seen:]]
                 setattr(self, attr, len(items))
         for field in ("finalResults", "toolRecords", "webRecords"):
             items = stubs.get(field)
@@ -396,9 +653,22 @@ class CitationJournal:
         if isinstance(known, set) and known - self._known:
             data["knownRecordIds"] = sorted(str(k) for k in known - self._known)
             self._known |= {str(k) for k in known}
+        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+
+        named = state.get(NAMED_STATE_KEY)
+        if isinstance(named, set) and named - self._named:
+            # What a listing named by name alone (folders, record groups, apps), for the run's label: today's ledger
+            # names them too (``note_named``). The access check reads a container's id as it reads a record's.
+            # shortcut: a resumed run restores them as surfaced record ids, so its fetch may be asked for one (the
+            # reader's access check still decides); give them their own field when the event's contract next changes.
+            fresh = {str(k) for k in named} - self._named
+            data["knownRecordIds"] = sorted({*cast("list[str]", data.get("knownRecordIds") or []), *fresh})
+            self._named |= fresh
         self._request_state_delta(state, data)
         if not data:
             return None
+        if self._names_reader and read_as_agent(state):
+            data["asAgent"] = True
         if call_id is not None:
             data["callId"] = call_id
         if bounded:
@@ -406,7 +676,7 @@ class CitationJournal:
         self._log.debug(
             "citations.recorded",
             callId=call_id,
-            **{field: len(value) for field, value in data.items() if field != "callId"},
+            **{field: len(value) for field, value in data.items() if field not in ("callId", "asAgent")},
         )
         return cast("dict[str, JsonValue]", data)
 

@@ -1,3 +1,5 @@
+import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
+import { withMemoryParts } from '../../agent-harness/application/memory-parts/part-erasure';
 import { createInboxStore } from '../../../libs/repositories/agent-harness/inbox';
 import {
   INBOX_ERASER,
@@ -32,6 +34,8 @@ import { OrgController } from '../controller/org.controller';
 import { UserController } from '../controller/users.controller';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import type { ICacheService } from '../../../libs/services/cache/cacheService.interface';
+import { getSharedRedisService } from '../../../libs/services/redis.service';
 import { createModelAccountVault } from '../../agent-harness/adapters/configuration/model-account-vault';
 import { createScheduleStore } from '../../../libs/repositories/agent-harness/schedules';
 import {
@@ -116,6 +120,13 @@ export class UserManagerContainer {
         .bind<AuthService>('AuthService')
         .toDynamicValue(() => authService);
 
+      // The auth container's shared client, for the per-address limit on email changes. It is that container's to close.
+      container
+        .bind<ICacheService>('RedisService')
+        .toDynamicValue(() =>
+          getSharedRedisService(appConfig.redis, container.get('Logger')),
+        );
+
       const configurationService = new ConfigurationManagerService();
       container
         .bind<ConfigurationManagerService>('ConfigurationManagerService')
@@ -181,7 +192,11 @@ export class UserManagerContainer {
         .bind<ScheduleEraser>(SCHEDULE_ERASER)
         .toConstantValue(schedules);
       // And their governed memories (P7.3): deleteMany on a missing collection is a no-op.
-      const memories = createMemoryStore();
+      // ...with the parts layer's rows of their words (MEM-V2 V1.1).
+      const memories = withMemoryParts(
+        createMemoryStore(),
+        createPartRegistry(),
+      );
       container.bind<MemoryEraser>(MEMORY_ERASER).toConstantValue(memories);
       // Stores this build does not know of, if a binding before this container's adds one; none here.
       const extension = container.isBound(DATA_ERASER_EXTENSION)

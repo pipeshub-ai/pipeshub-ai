@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+
+import pytest
 
 from app.harness.citations import EVENT, CitationJournal
 from app.utils.chat_helpers import CitationRefMapper, RecordIdShortener
 from harness_core.journal import JournalEvent
 
 if TYPE_CHECKING:
-    import pytest
+    from collections.abc import Callable
 
 
 def _context(state: dict[str, Any] | None = None) -> Any:  # noqa: ANN401
@@ -51,6 +53,34 @@ def test_ct1_deltas_carry_only_what_changed() -> None:
         "refs": [{"url": "https://x/2", "ref": "ref2"}],
         "records": {"vr-1": {"id": "rec-1", "full": True}},
     }
+
+
+def test_ct1_containers_a_listing_named_ride_the_surfaced_ids_once() -> None:
+    """Folders, record groups and apps a listing named by name alone (``note_named``) are journaled with the call's
+    surfaced ids, so the run's label names them; a later call that names them again adds nothing."""
+    from app.modules.agents.privacy.ledger import note_named
+
+    state: dict[str, Any] = {"known_record_ids": {"rec-1"}}
+    journal = CitationJournal(_context(state))
+    note_named(state, records=["rec-2"], nodes=["folder-1", "app-1", ""])
+    assert journal.delta("c1") == {"callId": "c1", "knownRecordIds": ["app-1", "folder-1", "rec-1", "rec-2"]}
+    note_named(state, nodes=["folder-1"])
+    assert journal.delta("c2") is None
+    note_named(None, nodes=["folder-2"])
+    assert journal.delta("c3") is None
+
+
+def test_a_delta_says_its_records_were_read_as_a_service_agent() -> None:
+    def delta(state: dict[str, Any], *, names_reader: bool = True) -> dict[str, Any] | None:
+        journal = CitationJournal(_context({"known_record_ids": {"rec-1"}, "user_id": "asker", **state}), names_reader=names_reader)
+        return journal.delta("c1")
+
+    service = {"service_agent": True, "knowledge_user_id": "agent-account"}
+    assert delta(service) == {"callId": "c1", "knownRecordIds": ["rec-1"], "asAgent": True}
+    # A server that does not know the field, the person's own reads, and an agent that reads as the person asking.
+    assert "asAgent" not in (delta(service, names_reader=False) or {})
+    assert "asAgent" not in (delta({"knowledge_user_id": "agent-account"}) or {})
+    assert "asAgent" not in (delta({**service, "knowledge_user_id": "asker"}) or {})
 
 
 async def test_ct2_a_restore_keeps_numbers_short_ids_and_logs_the_rebuild(
@@ -112,7 +142,10 @@ async def test_ct4_a_resumed_attempt_counts_only_the_nudges_the_run_journaled() 
     """A continued turn is not a nudge: the gate's budget comes from the journaled nudge texts."""
     import hashlib
 
-    from app.agents.agent_loop.hooks.completion_gate import _EMPTY_RESPONSE_NUDGE
+    from app.agents.agent_loop.hooks.completion_gate import (
+        _EMPTY_RESPONSE_NUDGE,
+        _PROMISE_NUDGE,
+    )
 
     def message(seq: int, text: str) -> JournalEvent:
         digest = f"sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
@@ -121,5 +154,77 @@ async def test_ct4_a_resumed_attempt_counts_only_the_nudges_the_run_journaled() 
         )
 
     context = SimpleNamespace(tool_state={}, root_agent_spec=None, completion_gate_nudges=0)
-    await CitationJournal(context).restore([message(3, _EMPTY_RESPONSE_NUDGE), message(4, "a deadline note")])
-    assert context.completion_gate_nudges == 1
+    await CitationJournal(context).restore(
+        [message(3, _EMPTY_RESPONSE_NUDGE), message(4, "a deadline note"), message(5, _PROMISE_NUDGE)]
+    )
+    assert context.completion_gate_nudges == 2
+
+
+def _file(name: str, rows: int = 3) -> dict[str, Any]:
+    blocks = [{"index": i, "type": "text", "data": f"{name} row {i}"} for i in range(rows)]
+    return {"id": name, "record_name": name, "block_containers": {"blocks": blocks, "block_groups": []}}
+
+
+async def test_a_record_already_saved_is_not_copied_again_with_every_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every call looks at every record the run has read: copying each one again held up the whole service."""
+    import app.harness.citations as module
+
+    copies: list[str] = []
+    plain = module._plain_record
+    monkeypatch.setattr(module, "_plain_record", lambda value: copies.append(value["id"]) or plain(value))
+    records = {f"v{i}": _file(f"rec-{i}") for i in range(20)}
+    records["large"] = _file("rec-large", rows=6000)
+    state: dict[str, Any] = {"virtual_record_id_to_result": dict(records)}
+    journal = CitationJournal(_context(state))
+    first = journal.delta("c0")
+    assert first is not None and len(cast("dict[str, Any]", first["records"])) == 21
+    for call in range(1, 50):
+        # As a search does: a new map with the old records in it, and one more.
+        state["virtual_record_id_to_result"] = {**state["virtual_record_id_to_result"], f"n{call}": _file(f"new-{call}")}
+        delta = journal.delta(f"c{call}")
+        assert delta is not None and list(cast("dict[str, Any]", delta["records"])) == [f"n{call}"]
+    assert len(copies) == len(set(copies)) == 21 + 49
+
+    # A run resumed elsewhere has them saved already.
+    resumed: dict[str, Any] = {}
+    again = CitationJournal(_context(resumed))
+    await again.restore([_event(1, first)])
+    copies.clear()
+    assert again.delta("c") is None
+    assert copies == []
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r.update(context_metadata="Shared with you"),
+    lambda r: r.pop("record_name"),
+    lambda r: r["block_containers"]["blocks"].append({"index": 3, "type": "text", "data": "more"}),
+    lambda r: r["block_containers"]["blocks"].__setitem__(1, {"index": 1, "type": "text", "data": "other"}),
+    lambda r: r.update(block_containers={"blocks": [], "block_groups": [{"index": 0}]}),
+])
+def test_a_record_changed_after_it_was_saved_is_saved_again(change: Callable[[dict[str, Any]], object]) -> None:
+    record = _file("rec-1")
+    journal = CitationJournal(_context({"virtual_record_id_to_result": {"v1": record}}))
+    assert journal.delta("c1") is not None
+    change(record)
+    delta = journal.delta("c2")
+    assert delta is not None and delta["records"] == {"v1": record}
+    assert journal.delta("c3") is None
+
+
+def test_a_record_read_again_unchanged_is_not_saved_again() -> None:
+    state: dict[str, Any] = {"virtual_record_id_to_result": {"v1": _file("rec-1")}}
+    journal = CitationJournal(_context(state))
+    assert journal.delta("c1") is not None
+    state["virtual_record_id_to_result"] = {"v1": _file("rec-1")}
+    assert journal.delta("c2") is None
+
+
+def test_a_fresh_journal_on_the_same_state_names_every_record_again() -> None:
+    """A request's label and a file's sources are asked of a journal of their own, whatever another one has saved."""
+    state: dict[str, Any] = {"virtual_record_id_to_result": {"v1": _file("rec-1"), "v2": _file("rec-2")}}
+    journal = CitationJournal(_context(state))
+    saved = journal.delta("c1")
+    assert journal.delta("c2") is None
+    assert saved is not None
+    for _ in range(2):
+        assert CitationJournal(_context(state)).delta() == {"records": saved["records"]}

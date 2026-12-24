@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { installMemoryStorage, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
 import { en } from '@/lib/__tests__/test-i18n';
-import type { CitationApiResponse } from '@/chat/types';
+import type { CitationApiResponse, SearchResultItem } from '@/chat/types';
 import type { CitationData, CitationMaps, StreamingCitationData } from '../types';
 
 installMemoryStorage();
@@ -33,6 +33,7 @@ const {
   getCitationCopyHref,
 } = await import('../utils');
 const { useCitationActions } = await import('../use-citation-actions');
+const { searchResultToCitationData } = await import('../../../../search-results/search-result-to-citation');
 
 const KB = '/api/v1/knowledgeBase';
 
@@ -144,6 +145,16 @@ describe('clicking a citation', () => {
       expect(api.sent).toHaveLength(0);
     });
 
+    it.each(['javascript:alert(1)', 'data:text/html,x', 'https://user:pw@example.com/'])(
+      'opens nothing for a connector link that is not a plain web address (%s)',
+      async (webUrl) => {
+        await actions().onOpenInCollection(citation({ origin: 'CONNECTOR', webUrl }));
+        fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'CONNECTOR', webUrl } } } });
+        await actions().onOpenInCollection(citation());
+        expect(openWindow).not.toHaveBeenCalled();
+      },
+    );
+
     it('opens an uploaded file in its collection', async () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'UPLOAD' }, knowledgeBase: { id: 'kb 1' } } } });
       await actions().onOpenInCollection(citation({ origin: 'UPLOAD' }));
@@ -154,6 +165,18 @@ describe('clicking a citation', () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'CONNECTOR', webUrl: 'https://jira.example/1' } } } });
       await actions().onOpenInCollection(citation());
       expect(openWindow).toHaveBeenCalledWith('https://jira.example/1', '_blank', 'noopener,noreferrer');
+      expect(push).not.toHaveBeenCalled();
+    });
+
+    it('does not open a source link the record hides', async () => {
+      fakeApi({
+        [`GET ${KB}/record/r1`]: {
+          status: 200,
+          data: { record: { origin: 'CONNECTOR', webUrl: 'https://console.example/bucket/r1.pdf', hideWeburl: true } },
+        },
+      });
+      await actions().onOpenInCollection(citation());
+      expect(openWindow).not.toHaveBeenCalled();
       expect(push).not.toHaveBeenCalled();
     });
 
@@ -197,6 +220,25 @@ describe('clicking a citation', () => {
       });
       expect(preview()?.citations?.map((c) => c.id)).toEqual(['c1', 'c3']);
       expect(api.sent.find((r) => r.url.includes('/stream/'))?.config.params).toEqual({ textLayer: 'true' }); // the viewer asks for the OCR text layer; the server sends the original when there is none
+    });
+
+    it('opens a search result at its page with its text to highlight', async () => {
+      fakeApi({
+        [`GET ${KB}/record/r1`]: { status: 200, data: { record: { mimeType: 'application/pdf', recordName: 'Q3 report.pdf', previewRenderable: true } } },
+        [`GET ${KB}/stream/record/r1`]: { status: 200, data: new Blob(['%PDF'], { type: 'application/pdf' }) },
+      });
+      const hit = searchResultToCitationData({
+        score: 0.9,
+        citationType: 'vectordb|document',
+        content: 'Revenue grew 12%.',
+        block_index: 7,
+        metadata: { recordId: 'r1', recordName: 'Q3 report.pdf', mimeType: 'application/pdf', extension: 'pdf', pageNum: [9] },
+      } as unknown as SearchResultItem);
+
+      await actions().onPreview(hit);
+
+      expect(preview()).toMatchObject({ initialPage: 9, initialCitationId: hit.citationId });
+      expect(preview()?.citations).toMatchObject([{ id: hit.citationId, content: 'Revenue grew 12%.', pageNumbers: [9] }]);
     });
 
     it('asks for a PDF conversion of a slide deck', async () => {
@@ -265,11 +307,38 @@ describe('clicking a citation', () => {
         expect(api.count(`GET ${KB}/record/r1`)).toBe(2);
       });
 
-      it('a citation without type fields never guesses', async () => {
+      it('a citation without type fields on the record shown only moves the anchor', async () => {
+        // The shown variant came from the record's own details, which an untyped citation would load again.
         const api = fakeApi(pdfRoutes());
-        await actions().onPreview(citation({ citationId: 'c1' }), maps);
-        await actions().onPreview(citation({ citationId: 'c3', mimeType: '', extension: '' }), maps);
-        expect(api.count(`GET ${KB}/record/r1`)).toBe(2);
+        await actions().onPreview(citation({ citationId: 'c1', pageNum: [4] }), maps);
+        const shown = preview()!;
+        await actions().onPreview(citation({ citationId: 'c3', pageNum: [9], mimeType: '', extension: '' }), maps);
+        expect(api.count(`GET ${KB}/record/r1`)).toBe(1);
+        expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1);
+        expect(preview()?.url).toBe(shown.url);
+        expect(preview()).toMatchObject({ initialCitationId: 'c3', initialPage: 9, jumpSeq: (shown.jumpSeq ?? 0) + 1 });
+      });
+
+      it('a citation without type fields never guesses while nothing has fixed the type yet', async () => {
+        // An untyped first open still loading has no variant on screen to reuse.
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const api = fakeApi(
+          pdfRoutes(async () => {
+            await gate;
+            return { status: 200, data: new Blob(['%PDF'], { type: 'application/pdf' }), headers: { etag: '"v1"' } };
+          }),
+        );
+        const untyped = { mimeType: '', extension: '' };
+        const first = actions().onPreview(citation({ citationId: 'c1', ...untyped }), maps);
+        await vi.waitFor(() => expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1));
+        expect(preview()).toMatchObject({ isLoading: true, variant: undefined });
+
+        const second = actions().onPreview(citation({ citationId: 'c3', pageNum: [9], ...untyped }), maps);
+        await vi.waitFor(() => expect(api.count(`GET ${KB}/record/r1`)).toBe(2));
+        release();
+        await Promise.all([first, second]);
+        expect(preview()).toMatchObject({ isLoading: false, initialCitationId: 'c3', initialPage: 9 });
       });
 
       it('a chip while loading re-targets and the load lands on the last target', async () => {

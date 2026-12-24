@@ -78,6 +78,7 @@ from app.agent_loop_lib.sandbox.coding.validation import (
     validate_package_spec,
 )
 from app.core.org_context import spawn_in_request
+from app.utils.error_class import error_text
 from app.utils.private_dirs import ensure_private_dir
 
 """`DockerCodingSandbox`: a `CodingSandboxBackend` implementation that runs
@@ -202,6 +203,18 @@ _PIP_INSTALL_SCRIPT = (
     'need=$(python3 -c "$filter" "$@") || exit $?; '
     '[ -z "$need" ] && exit 0; '
     'pip install --quiet --no-cache-dir --target /deps --index-url "$index" $need'
+)
+
+# `sh -c SCRIPT IMAGE_MODULES REGISTRY AUTH SPEC...`: /node_modules sits ahead of the image's tree on NODE_PATH and
+# its install ignores the image's lock and overrides, so a reinstalled exceljs loaded glob 7.2.3 where the image
+# ships 14. A bare name the image's tree has is left out, as pip's filter does; a spec with a version still installs.
+_NPM_INSTALL_SCRIPT = (
+    'set -f; image="$0"; registry="$1"; auth="$2"; shift 2; need=; '
+    'for spec in "$@"; do '
+    'case "${spec#@}" in *@*) ;; *) [ -n "$image" ] && [ -f "$image/$spec/package.json" ] && continue ;; esac; '
+    'need="$need $spec"; done; '
+    '[ -z "$need" ] && exit 0; '
+    'mkdir -p /install && npm install --prefix /install --no-save --loglevel=error --registry="$registry" $auth $need'
 )
 
 _NETWORK_UNAVAILABLE_NOTE = (
@@ -574,7 +587,7 @@ class _DiskWatch:
                 except Exception as exc:
                     if _container_already_stopped(exc):
                         return
-                    logger.debug("stopping %.12s for the disk watch failed: %s", self._id, exc)
+                    logger.debug("stopping %.12s for the disk watch failed: %s", self._id, error_text(exc))
             if self._stop.wait(_DISK_WATCH_INTERVAL_S):
                 return
 
@@ -715,13 +728,13 @@ def create_bounded_container(client: Any, **kwargs: Any) -> Any:
                     if level == 0:
                         logger.info(
                             "sandbox container log rotation options were refused (%s); using the "
-                            "%r log driver with its own rotation", exc, _LOG_DRIVER,
+                            "%r log driver with its own rotation", error_text(exc), _LOG_DRIVER,
                         )
                     else:
                         logger.warning(
                             "the %r log driver was refused for sandbox containers (%s); their "
                             "output goes to the daemon's default log driver, which may not "
-                            "rotate", _LOG_DRIVER, exc,
+                            "rotate", _LOG_DRIVER, error_text(exc),
                         )
 
 
@@ -796,7 +809,8 @@ class DockerCodingSandbox(CodingSandboxBackend):
         self._image_node_modules = image_node_modules
         self._egress_allow_cidrs = parse_cidrs(egress_allow_cidrs)
         self._sandbox_user = sandbox_user
-        self._installed: dict[str, set[str]] = {"typescript": set(), "python": set()}
+        # Per language: package key -> the spec last installed for it.
+        self._installed: dict[str, dict[str, str]] = {"typescript": {}, "python": {}}
         self._reflection = ReflectionEngine(
             memory_limit_mb=memory_limit_mb, process_limit=pids_limit,
         )
@@ -931,7 +945,7 @@ class DockerCodingSandbox(CodingSandboxBackend):
             egress_network = await self._prepare_container(network=network_enabled)
         except EgressNetworkUnsafe as exc:
             # The run goes offline; an install on that network still refuses.
-            logger.error("%s", exc)
+            logger.error("%s", error_text(exc))
             egress_network = None
         try:
             outcome = await self._run_in_container(
@@ -1053,7 +1067,11 @@ class DockerCodingSandbox(CodingSandboxBackend):
                 return InstallResult(success=False, stderr=f"package {name!r} is denylisted")
             if self._allowlist is not None and not matches_package_set(name, self._allowlist, language):
                 return InstallResult(success=False, stderr=f"package {name!r} is not in the configured allowlist")
-            if canonical_package_key(name, language) not in self._installed[language]:
+            # A bare name is met by any earlier install of the package; a pin only by that same pin, since a
+            # bare name the image had was skipped without installing and a later pin replaces an earlier one.
+            name_key, spec_key = canonical_package_key(name, language), canonical_package_key(spec, language)
+            last = self._installed[language].get(name_key)
+            if last is None or spec_key not in (last, name_key):
                 to_install.append(spec)
 
         if not to_install:
@@ -1072,7 +1090,12 @@ class DockerCodingSandbox(CodingSandboxBackend):
 
         if success:
             for spec in to_install:
-                self._installed[language].add(canonical_package_key(package_name(spec, language), language))
+                name_key, spec_key = canonical_package_key(package_name(spec, language), language), canonical_package_key(spec, language)
+                if spec_key == name_key:
+                    # A bare name next to a pin of the same package in one batch does not replace the pin's record.
+                    self._installed[language].setdefault(name_key, spec_key)
+                else:
+                    self._installed[language][name_key] = spec_key
         return InstallResult(
             success=success,
             installed=[package_name(s, language) for s in to_install] if success else [],
@@ -1327,7 +1350,7 @@ class DockerCodingSandbox(CodingSandboxBackend):
                         logger.error("egress network %s has no readable IPv4 subnet", egress_network)
                 except EgressNetworkUnsafe as exc:
                     # The run goes offline; an install on that network still refuses.
-                    logger.error("%s", exc)
+                    logger.error("%s", error_text(exc))
             if not egress_cidrs:
                 network_enabled, egress_network = False, None
                 network_note = _NETWORK_UNAVAILABLE_NOTE
@@ -1397,13 +1420,8 @@ class DockerCodingSandbox(CodingSandboxBackend):
             index = proxied.pip_url() if proxied is not None else self._pip.url
             cmd = ["sh", "-c", _PIP_INSTALL_SCRIPT, _PIP_ALREADY_INSTALLED, index, *to_install]
             return (proxied.command(cmd) if proxied else cmd), "/deps", self._deps_python_dir
-        auth = f"{proxied.npm_auth_flag()} " if proxied is not None else ""
-        cmd = [
-            "sh", "-c",
-            "mkdir -p /install && npm install --prefix /install --no-save "
-            f"--loglevel=error --registry={self._npm.url} {auth}"
-            + _shell_words(to_install),
-        ]
+        auth = proxied.npm_auth_flag() if proxied is not None else ""
+        cmd = ["sh", "-c", _NPM_INSTALL_SCRIPT, self._image_node_modules or "", self._npm.url, auth, *to_install]
         return (proxied.command(cmd) if proxied else cmd), "/install/node_modules", self._deps_node_dir
 
     def _has_deps(self) -> tuple[bool, bool]:
@@ -1849,13 +1867,6 @@ def _merge_tree(src: str, dst: str) -> None:
             os.replace(os.path.join(dirpath, name), target)
 
 
-def _shell_words(specs: list[str]) -> str:
-    """Package specs as literal ``sh`` words: a version range like
-    ``numpy>=1.26`` would otherwise be read as a redirection, and an npm
-    ``lodash@4.*`` as a glob."""
-    return " ".join(shlex.quote(spec) for spec in specs)
-
-
 def _read_file_nofollow(path: str) -> bytes | None:
     """Read a file, refusing to follow a final-component symlink (SB-5).
 
@@ -1866,13 +1877,13 @@ def _read_file_nofollow(path: str) -> bytes | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
-        logger.warning("Refusing to read %s without following symlinks: %s", path, exc)
+        logger.warning("Refusing to read %s without following symlinks: %s", path, error_text(exc))
         return None
     try:
         with os.fdopen(fd, "rb") as fh:
             return fh.read()
     except OSError as exc:
-        logger.warning("Could not read %s: %s", path, exc)
+        logger.warning("Could not read %s: %s", path, error_text(exc))
         return None
 
 
@@ -2031,7 +2042,7 @@ def _add_staged_inputs(
         try:
             fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW)
         except OSError as exc:
-            logger.warning("Refusing to stage %s without following symlinks: %s", rel, exc)
+            logger.warning("Refusing to stage %s without following symlinks: %s", rel, error_text(exc))
             del staged[rel]
             continue
         with os.fdopen(fd, "rb") as fh:
@@ -2121,7 +2132,7 @@ def _same_content(a: str, b: str) -> bool | None:
     try:
         fa = os.open(a, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
-        logger.warning("Refusing to read %s without following symlinks: %s", a, exc)
+        logger.warning("Refusing to read %s without following symlinks: %s", a, error_text(exc))
         return None
     try:
         try:
@@ -2191,7 +2202,7 @@ def _capped_logs(container: Any, *, stdout: bool) -> str:
             # A client without streaming logs.
             stream = container.logs(stdout=stdout, stderr=not stdout)
     except Exception as exc:
-        logger.debug("reading container logs failed: %s", exc)
+        logger.debug("reading container logs failed: %s", error_text(exc))
         return ""
     return read_capped_stream(stream)
 

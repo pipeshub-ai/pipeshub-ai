@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import { resolveDeliverable } from './deliverable';
 import type { RunSurface } from './admission';
 import type { RunAudience } from './session-audience';
 import type { RunTrigger } from './schedules';
-import type { MemoryPin } from './memory';
+import { MEMORY_UNAVAILABLE_FEATURE, type MemoryPin } from './memory';
 import type { ResolvedRunConfig } from '../../control-plane';
 import {
   canonicalDigest,
@@ -58,7 +59,7 @@ export const LOOP_EXECUTOR: Readonly<RunExecutor> = Object.freeze({
   kind: 'loop',
 });
 // Must equal harness_core FOLD_VERSION (checked through contracts/harness/vectors/pinned-run-spec.json).
-export const RUN_SPEC_FOLD_VERSION = 8;
+export const RUN_SPEC_FOLD_VERSION = 9;
 /** Until the prompt registry (P4) versions prompts, every run pins this one. */
 export const RUN_SPEC_PROMPT_VERSION = 'pipeshub-agent-2026-09';
 /**
@@ -375,6 +376,13 @@ export const RUN_SURFACE_FEATURE = 'run_surface' as const;
 export const ANSWERS_ONLY_HISTORY_FEATURE = 'answers_only_history' as const;
 
 /**
+ * A run whose host chose its earlier turns and pinned them on its input (`previousConversations`): the worker gives
+ * its model exactly those, then the run's own turn, and nothing else of the session's journal (`x.pipeshub.history`
+ * `pinned`). Decided per run; supersedes `answers_only_history`.
+ */
+export const PINNED_HISTORY_FEATURE = 'pinned_history' as const;
+
+/**
  * C2.07: a spec pinning what the run was admitted under (`x.pipeshub.release`)
  * and an engine run's image digest (`pins.sandboxImage`); an older worker's
  * strict model refuses the first and would ignore the second.
@@ -501,6 +509,100 @@ const mcpPin = (
 
 const AT_FIRST_USE = 'at_first_use' as const;
 
+/** Every MCP tool's full name starts so (Python `agents/mcp/naming.py`). It says "an MCP tool", never whose. */
+const MCP_TOOL_PREFIX = 'mcp_';
+
+/** The MCP tools a client's tool list names, by full name. */
+export const pickedMcpTools = (
+  tools: readonly string[] | undefined,
+): string[] => (tools ?? []).filter((name) => name.startsWith(MCP_TOOL_PREFIX));
+
+/** The most of a server's part a long tool name keeps (Python `agents/mcp/naming.py` `_MAX_KEY_LENGTH`). */
+const MCP_SERVER_PART_MAX = 24;
+
+type DefinitionMcpServer = AgentRunDefinition['mcpServers'][number];
+
+/** The server's part of its tools' full names, before it is cut to length. */
+const serverPart = (
+  server: Pick<DefinitionMcpServer, 'typeId' | 'name' | 'namespace'>,
+): string =>
+  (server.namespace ?? (server.typeId || server.name))
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_]/gu, '_');
+
+/**
+ * Whether an MCP tool's full name starts with this server's part of it: its `namespace`, else (a server with none, an
+ * older authority) what Python's `namespace_key` makes of the catalog type or the name, which two servers of one type
+ * share. It may be true of two servers; use it to explain or to refuse, never to grant.
+ */
+export const namedAfterMcpServer = (
+  fullName: string,
+  server: Pick<DefinitionMcpServer, 'typeId' | 'name' | 'namespace'>,
+): boolean => {
+  const part = serverPart(server);
+  return (
+    fullName.startsWith(`${MCP_TOOL_PREFIX}${part}_`) ||
+    (part.length > MCP_SERVER_PART_MAX &&
+      fullName.startsWith(
+        `${MCP_TOOL_PREFIX}${part.slice(0, MCP_SERVER_PART_MAX)}_`,
+      ))
+  );
+};
+
+/** The suffix that tells a second server of one type apart in its tools' names (Python `instance_tag`). */
+const instanceTag = (instanceId: string): string =>
+  createHash('sha1').update(instanceId, 'utf8').digest('hex').slice(0, 4);
+
+/** Whether `other`, which named no tool, may have the tool `owner` has by this full name. */
+const mayAlsoHave = (
+  other: DefinitionMcpServer,
+  owner: DefinitionMcpServer,
+  fullName: string,
+): boolean =>
+  namedAfterMcpServer(fullName, other) &&
+  // The second server of a type is named after the first plus its own tag: that name says which is meant.
+  !(
+    other.namespace !== undefined &&
+    fullName.startsWith(
+      `${MCP_TOOL_PREFIX}${other.namespace}_${instanceTag(owner.instanceId)}_`,
+    )
+  );
+
+/** Whether the description scanner held back a tool of `server` that would have this full name. */
+const holdsBack = (server: DefinitionMcpServer, fullName: string): boolean =>
+  (server.held ?? []).some(
+    (tool) =>
+      fullName ===
+      `${MCP_TOOL_PREFIX}${serverPart(server)}_${tool.replace(/[^a-zA-Z0-9_-]/gu, '_')}`,
+  );
+
+/**
+ * The full names of the servers granted whole that do not say which server was meant: two of them have the tool, or
+ * another server the name fits could not say what it has, or holds back a tool of that name.
+ */
+export const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
+  const silent = definition.mcpServers.filter(
+    (server) =>
+      server.tools.length === 0 &&
+      server.atFirstUse !== true &&
+      server.unavailable?.reason !== 'no_tools',
+  );
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const server of definition.mcpServers) {
+    if (server.atFirstUse !== true) continue;
+    for (const { fullName } of server.tools) {
+      const unclear =
+        seen.has(fullName) ||
+        silent.some((other) => mayAlsoHave(other, server, fullName)) ||
+        definition.mcpServers.some((other) => holdsBack(other, fullName));
+      (unclear ? shared : seen).add(fullName);
+    }
+  }
+  return shared;
+};
+
 /** Whether a pinned spec carries version-2 pins: a worker that claims it must verify them. */
 export const pinsDescriptors = (spec: RunSpec): boolean =>
   spec.grants.tools.some((grant) => grant.digestVersion !== undefined) ||
@@ -520,6 +622,8 @@ const webSearchRequested = (tools: readonly string[] | undefined): boolean =>
  * Tool grants: the definition's tools, narrowed by the client's `tools`
  * (by fullName, as chat_stream filters) and `agentCapabilities`. A tool whose
  * identity cannot be expressed as a ToolId is left out, never widened.
+ * `agentCapabilities.actions` false leaves out every toolset and MCP server
+ * tool, whatever `tools` names (`agent.py` `_turn_tool_attachments`).
  */
 function grantedTools(
   definition: AgentRunDefinition,
@@ -544,7 +648,8 @@ function grantedTools(
     return true;
   };
 
-  for (const toolset of definition.toolsets) {
+  const actionsOn = input.agentCapabilities?.actions !== false;
+  for (const toolset of actionsOn ? definition.toolsets : []) {
     for (const tool of toolset.tools) {
       if (!allowed(tool.fullName)) continue;
       add(
@@ -555,11 +660,12 @@ function grantedTools(
     }
   }
   const mcp: PipeshubRunSpecExtension['mcp'] = [];
-  for (const server of definition.mcpServers) {
-    if (server.atFirstUse === true) {
+  const ambiguous = sharedMcpNames(definition);
+  for (const server of actionsOn ? definition.mcpServers : []) {
+    if (server.atFirstUse === true && requested === null) {
       // Granted whole (D-LAZY-2): the tools its first listing in the run offers, pinned by the worker then; the run's
-      // tool grants name none of them, and the client's tool list cannot name what nobody has listed yet.
-      if (ID.test(server.instanceId) && requested === null) {
+      // tool grants name none of them. A client's tool list grants no server whole, only the tools it names (below).
+      if (ID.test(server.instanceId)) {
         mcp.push({
           instanceId: server.instanceId,
           manifestDigest: canonicalDigest({
@@ -573,7 +679,7 @@ function grantedTools(
       continue;
     }
     const kept = server.tools
-      .filter((tool) => allowed(tool.fullName))
+      .filter((tool) => allowed(tool.fullName) && !ambiguous.has(tool.fullName))
       .filter((tool) =>
         add(
           toolId('mcp', server.instanceId, tool.name),
@@ -584,10 +690,13 @@ function grantedTools(
     if (kept.length === 0 || !ID.test(server.instanceId)) continue;
     mcp.push(mcpPin(server, kept, bind));
   }
+  // The assistant's tool pickers never list web search: its Web search switch decides, as on today's loop
+  // (`agent.py` `_is_web_search_enabled(..., is_universal_agent=True)`).
   if (
     definition.webSearch !== null &&
     input.agentCapabilities?.webSearch !== false &&
-    webSearchRequested(input.tools)
+    (definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY ||
+      webSearchRequested(input.tools))
   ) {
     add(
       toolId(
@@ -683,9 +792,16 @@ function grantedKnowledge(
     definition.knowledge
       .filter((item) => item.isKb === isKb)
       .map((item) => item.connectorId);
+  // A collection may arrive under `apps` like any other app (the composer sends it there): move it to `kb`, the bucket
+  // it is checked against, as main's `resolve_agent_filters` does. Left in `apps`, it matched nothing.
+  const ownKb = new Set(own(true));
+  const collections = (apps ?? []).filter((id) => ownKb.has(id));
   const knowledge = {
-    apps: narrowed(own(false), apps),
-    kb: narrowed(own(true), kb),
+    apps: narrowed(own(false), apps?.filter((id) => !ownKb.has(id)) ?? null),
+    kb: narrowed(
+      own(true),
+      collections.length > 0 ? [...(kb ?? []), ...collections] : kb,
+    ),
     strictScope: true,
     ...selection,
   };
@@ -969,10 +1085,17 @@ export function resolveRunSpec(
       ? { audience: structuredClone(subject.audience) }
       : {}),
     // Only a worker that reads it claims a run that carries it.
-    ...((run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
-      ? { history: { earlierTurns: 'answers' as const } }
-      : {}),
-    ...(subject.memory !== undefined && subject.memory !== null
+    ...((run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE)
+      ? { history: { earlierTurns: 'pinned' as const } }
+      : (run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
+        ? { history: { earlierTurns: 'answers' as const } }
+        : {}),
+    // A run the sweeper relaxed off `memory_unavailable` (no live worker said it could tell the model, DUR2) is
+    // claimed by a worker that cannot: it gets no pin and runs with memory fully off, as its notice already says.
+    ...(subject.memory !== undefined &&
+    subject.memory !== null &&
+    (subject.memory.unavailable !== true ||
+      (run.requires?.features ?? []).includes(MEMORY_UNAVAILABLE_FEATURE))
       ? { memory: structuredClone(subject.memory) }
       : {}),
     // Only a run that hands work to an engine works on the repository; a code_task child inherits it.

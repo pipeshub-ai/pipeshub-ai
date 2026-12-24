@@ -58,6 +58,8 @@ export interface KnowledgeBaseFilter {
   connectorIds?: string[];        // Collections too: a collection is an App, and
                                   // connectorIds matches an App or anything under it
   authorIds?: string[];           // People with an Author edge to the record (max 20)
+  modifierIds?: string[];         // People who last modified the record (max 20)
+  extra?: Record<string, string>; // Extra listing parameters an edition registers (see ./listing-extras)
   sizeRange?: SizeRange;         // Single size range (radio select)
   createdAfter?: string;         // Keep as-is
   createdBefore?: string;        // Keep as-is
@@ -224,6 +226,7 @@ export interface KnowledgeHubQueryParams {
   origins?: string;           // 'COLLECTION', 'CONNECTOR' (max 100)
   connectorIds?: string;      // Connector *or collection* UUIDs (max 100)
   authorIds?: string;         // Person ids; a record matches when one of them is its author (max 20)
+  modifierIds?: string;       // Person ids; a record matches when one of them last modified it (max 20)
   indexingStatus?: string;    // 'COMPLETED', 'IN_PROGRESS', 'FAILED' (max 100)
   
   // Date range filters (epoch ms format: "gte:X,lte:Y")
@@ -297,6 +300,8 @@ export interface KnowledgeHubPerson {
   name: string | null;
   /** The signed-in user, worked out by the server. */
   isCurrentUser?: boolean;
+  /** False for a member of your org listed with no record by them that you can read in this scope. */
+  linked?: boolean;
 }
 
 /**
@@ -368,6 +373,8 @@ export interface AppliedFilters {
   connectorIds: string | null;
   /** The author ids the listing applied (a list; older servers may send a comma-separated string). */
   authorIds?: string[] | string | null;
+  /** The last-editor ids the listing applied (same shapes as `authorIds`). */
+  modifierIds?: string[] | string | null;
   indexingStatus: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -517,6 +524,12 @@ export interface AllRecordsFilter {
   // People with an Author edge to the record (max 20)
   authorIds?: string[];
 
+  // People who last modified the record (max 20)
+  modifierIds?: string[];
+
+  // Extra listing parameters an edition registers (see ./listing-extras)
+  extra?: Record<string, string>;
+
   // Size filter
   sizeRange?: SizeRange;
 
@@ -603,6 +616,11 @@ export interface RecordDetailsResponse {
     updatedAtTimestamp: number;
     sourceCreatedAtTimestamp: number;
     sourceLastModifiedTimestamp: number;
+    /** When the source saved the content version this record holds (epoch ms); sent only while it matches the content. */
+    sourceVersionTimestamp?: number | null;
+    /** A calendar day stated for the document, `YYYY-MM-DD`; a day, not an instant, so never converted to a time zone. */
+    statedDocumentDate?: string | null;
+    statedDocumentDateVia?: 'user' | 'app' | null;
     isDeleted: boolean;
     isArchived: boolean;
     indexingStatus: IndexingStatus;

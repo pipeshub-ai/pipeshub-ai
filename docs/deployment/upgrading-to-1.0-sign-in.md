@@ -39,8 +39,14 @@ Admins see a notice on **Workspace → Authentication** that names the methods t
   # Docker Compose
   docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
 
-  # Kubernetes (Helm): use your release's deployment name
-  kubectl exec deploy/<release>-pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
+  # Kubernetes (Helm): use the app Service, which selects only the app pods. Its name is the chart's fullname:
+  # fullnameOverride when set; otherwise the release name when it contains the chart name (nameOverride, default
+  # "pipeshub-ai"), else <release>-<that name>; cut to 63 characters, then a trailing "-" dropped. To read it from
+  # the cluster:
+  #   kubectl get deployment -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name
+  kubectl exec svc/<release fullname> -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
+  # If your role may not read Services, use an app pod named by its labels instead of svc/…
+  kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name
   ```
 
   The link works once and expires after the same time as a "Forgot password" email (`PASSWORD_RESET_LINK_EXPIRY`). This is also how an admin who only ever used SAML, and has no license key that covers SSO, gets back in.
@@ -55,7 +61,7 @@ With a license key that covers SSO, **Workspace → Authentication → SAML SSO*
 - **SP entity ID (issuer and audience):** the `SAML_SP_ENTITY_ID` environment variable, or the frontend URL when it is unset. Assertions must name it as their audience.
 - **Email attribute:** the assertion attribute that holds each person's email. Only that attribute is read; a sign-in whose assertion has no valid email there is refused.
 
-SAML must be a one-step sign-in. Each assertion must be signed with the saved certificate and is accepted once, at most five minutes after the identity provider issued it. A sign-in started from PipesHub works with only the assertion signed, as long as the assertion names the request it answers (Okta and Entra ID do). A sign-in started from the identity provider's app tile (IdP-initiated) needs the whole SAML response signed as well: if your identity provider signs only the assertion, turn on response signing there. Until then those sign-ins are refused with `saml_error=response_unsigned`, and people can start from the PipesHub sign-in page instead.
+SAML must be a one-step sign-in. Each assertion must be signed with the saved certificate and is accepted once, at most five minutes after the identity provider issued it. People sign in from the PipesHub sign-in page or the desktop app. The assertion must name the request it answers (Okta and Entra ID do). A sign-in started from the identity provider's app tile (IdP-initiated) is refused with `saml_error=idp_initiated_unavailable`, even when the whole SAML response is signed: such a response is not tied to the browser that receives it. Hide or remove the PipesHub tile in the identity provider, or tell people to start from the PipesHub sign-in page.
 
 ## API changes
 

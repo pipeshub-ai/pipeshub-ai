@@ -35,6 +35,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # Its shadow reads during the online move (#5978): in PIPESHUB_COMPOSE_OVERRIDES until the switch.
+           "docker-compose.docstore-shadow.yml",
            # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-graph.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
@@ -59,7 +61,8 @@ CAP_ADD = {
     "parsing": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "SETPCAP"},
     "mongodb": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
     # The stock PostgreSQL entrypoint owns its directories for the postgres user, then drops to it with gosu.
-    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
+    # KILL: the init stays root as PID 1 while the server runs as postgres (init: true, see stop_signal_gaps).
+    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "neo4j": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "redis": {"CHOWN", "DAC_READ_SEARCH", "SETUID", "SETGID"},
     # ADR-OPS-03: hands each etcd client its own certificate files; no network, read-only root.
@@ -654,6 +657,10 @@ def neo4j_memory_gaps(svc: dict[str, Any]) -> list[str]:
     they exceed the limit, and exits 3 at start; so both are set, and fit under the limit together."""
     if _image_repo(_image_ref(svc)) != "neo4j":
         return []
+    # A service of the image that runs a client (neo4j-users runs cypher-shell) starts no server to size.
+    cmd = svc.get("command")
+    if cmd and (cmd if isinstance(cmd, list) else str(cmd).split())[0] not in ("neo4j", "console"):
+        return []
     limit = _bytes(_limits(svc).get("memory"))
     if limit is None:
         return []
@@ -687,6 +694,12 @@ def test_the_neo4j_memory_rule_sees_each_shape(env: object, limit: str | None, e
     if limit:
         svc["deploy"] = {"resources": {"limits": {"memory": limit}}}
     assert neo4j_memory_gaps(svc) == expect
+
+
+def test_the_neo4j_memory_rule_skips_a_client_but_not_the_server() -> None:
+    base: dict[str, Any] = {"image": "neo4j:5.26.0", "deploy": {"resources": {"limits": {"memory": "512M"}}}}
+    assert neo4j_memory_gaps({**base, "command": ["cypher-shell -d system"]}) == []
+    assert neo4j_memory_gaps({**base, "command": ["neo4j"]}) == ["memory limit without a heap and page cache size"]
 
 
 def test_the_same_image_rule_sees_each_shape() -> None:
@@ -821,6 +834,20 @@ _DROPPED_CHILD = ["setpriv", "--reuid=999", "--regid=999", "--clear-groups", "--
                   "sh", "-c", "trap 'exit 0' TERM; sleep 600 & wait"]
 
 
+def _trap_is_set(top: str) -> bool:
+    """The ``sleep 600`` process itself is up, so the shell ran ``trap`` first. The init's and the shell's own command
+    lines hold the text too, so a substring match is true from the first ``docker top`` and the stop races the trap."""
+    return any(line.split(None, 1)[1:] == ["sleep 600"] for line in top.splitlines())
+
+
+def test_the_stop_probe_waits_for_the_trap() -> None:
+    init = "PID COMMAND\n1 /sbin/docker-init -- setpriv --reuid=999 -- sh -c trap 'exit 0' TERM; sleep 600 & wait\n"
+    shell = init + "7 sh -c trap 'exit 0' TERM; sleep 600 & wait\n"
+    assert not _trap_is_set(init)
+    assert not _trap_is_set(shell)
+    assert _trap_is_set(shell + "8 sleep 600\n")
+
+
 def _stop_exit(caps: set[str]) -> tuple[int, str]:
     name = f"pxh-stop-probe-{secrets.token_hex(4)}"
     run = ["docker", "run", "-d", "--name", name, "--label", "pipeshub.harness.owner=stop-probe", "--init",
@@ -833,7 +860,7 @@ def _stop_exit(caps: set[str]) -> tuple[int, str]:
         while time.monotonic() < deadline:
             top = subprocess.run(["docker", "top", name, "-eo", "pid,args"], capture_output=True, text=True,
                                  check=False).stdout
-            if "sleep 600" in top:
+            if _trap_is_set(top):
                 break
             time.sleep(0.2)
         subprocess.run(["docker", "stop", "-t", "20", name], check=True, capture_output=True, timeout=60)

@@ -15,6 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
@@ -51,15 +52,19 @@ from app.agents.actions.knowledge_graph.ops.results import (
     dedupe_append_final_results,
     tool_output,
 )
-from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    KnowledgeScope,
+    ids_by_turn_filters,
+    search_scope,
+)
 from app.agents.actions.knowledge_graph.ops.search_budget import (
     response_format_error,
     run_response_format,
     search_budget,
 )
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
+from app.config.configuration_service import STORE_FAILURES
 from app.core.org_context import spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.agents.qna.chat_state import (
@@ -119,7 +124,7 @@ from app.utils.chat_helpers import (
     keep_record_text_inside_connection,
     merge_into_records_map,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_admission import admission_from_state
 from app.utils.pattern_match import (
     PatternMatchCoverage,
@@ -1093,6 +1098,8 @@ async def _execute_search(
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
                 evidence_for=query,
+                # A hosted rerank keeps one search's count and a fan-out has one per source: no such plan is asked for.
+                **({"hosted_rerank": False} if fan_out_sources else {}),
             )
             if isinstance(result, dict) and result.get("evidencePlan") is not None:
                 evidence_plan = result["evidencePlan"]
@@ -1161,6 +1168,8 @@ async def _execute_search(
                 error_message = "Retrieval service unavailable"
 
                 for raw in raw_results:
+                    if isinstance(raw, STORE_FAILURES):
+                        raise raw
                     if isinstance(raw, Exception):
                         logger_instance.warning("Per-source search failed: %s", raw, exc_info=raw)
                         failed += 1
@@ -1176,9 +1185,10 @@ async def _execute_search(
                         continue
                     any_success = True
                     incomplete = incomplete or raw.get("searchIncomplete") or None
+                    hits = raw.get("searchResults", [])
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
-                        results=raw.get("searchResults", []),
+                        results=hits,
                     ))
                     attempt_map.update(raw.get("virtual_to_record_map", {}))
 
@@ -1305,7 +1315,7 @@ async def _execute_search(
             user_id=user_id,
             config_service=config_service,
             connection_sources=connection_sources_of(agent_filters),
-            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
         ).build(
             search_results,
             virtual_to_record_map,
@@ -1353,14 +1363,14 @@ async def _execute_search(
                     await keep_record_text_inside_connection(
                         [r for r in grep_records if isinstance(r, dict) and "block_containers" in r],
                         graph_provider, user_id, org_id, limit_sources,
-                        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+                        admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
                     )
                     graph_docs = [r for r in grep_records if isinstance(r, dict) and "block_containers" not in r]
                     await keep_graph_docs_inside_connection(graph_docs, graph_provider, user_id, org_id, limit_sources)
                     await attach_connector_instance_names(graph_provider, graph_docs, limit_sources)
             except Exception as exc:
                 logger_instance.warning(
-                    "Pattern match merge failed, continuing with semantic results only: %s", exc,
+                    "Pattern match merge failed, continuing with semantic results only: %s", error_text(exc),
                 )
 
         # Grep hits can all be dropped by the merge (permissions, time range);
@@ -1420,7 +1430,7 @@ async def _execute_search(
                 )
             except Exception as exc:
                 # The semantic answer above is complete without the hint.
-                logger_instance.warning("Pattern match hint failed, omitting it: %s", exc)
+                logger_instance.warning("Pattern match hint failed, omitting it: %s", error_text(exc))
                 return [], coverage_note
             return ([*entries, *grep_only_brief] if hint else []), hint + coverage_note
 
@@ -1574,9 +1584,12 @@ async def _execute_search(
                 text += f"\n\n{pending_lines(still_indexing)}"
         return tool_output(text + outside_dates_text, rendered.images, state)
 
+    except STORE_FAILURES as exc:
+        # Every search would fail the same way, each after the store's read timeout: the turn fails now.
+        raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger
-        logger_instance.error("knowledgegraph__search error: %s", exc, exc_info=True)
+        logger_instance.error("knowledgegraph__search error: %s", error_text(exc), exc_info=True)
         return json.dumps({"status": "error", "message": f"Search error: {exc}"})
     finally:
         # No-op once awaited; stops the grep + LLM call when semantic search fails.

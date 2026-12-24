@@ -42,8 +42,10 @@ class _Route:
         return HarnessLog.named(name)
 
 
-def _spec(role: str | None) -> RunSpec:
+def _spec(role: str | None, *, pinned: bool = False) -> RunSpec:
     spec = dump_contract(w.pinned_spec(tool_ids=[]))
+    if pinned:
+        spec["extensions"]["x.pipeshub"]["history"] = {"earlierTurns": "pinned"}  # type: ignore[index]
     if role is not None:
         spec["extensions"]["x.pipeshub"]["audience"] = {  # type: ignore[index]
             "sessionRole": role,
@@ -53,8 +55,8 @@ def _spec(role: str | None) -> RunSpec:
     return validate_contract(RunSpec, spec)
 
 
-async def _workspace_id(role: str | None) -> str | None:
-    claim = dataclasses.replace(w.claim(_spec(role)), attempt_route=_Route())  # type: ignore[arg-type]
+async def _workspace_id(role: str | None, *, pinned: bool = False) -> str | None:
+    claim = dataclasses.replace(w.claim(_spec(role, pinned=pinned)), attempt_route=_Route())  # type: ignore[arg-type]
     assembler = PipesHubRuntimeAssembler(w.Services())
     workspace = await assembler._run_code_workspace(claim, RunContext.from_claim(claim))
     return None if workspace is None else workspace.workspace_id
@@ -76,6 +78,15 @@ async def test_owd16_the_sessions_owner_keeps_the_session_workspace(role: str | 
     assert await _workspace_id(role) == session_workspace_id("ses-1")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["owner", "collaborator"])
+async def test_a_group_chat_turn_whose_history_the_host_pinned_works_in_its_askers_own_workspace(role: str) -> None:
+    """A pinned run (a group chat turn) never gets ``ws:{sessionId}``, even as the owner: after the chat's owner
+    changed, that workspace holds files the previous owner's runs fetched under their access, which today's loop
+    (no session workspace) never shows anyone. Node's ``principalWorkspaceId`` names the same."""
+    assert await _workspace_id(role, pinned=True) == principal_workspace_id("ses-1", w.ACTOR, collaborator=True)
+
+
 @pytest.mark.parametrize(
     ("workspace_id", "owner", "collaborator"),
     [
@@ -86,6 +97,9 @@ async def test_owd16_the_sessions_owner_keeps_the_session_workspace(role: str | 
         ("ws:s1:p:u3", False, False),
         ("ws:s1:p:u2x", False, False),
         ("ws:s2", False, False),
+        # An owner reaches their own workspace too: a pinned turn of theirs worked there.
+        ("ws:s1:p:u1", True, False),
+        ("ws:s1:p:u1:fork:c1", True, False),
     ],
 )
 def test_owd16_each_principal_reaches_only_its_own_workspaces(

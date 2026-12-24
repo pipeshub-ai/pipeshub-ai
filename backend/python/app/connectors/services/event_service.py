@@ -1,6 +1,7 @@
 """Generic Event Service for handling connector-specific events"""
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
@@ -21,10 +22,12 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
+    connector_sync_lock,
     dispose_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    priority_reindex,
     unless_synced_since,
 )
 from app.connectors.core.base.data_processor.storage_cleanup import (
@@ -35,6 +38,11 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.filters import read_saved_filters
 from app.connectors.core.registry.folder_id_scope import remove_contents_first
+from app.connectors.core.sync.resume_claim import (
+    begin_licence,
+    redeem_licence,
+    release_licence,
+)
 from app.connectors.core.sync.run_context import permission_skip_scope
 from app.connectors.core.sync.sync_coordinator import (
     Admission,
@@ -96,6 +104,7 @@ from app.services.cache.invalidation_hooks import (
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
+from app.utils import error_class
 from app.utils.logging_fields import log_event, log_fields
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -125,7 +134,7 @@ def _message_timestamp_ms(payload: dict[str, Any]) -> int | None:
 
 
 def _running_here(connector_id: str) -> bool:
-    """Is a sync for this connector running in *this* process?
+    """Is a sync for this connector running in *this* process, or a job that holds its sync lock (linking a new user)?
 
     Deliberately the local question, and deliberately synchronous: its callers
     are protecting an in-process object (a connector's HTTP sessions) from being
@@ -134,7 +143,9 @@ def _running_here(connector_id: str) -> bool:
     something they are not asking.
     """
     coordinator = get_coordinator()
-    return coordinator is not None and coordinator.is_running_here(connector_id)
+    return connector_sync_lock(connector_id).locked() or (
+        coordinator is not None and coordinator.is_running_here(connector_id)
+    )
 
 
 def _is_folder(record: object) -> bool:
@@ -199,6 +210,14 @@ async def _records_in_scope(
         unsure=sum(1 for r in records if r.id in check.unsure and r.id not in check.outside),
     )
     return kept
+
+
+class ReindexBatchesFailed(RuntimeError):
+    """A reindex visited every batch, but the connector failed on some of them: the run is reported as failed."""
+
+    def __init__(self, failed_batches: int) -> None:
+        super().__init__(f"the connector failed on {failed_batches} reindex batch(es)")
+        self.failed_batches = failed_batches
 
 
 def _reindexing_here(connector_id: str) -> bool:
@@ -739,7 +758,8 @@ class EventService:
             is_initialized = await connector.init()
 
             if not is_initialized:
-                self.logger.error(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
+                # The connector logged why; a refused setup is the customer's to fix.
+                self.logger.warning(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
                 await self._dispose_unstored(connector_name, connector)
                 return False
 
@@ -835,6 +855,22 @@ class EventService:
                 f"Could not admit sync for {connector_id}: {e}", exc_info=True
             )
             return False
+
+        # A boot resume's event carries the licence its claim holds. It is redeemed in the claim store, once, before anything
+        # starts: a licence that was taken over (its holder stalled, a peer adopted the resume) is gone, and the event is
+        # dropped. A store that cannot answer redelivers the event: nothing starts on a licence nobody can check.
+        licence = payload.get("resumeLicence")
+        if licence:
+            verdict = await redeem_licence(str(connector_id), str(licence))
+            if verdict is not True:
+                if lease is not None:
+                    await coordinator.end(lease)
+                    self._schedule_drain()
+                if verdict is None:
+                    self.logger.warning(f"Could not check the resume licence of {connector_id}; redelivering the event")
+                    return False
+                self.logger.info(f"Resume of {connector_id} dropped: its licence was taken over or already used")
+                return True
 
         # Every branch below acks. A False result makes the consumer treat the
         # event as a transient failure and redeliver it, stalling the partition
@@ -1033,6 +1069,24 @@ class EventService:
                 pending_full_sync = True
                 effective_full_sync = True
 
+            licence = payload.get("resumeLicence")
+            fenced_token: str | None = None
+            if licence:
+                # The licence's first side effect, before the full-sync prep and before the spawn: a compare-and-set on the
+                # row keyed by the token. A redelivery after a completed start, or a zombie consumer racing its successor, finds
+                # the token already there and is dropped; no clock takes part.
+                began = await begin_licence(
+                    self.graph_provider, connector_id, str(licence),
+                    AppStatus.FULL_SYNCING.value if effective_full_sync else AppStatus.SYNCING.value,
+                )
+                if began is None:
+                    self.logger.warning(f"Could not record the start of {connector_id}'s resume licence; redelivering the event")
+                    return False, False
+                if not began:
+                    self.logger.info(f"Resume of {connector_id} dropped: a delivery of this event already began it")
+                    return True, False
+                fenced_token = str(licence)
+
             if effective_full_sync:
                 # No "is one already running" check here: begin() above already
                 # settled admission, and it is this call that holds the claim. Asking
@@ -1048,6 +1102,8 @@ class EventService:
                     self.logger.info(f"Set status=FULL_SYNCING, isLocked=True for connector {connector_id}")
                 except Exception as lock_err:
                     self.logger.error(f"Failed to set lock for connector {connector_id}: {lock_err}")
+                    if fenced_token:
+                        await release_licence(self.graph_provider, connector_id, fenced_token)  # the redelivery retries the start
                     return False, False
 
                 # The prep below deletes sync edges before the sync task runs: the knowledge hub stops listing this
@@ -1126,6 +1182,8 @@ class EventService:
 
                 except Exception as e:
                     self.logger.error(f"Failed during full sync prep for {connector_id}: {e}")
+                    if fenced_token:
+                        await release_licence(self.graph_provider, connector_id, fenced_token)  # the redelivery retries the start
                     # No sync task will end this mark; the next stamp picks up whatever the prep deleted.
                     await self._kh_scope_end(connector_id, prep_generation, stamp=False)
                     # Release lock immediately so the connector is not stuck
@@ -1146,23 +1204,29 @@ class EventService:
 
             else:
                 # --- Normal sync: run_sync_task writes SYNCING as its first act ---
-                task = await coordinator.spawn(
-                    lease,
-                    run_sync_task(
-                        connector,
-                        connector_id,
-                        self.graph_provider,
-                        self.logger,
-                        lease=lease,
-                        coordinator=coordinator,
-                        close_connector=not cacheable,
-                        resync_spec=SyncSpec(
-                            connector_id=connector_id,
-                            connector_name=connector_name,
-                            org_id=org_id,
+                try:
+                    task = await coordinator.spawn(
+                        lease,
+                        run_sync_task(
+                            connector,
+                            connector_id,
+                            self.graph_provider,
+                            self.logger,
+                            lease=lease,
+                            coordinator=coordinator,
+                            close_connector=not cacheable,
+                            resync_spec=SyncSpec(
+                                connector_id=connector_id,
+                                connector_name=connector_name,
+                                org_id=org_id,
+                            ),
                         ),
-                    ),
-                )
+                    )
+                except BaseException:
+                    if fenced_token:
+                        # the redelivery of this event retries the start (it redeems the same licence)
+                        await asyncio.shield(release_licence(self.graph_provider, connector_id, fenced_token))
+                    raise
                 if task is None:
                     # Same reasoning as the full-sync path above: decline, record,
                     # re-issue on completion.
@@ -1616,7 +1680,10 @@ class EventService:
 
         batch_size = 100
         after_key: str | None = None
+        fetches = 0
         total_processed = 0
+        failed_batches = 0
+        first_error: Exception | None = None
 
         # A record the indexing service is actively working on must not be
         # republished: that would run two pipelines against the same
@@ -1677,6 +1744,7 @@ class EventService:
                 )
 
             fetched_count = len(records)
+            fetches += 1
             last_id = records[-1].id if records else None
             records = [r for r in records if not r.is_placeholder]
             # The children a user may reindex are the ones the permission model
@@ -1695,7 +1763,7 @@ class EventService:
                 after_key = last_id
                 continue
 
-            self.logger.info(f"Processing batch of {len(records)} records (after_key: {after_key})")
+            self.logger.debug(f"Processing batch of {len(records)} records (after_key: {after_key})")
 
             # Advance the cursor from the last row of the batch, before doing any
             # work: a record that fails and flips back into the filter must not be
@@ -1742,30 +1810,61 @@ class EventService:
                     continue
             await EventService._clear_status_before_publish(self, records, intent_id)
 
+            batch_error: Exception | None = None
+            # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
+            # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
+            small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    with permission_skip_scope():
+                    with permission_skip_scope(), (priority_reindex() if small_selection else contextlib.nullcontext()):
                         await connector.reindex_records(records)
-                except Exception:
+                except Exception as error:
                     if not stamp.tripped:
-                        raise
+                        batch_error = error
             if stamp.tripped:
-                self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
+                self.logger.debug(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
                 # NOT_STARTED is reindexed as stored, which is the sync's newer state.
-                stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
-                left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
-                if left:
-                    await connector.data_entities_processor.reindex_existing_records(left)
+                with priority_reindex() if small_selection else contextlib.nullcontext():
+                    await EventService._requeue_not_started(self, connector, records)
+            elif batch_error is not None:
+                # One batch that fails (a source call, a lookup the connector makes) must not leave every later batch
+                # unvisited. Its records still NOT_STARTED are reindexed as stored, and the run still ends as failed.
+                failed_batches += 1
+                first_error = first_error or batch_error
+                requeued: int | None = None
+                try:
+                    with priority_reindex() if small_selection else contextlib.nullcontext():
+                        requeued = await EventService._requeue_not_started(self, connector, records)
+                except Exception as requeue_error:
+                    error_class.log_failure(
+                        self.logger, "reindex.batch_requeue_failed", requeue_error, include_error_text=False,
+                        connector_id=connector_id, records=len(records),
+                    )
+                error_class.log_failure(
+                    self.logger, "reindex.batch_failed", batch_error, include_error_text=False,
+                    connector_id=connector_id, records=len(records), requeued=requeued,
+                )
 
             total_processed += len(records)
 
             if fetched_count < batch_size:
                 break
 
+        if first_error is not None:
+            raise ReindexBatchesFailed(failed_batches) from first_error
         self.logger.info(f"Completed reindex for {connector_name} {connector_id} connector. Total records processed: {total_processed}")
+
+    async def _requeue_not_started(self, connector: BaseConnector, records: list[Record]) -> int:
+        """Reindex, as stored, the batch's records that are still NOT_STARTED (the connector stopped before publishing them).
+        Returns how many were handed on."""
+        stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
+        left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
+        if left:
+            await connector.data_entities_processor.reindex_existing_records(left)
+        return len(left)
 
     async def _clear_status_before_publish(self, records: list[Record], intent_id: str | None) -> None:
         """Set the batch's records NOT_STARTED (a folder COMPLETED) before the connector publishes them.
@@ -1814,7 +1913,7 @@ class EventService:
                 ended.add(record_id)
         kept = running - ended
         if kept:
-            self.logger.info("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
+            self.logger.debug("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
         return [r for r in records if r.id not in kept], len(kept)
 
     async def _rerun_stage_by_state(
@@ -1862,7 +1961,7 @@ class EventService:
                     records = [r for r in records if r.id in allowed]
                 records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"
                     )
                     await connector.data_entities_processor.reindex_existing_records(

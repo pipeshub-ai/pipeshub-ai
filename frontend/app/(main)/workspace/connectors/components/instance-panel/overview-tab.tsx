@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Flex, Text, Box } from '@radix-ui/themes';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { ConnectorOverviewExtras } from '@/config';
+import { ConnectorOverviewExtras, useAccessCheckKeys } from '@/config';
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
@@ -33,6 +33,7 @@ import { PermissionFreshness } from './permission-freshness';
 import { ActionItemsCallout } from './action-items-callout';
 import { AccessCheckDialog } from './access-check-dialog';
 import { ConnectedUsers } from '../user-access/connected-users';
+import { isPerUserAccess } from '../../utils/user-access-mode';
 
 // ========================================
 // Props
@@ -81,6 +82,7 @@ export function OverviewTab({
   const [isRetryEntitiesBusy, setIsRetryEntitiesBusy] = useState(false);
   const [isStopBusy, setIsStopBusy] = useState(false);
   const isAdmin = useUserStore(selectIsAdmin);
+  const accessCheckKeys = useAccessCheckKeys(instance);
 
   // The panel outlives the run, so a stop the backend could not complete
   // synchronously would otherwise leave this stuck and block the next stop.
@@ -342,15 +344,9 @@ export function OverviewTab({
       {stats?.byRecordType?.some((t) => t.recordType === 'CODE_FILE' && t.total > 0) && (
         <CodeGraphStatus connectorId={instance._key} />
       )}
-      <LastRunSummary instance={instance} />
-
-      {/* keyed by connector: its save feedback and any save still in flight belong to that connector alone */}
-      <PermissionFreshness
-        key={instance._key}
-        instance={instance}
-        onSyncNow={instance.isActive && !isSyncRunning(instance.status) ? handleOverviewResync : undefined}
-        syncBusy={isHeaderSyncBusy}
-      />
+      <LastRunSummary summary={instance.lastSyncSummary} />
+      {/* Only when permissions need someone; renders nothing otherwise. */}
+      <PermissionFreshness key={instance._key} instance={instance} />
 
       {/* Shared stats panel */}
       <IndexingStatsPanel
@@ -420,12 +416,13 @@ export function OverviewTab({
         isLoading={isStopBusy}
         onConfirm={() => void handleConfirmStopSync()}
       />
-      {isAdmin === true && instance._key && instance.scope === 'team' ? (
+      {/* The roster exists only for a team connector in per-user mode; for any other it answers 404. */}
+      {isAdmin === true && instance._key && instance.scope === 'team' && isPerUserAccess(configForDerive) ? (
         <ConnectedUsers connectorId={instance._key} container={nestedModalHost} />
       ) : null}
       {isAdmin === true && instance._key ? (
         <Flex>
-          <AccessCheckDialog connectorId={instance._key} container={nestedModalHost} />
+          <AccessCheckDialog connectorId={instance._key} container={nestedModalHost} keys={accessCheckKeys} />
         </Flex>
       ) : null}
       <ConnectorOverviewExtras connectorId={instance._key ?? null} refreshKey={panelRefreshKey} />

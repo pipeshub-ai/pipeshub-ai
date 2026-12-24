@@ -646,7 +646,13 @@ class LivePartsBuilder {
 
   handleReasoningEnd(data: AGUIEventEnvelope): void {
     const runId = typeof data.runId === 'string' ? data.runId : undefined;
-    this.openTurnParts.delete(`${runId ?? ''}:reasoning`);
+    const key = `${runId ?? ''}:reasoning`;
+    const part = this.openTurnParts.get(key);
+    this.openTurnParts.delete(key);
+    // A copy, as `settleLastRootText` makes: the thinking row reads `settled` to stop saying "Thinking".
+    const container = this.containerFor(runId);
+    const i = part ? container.lastIndexOf(part) : -1;
+    if (i >= 0) container[i] = { ...container[i], settled: true };
   }
 
   /** New top-level array reference each call so consumers (React state
@@ -1190,6 +1196,8 @@ export function createAGUIEventHandler(
           waiting_provider: providerWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_sandbox: sandboxWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_store: i18n.t('chatStream.storeWait'),
+          // A pinned tool or connection is re-checked a bounded number of times before the run fails (PA-7).
+          waiting_capability: i18n.t('chatStream.capabilityWait'),
           // ADR-OPS-01 D6: its coding engine version was retired; the notice beside it says what happens next.
           waiting_engine_version: i18n.t('chatStream.engineVersionWait'),
         };

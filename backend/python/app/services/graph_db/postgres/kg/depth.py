@@ -20,17 +20,18 @@ their depths the same way.
 from __future__ import annotations
 
 import logging
+import math
 import secrets
 import time
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from app import platform_events
 from app.core.org_context import bind
 from app.services.graph_db.postgres.kg.drainer import _ctx
 from app.services.graph_db.postgres.kg.locks import lock_apps
 from app.services.graph_db.postgres.kg.writers import KgWriter
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     import asyncio
@@ -74,9 +75,6 @@ APP_KEY = "/* pipeshub:kg.depth_app */ SELECT sk FROM kg.node_keys WHERE org_id 
 # The connectors of the org whose copy is finished and whose depths are not ready (none, or a pending token), by key.
 DUE = """/* pipeshub:kg.depth_due */ SELECT s.app_sk, k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.coll = 1 AND k.sk = s.app_sk
     WHERE s.org_id = $1 AND s.app_sk <> 0 AND s.backfill_cursor = 'done' AND (s.depth_ready IS NULL OR s.depth_ready < 0) ORDER BY s.app_sk LIMIT $2"""
-RUNS = METRICS_BACKEND.counter("pipeshub_kg_depth_runs_total", "Recomputes of a connector's stored hierarchy depths, by how they ended (ready; changed: the hierarchy "
-                               "changed meanwhile, run again; foreign: the walk met another connector's rows, the listing walks each row; busy: another process's run "
-                               "holds the connector; none: no such connector)", ["outcome"])
 
 
 class Changed(Exception):
@@ -252,6 +250,10 @@ class DueState:
         self.since: dict[tuple[str, str], float] = {}
         self.foreign: dict[tuple[str, str], float] = {}
 
+    def due_in(self, now: float) -> float:
+        """Seconds until the first connector seen not ready here is due for a recompute (negative when one is due already); inf when none waits."""
+        return min((max(t + QUIET_S, self.foreign.get(k, -FOREIGN_RETRY_S) + FOREIGN_RETRY_S) for k, t in self.since.items()), default=math.inf) - now
+
 
 async def run_due(db: KernelDB, org: str, state: DueState, stop: asyncio.Event | None = None) -> int:
     """Recompute up to DUE_PER_PASS connectors of the org that have not been ready for QUIET_S (a move during a sync is often followed by more; an insert or a metadata
@@ -270,7 +272,7 @@ async def run_due(db: KernelDB, org: str, state: DueState, stop: asyncio.Event |
             if stop is not None and stop.is_set():
                 break
             outcome = await recompute(db, org, r["id"], stop=stop)
-            RUNS.inc(outcome)
+            platform_events.emit("knowledge_graph.depth.recomputed", outcome=outcome)
             if outcome == "foreign":
                 state.foreign[(org, r["id"])] = time.monotonic()
             if outcome != "ready":

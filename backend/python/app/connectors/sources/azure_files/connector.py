@@ -39,6 +39,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -107,13 +108,22 @@ from app.models.permission import Permission
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.azure.azure_files import AzureFilesClient, AzureFilesResponse
-from app.sources.client.azure.connection_string import account_key_problem
+from app.sources.client.azure.connection_string import (
+    account_key_problem,
+    endpoint_problem,
+)
+from app.sources.client.http.address_guard import (
+    AddressNotAllowedError,
+    check_url_allowed,
+    url_save_problem,
+)
 from app.sources.external.azure.azure_files import (
     CREDENTIALS_REJECTED,
     AzureFilesDataSource,
     describe_error,
     error_code_of,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import FetchError, validate_public_http_url
@@ -142,8 +152,9 @@ _PERMISSION_CODES = frozenset({
 })
 
 
-async def _endpoint_problem(url: str) -> str | None:
-    """Why the file endpoint must not be used, or None."""
+async def _endpoint_problem(url: str, *, public_only: bool = True) -> str | None:
+    """Why the file endpoint must not be used, or None. ``public_only`` is a personal
+    connector's rule; a team connector follows the deployment's, as its client does."""
     if not url:
         # The SDK builds the default *.file.core.windows.net endpoint from the account name.
         return None
@@ -151,9 +162,14 @@ async def _endpoint_problem(url: str) -> str | None:
         return f"The file endpoint must use https: {url}"
     try:
         # Resolves the host: off the event loop.
-        await asyncio.to_thread(validate_public_http_url, url)
+        if public_only:
+            await asyncio.to_thread(validate_public_http_url, url)
+        else:
+            await asyncio.to_thread(check_url_allowed, url)
     except FetchError as e:
         return f"The file endpoint is not a public address: {e}"
+    except AddressNotAllowedError as e:
+        return f"The file endpoint is not allowed: {e}"
     return None
 
 
@@ -522,7 +538,7 @@ class AzureFilesConnector(BaseConnector):
             )
             return False
 
-        problems = self.auth_config_problems(auth_config)
+        problems = self.auth_config_problems(auth_config, public_only=public_only_for_scope(self.scope))
         if problems:
             self.logger.error(f"Azure Files credentials refused: {problems[0]}")
             await self._notify_problem(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials refused", problems[0])
@@ -536,6 +552,7 @@ class AzureFilesConnector(BaseConnector):
                 logger=self.logger,
                 config_service=self.config_service,
                 connector_instance_id=self.connector_id,
+                public_only=public_only_for_scope(self.scope),
             )
             try:
                 self.account_name = client.get_account_name()
@@ -547,7 +564,7 @@ class AzureFilesConnector(BaseConnector):
                 self.account_url = client.get_account_url()
             except Exception as e:
                 raise ConnectorInitError(f"{self.display_name}: could not read the file endpoint from the credentials") from e
-            problem = await _endpoint_problem(self.account_url)
+            problem = await _endpoint_problem(self.account_url, public_only=public_only_for_scope(self.scope))
             if problem:
                 raise ConnectorInitError(f"{self.display_name}: {problem}")
             self.data_source = AzureFilesDataSource(client)
@@ -721,8 +738,8 @@ class AzureFilesConnector(BaseConnector):
                 except Exception as e:
                     share_seen, share_complete = set(), False
                     self._unread_shares.add(share_name)
-                    self.logger.error(
-                        f"Error syncing share {share_name}: {e}", exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Error syncing share {share_name}: {e}"
                     )
                 if share_complete:
                     stale.extend(await self._records_not_seen(share_name, share_seen))
@@ -755,9 +772,8 @@ class AzureFilesConnector(BaseConnector):
                     raise RuntimeError(f"No share could be read: {', '.join(sorted(self._unread_shares))}")
 
             self.logger.info("Azure Files full sync completed.")
-        except CredentialsRejectedError as ex:
+        except CredentialsRejectedError:
             self._sync_incomplete = True
-            self.logger.error(f"Azure Files sync stopped: {ex}")
             await self._notify_problem(
                 NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
                 "Azure refused the connector's credentials, so the sync stopped and nothing was removed. "
@@ -765,9 +781,8 @@ class AzureFilesConnector(BaseConnector):
                 "update the connector's credentials.",
             )
             raise
-        except Exception as ex:
+        except Exception:
             self._sync_incomplete = True
-            self.logger.error(f"Error in Azure Files connector run: {ex}", exc_info=True)
             raise
 
     async def _selected_share_timestamps_and_gone(self, share_names: list[str]) -> tuple[dict[str, int], set[str]]:
@@ -817,7 +832,7 @@ class AzureFilesConnector(BaseConnector):
             if node.get("externalRecordId") not in seen and (node.get("_key") or node.get("id"))
         ]
         if stale:
-            self.logger.info(f"Removing {len(stale)} records of items no longer in share {share_name}")
+            self.logger.debug(f"Removing {len(stale)} records of items no longer in share {share_name}")
         return stale
 
     async def _delete_records(self, record_ids: list[str]) -> None:
@@ -848,7 +863,7 @@ class AzureFilesConnector(BaseConnector):
             return set()
         removed: set[str] = set()
         for share_name in sorted({g.get("externalGroupId") for g in groups} - synced - {None, ""}):
-            self.logger.info(f"Removing share {share_name}, which is no longer synced")
+            self.logger.debug(f"Removing share {share_name}, which is no longer synced")
             if await self.data_entities_processor.on_record_group_deleted(share_name, self.connector_id):
                 removed.add(share_name)
             else:
@@ -912,13 +927,13 @@ class AzureFilesConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(
                     tzinfo=timezone.utc
                 )
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
@@ -926,13 +941,13 @@ class AzureFilesConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 created_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: after {after_dt}")
+                self.logger.debug(f"Applying created date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(
                     tzinfo=timezone.utc
                 )
                 created_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: before {before_dt}")
+                self.logger.debug(f"Applying created date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
 
@@ -1095,7 +1110,7 @@ class AzureFilesConnector(BaseConnector):
             filter_value = extensions_filter.value
             operator = extensions_filter.get_operator()
             operator_str = operator.value if hasattr(operator, 'value') else str(operator)
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for share {share_name}: "
                 f"operator={operator_str}, extensions={filter_value}"
             )
@@ -1127,7 +1142,7 @@ class AzureFilesConnector(BaseConnector):
 
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for share {share_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for share {share_name}: {scope.describe()}")
         list_roots = {p.rstrip("/") for p in scope.list_prefixes}
         chosen_folders = {p for p in list_roots if p}
         batch_records: list[tuple[FileRecord, list[Permission]]] = []
@@ -1226,7 +1241,7 @@ class AzureFilesConnector(BaseConnector):
                             complete = False
                             if directory_path in list_roots:
                                 self._unread_shares.add(share_name)
-                            self.logger.error(
+                            self.logger.warning(
                                 f"Failed to list items in {share_name}/{directory_path} ({response.error_code}): {error_msg}"
                             )
                             return
@@ -1334,9 +1349,8 @@ class AzureFilesConnector(BaseConnector):
 
                             except Exception as e:
                                 complete = False
-                                self.logger.error(
-                                    f"Error processing item {item.get('name', 'unknown')}: {e}",
-                                    exc_info=True,
+                                log_skipped_part(
+                                    self.logger, e, f"Error processing item {item.get('name', 'unknown')}: {e}",
                                 )
                                 continue
 
@@ -1349,9 +1363,8 @@ class AzureFilesConnector(BaseConnector):
 
                 except Exception as e:
                     complete = False
-                    self.logger.error(
-                        f"Error during directory traversal for {share_name}/{directory_path}: {e}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, f"Error during directory traversal for {share_name}/{directory_path}: {e}",
                     )
                     return
 
@@ -1376,7 +1389,7 @@ class AzureFilesConnector(BaseConnector):
             await flush(force=True)
         except Exception as e:
             complete = False
-            self.logger.error(f"Error writing records of share {share_name}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error writing records of share {share_name}: {e}")
 
         if max_timestamp > 0:
             await self.record_sync_point.update_sync_point(
@@ -1596,7 +1609,7 @@ class AzureFilesConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from Azure Files
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_path} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1630,7 +1643,7 @@ class AzureFilesConnector(BaseConnector):
 
                 if existing_record:
                     is_move = True
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_path} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:
@@ -1732,14 +1745,18 @@ class AzureFilesConnector(BaseConnector):
             return file_record, permissions
 
         except Exception as e:
-            self.logger.error(f"Error processing Azure Files item: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing Azure Files item: {e}")
             return None, []
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         if auth_config.get("authType") == AuthType.ENTRA_ID:
-            return []
-        problem = account_key_problem(auth_config.get("connectionString") or "", ShareServiceClient)
+            problem = url_save_problem(auth_config.get("accountUrl") or "", public_only=public_only)
+        else:
+            connection_string = auth_config.get("connectionString") or ""
+            problem = account_key_problem(connection_string, ShareServiceClient) or endpoint_problem(
+                connection_string, ShareServiceClient, public_only=public_only
+            )
         return [problem] if problem else []
 
     async def _create_azure_files_permissions(
@@ -2018,10 +2035,10 @@ class AzureFilesConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(
+            self.logger.debug(
                 f"Starting reindex for {len(record_results)} Azure Files records"
             )
 
@@ -2047,20 +2064,20 @@ class AzureFilesConnector(BaseConnector):
                     self.logger.warning(f"Not reindexing record {record.id}: {e}")
                     continue
                 except Exception as e:
-                    self.logger.error(
-                        f"Error checking record {record.id} at source: {e}", exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Error checking record {record.id} at source: {e}"
                     )
                     continue
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(
                     non_updated_records
                 )
-                self.logger.info(
+                self.logger.debug(
                     f"Published reindex events for {len(non_updated_records)} records"
                 )
 
@@ -2242,7 +2259,7 @@ class AzureFilesConnector(BaseConnector):
         except FileNotFoundError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def run_incremental_sync(self) -> None:

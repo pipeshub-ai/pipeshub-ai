@@ -36,6 +36,13 @@ WRITERS = {"set_payload", "update_payloads_by_ids", "update_payload_by_ids", "ov
 NO_BUMP_NEEDED = {
     "app/modules/transformers/entity_vectorstore.py": "entity points carry no record virtual record id (their payloads are entity facets)",
     "app/services/vector_db/interface/vector_db.py": "the interface's own default that forwards to a store; its callers are listed here",
+    "app/modules/memory_index/index.py": "memory points carry no record virtual record id or membership arrays (only metadata.scope, a memory field)",
+}
+#: Single payload writes (file, enclosing function, writer method, the payload as written) that need no bump, with why. Narrower than a file: any other write
+#: in the same file, or this one with another payload, fails the walk.
+NO_BUMP_WRITES = {
+    ("app/modules/indexing/symbol_unit_kind_backfill.py", "mark_page", "set_payload", "{UNIT_KIND_FIELD: SYMBOL_UNIT_KIND}"):
+        "writes only the symbol points' metadata.unitKind marker: not a connector, record group or scope key, so no membership token depends on it",
 }
 ADAPTER_DIRS = ("app/services/vector_db/qdrant/", "app/services/vector_db/pgvector/", "app/services/vector_db/opensearch/", "app/services/vector_db/redis/")
 
@@ -47,6 +54,15 @@ def _is_bump_with(node: ast.AST) -> bool:
         isinstance(item.context_expr, ast.Call) and "bump_before_write" in ast.unparse(item.context_expr.func)
         for item in node.items
     )
+
+
+def _enclosing_function(tree: ast.AST, call: ast.Call) -> str:
+    """The name of the innermost function that holds ``call``."""
+    best = ""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(child is call for child in ast.walk(node)):
+            best = node.name
+    return best
 
 
 def _writer_calls(tree: ast.AST) -> list[tuple[ast.Call, bool]]:
@@ -86,13 +102,23 @@ def test_the_walk_sees_the_app_tree() -> None:
     assert (APP / "services" / "vector_db" / "membership.py").is_file() and len(_app_files()) > 500
 
 
+def test_the_list_of_unbumped_writes_names_writes_that_still_exist() -> None:
+    for rel, function, method, payload in NO_BUMP_WRITES:
+        tree = ast.parse((APP.parent / rel).read_text(encoding="utf-8"))
+        found = [
+            (_enclosing_function(tree, call), call.func.attr, ast.unparse(call.args[1]) if len(call.args) > 1 else "")  # type: ignore[attr-defined]
+            for call, _ in _writer_calls(tree)
+        ]
+        assert (function, method, payload) in found, f"{rel}::{function} no longer writes {payload}: drop it from the list"
+
+
 def test_every_payload_writer_is_bumped_or_listed() -> None:
     unbumped: list[str] = []
     for rel, tree in _parsed_files_naming(*WRITERS):
         if rel in NO_BUMP_NEEDED:
             continue
         for call, bumped in _writer_calls(tree):
-            if not bumped:
+            if not bumped and (rel, _enclosing_function(tree, call), call.func.attr, ast.unparse(call.args[1]) if len(call.args) > 1 else "") not in NO_BUMP_WRITES:
                 unbumped.append(f"{rel}:{call.lineno} {call.func.attr}")  # type: ignore[attr-defined]
     assert not unbumped, "payload writes outside a bump_before_write block:\n" + "\n".join(unbumped)
 
@@ -411,6 +437,7 @@ UPSERT_SITES = {
     ("app/modules/transformers/vectorstore.py", "_move_points_to_new_ids"): "from apply",
     ("app/modules/transformers/vectorstore.py", "_store_image_points"): "from apply",
     ("app/modules/transformers/entity_vectorstore.py", "*"): "entity points carry no record virtual record id",
+    ("app/modules/memory_index/index.py", "upsert"): "memory points carry no record virtual record id",
 }
 #: The functions that open a bump scope (``_bump_unless_fresh``) before they write points under a virtual record.
 BUMP_SCOPE_ROOTS = {"apply", "index_record_summary", "index_class_units"}
@@ -469,3 +496,22 @@ def test_the_functions_named_as_bump_scope_roots_open_one() -> None:
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in BUMP_SCOPE_ROOTS:
             assert "_bump_unless_fresh" in ast.unparse(fn), fn.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("holder", "answer"), [("org-1", {"org-1"}), ("org-2", set())])
+async def test_a_store_that_refuses_a_read_without_an_org_answers_for_the_bound_org(holder: str, answer: set[str]) -> None:
+    from app.core import org_context
+    from app.services.vector_db.errors import OrgRequired
+
+    async def count(_collection: str, filt: dict[str, Any]) -> int:
+        return int(filt["must"]["orgId"] == holder)
+
+    vdb = AsyncMock()
+    vdb.filter_collection = AsyncMock(side_effect=lambda **kw: kw)
+    vdb.scroll = AsyncMock(side_effect=OrgRequired("the filter carries no organisation"))
+    vdb.count_points = AsyncMock(side_effect=count)
+    with org_context.bind(org_context.OrgContext("org-1", None, "job", "job:test", "-")):
+        assert await membership_mod.orgs_holding_points(vdb, ["records"], "v1") == answer
+    with org_context.system("test"), pytest.raises(OrgRequired):
+        await membership_mod.orgs_holding_points(vdb, ["records"], "v1")

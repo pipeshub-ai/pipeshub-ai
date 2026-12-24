@@ -33,6 +33,7 @@ from app.connectors.sources.web.fetch_strategy import (
     fetch_url_with_fallback,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -73,6 +74,7 @@ from app.models.entities import (
 )
 from app.models.permission import Permission
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_url, redact_urls_in_text
@@ -196,6 +198,8 @@ class RSSConnector(BaseConnector):
 
         # HTTP session
         self.session: Optional[aiohttp.ClientSession] = None
+        # WEB_CONNECTOR_ALLOWED_HOSTS opens internal hosts to an admin's (team) feeds, never a member's.
+        self._operator_hosts = not public_only_for_scope(self.scope)
 
         # Tracking state
         self.processed_urls: Set[str] = set()
@@ -213,6 +217,7 @@ class RSSConnector(BaseConnector):
             timeout = aiohttp.ClientTimeout(total=30)
             self.session = create_guarded_session(
                 via_proxy=True,
+                operator_hosts=self._operator_hosts,
                 timeout=timeout,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
@@ -361,12 +366,12 @@ class RSSConnector(BaseConnector):
             await self.data_entities_processor.on_new_record_groups(
                 [(record_group, permissions)]
             )
-            self.logger.info(
+            self.logger.debug(
                 f"✅ Created record group '{record_group_name}' for feed"
             )
 
         except Exception as e:
-            self.logger.error(
+            self.logger.debug(
                 f"❌ Failed to create record group for {redact_url(feed_url)}: {e}", exc_info=True
             )
             raise
@@ -380,70 +385,65 @@ class RSSConnector(BaseConnector):
 
     async def run_sync(self) -> None:
         """Main sync method: parse feeds, crawl articles, and index content."""
-        try:
-            # Scheduled syncs reuse this instance, and feeds no longer in the
-            # settings are deleted below, so the list must be the saved one.
-            await self._load_config(use_cache=False)
-            self.logger.info(f"🚀 Starting RSS sync for {len(self.feed_urls)} feed(s)")
-            # The instance outlives a sync (scheduled syncs reuse it), so a set left
-            # from the last run would skip every entry and no change would be indexed.
-            self.processed_urls.clear()
+        # Scheduled syncs reuse this instance, and feeds no longer in the
+        # settings are deleted below, so the list must be the saved one.
+        await self._load_config(use_cache=False)
+        self.logger.info(f"🚀 Starting RSS sync for {len(self.feed_urls)} feed(s)")
+        # The instance outlives a sync (scheduled syncs reuse it), so a set left
+        # from the last run would skip every entry and no change would be indexed.
+        self.processed_urls.clear()
 
-            if self.scope == ConnectorScope.TEAM.value:
-                await self.data_entities_processor.ensure_team_app_edge(
-                    self.connector_id
-                )
-                app_users = []
-            else:
-                # Personal: create user-app edge only for the creator
-                if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
-                    if creator_user and getattr(creator_user, "email", None):
-                        app_users = self.get_app_users([creator_user])
-                        await self.data_entities_processor.on_new_app_users(app_users)
-                    else:
-                        self.logger.warning(
-                            "Creator user not found or has no email for created_by %s; skipping user-app edges.",
-                            self.created_by,
-                        )
-                        app_users = []
+        if self.scope == ConnectorScope.TEAM.value:
+            await self.data_entities_processor.ensure_team_app_edge(
+                self.connector_id
+            )
+            app_users = []
+        else:
+            # Personal: create user-app edge only for the creator
+            if self.created_by:
+                creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
+                if creator_user and getattr(creator_user, "email", None):
+                    app_users = self.get_app_users([creator_user])
+                    await self.data_entities_processor.on_new_app_users(app_users)
                 else:
                     self.logger.warning(
-                        "Personal connector has no created_by; skipping user-app edges."
+                        "Creator user not found or has no email for created_by %s; skipping user-app edges.",
+                        self.created_by,
                     )
                     app_users = []
+            else:
+                self.logger.warning(
+                    "Personal connector has no created_by; skipping user-app edges."
+                )
+                app_users = []
 
-            # Step 2: Process each feed
-            total_articles = 0
-            failed_feeds: dict[str, str] = {}
-            for feed_url in self.feed_urls:
-                try:
-                    count = await self._process_feed(feed_url, app_users)
-                    total_articles += count
-                except FeedUnreadableError as e:
-                    self.logger.warning(f"⚠️ Skipping feed {redact_url(feed_url)}: {e}")
-                    failed_feeds[feed_url] = str(e)
-                except Exception as e:
-                    self.logger.error(
-                        f"❌ Error processing feed {redact_url(feed_url)}: {e}", exc_info=True
-                    )
-                    failed_feeds[feed_url] = "it could not be saved"
+        # Step 2: Process each feed
+        total_articles = 0
+        failed_feeds: dict[str, str] = {}
+        for feed_url in self.feed_urls:
+            try:
+                count = await self._process_feed(feed_url, app_users)
+                total_articles += count
+            except FeedUnreadableError as e:
+                self.logger.warning(f"⚠️ Skipping feed {redact_url(feed_url)}: {e}")
+                failed_feeds[feed_url] = str(e)
+            except Exception as e:
+                log_skipped_part(
+                    self.logger, e, f"❌ Error processing feed {redact_url(feed_url)}: {e}"
+                )
+                failed_feeds[feed_url] = "it could not be saved"
 
-            await self._remove_unconfigured_feeds()
+        await self._remove_unconfigured_feeds()
 
-            if failed_feeds:
-                await self._notify_failed_feeds(failed_feeds)
-            if failed_feeds and len(failed_feeds) == len(self.feed_urls):
-                raise RuntimeError(f"None of the {len(self.feed_urls)} feed(s) could be read")
+        if failed_feeds:
+            await self._notify_failed_feeds(failed_feeds)
+        if failed_feeds and len(failed_feeds) == len(self.feed_urls):
+            raise RuntimeError(f"None of the {len(self.feed_urls)} feed(s) could be read")
 
-            self.logger.info(
-                f"✅ RSS sync completed: {total_articles} articles processed across "
-                f"{len(self.feed_urls) - len(failed_feeds)} of {len(self.feed_urls)} feed(s)"
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ Error during RSS sync: {e}", exc_info=True)
-            raise
+        self.logger.info(
+            f"✅ RSS sync completed: {total_articles} articles processed across "
+            f"{len(self.feed_urls) - len(failed_feeds)} of {len(self.feed_urls)} feed(s)"
+        )
 
     async def _remove_unconfigured_feeds(self) -> None:
         """Delete the feeds, with their articles, taken out of the Feed URLs setting.
@@ -463,7 +463,7 @@ class RSSConnector(BaseConnector):
             return
         stored = {group.get("externalGroupId") for group in groups} - {None, ""}
         for feed_url in sorted(stored - set(self.feed_urls)):
-            self.logger.info(f"🗑️ Removing feed {redact_url(feed_url)}, which is no longer in the settings")
+            self.logger.debug(f"🗑️ Removing feed {redact_url(feed_url)}, which is no longer in the settings")
             try:
                 if not await self.data_entities_processor.on_record_group_deleted(feed_url, self.connector_id):
                     self.logger.warning(f"⚠️ Could not remove feed {redact_url(feed_url)}; retrying next sync")
@@ -509,7 +509,7 @@ class RSSConnector(BaseConnector):
             FeedUnreadableError: the feed could not be fetched or parsed. Its
                 stored records are left as they are.
         """
-        self.logger.info(f"📡 Processing feed: {redact_url(feed_url)}")
+        self.logger.debug(f"📡 Processing feed: {redact_url(feed_url)}")
 
         problems: list[str] = []
         feed = await self._fetch_and_parse_feed(feed_url, problems=problems)
@@ -520,10 +520,10 @@ class RSSConnector(BaseConnector):
         await self.create_record_group(feed_url, feed_title)
 
         if not feed.entries:
-            self.logger.info(f"📭 Feed '{feed_title}' has no entries")
+            self.logger.debug(f"📭 Feed '{feed_title}' has no entries")
             return 0
 
-        self.logger.info(f"📰 Feed '{feed_title}' has {len(feed.entries)} entries")
+        self.logger.debug(f"📰 Feed '{feed_title}' has {len(feed.entries)} entries")
 
         # Process entries in batches
         records_batch: List[Tuple[FileRecord, List[Permission]]] = []
@@ -540,8 +540,8 @@ class RSSConnector(BaseConnector):
                         retitled.append(result[0])
             except Exception as e:
                 entry_title = entry.get("title", "Unknown")
-                self.logger.error(
-                    f"❌ Error processing entry '{entry_title}': {e}", exc_info=True
+                log_skipped_part(
+                    self.logger, e, f"❌ Error processing entry '{entry_title}': {e}"
                 )
                 continue
 
@@ -549,13 +549,13 @@ class RSSConnector(BaseConnector):
             # being retried, with a growing batch, by every later entry.
             if len(records_batch) >= self.batch_size:
                 await self.data_entities_processor.on_new_records(records_batch)
-                self.logger.info(f"  📦 Flushed batch of {len(records_batch)} records")
+                self.logger.debug(f"  📦 Flushed batch of {len(records_batch)} records")
                 records_batch = []
 
         # Flush remaining records
         if records_batch:
             await self.data_entities_processor.on_new_records(records_batch)
-            self.logger.info(
+            self.logger.debug(
                 f"  📦 Flushed final batch of {len(records_batch)} records"
             )
 
@@ -565,8 +565,8 @@ class RSSConnector(BaseConnector):
             try:
                 await self.data_entities_processor.on_record_metadata_update(record)
             except Exception as e:
-                self.logger.error(
-                    f"❌ Error updating the title of '{record.record_name}': {e}", exc_info=True
+                log_skipped_part(
+                    self.logger, e, f"❌ Error updating the title of '{record.record_name}': {e}"
                 )
 
         self.logger.info(f"✅ Processed {processed_count} articles from '{feed_title}'")
@@ -617,6 +617,7 @@ class RSSConnector(BaseConnector):
 
         try:
             result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 url=feed_url, session=self.session, logger=self.logger, max_size_mb=MAX_FETCH_SIZE_MB
             )
             if result is None or result.status_code >= HttpStatusCode.BAD_REQUEST.value:
@@ -653,7 +654,7 @@ class RSSConnector(BaseConnector):
             return None
         except Exception as e:
             reason = redact_urls_in_text(str(e))[:200]
-            self.logger.error(f"❌ Error fetching feed {redact_url(feed_url)}: {reason}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching feed {redact_url(feed_url)}: {reason}")
             note(f"request failed: {reason}")
             if raise_on_error:
                 raise to_stream_error(e, connector=self.display_name) from e
@@ -678,6 +679,7 @@ class RSSConnector(BaseConnector):
             seen.add(page_url)
             try:
                 result = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     url=page_url, session=self.session, logger=self.logger, max_size_mb=MAX_FETCH_SIZE_MB
                 )
                 if result is None or result.status_code >= HttpStatusCode.BAD_REQUEST.value:
@@ -834,6 +836,7 @@ class RSSConnector(BaseConnector):
         """
         try:
             result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 url=url, session=self.session, logger=self.logger, max_size_mb=MAX_FETCH_SIZE_MB
             )
             if result is None or result.status_code >= HttpStatusCode.BAD_REQUEST.value:

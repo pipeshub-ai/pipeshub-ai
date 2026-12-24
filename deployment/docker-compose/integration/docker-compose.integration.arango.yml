@@ -19,6 +19,7 @@ x-read-only-root: &read-only-root
 
 services:
   pipeshub-ai:
+    networks: [default, public-sources]
     <<: *hardened
     # Only the image entrypoint holds these, as root, for its first moments: it
     # hands earlier root-owned volumes to uid 1000 (CHOWN, DAC_OVERRIDE, FOWNER),
@@ -81,6 +82,7 @@ services:
         max-file: "${LOG_MAX_FILE:-15}"
         compress: "true"
     environment:
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
       # Core environment settings
       - NODE_ENV=${NODE_ENV:-development}
       - LOG_LEVEL=${LOG_LEVEL:-info}
@@ -99,6 +101,8 @@ services:
       # The pinned Zammad (6.4) can't count tickets; list them every sync so a delete lands.
       - ZAMMAD_FULL_TICKET_LISTING_INTERVAL_MS=${ZAMMAD_FULL_TICKET_LISTING_INTERVAL_MS:-0}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
+      # The tests call /internal/ routes from the host through the published port, which the app sees as public.
+      - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
@@ -319,6 +323,8 @@ services:
       - CONTENT_DOCUMENT_DATES=${CONTENT_DOCUMENT_DATES:-}
       - RELEVANCE_ORDERED_CONTEXT=${RELEVANCE_ORDERED_CONTEXT:-}
       - FUSION_RECORD_CUT=${FUSION_RECORD_CUT:-}
+      # on: filter searches by connector and collection; blank keeps the record-scoped path.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
       - ANSWER_COMPOSITION_RULES=${ANSWER_COMPOSITION_RULES:-}
       - THOROUGH_RETRIEVAL=${THOROUGH_RETRIEVAL:-}
       - MULTI_STEP_ANSWER_RULES=${MULTI_STEP_ANSWER_RULES:-}
@@ -339,6 +345,11 @@ services:
 
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # AWS credentials (for Bedrock IAM role access from inside the container)
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -587,6 +598,7 @@ services:
   # large enough to start only where their tests run: the workflow sets
   # COMPOSE_PROFILES=selfhosted-sources for that shard.
   nextcloud-source:
+    networks: [public-sources]
     image: nextcloud:31.0.9-apache@sha256:fdab7bfc1b35255e442ed207bca277a45495fb115f297a97711e0880167f833b
     profiles: ["selfhosted-sources"]
     restart: always
@@ -704,6 +716,7 @@ services:
   # is created by minio-init rather than by the tests, which never create or
   # delete buckets.
   minio:
+    networks: [public-sources]
     # MinIO has withdrawn its public images: Docker Hub's minio/minio and
     # minio/mc are gone, and quay.io/minio/* now answers 401 to anonymous pulls
     # (since 2026-09-24). Chainguard's MinIO build is public; the -dev variant
@@ -725,6 +738,7 @@ services:
       retries: 20
 
   minio-init:
+    networks: [public-sources]
     # The same image: it has mc and a shell for the bucket setup below.
     image: cgr.dev/chainguard/minio:latest-dev@sha256:4b862594d23cb20ae0fbeb93311ed312a5b566ecba2293220b204c89ef3c1fe2
     depends_on:
@@ -750,6 +764,8 @@ services:
       - "8529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-your_password}
+      # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     volumes:
       - arango_data:/var/lib/arangodb3
     healthcheck:
@@ -807,7 +823,7 @@ services:
       - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
       - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
       - KAFKA_CREATE_TOPICS=record-events:32:1,entity-events:1:1,sync-events:1:1
-      - KAFKA_LOG_RETENTION_HOURS=24
+      - KAFKA_LOG_RETENTION_HOURS=168
       - KAFKA_NUM_NETWORK_THREADS=3
       - KAFKA_NUM_IO_THREADS=8
     deploy:
@@ -862,7 +878,7 @@ services:
           case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
         }
         first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
-        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | sed -n 1p; }
         rocksdb_state() {
           [ -d "$$storage/collections" ] || { echo none; return 0; }
           sst="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
@@ -896,7 +912,7 @@ services:
           is_release "$$release" || return 1
           command -v bash >/dev/null 2>&1 || return 1
           bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
+            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
           [ "$$(first_line "$$marker")" = "$$release" ] || return 0
           if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then
@@ -1169,6 +1185,16 @@ services:
     command: ["zammad-scheduler"]
     volumes:
       - zammad-storage:/opt/zammad/storage
+
+# Sources a personal connector must reach. PipesHub lets a personal connector connect to public addresses only, and
+# Docker's own pools are private, so these sources get a network in a range the address guard counts as public
+# (192.52.193.0/24, the AMT relay anycast block: nothing on the stack talks to the real one).
+networks:
+  default: {}
+  public-sources:
+    ipam:
+      config:
+        - subnet: ${PUBLIC_SOURCES_SUBNET:-192.52.193.0/28}
 
 volumes:
   connsim_data:

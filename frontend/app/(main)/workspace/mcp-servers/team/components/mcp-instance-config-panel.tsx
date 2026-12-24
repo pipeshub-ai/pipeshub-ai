@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Callout, Flex, Grid, IconButton, RadioGroup, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { toast } from '@/lib/store/toast-store';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
@@ -56,7 +57,7 @@ import type {
   McpTransport,
 } from '../../types';
 import {
-  MCP_AUTH_MODE_LABELS,
+  MCP_AUTH_MODE_LABEL_KEYS,
   MCP_CUSTOM_STDIO_FLAG,
   MCP_TIMEOUT_LIMITS,
   MCP_TRANSPORT_LABELS,
@@ -609,6 +610,8 @@ export function McpInstanceConfigPanel({
   const advancedHeldOpen =
     !connectTimeoutInput.valid || !callTimeoutInput.valid || (oauthClientOptional && Boolean(oauthPairError)) || isReadingLogo;
   const advancedOpen = showAdvanced || advancedHeldOpen;
+  // Save stays blocked until the OAuth client is entered, so the box must not call itself optional.
+  const credentialsRequired = authMode === 'oauth' && oauthClientRequired && !hasExistingOAuthClient;
 
   const credentialsBox = (
     <Flex
@@ -623,10 +626,10 @@ export function McpInstanceConfigPanel({
     >
       <Flex direction="column" gap="1">
         <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {t('workspace.mcpServers.form.credentialsHeading')}
+          {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHeadingRequired' : 'workspace.mcpServers.form.credentialsHeading')}
         </Text>
         <Text size="1" style={{ color: 'var(--gray-11)' }}>
-          {t('workspace.mcpServers.form.credentialsHint')}
+          {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHintRequired' : 'workspace.mcpServers.form.credentialsHint')}
         </Text>
       </Flex>
 
@@ -844,7 +847,7 @@ export function McpInstanceConfigPanel({
         <SelectDropdown
           value={authMode}
           onChange={(v) => setAuthMode(v as McpAuthMode)}
-          options={availableAuthModes.map((m) => ({ value: m, label: MCP_AUTH_MODE_LABELS[m] }))}
+          options={availableAuthModes.map((m) => ({ value: m, label: t(MCP_AUTH_MODE_LABEL_KEYS[m]) }))}
         />
       </FormField>
 
@@ -898,6 +901,11 @@ export function McpInstanceConfigPanel({
               })}
             </Flex>
           </RadioGroup.Root>
+          {useAdminAuth ? (
+            <Text as="p" size="1" mt="2" style={{ color: 'var(--amber-11)' }}>
+              {t('workspace.mcpServers.form.signIn.sharedPeopleNotice')}
+            </Text>
+          ) : null}
         </FormField>
       )}
 
@@ -930,7 +938,7 @@ export function McpInstanceConfigPanel({
         </button>
       </Box>
 
-      {advancedOpen && (
+      <Fold open={advancedOpen}>
         <Flex direction="column" gap="4" style={{ paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--olive-4)' }}>
           {oauthClientOptional && credentialsBox}
           <FormField label={t('workspace.mcpServers.form.description')} optional>
@@ -1007,7 +1015,7 @@ export function McpInstanceConfigPanel({
             </Grid>
           </Flex>
         </Flex>
-      )}
+      </Fold>
 
       {!isPersonal && (
         <McpManageAccess serverId={editingInstance?._id ?? null} disabled={isReadOnly} saveRef={manageAccessSave} />

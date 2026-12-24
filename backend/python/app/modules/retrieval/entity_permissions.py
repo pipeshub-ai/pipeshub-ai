@@ -87,6 +87,8 @@ EXTRACTED_ENTITY_TYPES: frozenset[str] = TAXONOMY_ENTITY_TYPES - {"department"}
 # these users, just with lower precision.
 MAX_RG_FILTER_IDS = 2000
 OVERFETCH_FACTOR = 3
+# A small limit still checks this many matches, so a readable match ranked below a few refused ones is seen as cut.
+OVERFETCH_MIN = 10
 OVERFETCH_CAP = 50
 MAX_EVALUATED_HITS = 40
 SEARCH_DEADLINE_SECONDS = 4.0
@@ -139,6 +141,8 @@ class EntitySearchTimedOut(EntityAccessError):
     """The deadline passed before any match was confirmed reachable. Not an
     empty result: reported as "no entities matched", it reads as a fact."""
 
+    log_error_class = "timeout"  # the search answers without this lookup
+
 
 @dataclass(frozen=True)
 class EntityAccessContext:
@@ -154,6 +158,9 @@ class EntityAccessContext:
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
     row_scopes: tuple[RowScope, ...] = ()
+    # The turn's dates (a search's ``time_range``) when a tool is held to them: every candidate query
+    # bounds its records by them in the store, so lists, counts, offsets and probes are the dated ones.
+    time_range: Mapping[str, Any] | None = None
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -455,6 +462,7 @@ async def _candidate_windows(
             **({"any_order": True} if any_order else {}),
             **({"by_key": True} if by_key else {}),
             **({"listed": True} if listed else {}),
+            **({"time_range": dict(context.time_range)} if context.time_range else {}),
         )
     except Exception as exc:
         raise EntityAccessError("Entity record lookup failed") from exc
@@ -1025,7 +1033,7 @@ async def search_entities_for_user(
         entity_types = sorted(allowed)
     started = time.monotonic()
     deadline = started + SEARCH_DEADLINE_SECONDS
-    fetch_k = min(max(top_k * OVERFETCH_FACTOR, top_k), OVERFETCH_CAP)
+    fetch_k = min(max(top_k * OVERFETCH_FACTOR, OVERFETCH_MIN), OVERFETCH_CAP)
     passes = _search_passes(context)
     if not passes or time.monotonic() >= deadline:
         return EntitySearchHits()

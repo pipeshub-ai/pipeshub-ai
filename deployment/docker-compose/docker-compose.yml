@@ -51,9 +51,10 @@
 #
 # Security profile (ADR-OPS-07): PIPESHUB_HARDENED=true adopts the hardened
 # defaults (stores refuse anonymous clients, a weak SECRET_KEY is refused, the
-# CSP is enforced, ...). Unset is the compatibility profile: an .env from a
-# release without them keeps working as before, with a warning in the log for
-# each fallback. install.sh writes true on a fresh install.
+# CSP is enforced, ...). Unset is the compatibility (open) profile: an .env from
+# a release without them keeps working as before, with a warning in the log for
+# each fallback. install.sh writes true on a fresh install, and --upgrade offers
+# to switch. Internal routes refuse public callers on either profile.
 #
 # Requires Docker Compose v2.20+ for `required: false` on depends_on.
 
@@ -223,6 +224,9 @@ services:
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
       - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
+      # "off" stops chat rendering pages in the headless browser (env.template).
+      - WEB_FETCH_RENDER_JS=${WEB_FETCH_RENDER_JS:-}
+      - SKILL_IMPORT_FROM_INTERNET=${SKILL_IMPORT_FROM_INTERNET:-}
       - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
       # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
@@ -239,8 +243,10 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - UPDATE_CHECK=${UPDATE_CHECK:-}
       - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
       - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
+      - KB_DIRECT_DOWNLOAD_ENABLED=${KB_DIRECT_DOWNLOAD_ENABLED:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
       # without them. install.sh writes it.
@@ -267,8 +273,11 @@ services:
       - APP_PORT=${APP_PORT:-3000}
       # Overrides the OAuth issuer that MCP clients sign in through; empty keeps the address worked out above.
       - OAUTH_ISSUER=${OAUTH_ISSUER:-}
-      - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
+      # Blank is deny on either profile: the services in this container call /internal/ routes over loopback.
+      - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
+      # Blank follows PIPESHUB_HARDENED; warn starts with an open bundled store, as Redis and MongoDB below do.
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
 
       # Internal service URLs (fixed; all services share the container network)
       - QUERY_BACKEND=http://localhost:8000
@@ -282,9 +291,13 @@ services:
 
       # ArangoDB (active when DATA_STORE=arangodb)
       - ARANGO_URL=http://arango:8529
-      - ARANGO_DB_NAME=${ARANGO_DB_NAME:-es}
-      - ARANGO_USERNAME=${ARANGO_USERNAME:-root}
-      - ARANGO_PASSWORD=${ARANGO_PASSWORD:-}
+      # The app's database is es whatever .env says: the Node API stores that name in the app's config (ARANGO_DB_NAME in
+      # backend/nodejs/apps/src/libs/enums/db.enum.ts) and the services read it from there. arango-users grants the same one.
+      - ARANGO_DB_NAME=es
+      # The app's own login (arango-users creates it; no access to _system) once ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD are
+      # set, as install.sh sets them on a new install; until then the administrator's, as before.
+      - ARANGO_USERNAME=${ARANGO_APP_USERNAME:-${ARANGO_USERNAME:-root}}
+      - ARANGO_PASSWORD=${ARANGO_APP_PASSWORD:-${ARANGO_PASSWORD:-}}
 
       # Neo4j (active when DATA_STORE=neo4j)
       - NEO4J_URI=bolt://neo4j:7687
@@ -397,7 +410,11 @@ services:
       # MongoDB. The bundled mongodb service is a single-node replica set, so
       # transactions are available. Pointing MONGO_URI at an external
       # standalone server requires REPLICA_SET_AVAILABLE=false as well.
-      - MONGO_URI=${MONGO_URI:-mongodb://${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority}
+      # The app's own login (mongodb-users creates it: readWrite on MONGO_DB_NAME only) once MONGO_APP_PASSWORD is set, as
+      # install.sh sets it on a new install; MONGO_APP_USERNAME defaults to pipeshub_app. Until then the administrator's, as
+      # before. (With the password set, ":+" gives "<user>:" and ":-" the password.) The migration tool gets the administrator's
+      # login per run from scripts/docstore-migrate.sh, never through this service.
+      - MONGO_URI=${MONGO_URI:-mongodb://${MONGO_APP_PASSWORD:+${MONGO_APP_USERNAME:-pipeshub_app}:}${MONGO_APP_PASSWORD:-${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-}}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority}
       - MONGO_DB_NAME=${MONGO_DB_NAME:-es}
       - REPLICA_SET_AVAILABLE=${REPLICA_SET_AVAILABLE:-true}
 
@@ -426,6 +443,10 @@ services:
 
       # Security
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
+
+      # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
+      - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
 
       # Auth / tokens
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -478,7 +499,9 @@ services:
       # only — the shrink brake always reads true cgroup occupancy.
       - GOVERNOR_BASELINE_MEMORY_MB=${GOVERNOR_BASELINE_MEMORY_MB:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
-      # LLM calls in flight per LLM-calling service (default 24). Blank keeps it.
+      # Indexing LLM calls in flight per LLM-calling service (default 4, which leaves the
+      # model's rate limit room for chat). Blank keeps it. MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+      - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's
       # limits. Blank derives them from the container.
@@ -498,6 +521,7 @@ services:
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
       # Knowledge Hub read workers on the internal port 8089 (not published). Empty picks by the container's size.
       - KH_READ_WORKERS=${KH_READ_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
@@ -549,6 +573,10 @@ services:
       - SEARCH_DIVERSITY_WINDOW=${SEARCH_DIVERSITY_WINDOW:-}
       - SEARCH_DIVERSITY_PER_SOURCE=${SEARCH_DIVERSITY_PER_SOURCE:-}
       - SEARCH_DIVERSITY_POOL=${SEARCH_DIVERSITY_POOL:-}
+      # on: filter searches by connector and collection (faster at very large scale);
+      # blank keeps the record-scoped path, whose ranking ignores records the user cannot open.
+      # Read at start-up: a change needs the container recreated.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
 
       # Storage config
       - BLOB_STORAGE_COMPRESSION=${BLOB_STORAGE_COMPRESSION:-false}
@@ -583,8 +611,8 @@ services:
       # Code graph (O-12). Empty keeps the default in brackets: sweep for owed
       # edge builds every N s [600]; full rebuild of each repo every N s
       # [604800]; builds at once per process [2] and per org [1]; largest repo
-      # one build loads, in blocks [300000]; failed attempts before a build is
-      # marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
+      # one build loads, in blocks [none: a build takes the memory and scratch disk the host has free]; failed
+      # attempts before a build is marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
       # [true]; CODE_GRAPH_BACKFILL=true re-indexes repos indexed before the
       # current code-graph version on the next start [false].
       - CODE_GRAPH_ENABLED=${CODE_GRAPH_ENABLED:-true}
@@ -593,8 +621,11 @@ services:
       - CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS=${CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS:-}
       - CODE_EDGE_BUILD_MAX_CONCURRENT=${CODE_EDGE_BUILD_MAX_CONCURRENT:-}
       - CODE_EDGE_BUILD_MAX_PER_ORG=${CODE_EDGE_BUILD_MAX_PER_ORG:-}
-      - CODE_EDGE_BUILD_MAX_BLOCKS=${CODE_EDGE_BUILD_MAX_BLOCKS:-}
       - CODE_EDGE_BUILD_CHUNK_FILES=${CODE_EDGE_BUILD_CHUNK_FILES:-}
+      # Where the services keep what must outlive a container (the pipeshub_data volume); the code graph's scratch
+      # tables go in a folder under it, so a large repo's build does not fill the container's writable layer.
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
+      - CODE_GRAPH_SCRATCH_DIR=${CODE_GRAPH_SCRATCH_DIR:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a
@@ -622,6 +653,12 @@ services:
       - EMBEDDING_SERVER_RUNTIME=${EMBEDDING_SERVER_RUNTIME:-}
       - EMBEDDING_SERVER_MAX_SEQ_LENGTH=${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-}
       - EMBEDDING_SERVER_RERANK_THREADS=${EMBEDDING_SERVER_RERANK_THREADS:-}
+      # Optional hosted reranker for search outside the Private AI modes; unused until an admin turns on
+      # "Rerank Search Results" in Labs. Empty: none.
+      - RERANKER_URL=${RERANKER_URL:-}
+      - RERANKER_MODEL=${RERANKER_MODEL:-}
+      - RERANKER_API_KEY=${RERANKER_API_KEY:-}
+      - RERANKER_WIRE_FORMAT=${RERANKER_WIRE_FORMAT:-}
       # Threads one OpenVINO embed runs on (empty: as OMP_NUM_THREADS).
       - EMBEDDING_SERVER_THREADS=${EMBEDDING_SERVER_THREADS:-}
       # Request size caps (HTTP 413 over a cap); empty keeps the defaults.
@@ -667,6 +704,14 @@ services:
       - VECTOR_INDEXING_CONCURRENCY=${VECTOR_INDEXING_CONCURRENCY:-}
       - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
+      # Slow database calls, one db.query.slow record each (docs/logging.md); empty keeps each default. The record names
+      # the statement by its template, never a value, unless DB_SLOW_QUERY_PARAMETERS=true asks for the bound values.
+      - DB_SLOW_QUERY_MS=${DB_SLOW_QUERY_MS:-}
+      - DB_SLOW_QUERY_LEVEL=${DB_SLOW_QUERY_LEVEL:-}
+      - DB_SLOW_QUERY_STATEMENT=${DB_SLOW_QUERY_STATEMENT:-}
+      - DB_SLOW_QUERY_PARAMETERS=${DB_SLOW_QUERY_PARAMETERS:-}
+      - VECTOR_SLOW_SEARCH_MS=${VECTOR_SLOW_SEARCH_MS:-}
+      - VECTOR_SLOW_WRITE_MS=${VECTOR_SLOW_WRITE_MS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
       - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
@@ -687,6 +732,11 @@ services:
       # is erased (only traces written by this version or later); nothing else sent is deleted by PipesHub.
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # Custom (non-catalog) STDIO MCP servers run an admin-entered command on this
       # host as the app user, with its network access. Off unless "true"; catalog
@@ -730,7 +780,8 @@ services:
       # Code sandbox capacity, shared by every query worker. Empty = sized
       # from the machine: min(25% of memory / 512 MB, 75% of CPUs / 0.5, processes),
       # at least SANDBOX_MIN_TOTAL (2). SANDBOX_MAX_TOTAL replaces it; set it when
-      # several stacks share one Docker host.
+      # several stacks share one Docker host. With SANDBOX_MODE=broker the broker
+      # reads the same values and the machine is its daemon (ADR-CAP-02).
       - SANDBOX_MAX_TOTAL=${SANDBOX_MAX_TOTAL:-}
       - SANDBOX_MAX_PER_ORG=${SANDBOX_MAX_PER_ORG:-}
       - SANDBOX_MAX_PER_REQUEST=${SANDBOX_MAX_PER_REQUEST:-}
@@ -823,6 +874,15 @@ services:
         condition: service_healthy
       mongodb:
         condition: service_healthy
+      # The stores' own logins exist (and carry the passwords in .env) before the app signs in with them.
+      mongodb-users:
+        condition: service_completed_successfully
+      arango-users:
+        condition: service_completed_successfully
+        required: false
+      neo4j-users:
+        condition: service_completed_successfully
+        required: false
       # Profile-gated deps — required:false means the app starts even when the
       # corresponding profile is inactive. The app itself gates on DATA_STORE /
       # KV_STORE_TYPE / MESSAGE_BROKER at runtime.
@@ -853,6 +913,10 @@ services:
       - pipeshub_hf_cache:/root/.cache/huggingface
       # Empty unless the kv-etcd profile runs etcd-tls.
       - etcd_tls_pipeshub_ai:/run/pipeshub/etcd-tls:ro
+      # One-click upgrades (scripts/pipeshub-updater.sh, on the host): the app can only leave a release number in
+      # the inbox and read the helper's reports, which it cannot change.
+      - ./updates/inbox:/pipeshub-updates/inbox
+      - ./updates/outbox:/pipeshub-updates/outbox:ro
 
     networks:
       pipeshub: {}
@@ -916,7 +980,8 @@ services:
     # runs; mongod refuses a key readable by anyone but its owner.
     # The key turns authentication on, so it is passed only with a root password: an .env from a release whose
     # MONGO_PASSWORD was empty has no root user and runs without authentication as it did (compatibility,
-    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2).
+    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2). On the hardened
+    # profile an empty password stops the container instead, unless STORE_AUTH_CHECK=warn.
     entrypoint:
       - bash
       - -ec
@@ -934,6 +999,17 @@ services:
         chmod 400 "$$key"
         unset MONGO_REPLICA_SET_KEY
         if [ -z "$${MONGO_INITDB_ROOT_PASSWORD:-}" ]; then
+          t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+          h="$$(t "$${PIPESHUB_HARDENED:-}")"
+          s="$$(t "$${STORE_AUTH_CHECK:-}")"
+          case "$$h" in
+            1|true|yes|on)
+              if [ "$$s" != warn ]; then
+                echo "ERROR: MONGO_PASSWORD is empty and PIPESHUB_HARDENED is on: MongoDB will not start without authentication. Set MONGO_PASSWORD (./install.sh --upgrade creates it), or set STORE_AUTH_CHECK=warn to start anyway." >&2
+                exit 1
+              fi
+              ;;
+          esac
           echo "WARNING: MONGO_PASSWORD is empty: MongoDB runs without authentication, as before (compatibility). Run ./install.sh --upgrade to create its root user." >&2
           unset MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_PASSWORD
           args=()
@@ -964,6 +1040,8 @@ services:
       - MONGO_INITDB_ROOT_USERNAME=${MONGO_USERNAME:-admin}
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-}
       - MONGO_REPLICA_SET_KEY=${MONGO_REPLICA_SET_KEY:-}
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-}
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
       # Keep the official image's rseq=0 default for TCMalloc performance; set
       # MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1 if MongoDB exits 139 on newer kernels.
       - GLIBC_TUNABLES=${MONGO_GLIBC_TUNABLES:-glibc.pthread.rseq=0}
@@ -1017,6 +1095,73 @@ services:
       retries: 6
       start_period: 60s
 
+  # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
+  # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
+  # stays the installer's and the document-store migration's. An existing user keeps its roles: a move to PostgreSQL takes its
+  # readWrite away, and a restart must not give it back. It only gains the collMod role, which writes no document (a login made
+  # by hand for the opt-in file of an earlier release has readWrite alone). Without MONGO_APP_PASSWORD (an .env from before it;
+  # ./install.sh --upgrade --store-users adds it) it changes nothing and the app signs in as the administrator.
+  # MONGO_APP_USERNAME defaults to pipeshub_app.
+  mongodb-users:
+    <<: *hardened
+    image: mongo:${MONGO_IMAGE_TAG:-8.0.17}
+    ulimits:
+      nofile:
+        soft: 64000
+        hard: 64000
+    restart: "no"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      - PXH_ROOT_USER=${MONGO_USERNAME:-admin}
+      - PXH_ROOT_PW=${MONGO_PASSWORD:-}
+      - PXH_APP_USER=${MONGO_APP_USERNAME:-${MONGO_APP_PASSWORD:+pipeshub_app}}
+      - PXH_APP_PW=${MONGO_APP_PASSWORD:-}
+      - PXH_DB=${MONGO_DB_NAME:-es}
+    # Passwords are read from the environment, never put on a command line.
+    entrypoint: ["mongosh", "--quiet", "--norc", "--host", "mongodb", "--eval"]
+    command:
+      - |
+        const e = process.env, user = e.PXH_APP_USER, pwd = e.PXH_APP_PW, dbName = e.PXH_DB;
+        if (!user && !pwd) {
+          print("mongodb-users: MONGO_APP_USERNAME and MONGO_APP_PASSWORD are unset: the app signs in as the administrator, as before. ./install.sh --upgrade --store-users gives it a login of its own.");
+          quit(0);
+        }
+        if (!user || !pwd) { print("ERROR: set both MONGO_APP_USERNAME and MONGO_APP_PASSWORD in .env, or neither."); quit(1); }
+        if (!e.PXH_ROOT_PW) { print("ERROR: MONGO_APP_PASSWORD needs MONGO_PASSWORD: without it MongoDB checks no login."); quit(1); }
+        if (user === e.PXH_ROOT_USER) { print("ERROR: MONGO_APP_USERNAME must not be the administrator (MONGO_USERNAME)."); quit(1); }
+        // The app's MONGO_URI above carries both as written, so only characters a connection string reads as themselves (RFC 3986
+        // unreserved; the installer's are hex) are taken.
+        if (!/^[A-Za-z0-9._~-]+$$/.test(user) || !/^[A-Za-z0-9._~-]+$$/.test(pwd)) {
+          print("ERROR: MONGO_APP_USERNAME and MONGO_APP_PASSWORD may contain only letters, digits and . _ ~ -");
+          quit(1);
+        }
+        const admin = db.getSiblingDB("admin");
+        admin.auth(e.PXH_ROOT_USER, e.PXH_ROOT_PW);
+        const app = db.getSiblingDB(dbName);
+        if (!app.getRole("pipeshub_app_ttl"))
+          app.createRole({ role: "pipeshub_app_ttl", privileges: [{ resource: { db: dbName, collection: "" }, actions: ["collMod"] }], roles: [] });
+        const existing = admin.getUser(user);
+        // A role outside the app's database (admin included) means another login: refused before its password changes. Roles on
+        // the app's database stay as they are (see above).
+        if (existing && existing.roles.some((r) => r.db !== dbName)) {
+          print("ERROR: MongoDB user " + user + " holds a role outside " + dbName + ": it is not the app's own login; choose another MONGO_APP_USERNAME.");
+          quit(1);
+        }
+        if (existing) {
+          admin.updateUser(user, { pwd: pwd });
+          admin.grantRolesToUser(user, [{ role: "pipeshub_app_ttl", db: dbName }]);
+        } else admin.createUser({ user: user, pwd: pwd, roles: [{ role: "readWrite", db: dbName }, { role: "pipeshub_app_ttl", db: dbName }] });
+        print("mongodb-users: " + (existing ? "password of " : "created ") + user + " (" + dbName + ")");
+    networks:
+      - pipeshub
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 256
+
   redis:
     <<: [*hardened, *read-only-root]
     # The image entrypoint hands /data to the redis user (CHOWN, and DAC_READ_SEARCH
@@ -1032,15 +1177,22 @@ services:
         hard: 65536
     restart: always
     # Redis requires its password (SEC-D-06), which install.sh generates. Without one (an .env from before it) it
-    # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07); a hardened app refuses it.
+    # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07). On the hardened profile it exits 1
+    # instead (and so does MongoDB without its password), unless STORE_AUTH_CHECK=warn.
     # REDISCLI_AUTH signs in the healthcheck and an operator's `compose exec redis redis-cli`. The sandbox plane's
     # own ACL users (ADR-KEY-02) are applied by Node over this default login.
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDISCLI_AUTH=${REDIS_PASSWORD:-}
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-}
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
     command: >
       sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then set -- --requirepass "$$REDIS_PASSWORD";
-      else echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
+      else t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+      h=$$(t "$$PIPESHUB_HARDENED"); s=$$(t "$$STORE_AUTH_CHECK");
+      case "$$h" in 1|true|yes|on) if [ "$$s" != warn ]; then
+      echo "ERROR: REDIS_PASSWORD is empty and PIPESHUB_HARDENED is on: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh --upgrade generates one), or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;; esac;
+      echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
       exec docker-entrypoint.sh redis-server
       --appendonly yes
       --appendfsync everysec "$$@"'
@@ -1069,10 +1221,14 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
+    # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
+    # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
+    init: true
     # The stock entrypoint starts as root: it owns the data directory and the verifier volume for the postgres user
-    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID).
-    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID). The init stays root as PID 1 and needs
+    # KILL to pass the stop signal on to the postgres user's server.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
     # PostgreSQL holds at most max_files_per_process (1000) per backend, judged against this soft limit.
     ulimits:
       nofile:
@@ -1133,7 +1289,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1188,6 +1344,7 @@ services:
     environment:
       - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:-}@postgres:5432/pipeshub
       - PG_MIGRATE_LOCK_TIMEOUT_S=${PG_MIGRATE_LOCK_TIMEOUT_S:-600}
+      - PG_MIGRATE_DDL_WAIT_S=${PG_MIGRATE_DDL_WAIT_S:-360}
       # key-value access by prefix per service role: enforce (the default since platform_0014) or shadow (logs what enforce would
       # refuse, warned on every run); empty keeps the stored mode
       - PG_KV_ACCESS=${PG_KV_ACCESS:-}
@@ -1315,7 +1472,7 @@ services:
           case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
         }
         first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
-        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | sed -n 1p; }
         rocksdb_state() {
           [ -d "$$storage/collections" ] || { echo none; return 0; }
           sst="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
@@ -1349,7 +1506,7 @@ services:
           is_release "$$release" || return 1
           command -v bash >/dev/null 2>&1 || return 1
           bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
+            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
           [ "$$(first_line "$$marker")" = "$$release" ] || return 0
           if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then
@@ -1615,10 +1772,19 @@ services:
       # workspace can run past its quota between two measures is then this rate times ten seconds (SEC-A-03).
       SANDBOX_DATA_DEVICE: ${SANDBOX_DATA_DEVICE:-}
       SANDBOX_WRITE_MBPS: ${SANDBOX_WRITE_MBPS:-32}
-      # Live sandboxes on this install, every broker's counted; 0 is no ceiling.
-      SANDBOX_MAX_TOTAL: ${SANDBOX_MAX_TOTAL:-50}
+      # Live sandboxes on this install, every broker's counted (ADR-CAP-02): the same variables, read and sized the
+      # same way as pipeshub-ai's code sandbox cap above, from this broker's daemon. Empty = sized from it.
+      SANDBOX_MAX_TOTAL: ${SANDBOX_MAX_TOTAL:-}
+      SANDBOX_MIN_TOTAL: ${SANDBOX_MIN_TOTAL:-}
+      SANDBOX_MEMORY_SHARE: ${SANDBOX_MEMORY_SHARE:-}
+      SANDBOX_CPU_FACTOR: ${SANDBOX_CPU_FACTOR:-}
+      SANDBOX_HOST_MEMORY_BYTES: ${SANDBOX_HOST_MEMORY_BYTES:-}
+      SANDBOX_HOST_CPU_MILLIS: ${SANDBOX_HOST_CPU_MILLIS:-}
       # A runtime the daemon has that the broker must not offer (runsc); engines then follow the gVisor floor.
       SANDBOX_WITHHOLD_RUNTIMES: ${SANDBOX_WITHHOLD_RUNTIMES:-}
+      # The daemon's runsc release (install.sh reads it; Docker does not report it). Blank is unknown: engines are
+      # refused on gVisor below the release floor (policy/release.json engineIsolation.gvisor, GVISOR.md).
+      SANDBOX_RUNSC_RELEASE: ${SANDBOX_RUNSC_RELEASE:-}
       PIPESHUB_ENGINES_WITHOUT_GVISOR: ${PIPESHUB_ENGINES_WITHOUT_GVISOR:-false}
       # The same dev switch as pipeshub-ai's: with it, the broker also counts an unsigned ACP agent profile
       # (acp_agents.json) as installed, as the worker does, so both agree on which ACP engines can run.
@@ -1972,6 +2138,106 @@ services:
       retries: 5
       start_period: 30s
 
+  # Neo4j Community has no roles: every login may do everything. What can be kept apart is the login: a migrator user that is
+  # not the app's, so a move to PostgreSQL can end every connection the app holds (dbms.killConnections) and still sign in.
+  # Written on every start from NEO4J_MIGRATOR_PASSWORD (unset: nothing to do; ./install.sh --upgrade --store-users sets it).
+  neo4j-users:
+    <<: *hardened
+    profiles: ["graph-neo4j"]
+    image: neo4j:5.26.0
+    ulimits:
+      nofile:
+        soft: 40000
+        hard: 40000
+    restart: "no"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    environment:
+      # cypher-shell reads its login and address from these, so no password is on a command line.
+      - NEO4J_ADDRESS=bolt://neo4j:7687
+      - NEO4J_USERNAME=neo4j
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-}
+      - PXH_MIGRATOR_PW=${NEO4J_MIGRATOR_PASSWORD:-}
+    entrypoint: ["bash", "-ec"]
+    command:
+      - |
+        if [ -z "$${PXH_MIGRATOR_PW}" ]; then
+          echo "neo4j-users: NEO4J_MIGRATOR_PASSWORD is unset: no migrator login. ./install.sh --upgrade --store-users adds one."
+          exit 0
+        fi
+        case "$${PXH_MIGRATOR_PW}" in
+          *[!A-Za-z0-9._~-]*) echo "ERROR: NEO4J_MIGRATOR_PASSWORD may contain only letters, digits and . _ ~ -" >&2; exit 1 ;;
+        esac
+        printf ':param {pw: "%s"}\nCREATE OR REPLACE USER pipeshub_migrator SET PLAINTEXT PASSWORD $$pw CHANGE NOT REQUIRED;\n' \
+          "$${PXH_MIGRATOR_PW}" | cypher-shell -d system --non-interactive
+        echo "neo4j-users: wrote the migrator login pipeshub_migrator"
+    networks:
+      - pipeshub
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 256
+
+  # The app's own ArangoDB login and a fencer, written on every start (rotating a password takes a restart). The app's
+  # (ARANGO_APP_USERNAME / ARANGO_APP_PASSWORD) may use the app's database, es (see ARANGO_DB_NAME above), which this creates
+  # when missing, and has no access to _system. pipeshub_fencer (ARANGO_FENCER_PASSWORD) has _system, so a move to PostgreSQL can put the server in read-only mode
+  # without the app's login or root. Grants refuse no write of a login with _system access, root included, so the fence is that
+  # mode, not grants. Unset: the app signs in as root, as before (./install.sh --upgrade --store-users sets them).
+  arango-users:
+    <<: *hardened
+    profiles: ["graph-arango"]
+    image: arangodb:3.12.4
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    restart: "no"
+    depends_on:
+      arango:
+        condition: service_healthy
+    environment:
+      - PXH_ROOT_PW=${ARANGO_PASSWORD:-}
+      - PXH_APP_USER=${ARANGO_APP_USERNAME:-}
+      - PXH_APP_PW=${ARANGO_APP_PASSWORD:-}
+      - PXH_FENCER_PW=${ARANGO_FENCER_PASSWORD:-}
+      - PXH_DB=es
+    # arangosh reads @NAME@ in an option from the environment, so the password is not on the command line. The script below must
+    # therefore hold no other pair of @ signs.
+    entrypoint: ["arangosh", "--server.endpoint", "tcp://arango:8529", "--server.username", "root",
+                 "--server.password", "@PXH_ROOT_PW@", "--javascript.execute-string"]
+    command:
+      - |
+        const users = require("@arangodb/users"), e = require("internal").env;
+        const app = e.PXH_APP_USER, pw = e.PXH_APP_PW, dbName = e.PXH_DB;
+        const put = (u, p) => (users.exists(u) ? users.update(u, p, true) : users.save(u, p, true));
+        if (!app !== !pw) throw new Error("set both ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD in .env, or neither");
+        if (app === "root" || app === "pipeshub_fencer") throw new Error("ARANGO_APP_USERNAME must not be root or pipeshub_fencer");
+        if (app) {
+          if (!db._databases().includes(dbName)) db._createDatabase(dbName);
+          put(app, pw);
+          users.grantDatabase(app, dbName, "rw");
+          users.grantCollection(app, dbName, "*", "rw");
+          users.revokeDatabase(app, "_system");
+          if (users.permission(app, "_system") !== "none") throw new Error(app + " still reaches _system");
+          print("arango-users: wrote " + app + " (" + dbName + ", no _system)");
+        } else {
+          print("arango-users: ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD are unset: the app signs in as root, as before.");
+        }
+        if (e.PXH_FENCER_PW) {
+          put("pipeshub_fencer", e.PXH_FENCER_PW);
+          users.grantDatabase("pipeshub_fencer", "_system", "rw");
+          print("arango-users: wrote pipeshub_fencer (_system)");
+        }
+    networks:
+      - pipeshub
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 256
+
   # ---------------------------------------------------------------------------
   # KV store — profile: kv-etcd  (set KV_STORE_TYPE=etcd)
   # When KV_STORE_TYPE=redis (default), no extra container is needed.
@@ -2153,7 +2419,7 @@ services:
       # startup (record-events with 32 partitions, KAFKA_TOPIC_PARTITIONS to
       # change it). Kept in step with that for anyone reading it here.
       - KAFKA_CREATE_TOPICS=record-events:32:1,entity-events:1:1,sync-events:1:1
-      - KAFKA_LOG_RETENTION_HOURS=24
+      - KAFKA_LOG_RETENTION_HOURS=168
       - KAFKA_NUM_NETWORK_THREADS=3
       - KAFKA_NUM_IO_THREADS=8
     entrypoint:

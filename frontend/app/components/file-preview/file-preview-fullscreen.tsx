@@ -3,7 +3,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
-import { RelatedRecords } from '@/app/(main)/graph/components/related-records';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
@@ -49,7 +48,6 @@ export function FilePreviewFullscreen({
   showDownload,
   onDownload,
   onChat,
-  relatedRecordId,
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
@@ -145,6 +143,7 @@ export function FilePreviewFullscreen({
 
   return (
     <Box
+      className="fullscreen-view"
       style={{
         position: 'fixed',
         inset: 0,
@@ -269,12 +268,6 @@ export function FilePreviewFullscreen({
         </Flex>
       </Flex>
 
-      {relatedRecordId ? (
-        <Box px="4" py="2">
-          <RelatedRecords recordId={relatedRecordId} />
-        </Box>
-      ) : null}
-
       {stackCitations && (
         <Box style={{ padding: 'var(--space-2) var(--space-3)', borderBottom: '1px solid var(--slate-6)' }}>
           <SegmentedTabs<'document' | 'citations'>
@@ -307,7 +300,7 @@ export function FilePreviewFullscreen({
             background: 'linear-gradient(180deg, var(--slate-2) 0%, var(--slate-1) 100%)',
             boxSizing: 'border-box',
           }}
-          className="file-preview-scroll-area"
+          className="file-preview-scroll-area keep-scrollbar"
         >
           {isLoading ? (
             <Flex align="center" justify="center" style={{ flex: 1, minHeight: '12rem' }}>
@@ -341,6 +334,7 @@ export function FilePreviewFullscreen({
                 fileName={file.name}
                 fileType={file.type}
                 fileBlob={file.blob}
+                rangeSource={file.rangeSource}
                 webUrl={linkedWebUrl}
                 previewRenderable={file.previewRenderable}
                 pagination={paginationControls}

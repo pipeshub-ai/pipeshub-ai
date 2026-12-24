@@ -271,10 +271,14 @@ export function toolSubject(toolName: string | undefined, displayName?: string):
 }
 
 /** What a step did (timeline rows, the steps header, the activity drawer): a built-in's translated action, else
- * the tool's written display name, else its humanized id. */
-export function toolActivityLabel(toolName: string | undefined, displayName?: string): string {
+ * the tool's written display name, else its humanized id. A built-in still running or waiting on the person's approval has not
+ * run, so its action is said as under way ("Forgetting a memory"), never as done. */
+export function toolActivityLabel(toolName: string | undefined, displayName?: string, status?: string): string {
   const tool = describeTool(toolName, displayName);
-  return tool.key ? i18n.t(`toolNames.${tool.key}.past`, { defaultValue: tool.label }) : tool.label;
+  if (!tool.key) return tool.label;
+  // A question waits on the person, not on work: it was asked the moment its row shows.
+  if (status === 'awaiting_approval' || (status === 'running' && !isAskUserQuestionTool(toolName))) return i18n.t(`toolNames.${tool.key}.present`, { defaultValue: tool.present });
+  return i18n.t(`toolNames.${tool.key}.past`, { defaultValue: tool.label });
 }
 
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -346,6 +350,11 @@ function extractTruncatedJsonStringField(text: string, key: string): SqlQuery | 
   } catch {
     return undefined;
   }
+}
+
+/** A string argument of a call's raw `args`, also when they were cut at a bound. */
+export function argsText(args: string, key: string): string | undefined {
+  return extractTruncatedJsonStringField(args, key)?.text.trim();
 }
 
 /** The query of a SQL tool call's raw `args` JSON, shown in the tool card's Query

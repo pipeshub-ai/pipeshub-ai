@@ -8,6 +8,7 @@ import asyncio
 import io
 import json
 import math
+import mmap
 import os
 import signal
 import subprocess
@@ -250,21 +251,39 @@ def test_a_page_whose_picture_is_black_is_read_as_black() -> None:
     assert _rendered(pdf, [1, 2], OcrLimits()) == ["image", "image"]
 
 
-@LINUX_ONLY
-def test_a_render_whose_peak_came_near_its_limit_is_suspect() -> None:
-    """The other sign of a refused allocation: the render's resident peak reached the limit's margin."""
+def test_a_render_whose_peak_came_near_its_limit_is_suspect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other sign of a refused allocation: the render's resident peak reached the limit's margin. Read from fixed
+    readings of /proc/self/status: the real peak is the whole worker's, which every other test's memory moves."""
     from PIL import Image
 
     blank = render._image({"mode": "L", "width": 2, "height": 1, "stride": 2}, b"\xff\xff", grayscale=True)
-    start = render._peak_reset()
-    held = bytearray(96 * MIB)
-    held[:: 4096] = b"x" * len(held[:: 4096])  # touched: resident
+    start, allowance = 512 * MIB, 96 * MIB + render._SUSPECT_MARGIN
+    readings = {"VmHWM": start + 96 * MIB}
+    monkeypatch.setattr(render, "_status_kb", lambda key: readings[key])
 
-    assert render._suspect(_Bitmap(blank), start, 96 * MIB + render._SUSPECT_MARGIN - MIB, has_images=False) == (
-        "near_limit")
+    assert render._suspect(_Bitmap(blank), start, allowance, has_images=False) == "near_limit"
+    readings["VmHWM"] = start + 96 * MIB - 1  # one byte short of the margin
+    assert render._suspect(_Bitmap(blank), start, allowance, has_images=False) is None
     assert render._suspect(_Bitmap(blank), start, 1 << 30, has_images=True) is None
     assert render._suspect(_Bitmap(Image.new("RGB", (4, 4))), start, 1 << 30, has_images=True) == "black"
-    del held
+
+
+@LINUX_ONLY
+def test_the_peak_is_reset_to_the_memory_held_now() -> None:
+    """`_peak_reset` lowers the resident peak to the memory held now, so a render's peak is its own. Memory others free
+    meanwhile only lowers the peak further: the check cannot fail for it."""
+    try:
+        with open("/proc/self/clear_refs", "w") as refs:
+            refs.write("5")
+    except OSError as exc:  # a read-only /proc (some sandboxes): the reset cannot happen here, whatever the code does
+        pytest.skip(f"/proc/self/clear_refs is not writable here ({type(exc).__name__})")
+    # a mapping of its own, not malloc: malloc may serve 128 MiB from heap memory an earlier test freed, and that stays resident after it
+    held = mmap.mmap(-1, 128 * MIB)
+    held[:: 4096] = b"x" * len(held[:: 4096])  # touched: resident
+    held.close()  # unmapped: back to the system at once
+    before = render._status_kb("VmHWM")
+    render._peak_reset()
+    assert render._status_kb("VmHWM") < before - 64 * MIB
 
 
 class _Bitmap:
@@ -518,8 +537,24 @@ def _alive(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat") as stat:
             return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    # A process that exits between the open and the read makes the read fail with ESRCH.
+    except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+def test_a_process_that_exits_while_its_stat_is_read_is_not_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Gone:
+        def __enter__(self) -> "Gone":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> str:
+            raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr("builtins.open", lambda *_a, **_k: Gone())
+    assert _alive(12345) is False
 
 
 def test_no_ocr_module_touches_pdfium_outside_the_pdfium_process() -> None:

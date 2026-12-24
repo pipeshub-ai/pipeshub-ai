@@ -22,6 +22,7 @@ from typing import Any, Union
 from pydantic import BaseModel, Field, model_validator
 
 from app.config.configuration_service import ConfigurationService
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 
 # Module logger for filter parsing warnings
@@ -1233,6 +1234,70 @@ def sync_filter_selection_problems(
     return problems
 
 
+def sync_filter_operator_problems(
+    schema_fields: list[dict[str, Any]],
+    sync_values: dict[str, Any],
+    stored_sync_values: object = None,
+) -> list[str]:
+    """Reasons to refuse a save: a sync filter whose rule is not one its field offers.
+
+    The sync reads such a filter as an error and stops, or ignores the rule. A rule
+    saved before keeps working as it did, so it never blocks a save that keeps it.
+    A select field's rule is judged by ``sync_filter_selection_problems``.
+    """
+    stored = stored_sync_values if isinstance(stored_sync_values, dict) else {}
+    problems: list[str] = []
+    for field in schema_fields:
+        name = field.get("name")
+        offered = field.get("operators")
+        entry = sync_values.get(name) if name else None
+        if not isinstance(entry, dict) or not isinstance(offered, list) or not offered:
+            continue
+        if field.get("filterType") == FilterType.SELECT.value:
+            continue
+        operator = entry.get("operator")
+        offered = [str(getattr(op, "value", op)) for op in offered]
+        if operator in (None, "") or operator in offered:
+            continue
+        saved = stored.get(name)
+        if isinstance(saved, dict) and saved.get("operator") == operator:
+            continue
+        display = str(field.get("displayName") or name)
+        problems.append(f"{display} does not offer the '{operator}' rule. Use one of: {', '.join(offered)}.")
+    return problems
+
+
+def unreadable_sync_filter_problems(
+    schema_fields: list[dict[str, Any]],
+    sync_values: dict[str, Any],
+    stored_sync_values: object = None,
+) -> list[str]:
+    """Reasons to refuse a save: a sync filter that holds a value the sync could not read.
+
+    Most connectors skip such a filter, so the next sync would take everything the
+    filter was to keep out. An entry saved before never blocks a save that keeps it.
+    """
+    stored = stored_sync_values if isinstance(stored_sync_values, dict) else {}
+    problems: list[str] = []
+    for field in schema_fields:
+        name = field.get("name")
+        entry = sync_values.get(name) if name else None
+        if entry is None or entry == stored.get(name):
+            continue
+        if not _holds_a_value(entry.get("value") if isinstance(entry, dict) else entry):
+            continue
+        try:
+            FilterCollection.from_dict({name: entry}, strict=True)
+        except FilterSettingsUnavailableError:
+            filter_type = getattr(field.get("filterType"), "value", field.get("filterType"))
+            offered = ", ".join(str(getattr(op, "value", op)) for op in field.get("operators") or [])
+            problems.append(
+                f"{field.get('displayName') or name} was not saved because it can't be read. Send it with "
+                f"\"type\": \"{filter_type}\", an \"operator\"{f' (one of: {offered})' if offered else ''} and a \"value\"."
+            )
+    return problems
+
+
 async def read_saved_filters(
     config_service: ConfigurationService,
     connector_id: str,
@@ -1332,6 +1397,8 @@ async def load_connector_filters(
     # Fetch config from service
     try:
         config = await config_service.get_config(config_path)
+    except SecretUnavailable:
+        raise
     except Exception as e:
         log.error(f"Failed to fetch config for {connector_id}: {e}")
         return empty_filters

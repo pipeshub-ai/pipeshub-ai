@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
@@ -26,8 +27,14 @@ from app.modules.parse_engine.pools import current_class
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.utils.embedding_gate import BulkGate, get_bulk_gate
 from app.utils.embedding_retry import await_with_retry, call_with_retry
+from app.utils.encryption.secret_key_ring import (
+    SecretKeyRingError,
+    deployment_embedding_server_key,
+)
 from app.utils.logger import create_logger
+from app.utils.model_call_events import awaits_tokens, embedding_call, note_tokens
 from app.utils.precision_witness import get_precision_witness
+from app.utils.request_context import stamp_request, stamp_request_async
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 if TYPE_CHECKING:
@@ -35,8 +42,23 @@ if TYPE_CHECKING:
 
 logger = create_logger("embedding_server_client")
 
-_EMBEDDING_SERVER_API_KEY = "not-needed"
+
+def embedding_server_auth_headers() -> dict[str, str]:
+    """The header a raw HTTP client sends to the built-in embedding server (the OpenAI SDK sends it from ``api_key``)."""
+    return {"Authorization": f"Bearer {_embedding_server_api_key()}"}
+
+
+def _embedding_server_api_key() -> str:
+    # Never a placeholder: the server refuses every call without the key derived from SECRET_KEY.
+    key = deployment_embedding_server_key()
+    if key is None:
+        raise SecretKeyRingError("SECRET_KEY is not set: the embedding server takes only the key derived from it")
+    return key
+
+
 _EMBEDDING_SERVER_SERVICE_NAME = "EmbeddingServer"
+# The provider name its calls are announced under (``llm.call.completed``): the one its model configuration has.
+_ANNOUNCED_PROVIDER = "default"
 
 
 def _embedding_server_base_url() -> str:
@@ -71,6 +93,9 @@ def _embedding_server_timeout() -> float:
 PRECISION_HEADER = "x-embedding-precision"
 PRECISION_FALLBACK_HEADER = "x-embedding-precision-fallback"
 _ANNOUNCEMENT_TTL_SECONDS = 30.0
+# ``"usage": {"prompt_tokens": N, ...}``, the last field of an embeddings response.
+_USAGE = re.compile(rb'"usage"\s*:\s*\{\s*"prompt_tokens"\s*:\s*(\d+)')
+_USAGE_TAIL_BYTES = 256
 # The precision headers of every response of the call being made; a list so tasks the call spawns share it.
 _responses: ContextVar[list[tuple[str | None, bool]] | None] = ContextVar("embedding_responses", default=None)
 
@@ -83,9 +108,13 @@ def _note_response(response: httpx.Response) -> None:
     seen = _responses.get()
     if seen is not None:
         seen.append((response.headers.get(PRECISION_HEADER), response.headers.get(PRECISION_FALLBACK_HEADER) == "1"))
+    if awaits_tokens():
+        _note_usage(response.read())
 
 
 async def _note_response_async(response: httpx.Response) -> None:
+    if response.is_success and awaits_tokens():
+        await response.aread()
     _note_response(response)
 
 
@@ -103,6 +132,14 @@ def _sdk_http_clients(embeddings: object) -> list[object]:
     return list(iter_http_clients(embeddings))
 
 
+def _note_usage(body: bytes) -> None:
+    """The token count an embeddings response ends with. The embeddings client keeps the vectors and drops ``usage``,
+    and the body is megabytes of vectors: only its tail is looked at, and it is not parsed a second time."""
+    found = _USAGE.search(body[-_USAGE_TAIL_BYTES:])
+    if found is not None:
+        note_tokens(int(found.group(1)))
+
+
 def _begin_attempt() -> None:
     """A new attempt of the call being made: what earlier attempts saw produced vectors that were thrown away."""
     seen = _responses.get()
@@ -112,6 +149,9 @@ def _begin_attempt() -> None:
 
 class EmbeddingServerEmbeddings(Embeddings):
     """LangChain embeddings client for the local embedding server with retries."""
+
+    # Its four embed methods announce themselves, so the model factory does not wrap it.
+    announces_model_calls = True
 
     def __init__(
         self,
@@ -137,8 +177,12 @@ class EmbeddingServerEmbeddings(Embeddings):
         self._precision_stale = False
         # When /v1/models last showed whether this server announces its precision, and the answer.
         self._announcement: tuple[float, bool] | None = None
-        self._http = httpx.Client(timeout=self.timeout, event_hooks={"response": [_note_response]})
-        self._http_async = httpx.AsyncClient(timeout=self.timeout, event_hooks={"response": [_note_response_async]})
+        self._http = httpx.Client(
+            timeout=self.timeout, event_hooks={"request": [stamp_request], "response": [_note_response]}
+        )
+        self._http_async = httpx.AsyncClient(
+            timeout=self.timeout, event_hooks={"request": [stamp_request_async], "response": [_note_response_async]}
+        )
         _guard_server_clients(self._http, self._http_async)
         # Falls back to the process-wide default so this shares a pause
         # signal with ParsingClient/DoclingClient in the same indexing
@@ -147,7 +191,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         extra_body = {"trust_remote_code": True} if trust_remote_code else None
         self._inner = OpenAIEmbeddings(
             model=self.model,
-            api_key=_EMBEDDING_SERVER_API_KEY,
+            api_key=_embedding_server_api_key(),
             base_url=_embedding_server_base_url(),
             check_embedding_ctx_length=False,
             max_retries=0,
@@ -163,7 +207,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         self._class_inners: dict[str, OpenAIEmbeddings] = {}
         self._query_inner = OpenAIEmbeddings(
             model=self.model,
-            api_key=_EMBEDDING_SERVER_API_KEY,
+            api_key=_embedding_server_api_key(),
             base_url=_embedding_server_base_url(),
             check_embedding_ctx_length=False,
             max_retries=0,
@@ -184,7 +228,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         if inner is None:
             inner = self._class_inners[cls.value] = OpenAIEmbeddings(
                 model=self.model,
-                api_key=_EMBEDDING_SERVER_API_KEY,
+                api_key=_embedding_server_api_key(),
                 base_url=_embedding_server_base_url(),
                 check_embedding_ctx_length=False,
                 max_retries=0,
@@ -193,6 +237,8 @@ class EmbeddingServerEmbeddings(Embeddings):
                 default_headers={PARSE_CLASS_HEADER: cls.value},
             )
             _guard_server_clients(*_sdk_http_clients(inner))
+            for client in _sdk_http_clients(inner):
+                client.event_hooks["request"].append(stamp_request_async if isinstance(client, httpx.AsyncClient) else stamp_request)
         return inner
 
     def bulk_gate(self) -> BulkGate:
@@ -201,7 +247,7 @@ class EmbeddingServerEmbeddings(Embeddings):
 
     async def _listed_model(self) -> object | None:
         client = openai.AsyncOpenAI(
-            base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
+            base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
         )
         try:
@@ -259,7 +305,7 @@ class EmbeddingServerEmbeddings(Embeddings):
 
     def _listed_model_sync(self) -> object | None:
         client = openai.OpenAI(
-            base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
+            base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
         )
         try:
@@ -351,7 +397,7 @@ class EmbeddingServerEmbeddings(Embeddings):
     def count_tokens(self, texts: list[str]) -> list[int]:
         """Tokens the server's model reads for each text. Raises when the server cannot say."""
         client = openai.OpenAI(
-            base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
+            base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
         )
         _guard_server_clients(client._client)
@@ -372,22 +418,24 @@ class EmbeddingServerEmbeddings(Embeddings):
         return self._documents_inner().embed_documents(texts)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return call_with_retry(
-            lambda: self._embed_documents_attempt(texts),
-            max_retries=self.max_retries,
-            operation="embed_documents",
-            service_name=_EMBEDDING_SERVER_SERVICE_NAME,
-            backpressure_coordinator=self._backpressure_coordinator,
-        )
+        with embedding_call(_ANNOUNCED_PROVIDER, self.model, len(texts)):
+            return call_with_retry(
+                lambda: self._embed_documents_attempt(texts),
+                max_retries=self.max_retries,
+                operation="embed_documents",
+                service_name=_EMBEDDING_SERVER_SERVICE_NAME,
+                backpressure_coordinator=self._backpressure_coordinator,
+            )
 
     def embed_query(self, text: str) -> list[float]:
-        return call_with_retry(
-            lambda: self._query_inner.embed_query(text),
-            max_retries=self.max_retries,
-            operation="embed_query",
-            service_name=_EMBEDDING_SERVER_SERVICE_NAME,
-            backpressure_coordinator=self._backpressure_coordinator,
-        )
+        with embedding_call(_ANNOUNCED_PROVIDER, self.model, 1):
+            return call_with_retry(
+                lambda: self._query_inner.embed_query(text),
+                max_retries=self.max_retries,
+                operation="embed_query",
+                service_name=_EMBEDDING_SERVER_SERVICE_NAME,
+                backpressure_coordinator=self._backpressure_coordinator,
+            )
 
     async def _aembed_noting_lost_connection(self, texts: list[str]) -> list[list[float]]:
         _begin_attempt()
@@ -400,13 +448,14 @@ class EmbeddingServerEmbeddings(Embeddings):
     # On a run's tool call the retries together are bounded by the call's remaining time (ERR-UX).
     async def aembed_documents(self, texts: list[str], *, single_attempt: bool = False) -> list[list[float]]:
         # single_attempt: the caller retries, so no backoff sleep here (it may hold a bulk permit).
-        vectors = await bounded_read("embedding", await_with_retry(
-            lambda: self._aembed_noting_lost_connection(texts),
-            max_retries=1 if single_attempt else self.max_retries,
-            operation="aembed_documents",
-            service_name=_EMBEDDING_SERVER_SERVICE_NAME,
-            backpressure_coordinator=self._backpressure_coordinator,
-        ))
+        with embedding_call(_ANNOUNCED_PROVIDER, self.model, len(texts)):
+            vectors = await bounded_read("embedding", await_with_retry(
+                lambda: self._aembed_noting_lost_connection(texts),
+                max_retries=1 if single_attempt else self.max_retries,
+                operation="aembed_documents",
+                service_name=_EMBEDDING_SERVER_SERVICE_NAME,
+                backpressure_coordinator=self._backpressure_coordinator,
+            ))
         # Re-read only after a lost connection, never per batch. If the read fails
         # the flag stays set and the next batch tries again.
         if self._precision_stale and await self._read_precision_once():
@@ -414,19 +463,20 @@ class EmbeddingServerEmbeddings(Embeddings):
         return vectors
 
     async def aembed_query(self, text: str) -> list[float]:
-        return await bounded_read("embedding", await_with_retry(
-            lambda: self._query_inner.aembed_query(text),
-            max_retries=self.max_retries,
-            operation="aembed_query",
-            service_name=_EMBEDDING_SERVER_SERVICE_NAME,
-            backpressure_coordinator=self._backpressure_coordinator,
-        ))
+        with embedding_call(_ANNOUNCED_PROVIDER, self.model, 1):
+            return await bounded_read("embedding", await_with_retry(
+                lambda: self._query_inner.aembed_query(text),
+                max_retries=self.max_retries,
+                operation="aembed_query",
+                service_name=_EMBEDDING_SERVER_SERVICE_NAME,
+                backpressure_coordinator=self._backpressure_coordinator,
+            ))
 
 
 async def list_embedding_server_models() -> list[object]:
     """The in-cluster embedding server's ``/v1/models`` entries (what it serves and at which weight precision). A listing,
     not a model call: no org content goes out, so it is not behind an org's region pin (MG-15)."""
-    client = openai.AsyncOpenAI(base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY, max_retries=0, timeout=5.0)
+    client = openai.AsyncOpenAI(base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(), max_retries=0, timeout=5.0)
     try:
         page = await client.models.list()
     finally:

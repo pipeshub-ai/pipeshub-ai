@@ -42,6 +42,7 @@ from app.services.model_identity.transport.client_paths import (
 )
 from app.utils.embedding_server_client import get_embedding_server_embeddings
 from app.utils.env_utils import env_int
+from app.utils.error_class import error_text
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
     LLMApiMode,
@@ -78,10 +79,13 @@ def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, 
     from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_chat_model
     from app.services.model_identity.transport.instrument import instrument_model
+    from app.utils.model_call_events import announce_chat_model
 
-    # Before the edition decorators, so they wrap a model that already carries identity and the AI mode's guards.
+    # Before the edition decorators, so they wrap a model that already carries identity, the AI mode's guards and
+    # announces its calls.
     guarded = install_ai_mode_guards(instrument_model(model, provider, config), "llm", provider, config)
-    return decorate_chat_model(guarded, provider, model_name, config)
+    model = announce_chat_model(guarded, provider, model_name, config)
+    return decorate_chat_model(model, provider, model_name, config)
 
 
 def _decorate_embeddings(
@@ -91,12 +95,15 @@ def _decorate_embeddings(
     from app.edition_services import decorate_embeddings
     from app.services.model_identity.transport.instrument import instrument_model
     from app.utils.embedding_response_adapter import decode_embedding_responses
+    from app.utils.model_call_events import announce_embeddings
 
     # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring);
     # the decoder sends through the SDK's own client, so the AI-mode guards installed on it still see every request.
     inner = install_ai_mode_guards(
         instrument_model(decode_embedding_responses(embeddings), provider, config), "embedding", provider, config
     )
+    # Inside the rate limit, so each call announced is one the provider served and its time excludes waiting for the limit.
+    inner = announce_embeddings(inner, provider, model_name, config)
     configuration = config.get("configuration") or {}
     if is_local_cpu_embedding_provider(provider, configuration.get("endpoint"), rate_limit_of(configuration)):
         # Local hardware is not a provider with a rate limit: nothing to charge and nothing to wait for.
@@ -633,7 +640,7 @@ def rate_limit_of(configuration: object) -> RateLimits | None:
         try:
             parsed[name] = _rate_limit_number(value)
         except ValueError as error:
-            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error)
+            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error_text(error))
             return None
     if parsed["rpm"] is None and parsed["tpm"] is None:
         return None
@@ -745,6 +752,30 @@ def _bedrock_embeddings_class() -> type:
     return _DocumentTypedBedrockEmbeddings
 
 
+def bedrock_region(configuration: Mapping[str, Any]) -> str | None:
+    """The region a Bedrock client is built for: the model's own, else the one this server's AWS setup names
+    (``AWS_DEFAULT_REGION`` or the AWS config file). None when neither names one.
+
+    A blank region must not reach boto3: it builds ``https://bedrock-runtime..amazonaws.com`` from it.
+    """
+    region = str(configuration.get("region") or "").strip()
+    if region:
+        return region
+    import botocore.session
+
+    return str(botocore.session.get_session().get_config_variable("region") or "").strip() or None
+
+
+def configured_region(provider: str | None, configuration: Mapping[str, Any] | None) -> str | None:
+    """The region a model of *provider* is built for: Bedrock's as ``bedrock_region`` resolves it, any other
+    provider's saved region with blanks treated as none."""
+    if not configuration:
+        return None
+    if provider == EmbeddingProvider.AWS_BEDROCK.value:
+        return bedrock_region(configuration)
+    return str(configuration.get("region") or "").strip() or None
+
+
 def _create_bedrock_client(
     configuration: Mapping[str, Any], *, allow_ambient: bool, service_name: str = "bedrock-runtime",
     sdk_retries: int | None = None,
@@ -762,7 +793,7 @@ def _create_bedrock_client(
     """
     import boto3
 
-    region = configuration.get("region") or os.environ.get("AWS_DEFAULT_REGION")
+    region = bedrock_region(configuration)
     # Optional: a private endpoint for the runtime service (for example an interface VPC endpoint). Empty keeps the regional endpoint.
     # The control-plane client keeps its own endpoint: it is a different service with its own address.
     endpoint_url = (configuration.get("endpoint_url") or "").strip() if service_name == "bedrock-runtime" else ""
@@ -1294,7 +1325,7 @@ def _get_embedding_model_impl(
         return _bedrock_embeddings_class()(
             model_id=model_name,
             client=bedrock_client,
-            region_name=configuration.get("region"),
+            region_name=bedrock_region(configuration),
         )
 
     elif provider == EmbeddingProvider.SENTENCE_TRANSFOMERS.value:
@@ -2607,7 +2638,7 @@ def _get_generator_model_impl(
             model_id=model_name,
             client=bedrock_client,
             bedrock_client=bedrock_control_client,
-            region_name=configuration.get("region"),
+            region_name=bedrock_region(configuration),
             provider=provider_in_bedrock,
         )
         if additional_fields:
@@ -2920,10 +2951,16 @@ def _get_generator_model_impl(
 
     elif provider == LLMProvider.LITELLM_PROXY.value:
         from langchain_openai import ChatOpenAI
-        temperature = _default_temperature(configuration, config, model_name, provider=provider)
+        # LiteLLM refuses a temperature these models don't take (Claude 5 only takes 1, Bedrock's GPT none
+        # while reasoning), so leave it out and let the model use its own. GPT's -chat variants don't reason.
+        omits_temperature = not _anthropic_supports_sampling_params(model_name) or (
+            bedrock_is_openai_gpt(model_name) and not _OPENAI_GPT5_CHAT_PATTERN.search(model_name or "")
+        )
         litellm_proxy_kwargs: Dict[str, Any] = dict(
             model=model_name,
-            temperature=temperature,
+            temperature=None if omits_temperature else _default_temperature(
+                configuration, config, model_name, provider=provider,
+            ),
             timeout=DEFAULT_LLM_TIMEOUT,
             api_key=configuration.get("apiKey"),
             base_url=configuration["endpoint"],

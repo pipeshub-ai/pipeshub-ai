@@ -328,13 +328,26 @@ describe('setProjectScope', () => {
 describe('buildStreamChatRequestForSlot — project scope', () => {
   afterEach(() => useChatStore.getState().setProjectScope(null));
 
-  it('sends the whole project knowledge scope as filters when nothing is narrowed', () => {
+  // The server expands the project's sources, so they never count against the id limit with the composer's people.
+  it('sends no source when nothing is narrowed, and still shows the whole project scope on the question', () => {
     useChatStore.getState().setProjectScope(makeScope());
     useChatStore.getState().setFilters({ apps: ['org-wide-app'], kb: [] });
     const slotId = useChatStore.getState().createSlot(null);
     const request = buildStreamChatRequestForSlot(slotId, 'hello');
-    expect(request?.filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
+    expect(request?.filters).toEqual({ apps: [], kb: [] });
+    expect(request).not.toHaveProperty('noSources');
     expect(request?.appliedFilters?.apps[0]).toMatchObject({ id: 'app-1', name: 'Slack', nodeType: 'app' });
+  });
+
+  it('says so when every project source is turned off, which is not the same as nothing narrowed', () => {
+    useChatStore.getState().setProjectScope(makeScope());
+    useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: [] });
+    const slotId = useChatStore.getState().createSlot(null);
+    const request = buildStreamChatRequestForSlot(slotId, 'hello');
+    expect(request?.filters).toEqual({ apps: [], kb: [] });
+    expect(request?.noSources).toBe(true);
+    // Kept on the question, so a retry or a regenerate asks the same way.
+    expect(request?.appliedFilters).toEqual({ apps: [], kb: [] });
   });
 
   it('sends the per-turn narrowed project scope when set', () => {
@@ -378,5 +391,57 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
     useChatStore.getState().updateSlot(slotId, { threadAgentId: 'a1' });
     const request = buildStreamChatRequestForSlot(slotId, 'hello');
     expect(request?.filters).toEqual({ apps: ['agent-app'], kb: [] });
+  });
+});
+
+describe('setProjectScope hydrated again after a source was placed', () => {
+  beforeEach(() => useChatStore.setState({ collectionMetaCache: {}, collectionNamesCache: {} }));
+
+  it('keeps what the place lookup learnt: the place, that it cannot be opened, and a learnt name', () => {
+    const scope = makeScope({
+      connectors: [{ id: 'app-1', label: 'Slack', connectorKind: 'SLACK' }],
+      knowledgeCollectionRows: [
+        { id: 'kb-1', name: 'q4.rep', sourceType: 'KB' },
+        { id: 'kb-2', name: '', sourceType: 'KB' },
+        { id: 'kb-3', name: '', sourceType: 'KB' },
+      ],
+      knowledgeDefaults: { apps: ['app-1'], kb: ['kb-1', 'kb-2', 'kb-3'] },
+    });
+    useChatStore.getState().setProjectScope(scope);
+    // The lookups answer: two placed (one named only by its lookup), one refused.
+    useChatStore.getState().setCollectionMetaCache({
+      'kb-1': { name: 'q4.rep', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] },
+      'kb-2': { name: 'team_docs', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] },
+      'kb-3': { name: '', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [], unavailable: true },
+    });
+    // The tool catalog arrives: the same project is hydrated again.
+    useChatStore.getState().setProjectScope({ ...scope, toolCatalogFullNames: ['i1:slack.send', 'i1:slack.read'] });
+    const meta = useChatStore.getState().collectionMetaCache;
+    expect(meta['kb-1']).toEqual({ name: 'q4.rep', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] });
+    expect(meta['kb-2']).toEqual({ name: 'team_docs', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] });
+    expect(meta['kb-3']).toEqual({ name: '', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [], unavailable: true });
+  });
+
+  it('gives a source saved without a name no name at all, never its id', () => {
+    useChatStore.getState().setProjectScope(
+      makeScope({ connectors: [{ id: 'app-9', label: '', connectorKind: '' }], knowledgeCollectionRows: [{ id: 'kb-9', name: '', sourceType: 'KB' }] })
+    );
+    const s = useChatStore.getState();
+    expect(s.collectionNamesCache['app-9']).toBeUndefined();
+    expect(s.collectionNamesCache['kb-9']).toBeUndefined();
+    expect(s.collectionMetaCache['app-9']?.name).toBe('');
+    expect(s.collectionMetaCache['kb-9']?.name).toBe('');
+  });
+
+  it('takes the name a project saved over one learnt before, and keeps the place and the type it saves', () => {
+    useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1', knowledgeCollectionRows: [{ id: 'kb-x', name: '', sourceType: 'KB' }] }));
+    useChatStore.getState().setCollectionMetaCache({ 'kb-x': { name: 'Learnt X', nodeType: 'app', connector: 'OLD', ancestorIds: ['root'] } });
+    // Another project names the same source.
+    useChatStore.getState().setProjectScope(
+      makeScope({ projectId: 'p2', knowledgeCollectionRows: [{ id: 'kb-x', name: 'Saved in P2', sourceType: 'KB', nodeType: 'recordGroup' }] })
+    );
+    const s = useChatStore.getState();
+    expect(s.collectionMetaCache['kb-x']).toEqual({ name: 'Saved in P2', nodeType: 'recordGroup', connector: 'KB', ancestorIds: ['root'] });
+    expect(s.collectionNamesCache['kb-x']).toBe('Saved in P2');
   });
 });

@@ -11,7 +11,7 @@ import { Types } from 'mongoose';
 import { HarnessConflictError, HarnessNotFoundError, HarnessUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution';
 import { JournalEvent } from '../../../../src/modules/agent-harness/domain/journal';
-import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience';
+import { FOREIGN_TURN_STUB, ownerHistoryTurns } from '../../../../src/modules/agent-harness/domain/session-audience';
 import { ForkCitationData, ForkOutcome } from '../../../../src/modules/agent-harness/domain/session-forks';
 import {
   manifestContentHash,
@@ -138,6 +138,8 @@ export interface SeedConversation {
   title: string;
   /** The conversation runs on the durable harness (`harnessVersion: durable-v1`). */
   durable?: boolean;
+  /** The person turned memory off for this conversation. */
+  memoryOff?: true;
   messages: SeedMessage[];
 }
 
@@ -163,6 +165,10 @@ export interface StoredMessage {
   citations: Array<{ citationId: string; data: ForkCitationData | null }>;
   /** The fields the stored message holds (so a test can see nothing else was copied). */
   fields: string[];
+  /** When it was said (ms), where the backend stores it; absent for the in-memory one. */
+  saidAt?: number;
+  /** The author the parts registry reads for a copied turn of another member (`metadata.partAuthorId`), if stored. */
+  partAuthorId?: string;
 }
 
 export interface ForkBackend<Tx> {
@@ -181,6 +187,8 @@ export interface ForkBackend<Tx> {
   seed(conversation: SeedConversation): Promise<string>;
   unshare(sessionId: string, userId: string): Promise<void>;
   conversation(sessionId: string): Promise<StoredConversation | null>;
+  /** Whether the conversation's own memory switch is off. */
+  memoryOff(sessionId: string): Promise<boolean>;
   messages(sessionId: string): Promise<StoredMessage[]>;
   /** Every citation document's id that exists now. */
   citationIds(): Promise<Set<string>>;
@@ -431,7 +439,19 @@ const STUB_PAIR = [
 
 const COPIED_FIELDS = new Set(['messageType', 'content', 'citations', 'contentFormat', 'status', 'confidence', 'followUpQuestions', 'modelInfo', 'appliedFilters', 'metadata', 'foreignTurn', 'copied']);
 
-export function describeSessionForkContract<Tx>(name: string, createBackend: () => ForkBackend<Tx>): void {
+/** What a backend stores that a case checks: declared, so a store that stops keeping it fails rather than skips. */
+export interface ForkBackendCapabilities {
+  /** Each message's time said (`saidAt`). */
+  keepsSaidAt?: boolean;
+  /** The parts registry's author of a copied turn (`metadata.partAuthorId`). */
+  keepsPartAuthor?: boolean;
+}
+
+export function describeSessionForkContract<Tx>(
+  name: string,
+  createBackend: () => ForkBackend<Tx>,
+  capabilities: ForkBackendCapabilities = {},
+): void {
   describe(`continue privately (SS3): ${name}`, function () {
     this.timeout(60_000);
     let world: ForkWorld<Tx>;
@@ -657,6 +677,51 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
       }
     });
 
+    it('a copy of a conversation kept out of memory stays out of it; a copy of one in memory stays in', async () => {
+      const id = (): string => new Types.ObjectId().toString();
+      const [orgId, owner] = [id(), id()];
+      for (const memoryOff of [true, false]) {
+        const sessionId = await world.backend.seed({
+          orgId,
+          ownerId: owner,
+          shares: [],
+          title: 'memory?',
+          ...(memoryOff ? { memoryOff: true as const } : {}),
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'q' },
+            { messageType: 'bot_response', senderId: null, content: 'a' },
+          ],
+        });
+        const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: `m-${String(memoryOff)}`, authorization: bearer(owner) });
+        expect(outcome.sessionId, 'a new conversation').to.not.equal(sessionId);
+        expect(await world.backend.conversation(outcome.sessionId), `the fork is stored (${String(memoryOff)})`).to.not.equal(null);
+        expect(await world.backend.memoryOff(outcome.sessionId), `memory off ${String(memoryOff)}`).to.equal(memoryOff);
+      }
+    });
+
+    // Registered only for a backend that keeps the time said: one that stops keeping it fails this case.
+    if (capabilities.keepsSaidAt)
+    it('a copy keeps each message\'s original time, so the parts layer sees the same words, not new ones (MEM-V2 V1.1)', async () => {
+      const id = (): string => new Types.ObjectId().toString();
+      const [orgId, owner] = [id(), id()];
+      const sessionId = await world.backend.seed({
+        orgId,
+        ownerId: owner,
+        shares: [],
+        title: 'said when?',
+        messages: [
+          { messageType: 'user_query', senderId: null, content: 'I live in Pune' },
+          { messageType: 'bot_response', senderId: null, content: 'Noted' },
+        ],
+      });
+      const source = await world.backend.messages(sessionId);
+      expect(source.every((m) => Number.isFinite(m.saidAt)), 'the store keeps each time said').to.equal(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: 'said-at', authorization: bearer(owner) });
+      const copies = await world.backend.messages(outcome.sessionId);
+      expect(copies.map((m) => [m.content, m.saidAt])).to.deep.equal(source.map((m) => [m.content, m.saidAt]));
+    });
+
     it('FK-12: no copier while there are artifacts to copy, or no workspace service for an owner: 503, nothing written', async () => {
       const s = await aliceAndBob(world);
       expect(await refusalOf(forkAs(world, s, s.bob, 'k-a', { copier: null }))).to.be.instanceOf(HarnessUnavailableError);
@@ -739,6 +804,10 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         ]);
         expect(messages[1]!.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId)).to.deep.equal(['rec-A']);
         expect(messages.every((m) => m.senderId === null)).to.equal(true);
+        // Alice's copied turn stays hers in the parts registry (review #8109); Bob's own turn needs no author.
+        if (capabilities.keepsPartAuthor) {
+          expect(messages.map((m) => m.partAuthorId)).to.deep.equal([s.alice, s.alice, undefined, undefined, undefined, undefined]);
+        }
         expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
         const dump = JSON.stringify(messages);
         for (const hidden of ['ALICE-B', 'ALICE-C', 'rec-B']) expect(dump, hidden).to.not.include(hidden);
@@ -769,6 +838,25 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         const outcome = await forkAs(world, s, s.bob);
         const messages = await world.backend.messages(outcome.sessionId);
         expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+      });
+
+      it('NB-16: a group chat\'s fork (stubOthers) stubs every other person\'s turn whose label passes; no text of it is stored or given to a model', async () => {
+        const s = await labelled();
+        const outcome = await world.service().fork({
+          orgId: s.orgId,
+          sessionId: s.sessionId,
+          actorId: s.bob,
+          requestKey: 'key-1',
+          stubOthers: true,
+          authorization: bearer(s.bob),
+        });
+        const messages = await world.backend.messages(outcome.sessionId);
+        expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+        // The fork is Bob's own chat: its model is given every stored row as his own history.
+        const history = ownerHistoryTurns(messages.map((m) => ({ role: m.messageType, content: m.content })));
+        const dump = JSON.stringify([messages, history]);
+        for (const hidden of ['ALICE-', 'rec-A']) expect(dump, hidden).to.not.include(hidden);
+        expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
       });
     });
 

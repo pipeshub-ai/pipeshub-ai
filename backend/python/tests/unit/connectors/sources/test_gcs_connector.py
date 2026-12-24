@@ -32,6 +32,8 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.models.entities import FileRecord, RecordGroupType, User
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 
 # ---------------------------------------------------------------------------
@@ -352,9 +354,12 @@ class TestGCSRunSync:
         mock_filters.return_value = (FilterCollection(), FilterCollection())
         gcs_connector.data_source = MagicMock()
         gcs_connector.data_source.list_buckets = AsyncMock(
-            return_value=_make_response(False, error="Access denied")
+            return_value=_make_response(False, error="Access denied", status_code=403)
         )
-        await gcs_connector.run_sync()
+        gcs_connector.notify = AsyncMock()
+        with pytest.raises(ConnectionError, match="Forbidden"):
+            await gcs_connector.run_sync()
+        gcs_connector.notify.assert_awaited_once()
 
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
     async def test_run_sync_no_buckets_found(self, mock_filters, gcs_connector):
@@ -475,7 +480,9 @@ class TestGCSFullSyncCoverage:
         listing_connector.data_source.list_buckets = AsyncMock(
             return_value=_make_response(False, error="Access denied")
         )
-        await listing_connector.run_sync()
+        listing_connector.notify = AsyncMock()
+        with pytest.raises(ConnectionError):
+            await listing_connector.run_sync()
         assert listing_connector.full_sync_coverage().complete is False
 
     async def test_a_bucket_group_lock_timeout_that_recovers_keeps_the_sync_complete(self, gcs_connector) -> None:
@@ -948,7 +955,9 @@ class TestRunSync95:
         connector.data_source.list_buckets = AsyncMock(
             return_value=_make_response(False, error="denied")
         )
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(ConnectionError):
+            await connector.run_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
@@ -972,7 +981,9 @@ class TestRunSync95:
         connector.bucket_name = "err-bucket"
         connector._create_record_groups_for_buckets = AsyncMock()
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"err-bucket \(Exception\)"):
+            await connector.run_sync()
 
 
 class TestCreateRecordGroupsForBuckets95:
@@ -1189,6 +1200,32 @@ class TestSyncBucket95:
         connector._process_records_with_retry = AsyncMock()
         await connector._sync_bucket("bucket")
         connector._process_records_with_retry.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_sync_bucket_logs_one_summary(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.gcs.bucket_summary")
+        caplog.set_level(logging.DEBUG, logger="test.gcs.bucket_summary")
+        objects_data = {
+            "Contents": [
+                {"Key": "a.txt", "LastModified": "2025-06-01T00:00:00Z", "Size": 100},
+                {"Key": "b.txt", "LastModified": "2025-06-01T00:00:00Z", "Size": 200},
+            ],
+            "IsTruncated": False,
+        }
+        connector.data_source = MagicMock()
+        connector.data_source.list_blobs = AsyncMock(return_value=_make_response(True, objects_data))
+        connector.record_sync_point = MagicMock()
+        connector.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        connector.record_sync_point.update_sync_point = AsyncMock()
+        connector._process_gcs_object = AsyncMock(return_value=(MagicMock(), []))
+        connector._ensure_parent_folders_exist = AsyncMock()
+        connector._process_records_with_retry = AsyncMock()
+
+        await connector._sync_bucket("bucket")
+
+        logged_line(caplog.records, logging.DEBUG, "Processing 2 objects from bucket bucket")
+        fields = log_record_fields(logged_line(caplog.records, logging.INFO, "Listed the bucket"))
+        assert (fields["bucket"], fields["records_listed"], fields["complete"]) == ("bucket", 2, True)
 
     @pytest.mark.asyncio
     async def test_sync_bucket_with_extension_filter(self, connector):
@@ -2084,7 +2121,9 @@ class TestRunIncrementalSync95:
         connector.data_source = MagicMock()
         connector.bucket_name = "bucket"
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_incremental_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"bucket \(Exception\)"):
+            await connector.run_incremental_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)

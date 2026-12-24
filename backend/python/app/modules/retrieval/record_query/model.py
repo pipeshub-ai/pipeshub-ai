@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import math
-from typing import Any, Literal, Union
+from typing import TYPE_CHECKING, Any, Literal, Union
 
 from pydantic import (
     BaseModel,
@@ -36,6 +36,9 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
 MAX_ROWS = 50
 MAX_GROUPS = 20
 MAX_DESCRIBED_VALUES = 20
@@ -50,8 +53,33 @@ def _value_key(value: str) -> str:
     return value.strip().upper().replace(" ", "_").replace("-", "_")
 
 
-def _field_name(name: object) -> object:
-    return canonical_field(name) if isinstance(name, str) else name
+def _field_name(name: object, role_form: Callable[[str], str] | None = None) -> object:
+    """``name`` as the registry names it. A person role named as a field is refused with ``role_form(role)``, the
+    form that asks for it, so the caller can repair the query in one step."""
+    if not isinstance(name, str):
+        return name
+    try:
+        return canonical_field(name)
+    except ValueError as exc:
+        role = _role_named(name)
+        if role is None or role_form is None:
+            raise
+        raise ValueError(f"{exc}. {role!r} is a person role, not a field: use {role_form(role)}") from exc
+
+
+def _role_named(name: str) -> str | None:
+    try:
+        return canonical_role(name)
+    except ValueError:
+        return None
+
+
+def _person_condition_form(role: str) -> str:
+    return f'{{"person": {{"name": "<full name, email or me>", "role": "{role}"}}}}'
+
+
+def _group_by_role_form(role: str) -> str:
+    return f'{{"person_role": "{role}"}}'
 
 
 def day_start_ms(value: str) -> int:
@@ -79,7 +107,7 @@ class FieldCondition(_Strict):
     @field_validator("field", mode="before")
     @classmethod
     def _canonical(cls, name: object) -> object:
-        return _field_name(name)
+        return _field_name(name, _person_condition_form)
 
     @model_validator(mode="after")
     def _matches_kind(self) -> FieldCondition:
@@ -416,9 +444,14 @@ class GroupBy(_Strict):
     def _known_role(cls, role: str | None) -> str | None:
         return None if role is None else canonical_role(role)
 
-    @field_validator("field", "month", mode="before")
+    @field_validator("field", mode="before")
     @classmethod
     def _canonical(cls, name: object) -> object:
+        return _field_name(name, _group_by_role_form)
+
+    @field_validator("month", mode="before")
+    @classmethod
+    def _canonical_month(cls, name: object) -> object:
         return _field_name(name)
 
     @model_validator(mode="after")
@@ -466,6 +499,17 @@ class RecordQuery(_Strict):
     sort: str = NEWEST
     cursor: str | None = None
     describe: list[str] = Field(default_factory=list)
+    # The chat turn's date bounds (``source_*_ms`` keys), set by the tool and never read from a caller's arguments:
+    # a private attribute is neither accepted by ``model_validate`` nor part of the tool's schema.
+    _turn_window: dict[str, int] | None = PrivateAttr(default=None)
+
+    @property
+    def turn_window(self) -> dict[str, int] | None:
+        return self._turn_window
+
+    def hold_to_turn_window(self, window: Mapping[str, int] | None) -> None:
+        """Hold every date this query pushes down inside the turn's bounds."""
+        self._turn_window = dict(window) if window else None
 
     @field_validator("sort")
     @classmethod

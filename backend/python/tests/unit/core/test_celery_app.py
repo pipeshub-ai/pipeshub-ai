@@ -188,6 +188,19 @@ class TestConfigureApp:
         config_service.get_redis_config.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_configure_app_refuses_a_braced_namespace_on_an_explicit_broker(self, monkeypatch) -> None:
+        """The explicit-broker path reads REDIS_KEY_NAMESPACE directly; it must refuse a brace like the config does."""
+        monkeypatch.setenv("CELERY_BROKER_URL", "redis://standalone-broker:6379/0")
+        monkeypatch.setenv("CELERY_RESULT_BACKEND", "redis://standalone-broker:6379/1")
+        monkeypatch.setenv("REDIS_KEY_NAMESPACE", "{team}")
+
+        celery_app = CeleryApp(logger=MagicMock(), config_service=MagicMock())
+        celery_app.app = MagicMock()
+
+        with pytest.raises(ValueError, match="curly brace"):
+            await celery_app.configure_app()
+
+    @pytest.mark.asyncio
     async def test_configure_app_cluster_mode_without_override_raises(self, monkeypatch):
         monkeypatch.delenv("CELERY_BROKER_URL", raising=False)
         monkeypatch.delenv("CELERY_RESULT_BACKEND", raising=False)

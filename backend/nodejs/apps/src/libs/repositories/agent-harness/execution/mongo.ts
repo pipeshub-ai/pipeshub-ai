@@ -1,3 +1,4 @@
+import { earlierRunLabel } from '../../../../modules/agent-harness/domain/admission';
 import { eq, idOperator } from '../../id-filter-guard/mongo';
 import { mongoTx } from '../durable-transaction/mongo';
 import { asMongoSession } from '../durable-transaction/mongo';
@@ -181,6 +182,7 @@ import {
   ClaimingWorker,
   missingFor,
   requirementsOf,
+  RESOLVED_NOTES_FEATURE,
   unattemptedRelease,
   WorkerFeature,
   workerIncompatible,
@@ -922,9 +924,29 @@ export class MongoExecutionStore
               ...(unattemptedRelease(command.reason)
                 ? {
                     attempts: {
-                      $max: [
-                        0,
-                        { $subtract: [{ $ifNull: ['$attempts', 0] }, 1] },
+                      $cond: [
+                        // The stored attempt's features decide, as `unattemptedRelease` does on the other stores.
+                        unattemptedRelease(command.reason, [
+                          RESOLVED_NOTES_FEATURE,
+                        ])
+                          ? true
+                          : {
+                              $not: [
+                                {
+                                  $in: [
+                                    RESOLVED_NOTES_FEATURE,
+                                    { $ifNull: ['$attemptFeatures', []] },
+                                  ],
+                                },
+                              ],
+                            },
+                        {
+                          $max: [
+                            0,
+                            { $subtract: [{ $ifNull: ['$attempts', 0] }, 1] },
+                          ],
+                        },
+                        '$attempts',
                       ],
                     },
                   }
@@ -1004,6 +1026,33 @@ export class MongoExecutionStore
     return documents
       .map((document) => this.toRun(document))
       .filter((run) => approvalWaitExpired(run, run.absoluteDeadlineAt));
+  }
+
+  async heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    const documents = await AgentRunModel.find({
+      status: 'queued',
+      attempts: 0,
+      $expr: {
+        $and: [
+          {
+            $gte: [
+              { $ifNull: ['$notBefore', 0] },
+              { $add: ['$createdAt', minHoldMs] },
+            ],
+          },
+          { $lte: ['$createdAt', { $subtract: [this.time.expr(), ageMs] }] },
+        ],
+      },
+    })
+      .sort({ createdAt: 1 })
+      .limit(limit)
+      .lean();
+    return documents.map((document) => this.toRun(document));
   }
 
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
@@ -2363,7 +2412,7 @@ export class MongoExecutionStore
       createdAt: { $lte: createdAt },
     })
       .sort({ createdAt: -1, _id: -1 })
-      .select('runId label')
+      .select('runId label requires')
       .lean();
     const visible =
       seen === null || seen.visible.length === 0
@@ -2373,10 +2422,13 @@ export class MongoExecutionStore
             sessionId: run.sessionId,
             runId: { $in: seen.visible },
           })
-            .select('runId label')
+            .select('runId label requires')
             .lean();
     const labelOf = (document: unknown): TurnLabel | null =>
-      parseTurnLabel((document as { label?: unknown }).label);
+      earlierRunLabel(
+        document as { requires?: unknown },
+        parseTurnLabel((document as { label?: unknown }).label),
+      );
     return [
       ...(latest === null ? [] : [labelOf(latest)]),
       ...(seen?.visible ?? []).map((runId) => {

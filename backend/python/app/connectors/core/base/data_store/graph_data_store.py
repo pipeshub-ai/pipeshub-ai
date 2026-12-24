@@ -6,7 +6,7 @@ import inspect
 import logging
 import random
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional, TypeVar
@@ -58,6 +58,7 @@ from app.services.permissions.structure_generation import (
     ScopeGenerationConflict,
     new_unsafe_mark,
 )
+from app.utils.error_class import classify_error, level_for
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _T = TypeVar("_T")
@@ -249,6 +250,27 @@ def will_retry(instance: object, exception: Exception) -> bool:
     return _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0 and is_timeout(
         instance, exception, explicit=_RETRIED_EXPLICIT.get()
     )
+
+
+def _timeout_will_retry(store: DataStoreProvider, exception: Exception) -> bool:
+    """``will_retry`` for a timeout, asked by the store whose transaction failed rather than by the object
+    whose method is retried: that caller warns for the retry, and logs an error when none is left."""
+    budget = current_timeout_budget()
+    return (
+        _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0
+        and not _is_deadlock_error(exception)
+        and store.is_transient_error(exception) is not True
+        and store.is_transaction_timeout(exception, explicit=_RETRIED_EXPLICIT.get()) is True
+    )
+
+
+def _retry_reports_conflict(exception: Exception) -> bool:
+    """Whether the retry_on_deadlock call this runs in reports this conflict itself. Only a Neo4j
+    deadlock or lock timeout with an attempt left: the decorator retries that one whatever it
+    decorates, and warns for each retry, so the transaction's own "hit a write conflict" line is
+    INFO. Every other conflict (no retried call around it, its last attempt, or one the decorator
+    retries only for some stores) keeps that line at WARNING."""
+    return not _ON_LAST_ATTEMPT.get() and _is_deadlock_error(exception)
 
 
 def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: int = _TIMEOUT_ATTEMPTS):
@@ -817,7 +839,7 @@ class GraphTransactionStore(TransactionStore):
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
     ) -> Optional[User]:
         scope = {} if org_id is None else {"org_id": org_id}
-        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error, **scope)
+        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error, transaction=self.txn, **scope)
 
     async def delete_record_by_key(self, key: str) -> None:
         self._memo_forget_record(key)
@@ -848,9 +870,6 @@ class GraphTransactionStore(TransactionStore):
 
     async def remove_user_access_to_connector(self, connector_id: str, user_id: str) -> int:
         return await self.graph_provider.remove_user_access_to_connector(connector_id, user_id, transaction=self.txn)
-
-    async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
-        return await self.graph_provider.remove_unlinked_user_access_to_connector(connector_id, transaction=self.txn)
 
     async def remove_grants_on_records_owned_by(
         self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
@@ -1025,6 +1044,14 @@ class GraphTransactionStore(TransactionStore):
     ) -> None:
         await self.graph_provider.replace_record_entity_relations(
             record_id, to_collections, origin, edges, transaction=self.txn, keep_edge_types=keep_edge_types,
+        )
+
+    async def replace_records_entity_relations(
+        self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        await self.graph_provider.replace_records_entity_relations(
+            edges_by_record, to_collections, origin, transaction=self.txn, keep_edge_types=keep_edge_types,
         )
 
     async def delete_edges_by_relationship_types(
@@ -1382,7 +1409,7 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.get_record_by_weburl(weburl, org_id, transaction=self.txn)
 
     async def get_org_apps(self, org_id: str) -> list[dict]:
-        return await self.graph_provider.get_org_apps(org_id, active_only=False)
+        return await self.graph_provider.get_org_apps(org_id, active_only=False, transaction=self.txn)
 
     async def get_records_by_weburls(self, weburls: list[str], org_id: str) -> list[dict]:
         return await self.graph_provider.get_records_by_weburls(weburls, org_id, transaction=self.txn)
@@ -1722,6 +1749,11 @@ class GraphTransactionStore(TransactionStore):
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         return await self.graph_provider.upsert_sync_point(sync_point_key, sync_point_data, collection=CollectionNames.SYNC_POINTS.value, transaction=self.txn)
 
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        return await self.graph_provider.update_sync_point_if(
+            sync_point_key, expected, sync_point_data, collection=CollectionNames.SYNC_POINTS.value
+        )
+
     async def batch_upsert_record_group_permissions(
         self, record_group_id: str, permissions: list[Permission], connector_id: str, org_id: str
     ) -> None:
@@ -1998,9 +2030,14 @@ class GraphDataStore(DataStoreProvider):
                 # Whoever opened this decides what it means: a taken handle is retried or answered.
                 self.logger.info("Transaction hit a unique constraint, rolling back")
             elif isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
-                self.logger.warning("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
+                # INFO when the retried call around this block warns for the retry itself; WARNING otherwise.
+                log = self.logger.info if _retry_reports_conflict(e) else self.logger.warning
+                log("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
-                self.logger.error(f"❌ Transaction error, rolling back: {str(e)}")
+                # The kind only: a driver's text quotes the query's values. An outage, or a timeout the call around
+                # this block writes again, is a WARNING (the caller retries or reports it); anything else, our bug, is an ERROR.
+                level = logging.WARNING if _timeout_will_retry(self, e) else level_for(classify_error(e))
+                self.logger.log(level, "Transaction failed, rolling back: %s", _error_kind(e))
             else:
                 self.logger.warning("Transaction interrupted (%s); rolling back", type(e).__name__)
             await self._mark_unsafe_after_failed_block(tx_store)
@@ -2344,7 +2381,6 @@ _CONNECTOR_WRITERS: dict[str, Callable[[dict], str | None]] = {
     "remove_user_access_to_record": lambda b: b["connector_id"],
     # the same for every grant the user holds on the connector: any of them may be the last on its record or group
     "remove_user_access_to_connector": lambda b: b["connector_id"],
-    "remove_unlinked_user_access_to_connector": lambda b: b["connector_id"],
 }
 for _name, _of in _CONNECTOR_WRITERS.items():
     _wrap_connector_writer(_name, _of)
@@ -2474,7 +2510,7 @@ _HARMLESS_WRITERS = frozenset({
     "create_user_group_membership", "batch_create_user_app_edges", "batch_upsert_user_groups",
     "batch_upsert_app_roles", "batch_upsert_app_users", "ensure_team_app_edge", "upsert_authenticated_as", "remove_authenticated_as", "set_directory_link",
     "batch_upsert_orgs", "commit", "rollback", "publish_with_commit", "create_user_groups", "create_users", "create_orgs", "create_sync_point",
-    "delete_sync_point", "update_sync_point", "batch_create_entity_relations",
+    "delete_sync_point", "update_sync_point", "update_sync_point_if", "batch_create_entity_relations",
     "remove_nodes_by_field", "create_taxonomy_node_if_absent", "add_taxonomy_aliases", "take_back_kept_record_group",
     "batch_upsert_records", "batch_upsert_record_groups", "delete_records_recursive", "soft_delete_records", "restore_records",
     "delete_record_by_external_id", "compare_and_set_indexing_status",
@@ -2483,7 +2519,7 @@ _HARMLESS_WRITERS = frozenset({
     # clears a record's entityRelations edges to one entity collection: never a hierarchy, group, inherit or grant edge
     "delete_record_entity_relations",
     # the same, replaced together with the links that follow
-    "replace_record_entity_relations",
+    "replace_record_entity_relations", "replace_records_entity_relations",
     # which knowledge base a user calls their default: a field of the user node, never an edge or an access rule
     "name_default_knowledge_base",
     # an empty write that only locks the app document

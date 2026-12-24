@@ -40,13 +40,14 @@ the next boundary does not read it again.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from harness_core.access.spend import input_estimate
 from harness_core.budget.errors import BudgetRefused, BudgetUnavailable
@@ -55,11 +56,15 @@ from harness_core.context.compiler import compacted_history, compile_context
 from harness_core.context.labels import labels_json, range_labels
 from harness_core.context.ladder import Reduction, forced_compaction, plan_reduction
 from harness_core.context.notes import (
+    INVALID_NOTE,
     NOTES_SLOT,
+    RESOLVED_NOTES_FOLD_VERSION,
+    SUMMARISED_NOTE,
     held,
     journaled_notes,
     new_notes,
     note_message,
+    resolved_note_message,
 )
 from harness_core.context.ports import CompactionRefused, CompactionRequest
 from harness_core.context.results import (
@@ -83,8 +88,9 @@ from harness_core.context.user_compact import (
     compacted_event,
 )
 from harness_core.context.wrap_up import fit_wrap_up
-from harness_core.contracts import canonical_digest, canonical_json
+from harness_core.contracts import canonical_digest, canonical_json, validate_contract
 from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
+from harness_core.contracts.generated.events.context_noted import ContextNotedData
 from harness_core.effects.ask_reason import card_reason
 from harness_core.effects.edits import (
     EDIT_UNREADABLE,
@@ -173,6 +179,7 @@ from harness_core.journal.types import (
     EXTERNAL_POLICY_ASKS,
     INTENT_ALLOWED_BY,
     PRIORITY_PREEMPTION,
+    RESOLVED_NOTES,
     Cancelled,
     ChildResultRef,
     CommitRejected,
@@ -296,6 +303,7 @@ from harness_core.kernel.durable.transcript import (
     decode_result,
     encode_assistant,
     encode_user_parts,
+    replaced_note,
 )
 from harness_core.kernel.fold import (
     FOLD_VERSION,
@@ -340,7 +348,7 @@ if TYPE_CHECKING:
 
     from harness_core.clock import Clock
     from harness_core.context.ports import CompactionSummary
-    from harness_core.context.types import CompiledContext
+    from harness_core.context.types import CompiledContext, ResolvedNote
     from harness_core.contracts.generated.common import ContentRef
     from harness_core.contracts.generated.enums import ToolErrorCode
     from harness_core.effects.reconcile import Reconciler
@@ -362,7 +370,10 @@ if TYPE_CHECKING:
     from harness_core.kernel.core.responses import TokenUsage
     from harness_core.kernel.core.tool_schema import ToolSchema
     from harness_core.kernel.durable.audience import HistoryAudience
-    from harness_core.kernel.durable.context_compiler import ContextCompiler
+    from harness_core.kernel.durable.context_compiler import (
+        ContextCompiler,
+        JournalContext,
+    )
     from harness_core.kernel.durable.delegation import DelegationTools
     from harness_core.kernel.durable.harness_channel import HarnessInstruction
     from harness_core.kernel.durable.ports import (
@@ -376,6 +387,7 @@ if TYPE_CHECKING:
         ImportedHistory,
         InputRenderer,
         LoopDirector,
+        NoteResolver,
         PostRunStep,
         PreRunGate,
         PreRunStep,
@@ -397,6 +409,15 @@ if TYPE_CHECKING:
     from harness_core.workspace.ports import ChildWorkspaces
 
 MAX_ATTEMPTS = 3
+
+
+def attempts_exhausted(ended: int, max_attempts: int = MAX_ATTEMPTS) -> bool:
+    """Whether a run has used its ``max_attempts`` tries, given how many of its attempts ``ended`` without settling it
+    (a crash, a lost lease, a failed assembly). ``Claim.attempt`` counts claims since the run last settled, so a claim
+    being started has ``attempt - 1`` behind it, and an attempt that has just failed makes ``attempt``."""
+    return ended >= max_attempts
+
+
 STALE_READ_RETRIES = 3
 # A model call the run's budget refused for want of spend (BUDGETEND): the run answers from what it has.
 BUDGET_STOPS = frozenset({"budget_exhausted", "budget_insufficient"})
@@ -536,6 +557,44 @@ def _journal_usage(usage: TokenUsage) -> dict[str, JsonValue]:
     return journaled
 
 
+def _checked_notes(notes: Sequence[ResolvedNote]) -> tuple[list[ResolvedNote], int]:
+    """The host's notes that ``context.noted`` can carry, and how many it handed over malformed. A note naming
+    nothing is no note (a run with no cards), not a malformed one."""
+    valid: list[ResolvedNote] = []
+    malformed = 0
+    for note in notes:
+        if not note.refs:
+            continue
+        try:
+            _ = validate_contract(ContextNotedData, {"key": note.key, "refs": list(note.refs), "hash": note.hash})
+        except ValidationError:
+            malformed += 1
+            continue
+        valid.append(note)
+    return valid, malformed
+
+
+def _fresh_resolved(notes: Sequence[ResolvedNote], rendered: JournalContext) -> list[ResolvedNote]:
+    """The host's resolved notes the context does not hold at their hash (never journaled, changed, or summarised
+    away), the first of each key."""
+    items, compactions, _ = rendered
+    held = {
+        i.note[0]: i.note[1]
+        for i in items
+        if i.note is not None and not any(c.span.covers(i) for c in compactions)
+    }
+    fresh: dict[str, ResolvedNote] = {}
+    for note in notes:
+        if note.key not in fresh and held.get(note.key) != note.hash:
+            fresh[note.key] = note
+    return list(fresh.values())
+
+
+def _summarised_note(item: HistoryItem) -> HistoryItem:
+    """A resolved note as a summary reads it: no text of it reaches a journaled summary."""
+    return replace(item, messages=(UserMessage(content=note_message([SUMMARISED_NOTE]), injected=True),))
+
+
 def _context_tokens(
     items: Sequence[HistoryItem], compactions: Sequence[Compaction], cleared: Sequence[SeqSpan]
 ) -> int:
@@ -644,11 +703,17 @@ class DurableKernel:
     restore: RunRestore | None = None
     inputs: InputRenderer | None = None
     history: ImportedHistory | None = None
+    # The text of the host's resolved notes (``HostBands.resolved_notes``), asked on every compile; unset, every
+    # reference renders as the missing marker.
+    notes: NoteResolver | None = None
     # A shared session's run (SS2): whose turns its model sees; unset, all of them.
     audience: HistoryAudience | None = None
     # Others read the conversation (the host pinned it): earlier runs reach the model as their question and final
     # answer's text, never their tool calls or results, and no compaction an earlier run wrote is used.
     answers_only_history: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly those
+    # and the run's own entries, nothing else of the session's journal. Unset: the journal as it is.
+    pinned_history: tuple[Mapping[str, object], ...] | None = None
     # Child runs (P6.1): Node's admission, and which tool calls delegate to it.
     children: ChildRunPort | None = None
     delegation: DelegationTools | None = None
@@ -781,6 +846,7 @@ class _ClaimedRun:
         self.run = RunState(run_id=claim.run_id)
         self.session = SessionState(stream_id=claim.stream_id)
         self.content = _LeasedContent(self)
+        self.log = HarnessLog.for_claim("harness_core.kernel.durable", claim)
         self.renderer = TranscriptRenderer(
             self.content,
             kernel.model,
@@ -788,8 +854,10 @@ class _ClaimedRun:
             kernel.audience,
             claim.run_id,
             answers_only=kernel.answers_only_history,
+            pinned=kernel.pinned_history,
+            notes=kernel.notes,
+            log=self.log,
         )
-        self.log = HarnessLog.for_claim("harness_core.kernel.durable", claim)
         # G-04: the spec's plan gate, read from this run's journal whenever it decides.
         self.plan_gate = PlanGate(lambda: self.run) if plan_approval(claim.spec) else None
         self.tools = plan_tools(kernel.tools, self.plan_gate)
@@ -891,7 +959,7 @@ class _ClaimedRun:
                 attempt=self.claim.attempt,
                 pending=len(self.run.cursor.pending),
             )
-            if self.claim.attempt > self.k.max_attempts:
+            if attempts_exhausted(self.claim.attempt - 1, self.k.max_attempts):
                 self.log.warning(
                     "run.quarantine",
                     reason="crash_loop",
@@ -935,6 +1003,9 @@ class _ClaimedRun:
                 self.log.warning("run.lease_lost", reason=type(exc).__name__, cause=cause)
             return Disposition("lost", str(exc))
         except CommitRejected as refused:
+            stopped = await self._stopped_meanwhile()
+            if stopped is not None:
+                return stopped
             # Refused for good (a 4xx validation): another attempt would repeat the run's work to be refused again.
             self.log.error("run.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
             return await self._fail_safely(COMMIT_REJECTED, str(refused))
@@ -963,9 +1034,21 @@ class _ClaimedRun:
                 self.run, self.session = restore_checkpoint(checkpoint)
         if self.run.seq == 0:
             self._run_events = []
-        elif self.k.ledger is not None:
-            # A checkpoint skips the events before it; the ledger needs the session's whole stream.
-            self.k.ledger.apply(await self._read())
+        elif self.k.ledger is not None or self.k.restore is not None:
+            # A checkpoint skips the events before it, but the ledger needs the session's whole stream and a restore
+            # this run's events: one read serves both and the fold past the checkpoint, where three reads were made.
+            stream = await self._read()
+            at = self.run.seq
+            if self.k.ledger is not None:
+                self.k.ledger.apply([e for e in stream if e.seq <= at])
+            self._run_events = [e for e in stream if e.seq <= at and e.run_id == self.claim.run_id]
+            try:
+                self._fold([e for e in stream if e.seq > at])
+            except _IncompatibleError as exc:
+                await self._release(f"fold_incompatible: {exc}")
+            if self.run.seq >= self.claim.last_seq:
+                self._at_head = True
+                return
         for _ in range(STALE_READ_RETRIES + 1):
             try:
                 await self._sync()
@@ -1587,21 +1670,57 @@ class _ClaimedRun:
             bands = replace(bands, max_result_chars=min(cap, bands.max_result_chars or cap))
         self._result_cap = bands.max_result_chars
         notes = tuple(text for text in bands.notes if text)
-        bands = replace(bands, notes=())
+        resolved, malformed = _checked_notes(bands.resolved_notes)
+        bands = replace(bands, notes=(), resolved_notes=())
+        # Volatile, after everything: never journaled, so nothing an older worker or Node cannot read.
+        tail_notes: list[Message] = []
+        if malformed:
+            # A host's bug costs the request its note, never the run.
+            self.log.warning("context.note_dropped", reason="malformed", notes=malformed)
+            tail_notes.append(UserMessage(content=note_message([INVALID_NOTE]), injected=True))
+        fresh_resolved = _fresh_resolved(resolved, rendered)
+        if fresh_resolved:
+            # One answer for the request: the history's notes and the fresh ones read every item the same way, so
+            # both are resolved in one call and the history rendered again from it.
+            entries = {e.seq: e.note for e in self.session.entries if e.note is not None}
+            shown = [tuple(entries[i.first_seq].refs) for i in rendered[0] if i.note is not None and i.first_seq in entries]
+            _ = await self.renderer.resolve_notes([*shown, *(n.refs for n in fresh_resolved)], at_seq=self.session.seq)
+            rendered = await journal_context(self.renderer, self.session, self.claim.run_id)
+            # The host's version of a key wins, journaled or in the tail: the model never reads two versions of a note
+            # (the fleet gate may turn off after an earlier run journaled one).
+            keys = {n.key for n in fresh_resolved}
+            rendered = (
+                [replaced_note(i) if i.note is not None and i.note[0] in keys else i for i in rendered[0]],
+                *rendered[1:],
+            )
+        if fresh_resolved and not self._journals_notes():
+            # Today's tail path: a run pinned below fold 9, or a fleet where some live worker could not fold the event.
+            texts = await self.renderer.resolve_notes([n.refs for n in fresh_resolved], at_seq=self.session.seq)
+            tail_notes.extend(resolved_note_message(n.refs, note_message(t)) for n, t in zip(fresh_resolved, texts, strict=True))
+            fresh_resolved = []
+        resolved_messages = [
+            resolved_note_message(n.refs, note_message(texts))
+            for n, texts in zip(
+                fresh_resolved,
+                await self.renderer.resolve_notes([n.refs for n in fresh_resolved], at_seq=self.session.seq),
+                strict=True,
+            )
+        ]
         journaled_texts = journaled_notes(base.slots.get(NOTES_SLOT))
         journaled = base.slots.get(TOOL_ORDER_SLOT)
         order = [str(t) for t in journaled] if isinstance(journaled, list) else []
 
         async def compile_with(fresh: Sequence[str]) -> CompiledContext:
             note = note_message(fresh)
+            noted = [*([UserMessage(content=note, injected=True)] if note else []), *resolved_messages]
             pending: list[Message] = []
             if not self.run.input_recorded:
                 pending.append(UserMessage(content=self.claim.input_text))
                 # After the input: read before it, the note halved react-04's pass rate (P4.13-P4.15).
-                pending.extend([UserMessage(content=note, injected=True)] if note else [])
+                pending.extend(noted)
             pending.extend(UserMessage(content=text, injected=True) for text in injected)
-            if note and self.run.input_recorded:
-                pending.append(UserMessage(content=note, injected=True))
+            if self.run.input_recorded:
+                pending.extend(noted)
             return await compile_session(
                 self.renderer,
                 self.session,
@@ -1620,13 +1739,19 @@ class _ClaimedRun:
             # A compaction summarised them away: journaled again, after the summary.
             fresh = tuple(text for text in notes if text in lost or text in fresh)
             compiled = await compile_with(fresh)
-        if fresh:
-            note_event = await self._note_event(note_message(fresh))
+        if tail_notes:
+            compiled = replace(compiled, tail=(*compiled.tail, *tail_notes))
+        note_events = [await self._note_event(note_message(fresh))] if fresh else []
+        note_events.extend(
+            NewEvent("context.noted", {"key": n.key, "refs": list(n.refs), "hash": n.hash}) for n in fresh_resolved
+        )
+        if note_events:
             if self.run.input_recorded:
-                events.append(note_event)
+                events.extend(note_events)
             else:
                 at = next(i for i, e in enumerate(events) if e.type == "message.completed")
-                events.insert(at + 1, note_event)
+                events[at + 1 : at + 1] = note_events
+        if fresh:
             saved[NOTES_SLOT] = list(dict.fromkeys([*journaled_texts, *fresh]))
         slots = dict(base.slots)
         if list(compiled.tool_order) != order:
@@ -1698,6 +1823,11 @@ class _ClaimedRun:
         self.log.warning("context.result_capped", reason=REQUEST_TOO_LARGE, maxResultChars=cap)
         await afailpoint("worker.context.after_cap_commit")
         return cap
+
+    def _journals_notes(self) -> bool:
+        """Resolved notes are journaled only in a run pinned at fold 9 or later, under a Node that names them (it does
+        while every live worker can fold ``context.noted``): otherwise one worker could strand the session."""
+        return self.claim.spec.fold_version >= RESOLVED_NOTES_FOLD_VERSION and self.claim.journal_accepts(RESOLVED_NOTES)
 
     async def _note_event(self, text: str) -> NewEvent:
         return NewEvent(
@@ -1809,7 +1939,7 @@ class _ClaimedRun:
             covered = compile_context(
                 CompilerInput(
                     host=HostBands(),
-                    history=tuple(i for i in items if span.covers(i)),
+                    history=tuple(_summarised_note(i) if i.note is not None else i for i in items if span.covers(i)),
                     compactions=tuple(compactions),
                     cleared=tuple(cleared),
                 )
@@ -4217,6 +4347,16 @@ class _ClaimedRun:
         )
         return Disposition(status, reason)
 
+    async def _stopped_meanwhile(self) -> Disposition | None:
+        """The person's Stop reached Node just before a commit (a yield, a completion), so the journal refused it: a run
+        being cancelled only ends. It ends as stopped, not as failed; ``None`` when no Stop explains the refusal."""
+        with contextlib.suppress(Exception):
+            await self._sync()
+            if self.run.cancel_requested:
+                self.log.info("run.cancel", reason="cancel_requested", during="commit")
+                return await self._terminate(Cancelled(), "cancelled", "stopped")
+        return None
+
     async def _fail_safely(self, error_type: str, message: str) -> Disposition:
         try:
             return await self._terminate(
@@ -4354,4 +4494,5 @@ __all__ = [
     "Disposition",
     "DispositionStatus",
     "DurableKernel",
+    "attempts_exhausted",
 ]

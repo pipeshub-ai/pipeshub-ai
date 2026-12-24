@@ -42,6 +42,7 @@ from app.harness.inline import node_state_url
 from app.harness.journal_node import NodeJournal
 from app.harness.journal_node.credentials import ConfiguredWorkerCredential
 from app.harness.livebus import RedisLiveBus
+from app.harness.livebus_node import LiveSinks
 from app.harness.mcp_hub.hub import process_mcp_hub
 from app.harness.mcp_runner.process import process_mcp_runner
 from app.harness.provider_gate import provider_admission
@@ -71,10 +72,10 @@ from app.modules.transformers.blob_storage import (
     close_shared_redis,
     close_shared_session,
 )
+from app.plugins import load_plugins
 from app.services.messaging.config import ConsumerType, Topic, get_message_broker_type
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
-from app.telemetry.pusher import MetricsPusher
 from app.utils import error_class
 from app.utils.env_flags import validate_env_flags
 from app.utils.gc_startup import freeze_startup_heap
@@ -102,6 +103,9 @@ WORKER_LEASE_MS = 60_000
 WORKER_RENEW_MS = 20_000
 WORKER_GROUP_ID = "agent-harness-workers"
 WORKER_LOGGER = "app.harness.worker"
+
+# Before anything is built: the harness's metric ports and its /metrics route come from the plug-ins (app.harness.plugin_metrics).
+plugin_host = load_plugins("agent_harness_worker")
 
 
 async def run_worker(
@@ -168,6 +172,7 @@ async def run_worker(
         lease_ms=lease_ms,
         capabilities=capabilities,
     )
+    sinks = LiveSinks(live, journal)
     clock = SystemClock()
     # What pinned runs are narrowed by while they run (CPD-6); nothing is joined or read until one is claimed.
     live_layer = worker_live_layer(services, base_url=node_state_url(), credentials=credentials, clock=clock)
@@ -184,12 +189,12 @@ async def run_worker(
         assembler=assembler
         or PipesHubRuntimeAssembler(
             run_services,
-            activity=live.activity_bus() if live is not None else None,
+            activity=sinks.activity(),
             policies=policies,
             admission=admission,
         ),
         clock=clock,
-        live=live,
+        live=sinks.chat,
         children=journal,
         child_workspaces=node_child_workspaces(journal),
         renew_interval_s=renew_ms / 1000,
@@ -258,7 +263,7 @@ async def run_worker(
                 objects=PipesHubBinaryObjectStore(await run_services.blob_store()),
                 interactions=wakeup,
                 renew_interval_s=renew_ms / 1000,
-                activity=live.activity_bus() if live is not None else None,
+                activity=sinks.activity(),
                 policies=policies,
                 signin_relay=live.signin_relay() if live is not None else None,
                 preempt=preempt,
@@ -303,9 +308,8 @@ async def run_worker(
                 workerId=worker_id,
                 role="dispatched",
             )
-    # The Tool Gateway's request metrics leave the process as every service's do (a no-op with telemetry off).
-    pusher = MetricsPusher(services.config_service(), "agent_harness_worker", logger)
-    await pusher.start()
+    # The Tool Gateway's request metrics leave the process as every service's do (a plug-in's; none without one).
+    await plugin_host.start(config_service=services.config_service(), logger=logger)
     # Everything imported and built so far lives as long as the process: no gen-2 collection walks it again (WP-77).
     _ = freeze_startup_heap(log)
     # Right before the first claim: what a run's model spend is recorded and checked as beyond its ledger account. From
@@ -323,7 +327,7 @@ async def run_worker(
             "worker.started",
             slots=slots,
             leaseMs=lease_ms,
-            livebus="redis" if live is not None else "none",
+            livebus=sinks.transport,
         )
         # The worker serves by polling from here; hints only wake it, and joining a Kafka group takes seconds.
         hints = spawn_detached(consumer.start(DispatchHints(claimer).handle))
@@ -365,13 +369,14 @@ async def run_worker(
             log.warning("worker.hints_stop_failed", errorType=type(exc).__name__)
         await serving.aclose()
         await revocations.stop()
-        await pusher.stop()
+        await plugin_host.stop()
         try:
             await live_layer.aclose()
         except Exception as exc:
             log.warning("worker.live_layer_stop_failed", errorType=type(exc).__name__)
         if ready is not None:
             await ready.aclose()
+        await sinks.aclose()
         await journal.aclose()
         if live is not None:
             await live.aclose()

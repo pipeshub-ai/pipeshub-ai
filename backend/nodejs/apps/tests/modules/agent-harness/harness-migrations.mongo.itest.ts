@@ -30,6 +30,7 @@ import * as sessionForkModels from '../../../src/libs/repositories/agent-harness
 import * as scheduleModels from '../../../src/libs/repositories/agent-harness/schedules/schema/schedules.schema';
 import * as memoryModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
 import * as memoryTombstoneModels from '../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
+import * as memoryPartModels from '../../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
 import * as backfillModels from '../../../src/libs/repositories/agent-harness/erasure-backfill/schema/erasure-backfill.schema';
 import * as sandboxSnapshotModels from '../../../src/libs/repositories/agent-harness/sandbox-snapshots/schema/sandbox-snapshots.schema';
 import * as inboxModels from '../../../src/libs/repositories/agent-harness/inbox/schema/inbox.schema';
@@ -54,6 +55,7 @@ const harnessModels = (): Array<Model<unknown>> =>
     scheduleModels,
     memoryModels,
     memoryTombstoneModels,
+    memoryPartModels,
     backfillModels,
     sandboxSnapshotModels,
     inboxModels,
@@ -134,7 +136,8 @@ async function seed(db: Db): Promise<number> {
       version: i,
       revision: i,
       status: 'completed',
-      createdAt: new Date(0),
+      // Now, not the epoch: up builds TTL indexes, and the TTL monitor would delete an epoch-dated document mid-test.
+      createdAt: new Date(),
     });
   }
   return seededCollections().length;

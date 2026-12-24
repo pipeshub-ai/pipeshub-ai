@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 import app.utils.runtime_threads  # must precede all ML library imports
+from app import platform_events
 from app.api.middlewares.request_log import install_request_logging
 from app.api.validation_errors import input_free_422
 from app.capacity.apply import adopt_claim
@@ -31,12 +32,16 @@ from app.capacity.cells import (
     read_cells,
     write_cell,
 )
+from app.config.boot_keys import boot_guard
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
     EventTypes,
     OriginTypes,
     ProgressStatus,
+)
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    manual_indexing_on,
 )
 from app.containers.indexing import initialize_container
 from app.core.envelope import configure_from_config as configure_envelope
@@ -59,7 +64,7 @@ from app.events.dedup import will_promote_queued_copies
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.artifacts.retention import RetentionReport, RevisionRetentionSweep
 from app.modules.artifacts.store import NodeArtifactStore
-from app.modules.indexing import keep_old_copy, refresh_intent
+from app.modules.indexing import keep_old_copy, record_status_metrics, refresh_intent
 from app.modules.indexing.class_units_backfill import run_class_units_backfill
 from app.modules.indexing.deleted_org import settle_deleted_org_records
 from app.modules.indexing.duplicate_reconcile import (
@@ -99,7 +104,6 @@ from app.modules.indexing.record_republish import (
     record_event,
     republish_eligible,
 )
-from app.modules.indexing.record_status_metrics import refresh_record_status
 from app.modules.indexing.record_title_consumer import build_record_title_consumer
 from app.modules.indexing.recovery_budget import (
     ExhaustedRecordSink,
@@ -107,11 +111,10 @@ from app.modules.indexing.recovery_budget import (
     recovery_exhausted,
     recovery_tracking_id,
 )
-from app.modules.indexing.recovery_metrics import (
-    FOREIGN_ORG_WAITING_RECORDS,
-    INDEX_NOT_READY_SKIPS,
-)
 from app.modules.indexing.scope_sweep_loop import run_scope_sweep_loop
+from app.modules.indexing.symbol_unit_kind_backfill import (
+    run_symbol_unit_kind_backfill_loop,
+)
 from app.modules.indexing.vector_membership_backfill import (
     run_vector_membership_backfill_loop,
 )
@@ -127,6 +130,7 @@ from app.modules.parsers.pdf.pdf_rasterizer import (
 )
 from app.modules.pipeline.followers import FOLLOWER_GROUP, FOLLOWER_TOPIC
 from app.modules.pipeline.place_store import ConfigPlaceStoreBase
+from app.plugins import load_plugins
 from app.services.base_client import open_circuits
 from app.services.distributed.interface import IDistributedLeaseManager
 from app.services.graph_db.common.record_visibility import (
@@ -197,12 +201,10 @@ from app.services.resource_governor.signals import (
     get_default_vector_write_stats,
 )
 from app.services.resource_governor.yield_signal import YieldSignal
-from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
-from app.telemetry.ops_exporter import exporter_from_env
-from app.telemetry.setup import setup_telemetry
 from app.utils import error_class, graph_call_metrics
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.error_class import error_text
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.llm import is_local_cpu_embedding_configured
@@ -210,7 +212,6 @@ from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
-from app.utils.request_context import set_service_suffix
 from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
@@ -356,7 +357,7 @@ async def recover_in_progress_records(
 
         if retry_producer is None:
             logger.warning(
-                "⚠️ No producer available; stale-record recovery is deferred"
+                "No producer available; stale-record recovery is deferred"
             )
             return
 
@@ -474,7 +475,7 @@ async def recover_in_progress_records(
                     record_name = record.get("recordName", "Unknown")
 
                     logger.debug(
-                        f"🔄 Recovering stale record: {record_name} (ID: {record_id})"
+                        f"Recovering stale record: {record_name} (ID: {record_id})"
                     )
 
                     # Check if connector is disabled or deleted. Not for a
@@ -492,7 +493,7 @@ async def recover_in_progress_records(
                         )
                         if not connector_instance:
                             logger.info(
-                                f"⏭️ Skipping recovery for record {record_id}: "
+                                f"Skipping recovery for record {record_id}: "
                                 f"connector instance {connector_id} not found (possibly deleted)."
                             )
                             await update_recovery_status(
@@ -513,7 +514,7 @@ async def recover_in_progress_records(
                             return True
                         if not connector_instance.get("isActive", False):
                             logger.info(
-                                f"⏭️ Skipping recovery for record {record_id}: "
+                                f"Skipping recovery for record {record_id}: "
                                 f"connector instance {connector_id} is inactive."
                             )
                             # Update status to AUTO_INDEX_OFF and reason to connector is inactive
@@ -637,7 +638,7 @@ async def recover_in_progress_records(
                         await publish_recovery_event()
 
                     logger.debug(
-                        f"✅ Re-queued stale record: {record_name} "
+                        f"Re-queued stale record: {record_name} "
                         f"(event={event_type})"
                     )
                     results["requeued"] += 1
@@ -670,10 +671,10 @@ async def recover_in_progress_records(
                                 "Failed to restore stale status for %s after "
                                 "recovery publish failure: %s",
                                 record_id,
-                                restore_exc,
+                                error_text(restore_exc),
                             )
                     logger.error(
-                        f"❌ Error recovering record {record_id}: {str(e)}"
+                        f"Error recovering record {record_id}: {error_text(e)}"
                     )
                     results["error"] += 1
                     return False
@@ -692,7 +693,7 @@ async def recover_in_progress_records(
                             logger.warning(
                                 "Failed to release recovery lease for record %s: %s",
                                 record_id,
-                                release_exc,
+                                error_text(release_exc),
                             )
 
         cutoff_ms = (
@@ -875,6 +876,7 @@ async def recover_in_progress_records(
                         handoff_lost=handoff_lost,
                         handoff_walk_store=walk_store,
                         handoff_budget_seconds=walk_seconds,
+                        manual_indexing=lambda connector_id: manual_indexing_on(app_container.config_service(), connector_id),
                     )
             except Exception as exc:
                 _org_pass_failed(logger, "stranded_republish", org_id, exc)
@@ -915,7 +917,7 @@ async def recover_in_progress_records(
                 pipeline = await pipeline
         except Exception as exc:
             pipeline = None
-            logger.warning(f"Indexing pipeline unavailable for orphan sweep: {exc}")
+            logger.warning(f"Indexing pipeline unavailable for orphan sweep: {error_text(exc)}")
         if pipeline is not None:
             for org_id in org_ids:
                 try:
@@ -960,7 +962,7 @@ async def recover_in_progress_records(
                 page_size=page_size,
             )
         except Exception as exc:
-            logger.warning(f"Duplicate reconcile retry skipped this pass: {exc}")
+            logger.warning(f"Duplicate reconcile retry skipped this pass: {error_text(exc)}")
 
         # A named-entity graph write that failed after its own retries left the
         # record's last good entities in place and a retry marker for this pass.
@@ -976,15 +978,15 @@ async def recover_in_progress_records(
                 concurrency_manager=concurrency_manager,
             )
         except Exception as exc:
-            logger.warning(f"Named-entity persist retry skipped this pass: {exc}")
+            logger.warning(f"Named-entity persist retry skipped this pass: {error_text(exc)}")
         try:
             total_records += await _sweep_pipeline_stages(app_container, concurrency_manager, logger)
         except Exception as exc:
-            logger.warning(f"Pipeline stage sweep skipped this pass: {exc}")
+            logger.warning(f"Pipeline stage sweep skipped this pass: {error_text(exc)}")
         try:
             total_records += await _sweep_follower_copies(app_container, graph_provider, logger)
         except Exception as exc:
-            logger.warning(f"Follower copy sweep skipped this pass: {exc}")
+            logger.warning(f"Follower copy sweep skipped this pass: {error_text(exc)}")
         total_records += await _sweep_retired_revisions(
             app_container=app_container,
             graph_provider=graph_provider,
@@ -1004,15 +1006,15 @@ async def recover_in_progress_records(
             return
 
         logger.info(
-            f"✅ Recovery complete. Processed {total_records} stale record(s): "
+            f"Recovery complete. Processed {total_records} stale record(s): "
             f"{results['requeued']} re-queued, {results['skipped']} skipped, "
             f"{results['exhausted']} given up, {results['error']} errors"
         )
 
     except Exception as e:
-        logger.error(f"❌ Error during record recovery: {str(e)}")
+        logger.error(f"Error during record recovery: {error_text(e)}")
         # Don't raise - we want to continue starting the service even if recovery fails
-        logger.warning("⚠️ Continuing to start message consumers despite recovery errors")
+        logger.warning("Continuing to start message consumers despite recovery errors")
     finally:
         if recovery_renewal_task is not None:
             recovery_renewal_task.cancel()
@@ -1026,13 +1028,13 @@ async def recover_in_progress_records(
             except Exception as release_exc:
                 logger.warning(
                     "Failed to release stale-record recovery lease: %s",
-                    release_exc,
+                    error_text(release_exc),
                 )
 
 
 def _org_pass_failed(logger: logging.Logger, job: str, org_id: str, exc: Exception) -> None:
     """One organisation's part of a pass failed: say so with its id, and let the later organisations run."""
-    record_recovery_org_pass(job, "failed")
+    platform_events.emit("recovery.org_pass.finished", job=job, outcome="failed")
     logger.warning("Recovery pass %s failed for organisation %s; the later organisations still run: %s: %s", job, org_id, type(exc).__name__, exc)
 
 
@@ -1100,7 +1102,7 @@ async def _upkeep_lanes(
             backlog = await read_backlog()
         except Exception as e:
             # The sweep has already said so; upkeep only skips what needs it.
-            logger.debug("Lane upkeep runs without the backlog this pass: %s", e)
+            logger.debug("Lane upkeep runs without the backlog this pass: %s", error_text(e))
     try:
         await run_lane_upkeep(
             assignments=assignments,
@@ -1160,7 +1162,7 @@ async def _sweep_pipeline_stages(
     try:
         runtime = await _resolve_pipeline_runtime(app_container)
     except Exception as exc:
-        logger.warning("Pipeline runtime unavailable for the stage sweep: %s", exc)
+        logger.warning("Pipeline runtime unavailable for the stage sweep: %s", error_text(exc))
         return 0
 
     is_job_active: Callable[[str], Awaitable[bool]] | None = None
@@ -1188,7 +1190,7 @@ async def _sweep_pipeline_stages(
                 is_job_active=is_job_active,
             )
     except GraphIndexNotReady:
-        INDEX_NOT_READY_SKIPS.inc("stage_states")
+        platform_events.emit("recovery.index_not_ready.skipped", sweep="stage_states")
         return 0          # the stage states' index is missing or populating: the sweep waits for the next pass (the provider said so, once)
     if report.republished or report.reclaimed:
         logger.info(
@@ -1205,7 +1207,7 @@ async def _sweep_follower_copies(
     try:
         runtime = await _resolve_pipeline_runtime(app_container)
     except Exception as exc:
-        logger.warning("Pipeline runtime unavailable for the follower copy sweep: %s", exc)
+        logger.warning("Pipeline runtime unavailable for the follower copy sweep: %s", error_text(exc))
         return 0
     visits = 0
 
@@ -1248,7 +1250,7 @@ async def _sweep_retired_revisions(
         if inspect.isawaitable(blob_storage):
             blob_storage = await blob_storage
     except Exception as exc:
-        logger.warning("Blob storage unavailable for revision retention: %s", exc)
+        logger.warning("Blob storage unavailable for revision retention: %s", error_text(exc))
         return 0
     sweep = RevisionRetentionSweep(
         graph_provider,
@@ -1327,7 +1329,7 @@ async def _sweep_stored_records(
         if inspect.isawaitable(blob_storage):
             blob_storage = await blob_storage
     except Exception as exc:
-        logger.warning("Blob storage unavailable for stored-record retention: %s", exc)
+        logger.warning("Blob storage unavailable for stored-record retention: %s", error_text(exc))
         return 0
     reader = reader_for(app_container.config_service())
 
@@ -1391,7 +1393,7 @@ async def _metadata_strays_switch(app_container: IndexingAppContainer, logger: l
     try:
         settings = await load_retention_settings(await janitor_settings_config(app_container))
     except Exception as exc:
-        logger.warning("Stored-record stray pass leaves metadata documents alone: settings unreadable: %s", exc)
+        logger.warning("Stored-record stray pass leaves metadata documents alone: settings unreadable: %s", error_text(exc))
         return None
     return settings.task(METADATA_STRAYS_TASK, default_enabled=True, default_dry_run=True)
 
@@ -1437,7 +1439,7 @@ async def _sweep_orphaned_virtual_record_mappings(
         try:
             page = await graph_provider.get_virtual_record_mappings_page(org_id, after_key, page_size)
         except GraphIndexNotReady:
-            INDEX_NOT_READY_SKIPS.inc("orphan_mappings")
+            platform_events.emit("recovery.index_not_ready.skipped", sweep="orphan_mappings")
             break           # skipped for this pass (the provider said so, once); the cursor stays
         except Exception as exc:
             # A page that could not be read is not the end of the collection: the cursor stays where it was, and the next tick reads it again.
@@ -1485,7 +1487,7 @@ async def _sweep_orphaned_virtual_record_mappings(
             logger.warning(
                 "Could not check %d virtual record(s) for orphaned vectors: %s",
                 len(vrids),
-                exc,
+                error_text(exc),
             )
             unreferenced, trashed = [], set()
         for vrid in unreferenced:
@@ -1514,7 +1516,7 @@ async def _sweep_orphaned_virtual_record_mappings(
                 logger.error(
                     "Failed to clean up orphaned vectors for virtual record %s: %s",
                     vrid,
-                    exc,
+                    error_text(exc),
                 )
                 continue
             if outcome == "deleted":
@@ -1648,7 +1650,7 @@ async def _clean_mappings_without_org(
                     logger.debug("Org-less mapping %s is held by another task; next pass", vrid)
                     continue
                 except Exception as exc:      # the rest of the page is still cleaned; this one is tried again next pass
-                    logger.error("Failed to clean up the orphaned vectors of org-less mapping %s: %s", vrid, exc)
+                    logger.error("Failed to clean up the orphaned vectors of org-less mapping %s: %s", vrid, error_text(exc))
                     continue
                 if outcome == "deleted":
                     swept += 1
@@ -1732,7 +1734,7 @@ async def _sweep_queued_records_for_inactive_connectors(
                 # database trying to come back.
                 logger.warning(
                     "Could not read connector %s, so leaving its records alone "
-                    "this pass rather than parking them: %s", connector_id, e
+                    "this pass rather than parking them: %s", connector_id, error_text(e)
                 )
                 connector_active[connector_id] = None
             else:
@@ -1829,7 +1831,7 @@ async def _sweep_queued_records_for_inactive_connectors(
                         logger.error(
                             "Failed to move record %s to manual indexing: %s",
                             record_key,
-                            exc,
+                            error_text(exc),
                         )
 
     if swept:
@@ -2058,7 +2060,7 @@ async def _republish_refresh_intents(
                 try:
                     await concurrency_manager.release(pool, owner)
                 except Exception as release_exc:
-                    logger.warning("Failed to release the refresh-sweep lease for %s: %s", key, release_exc)
+                    logger.warning("Failed to release the refresh-sweep lease for %s: %s", key, error_text(release_exc))
 
     def _due(row: dict[str, Any], now_ms: int) -> bool:
         """Whether the request on ``row`` has waited long enough for its next send (the sweep's wait, from the request's own writes)."""
@@ -2100,13 +2102,13 @@ async def _republish_refresh_intents(
                 if await refresh_intent.clear_intent(
                     graph_provider, key, held[0], updates, expected_at=(refresh_intent.stored_intent(fresh) or (0, None))[1],
                 ):
-                    refresh_intent.REFRESH_INTENT_EVENTS.inc("expired")
+                    platform_events.emit("record.refresh_intent.changed", change="expired")
                     logger.warning(
                         "The Force reindex requested for record %s was not served within its life and is dropped (record status %s)",
                         key, fresh.get("indexingStatus"),
                     )
         except Exception as exc:
-            logger.error("Failed to expire the Force reindex of record %s: %s", key, exc)
+            logger.error("Failed to expire the Force reindex of record %s: %s", key, error_text(exc))
 
     connector_state: dict[str, bool | None] = {}
 
@@ -2114,7 +2116,7 @@ async def _republish_refresh_intents(
         try:
             app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
         except Exception as exc:
-            logger.warning("Could not read connector %s for the refresh sweep; leaving its requests for the next pass: %s", connector_id, exc)
+            logger.warning("Could not read connector %s for the refresh sweep; leaving its requests for the next pass: %s", connector_id, error_text(exc))
             return None
         return bool(app and app.get("isActive", False) and app.get("status") != APP_STATUS_DELETING)
 
@@ -2145,10 +2147,10 @@ async def _republish_refresh_intents(
                 if await refresh_intent.clear_intent(
                     graph_provider, key, intent_id, expected_at=(refresh_intent.stored_intent(fresh) or (0, None))[1],
                 ):
-                    refresh_intent.REFRESH_INTENT_EVENTS.inc("connector_off")
+                    platform_events.emit("record.refresh_intent.changed", change="connector_off")
                     logger.info("The Force reindex of record %s ended: its connector is off or removed", key)
         except Exception as exc:
-            logger.error("Failed to end the Force reindex of record %s for its connector: %s", key, exc)
+            logger.error("Failed to end the Force reindex of record %s for its connector: %s", key, error_text(exc))
 
     async def _end_served(record: dict[str, Any], key: str, intent_id: str) -> None:
         try:
@@ -2161,7 +2163,7 @@ async def _republish_refresh_intents(
                         graph_provider, key, intent_id, expected_at=(refresh_intent.stored_intent(fresh) or (0, None))[1],
                     )
         except Exception as exc:
-            logger.error("Failed to end the served Force reindex of record %s: %s", key, exc)
+            logger.error("Failed to end the served Force reindex of record %s: %s", key, error_text(exc))
 
     async def _send(record: dict[str, Any], key: str, intent_id: str) -> bool:
         try:
@@ -2212,10 +2214,10 @@ async def _republish_refresh_intents(
                             {refresh_intent.ID_FIELD: intent_id, "lastRepublishedAt": now_ms},
                         ))
                     raise
-                refresh_intent.REFRESH_INTENT_EVENTS.inc("resent")
+                platform_events.emit("record.refresh_intent.changed", change="resent")
                 return True
         except Exception as exc:
-            logger.error("Failed to re-send the Force reindex of record %s: %s", key, exc)
+            logger.error("Failed to re-send the Force reindex of record %s: %s", key, error_text(exc))
             return False
 
     while True:
@@ -2292,7 +2294,7 @@ async def _waiting_record_pages(
         try:
             page = await graph_provider.get_waiting_record_page(org_id, connector_id, status, after_key, page_size, count_foreign=count_foreign)
         except GraphIndexNotReady:
-            INDEX_NOT_READY_SKIPS.inc(sweep)
+            platform_events.emit("recovery.index_not_ready.skipped", sweep=sweep)
             walk.index_not_ready = True         # the provider said so, once
             return
         except Exception as exc:
@@ -2440,6 +2442,7 @@ async def _republish_stranded_records(
     handoff_lost: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
     handoff_walk_store: HandoffWalkStore | None = None,
     handoff_budget_seconds: float | None = None,
+    manual_indexing: Callable[[str], Awaitable[bool]] | None = None,
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2476,7 +2479,9 @@ async def _republish_stranded_records(
     died -- and for a record parked just after it ran. Such a record keeps its
     status here, as the others do, so the same age and back-off bound it, and
     its age also counts from the connector's enabledAtTimestamp, so nothing is
-    sent from here while that re-queue may still be sending it.
+    sent from here while that re-queue may still be sending it. A connector
+    with manual indexing on (``manual_indexing``), or whose mode cannot be read,
+    is skipped: its records are indexed only when someone asks.
 
     Also walked (``handoff_lost`` given): INDEXED records (``indexingStatus`` COMPLETED) whose classification is still QUEUED, or
     deferred to first use, and whose revision the stage runtime never recorded: the indexer stopped between the indexed write and
@@ -2536,7 +2541,7 @@ async def _republish_stranded_records(
                 # the same reason as the sweep above.
                 logger.warning(
                     "Could not read connector %s, so leaving its records for the "
-                    "next pass: %s", connector_id, e
+                    "next pass: %s", connector_id, error_text(e)
                 )
                 connector_active[connector_id] = None
             else:
@@ -2578,7 +2583,7 @@ async def _republish_stranded_records(
                 elif will_promote_queued_copies(twin):
                     return True
         except Exception as e:
-            logger.warning("Could not look up the twins of parked record %s, so leaving it parked: %s", record_key, e)
+            logger.warning("Could not look up the twins of parked record %s, so leaving it parked: %s", record_key, error_text(e))
             return True
         return False
 
@@ -2617,7 +2622,7 @@ async def _republish_stranded_records(
             except Exception as exc:
                 # A read that failed is not "no wait": the delayed message may still be in the broker, and sending another
                 # now would call the provider before it said it can serve. Left for the next pass.
-                logger.warning("Could not re-read stranded record %s under its lease; skipping it this pass: %s", record_key, exc)
+                logger.warning("Could not re-read stranded record %s under its lease; skipping it this pass: %s", record_key, error_text(exc))
                 return False
             if fresh is not None and is_deferred_until_later(fresh, get_epoch_timestamp_in_ms()):
                 return False
@@ -2684,7 +2689,7 @@ async def _republish_stranded_records(
                         "Could not undo republish claim for %s after a "
                         "failed send; it will retry after its back-off: %s",
                         record_key,
-                        clear_exc,
+                        error_text(clear_exc),
                     )
                 raise
             return True
@@ -2692,7 +2697,7 @@ async def _republish_stranded_records(
             logger.error(
                 "Failed to re-publish stranded record %s: %s",
                 record_key,
-                exc,
+                error_text(exc),
             )
             return False
         finally:
@@ -2703,7 +2708,7 @@ async def _republish_stranded_records(
                     logger.warning(
                         "Failed to release stranded-record lease for %s: %s",
                         record_key,
-                        release_exc,
+                        error_text(release_exc),
                     )
 
     connector_ids: list[str] | None = None
@@ -2873,6 +2878,7 @@ async def _republish_stranded_records(
             # too: Neo4j uses a composite index only when every property in
             # it has one.
             after_key = ""
+            release = False
             while True:
                 try:
                     page = await graph_provider.get_documents_paginated(
@@ -2886,15 +2892,36 @@ async def _republish_stranded_records(
                         after_key=after_key,
                     )
                 except GraphIndexNotReady:
-                    INDEX_NOT_READY_SKIPS.inc("stranded_parked")
+                    platform_events.emit("recovery.index_not_ready.skipped", sweep="stranded_parked")
                     break      # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 if not page:
                     break
+                if after_key == "" and manual_indexing is not None:
+                    try:
+                        release = await manual_indexing(connector_id)
+                    except Exception as exc:
+                        logger.warning("Stranded sweep: manual indexing of connector %s unreadable, its parked records skipped: %s", connector_id, type(exc).__name__)
+                        break
                 # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
                 # (Neo4j reads index order only when it names the index's properties in sequence) and every page would sort the
                 # connector's matches. The connector is the org's already (``get_org_apps``); a row that names another org is dropped here.
                 mine = [row for row in page if org_of(row) == org_id]
-                if mine:
+                if release:
+                    # Manual indexing on, read after a turn-on that could not read it: the records are released as that
+                    # turn-on would have released them (the parked reason cleared, nothing sent), to wait for a manual index.
+                    if mine:
+                        try:
+                            await graph_provider.update_nodes_fields_if_match(
+                                CollectionNames.RECORDS.value,
+                                [
+                                    (key, {"reason": None}, _parked_while_off_filters(connector_id))
+                                    for row in mine if (key := row.get("_key") or row.get("id"))
+                                ],
+                            )
+                        except Exception as exc:
+                            logger.warning("Stranded sweep: releasing the parked records of manual connector %s failed: %s", connector_id, type(exc).__name__)
+                            break
+                elif mine:
                     yield mine
                 after_key = page[-1].get("_key") or page[-1].get("id")
                 if len(page) < page_size or not after_key:
@@ -3091,17 +3118,19 @@ async def _republish_stranded_records(
                     republished += 1
                     logger.warning(
                         "Re-published stranded record %s (%s, status %s, "
-                        "no consumer picked it up for %.0fs)",
+                        "no consumer picked it up for %.0fs, re-send %d since it was queued)",
                         record_key,
                         record.get("recordName"),
                         status_value,
                         (get_epoch_timestamp_in_ms() - last_touched_at) / 1000,
+                        # The count the claim just stored: 1 is a first recovery, a higher one a record whose re-sent events keep not landing.
+                        republishes + 1,
                     )
 
     if foreign_org_rows:
         # Not sent under either org: the connector's owner would send a record under an org it does not belong to, and the record's own org does not own
         # the connector. Visible and fixable (the metric, one line per org and pass) instead of silently left, or silently sent.
-        FOREIGN_ORG_WAITING_RECORDS.inc(value=foreign_org_rows)
+        platform_events.emit("recovery.foreign_org_records.seen", count=foreign_org_rows)
         logger.warning(
             "%d waiting record(s) of connectors of this organisation belong to another organisation and were not swept; "
             "their orgId does not match their connector's owner (data inconsistency)",
@@ -3235,7 +3264,7 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
             return True
         return bool(await leases.try_acquire("artifact-membership", owner, 1, lease_seconds))
 
-    async def check(groups: dict[str, list[str]]) -> list[str]:
+    async def check(groups: dict[str, list[str]]) -> membership_module.UntaggedMembers:
         if broker_type == MessageBrokerType.KAFKA:
             from aiokafka.admin import AIOKafkaAdminClient
 
@@ -3252,21 +3281,14 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
                     **kafka_security_kwargs(ssl_enabled=cfg.ssl, sasl=cfg.sasl),
                 )
 
-            return await membership_module.kafka_untagged(factory, list(groups))
+            # Kafka's check has no idle notion: every member it lists is live.
+            names = await membership_module.kafka_untagged(factory, list(groups))
+            return membership_module.UntaggedMembers(live=names, including_idle=names)
         redis_config = await MessagingUtils._get_redis_config(app_container)
         provider = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config))
         redis = provider.get_client()
         streams = await membership_module.redis_group_streams(redis, groups)
         return await membership_module.redis_untagged(redis, streams)
-
-    async def check_any(groups: dict[str, list[str]]) -> list[str]:
-        # Idle consumers count as live: an idle older pod can hold a sweep lease. Kafka's check has no idle notion.
-        if broker_type == MessageBrokerType.KAFKA:
-            return await check(groups)
-        redis_config = await MessagingUtils._get_redis_config(app_container)
-        redis = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config)).get_client()
-        streams = await membership_module.redis_group_streams(redis, groups)
-        return await membership_module.redis_untagged(redis, streams, idle_live_ms=None)
 
     publisher = membership_module.MembershipPublisher(
         logger,
@@ -3274,7 +3296,6 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
         lambda key, entry, ttl: membership_module.publish_entry(config_service, key, entry, ttl),
         holder=owner,
         is_leader=is_leader,
-        check_any=check_any,
     )
     await publisher.run()
 
@@ -3305,11 +3326,11 @@ async def _stop_consumers_then_shared_resources(
     for item, result in zip(consumers, results, strict=True):
         name = item[0]
         if isinstance(result, Exception):
-            logger.error("❌ Error stopping %s consumer%s: %s", name, during, result)
+            logger.error("Error stopping %s consumer%s: %s", name, during, result)
         elif isinstance(result, BaseException):
             raise result
         else:
-            logger.info("✅ %s message consumer stopped%s", str(name).title(), during)
+            logger.info("%s message consumer stopped%s", str(name).title(), during)
 
     # Injected into the consumers but owned by start_kafka_consumers: consumer.stop()
     # does not close them (that broke restart).
@@ -3331,7 +3352,7 @@ async def _stop_consumers_then_shared_resources(
         try:
             await resource.cleanup()
         except Exception as exc:
-            logger.error("Error closing %s%s: %s", label, during, exc)
+            logger.error("Error closing %s%s: %s", label, during, error_text(exc))
 
 
 # The connector service creates the collections on a first start; indexing waits for it.
@@ -3371,10 +3392,10 @@ async def _ensure_pipeline_schema(graph_provider: IGraphDBProvider, logger: logg
     while True:
         try:
             await graph_provider.ensure_pipeline_schema()
-            logger.info("✅ Graph schema for the indexing pipeline is in place")
+            logger.info("Graph schema for the indexing pipeline is in place")
             return
         except Exception as e:
-            logger.error("❌ Graph schema for the indexing pipeline is not ready (%s); retrying in %.0fs", e, delay)
+            logger.error("Graph schema for the indexing pipeline is not ready (%s); retrying in %.0fs", error_text(e), delay)
         await asyncio.sleep(delay)
         delay = min(delay * 2, _SCHEMA_RETRY_MAX_S)
 
@@ -3411,7 +3432,7 @@ async def _publish_cell_stats(claim: CellClaim, governor: ResourceGovernor) -> N
                 tick_s=_CELL_TICK_S,
             )
         except Exception as exc:  # a missed tick shows as a stale file, which /health reports
-            container.logger().warning("Cell stats write failed: %s", exc)
+            container.logger().warning("Cell stats write failed: %s", error_text(exc))
         await asyncio.sleep(_CELL_TICK_S)
 
 
@@ -3431,7 +3452,7 @@ async def _claim_and_publish(app: FastAPI, governor: ResourceGovernor, cells_dir
         try:
             claim = process_claim(cells_dir, workers)
         except OSError as exc:
-            logger.warning("Could not claim a cell index in %s: %s", cells_dir, exc)
+            logger.warning("Could not claim a cell index in %s: %s", cells_dir, error_text(exc))
             return
         if claim is not None:
             break
@@ -3470,7 +3491,7 @@ async def _start_cell(app: FastAPI, governor: ResourceGovernor) -> None:
             if attempt < CLAIM_ATTEMPTS - 1:
                 await asyncio.sleep(CLAIM_BACKOFF_S * 2**attempt)
     except OSError as exc:
-        logger.warning("Could not claim a cell index in %s: %s", cells_dir, exc)
+        logger.warning("Could not claim a cell index in %s: %s", cells_dir, error_text(exc))
         return
     if claim is None:
         logger.warning(
@@ -3514,15 +3535,15 @@ async def _start_when_topics_exist(
             await admin.ensure_topics_exist(topics)
         except Exception as e:
             delay = min(delay * 2, _TOPIC_RETRY_MAX_S)
-            logger.error("❌ %s topics %s are still not available (%s); retrying in %.0fs", what, topics, e, delay)
+            logger.error("%s topics %s are still not available (%s); retrying in %.0fs", what, topics, error_text(e), delay)
             continue
         try:
             await start_stages()
-            logger.info("✅ %s topics %s are available; consumers started", what, topics)
+            logger.info("%s topics %s are available; consumers started", what, topics)
             return
         except Exception as e:
             delay = min(delay * 2, _TOPIC_RETRY_MAX_S)
-            logger.error("❌ Starting the %s consumers failed (%s); retrying in %.0fs", what.lower(), e, delay)
+            logger.error("Starting the %s consumers failed (%s); retrying in %.0fs", what.lower(), error_text(e), delay)
 
 
 async def _start_record_title_consumer(
@@ -3553,13 +3574,13 @@ async def _start_record_title_consumer(
             raise
         # No retry producer of its own: the record consumer's entry owns the shared one.
         consumers.append(("record_title", title_consumer, None))
-        logger.info("✅ Record title consumer started: %s", topics[0])
+        logger.info("Record title consumer started: %s", topics[0])
 
     try:
         await admin.ensure_topics_exist(topics)
         await start()
     except Exception as e:
-        logger.error("❌ Record title consumer did not start (%s); retrying in the background", e)
+        logger.error("Record title consumer did not start (%s); retrying in the background", error_text(e))
         setattr(
             app_container,
             "record_title_startup_task",
@@ -3621,14 +3642,14 @@ async def start_kafka_consumers(
     setattr(app_container, "worker_loop", worker)
 
     try:
-        logger.info(f"🚀 Starting Record Consumer (broker: {broker_type})...")
+        logger.info(f"Starting Record Consumer (broker: {broker_type})...")
         record_consumer_config = await MessagingUtils.create_record_consumer_config(app_container)
 
         # Create RetryManager for persistent failure retry tracking
         redis_config = await MessagingUtils._get_redis_config(app_container)
         retry_manager = MessagingFactory.create_retry_manager(logger, redis_config)
         await retry_manager.initialize()
-        logger.info("✅ RetryManager initialized for %s consumer", broker_type.value)
+        logger.info("RetryManager initialized for %s consumer", broker_type.value)
         await _bind_drain_requeue_tracker(app_container, retry_manager, logger)
         await _bind_fleet_state(app_container, logger)
         set_home_loop(asyncio.get_running_loop())  # the embedding rate bucket's admitter and store calls run here
@@ -3643,7 +3664,7 @@ async def start_kafka_consumers(
             # running under node-local limits.
             await concurrency_manager.initialize()
             logger.info(
-                "✅ Distributed indexing concurrency initialized "
+                "Distributed indexing concurrency initialized "
                 "(global parsing=%d, indexing=%d)",
                 messaging_env.max_concurrent_parsing,
                 messaging_env.max_concurrent_indexing,
@@ -3660,7 +3681,7 @@ async def start_kafka_consumers(
             broker_type=broker_type,
         )
         await retry_producer.initialize()
-        logger.info("✅ Retry producer initialized for %s", broker_type.value)
+        logger.info("Retry producer initialized for %s", broker_type.value)
 
         # Built before the consumer because it is both the message handler and
         # the consumer's abandonment sink: when a message is discarded without
@@ -3707,8 +3728,25 @@ async def start_kafka_consumers(
             producer=retry_producer,
             record_event_service=record_event_handler,
         )
+        # Before any consumer starts: a record handled with the leases unbound is guarded by a lock of this process only.
+        pipeline_runtime = await _resolve_pipeline_runtime(app_container)
+        # A stage writes the stored record under the record's exclusivity lease, as its re-index does.
+        pipeline_runtime.record_leases.bind(concurrency_manager)
+        record_event_handler.record_leases = pipeline_runtime.record_leases  # lets the abandon sink tell a dead holder from a live one
+        # Records that share a virtual record serialise their vector writes and stray sweep on one lease of that virtual record.
+        from app.modules.transformers.vectorstore import VectorStore
+
+        VectorStore.vrid_leases = pipeline_runtime.record_leases
+        # Bound here and not with the stage publisher below, which waits for the stage topics: a membership resync that a store
+        # outage stopped goes back on record-events.
+        from app.modules.pipeline.publisher import DeferredPublisher
+
+        membership_sync_publisher = DeferredPublisher()
+        membership_sync_publisher.bind(retry_producer, asyncio.get_running_loop())
+        VectorStore.membership_sync_publisher = membership_sync_publisher
+
         await record_kafka_consumer.start(record_message_handler)  # type: ignore[arg-type]
-        logger.info("✅ Record message consumer started")
+        logger.info("Record message consumer started")
 
         # The priority lane: records someone is waiting to read are parsed ahead of the backlog, by the
         # same handler, on small caps of their own. Records stay indexable without it, so a broker that
@@ -3755,18 +3793,18 @@ async def start_kafka_consumers(
                 try:
                     await priority_consumer.stop()
                 except Exception as exc:
-                    logger.error("Error stopping the priority consumer after a failed start: %s", exc)
+                    logger.error("Error stopping the priority consumer after a failed start: %s", error_text(exc))
                 raise
-            logger.info("✅ Priority record consumer started: %s", priority_topic)
+            logger.info("Priority record consumer started: %s", priority_topic)
 
         try:
             await admin.ensure_topics_exist([priority_topic])
             await start_priority_consumer()
         except Exception as e:
             logger.error(
-                "❌ The priority record consumer did not start (%s). Records are still indexed; reading a record "
+                "The priority record consumer did not start (%s). Records are still indexed; reading a record "
                 "before it is indexed waits for it. Retrying in the background.",
-                e,
+                error_text(e),
             )
             setattr(
                 app_container,
@@ -3780,14 +3818,6 @@ async def start_kafka_consumers(
 
         # Pipeline stages: one consumer per stage topic, each on its own permits and
         # cluster lease pool, so stage work (classification, entities, ...) never holds an indexing permit.
-        pipeline_runtime = await _resolve_pipeline_runtime(app_container)
-        # A stage writes the stored record under the record's exclusivity lease, as its re-index does.
-        pipeline_runtime.record_leases.bind(concurrency_manager)
-        record_event_handler.record_leases = pipeline_runtime.record_leases  # lets the abandon sink tell a dead holder from a live one
-        # Records that share a virtual record serialise their vector writes and stray sweep on one lease of that virtual record.
-        from app.modules.transformers.vectorstore import VectorStore
-
-        VectorStore.vrid_leases = pipeline_runtime.record_leases
         pipeline_runtime.queued_copies.bind_copies_promoted(
             record_event_handler.request_code_edge_builds_for_copies
         )
@@ -3845,7 +3875,7 @@ async def start_kafka_consumers(
                     consumers.append(entry)
                     started.append(entry)
                     await stage_consumer.start(pipeline_runtime.handler)  # type: ignore[arg-type]
-                    logger.info("✅ Pipeline stage consumer started: %s", topic)
+                    logger.info("Pipeline stage consumer started: %s", topic)
                 # The follower topic is not a registered stage. Its consumer admits through the SAME gates as
                 # the record consumer (the governor and the cluster lease pools the record consumer holds), not
                 # a pool of its own: records and followers together never exceed the record-side write concurrency.
@@ -3880,7 +3910,7 @@ async def start_kafka_consumers(
                     try:
                         await entry[1].stop()
                     except Exception as exc:
-                        logger.error("Error stopping %s consumer after a failed start: %s", entry[0], exc)
+                        logger.error("Error stopping %s consumer after a failed start: %s", entry[0], error_text(exc))
                 raise
 
         await _start_record_title_consumer(
@@ -3892,11 +3922,11 @@ async def start_kafka_consumers(
         except Exception as e:
             # Records stay indexable without the stage topics; only the stages wait.
             logger.error(
-                "❌ Pipeline stage topics %s are not available (%s). Records are still indexed and "
+                "Pipeline stage topics %s are not available (%s). Records are still indexed and "
                 "searchable; the pipeline stages wait until the topics exist. Create them, or allow this "
                 "client to create topics. Retrying in the background.",
                 stage_topics,
-                e,
+                error_text(e),
             )
             setattr(
                 app_container,
@@ -3910,7 +3940,7 @@ async def start_kafka_consumers(
 
         return consumers
     except Exception as e:
-        logger.error(f"❌ Error starting message consumers: {str(e)}")
+        logger.error(f"Error starting message consumers: {error_text(e)}")
         # The started consumers first, then what they share (owned here, whether or
         # not any consumer had started).
         await _stop_consumers_then_shared_resources(
@@ -4041,7 +4071,7 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
         try:
             await aclose()
         except Exception as e:
-            logger.error(f"❌ Error closing record event handler: {str(e)}")
+            logger.error(f"Error closing record event handler: {error_text(e)}")
 
     # Clear the consumers list
     if hasattr(container, 'kafka_consumers'):
@@ -4104,14 +4134,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app_container = await get_initialized_container()
     app.container = app_container
     logger = app.container.logger()
-    logger.info("🚀 Starting application")
+    logger.info("Starting application")
 
     await configure_envelope(app_container.config_service())
 
-    try:
-        await telemetry.bind(app_container.config_service(), logger).start()
-    except Exception as e:
-        logger.warning(f"❌ Failed to start telemetry pusher: {e}")
+    await plugin_host.start(config_service=app_container.config_service(), logger=logger)
 
     graph_provider = getattr(app_container, '_graph_provider', None)
     if not graph_provider:
@@ -4152,12 +4179,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app_container.resource_governor = governor
     attach_parse_admission_config(app_container.config_service())
     governor_task = asyncio.create_task(governor.run())
-    ops_exporter = exporter_from_env(governor, "indexing")
+    platform_events.emit("resource_governor.started", service="indexing")
     app.state.record_status_task = None
-    if ops_exporter is not None:
-        ops_exporter.start()
+    # Counted only while something listens (the ops exporter, when it is on).
+    if platform_events.has_listeners(record_status_metrics.COUNTED):
         app.state.record_status_task = spawn_detached(
-            refresh_record_status(cast(IGraphDBProvider, graph_provider), logger, lambda: _is_reporting_worker(app)),
+            record_status_metrics.refresh_record_status(
+                cast(IGraphDBProvider, graph_provider), logger, lambda: _is_reporting_worker(app),
+            ),
             name="record-status-metrics",
         )
     # With several worker processes, each claims a cell index and publishes its stats, so that
@@ -4184,7 +4213,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.accessible_records_cache = cache
         init_accessible_records_invalidator(logger, cache, graph_provider)
     except Exception as e:
-        logger.warning(f"❌ Failed to register accessible-records invalidator: {e}")
+        logger.warning(f"Failed to register accessible-records invalidator: {error_text(e)}")
 
     from app.services.permissions.wiring import register_viewer_scope_version
 
@@ -4202,9 +4231,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         consumers = await start_kafka_consumers(app_container, governor)
         app_container.kafka_consumers = consumers
         app.state.pipeline_runtime = await _resolve_pipeline_runtime(app_container)
-        logger.info("✅ All message consumers started successfully")
+        logger.info("All message consumers started successfully")
     except Exception as e:
-        logger.error(f"❌ Failed to start message consumers: {str(e)}")
+        logger.error(f"Failed to start message consumers: {error_text(e)}")
         raise
 
     # Continuously recover abandoned statuses. Distributed per-record leases
@@ -4221,6 +4250,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if worker_loop and worker_loop.is_running():
         app.state.recovery_future = asyncio.run_coroutine_threadsafe(
             run_stale_recovery_loop(app_container, graph_provider),
+            worker_loop,
+        )
+        app.state.symbol_unit_kind_future = asyncio.run_coroutine_threadsafe(
+            run_symbol_unit_kind_backfill_loop(app_container, graph_provider),
             worker_loop,
         )
         app.state.backfill_future = asyncio.run_coroutine_threadsafe(
@@ -4253,6 +4286,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         app.state.backfill_task = spawn_detached(
             run_vector_membership_backfill_loop(app_container, graph_provider)
+        )
+        app.state.symbol_unit_kind_task = spawn_detached(
+            run_symbol_unit_kind_backfill_loop(app_container, graph_provider)
         )
         app.state.entity_index_task = spawn_detached(
             run_entity_index_rebuild_loop(app_container, graph_provider)
@@ -4312,18 +4348,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if main_loop_lag_monitor is not None:
             main_loop_lag_monitor.stop()
     # Shutdown
-    logger.info("🔄 Shutting down application")
-    if telemetry.pusher is not None:
-        try:
-            await telemetry.pusher.stop()
-        except asyncio.CancelledError:
-            # Let a genuine shutdown-timeout cancellation propagate instead
-            # of swallowing it here — otherwise the caller (ASGI server)
-            # can't tell shutdown didn't finish, and we'd still attempt the
-            # awaits below on a cancelled task.
-            raise
-        except Exception as e:
-            logger.warning(f"❌ Error stopping telemetry pusher: {e}")
+    logger.info("Shutting down application")
+    await plugin_host.stop()  # a plug-in's failure is logged there; a shutdown-timeout cancellation propagates
 
     vector_memory_task = getattr(app.state, "vector_memory_task", None)
     if vector_memory_task:
@@ -4333,7 +4359,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"Error during vector memory guardrail shutdown: {str(e)}")
+            logger.error(f"Error during vector memory guardrail shutdown: {error_text(e)}")
 
     record_status_task = getattr(app.state, "record_status_task", None)
     if record_status_task:
@@ -4355,7 +4381,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"❌ Error during recovery task shutdown: {str(e)}")
+            logger.error(f"Error during recovery task shutdown: {error_text(e)}")
 
     recovery_future = getattr(app.state, "recovery_future", None)
     if recovery_future:
@@ -4366,7 +4392,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"❌ Error during recovery future shutdown: {str(e)}")
+            logger.error(f"Error during recovery future shutdown: {error_text(e)}")
 
     scope_sweep_task = getattr(app.state, "scope_sweep_task", None)
     if scope_sweep_task:
@@ -4377,7 +4403,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"Error during scope sweep shutdown: {str(e)}")
+            logger.error(f"Error during scope sweep shutdown: {error_text(e)}")
 
     scope_sweep_future = getattr(app.state, "scope_sweep_future", None)
     if scope_sweep_future:
@@ -4388,7 +4414,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"Error during scope sweep future shutdown: {str(e)}")
+            logger.error(f"Error during scope sweep future shutdown: {error_text(e)}")
 
     backfill_task = getattr(app.state, "backfill_task", None)
     if backfill_task:
@@ -4399,7 +4425,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"❌ Error during vector membership backfill shutdown: {str(e)}")
+            logger.error(f"Error during vector membership backfill shutdown: {error_text(e)}")
 
     backfill_future = getattr(app.state, "backfill_future", None)
     if backfill_future:
@@ -4410,7 +4436,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"❌ Error during vector membership backfill future shutdown: {str(e)}")
+            logger.error(f"Error during vector membership backfill future shutdown: {error_text(e)}")
+
+    symbol_unit_kind_task = getattr(app.state, "symbol_unit_kind_task", None)
+    if symbol_unit_kind_task:
+        if not symbol_unit_kind_task.done():
+            symbol_unit_kind_task.cancel()
+        try:
+            await symbol_unit_kind_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            error_class.log_failure(logger, "index.symbol_unit_kind_backfill_task_shutdown_failed", e, include_error_text=False)
+
+    symbol_unit_kind_future = getattr(app.state, "symbol_unit_kind_future", None)
+    if symbol_unit_kind_future:
+        if not symbol_unit_kind_future.done():
+            symbol_unit_kind_future.cancel()
+        try:
+            await asyncio.wrap_future(symbol_unit_kind_future)
+        except (asyncio.CancelledError, RuntimeError):
+            pass
+        except Exception as e:
+            error_class.log_failure(logger, "index.symbol_unit_kind_backfill_future_shutdown_failed", e, include_error_text=False)
 
     class_units_task = getattr(app.state, "class_units_task", None)
     if class_units_task:
@@ -4421,7 +4469,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"Error during class units backfill shutdown: {str(e)}")
+            logger.error(f"Error during class units backfill shutdown: {error_text(e)}")
 
     class_units_future = getattr(app.state, "class_units_future", None)
     if class_units_future:
@@ -4432,7 +4480,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"Error during class units backfill future shutdown: {str(e)}")
+            logger.error(f"Error during class units backfill future shutdown: {error_text(e)}")
 
     entity_index_task = getattr(app.state, "entity_index_task", None)
     if entity_index_task:
@@ -4443,7 +4491,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"❌ Error during entity index rebuild shutdown: {str(e)}")
+            logger.error(f"Error during entity index rebuild shutdown: {error_text(e)}")
 
     entity_index_future = getattr(app.state, "entity_index_future", None)
     if entity_index_future:
@@ -4454,7 +4502,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"❌ Error during entity index rebuild future shutdown: {str(e)}")
+            logger.error(f"Error during entity index rebuild future shutdown: {error_text(e)}")
 
     label_repair_task = getattr(app.state, "label_repair_task", None)
     if label_repair_task:
@@ -4465,7 +4513,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"❌ Error during record label repair shutdown: {str(e)}")
+            logger.error(f"Error during record label repair shutdown: {error_text(e)}")
 
     label_repair_future = getattr(app.state, "label_repair_future", None)
     if label_repair_future:
@@ -4476,7 +4524,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"❌ Error during record label repair future shutdown: {str(e)}")
+            logger.error(f"Error during record label repair future shutdown: {error_text(e)}")
 
     sweep_task = getattr(app.state, "named_entity_sweep_task", None)
     if sweep_task:
@@ -4487,7 +4535,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"❌ Error during named entity sweep shutdown: {str(e)}")
+            logger.error(f"Error during named entity sweep shutdown: {error_text(e)}")
 
     sweep_future = getattr(app.state, "named_entity_sweep_future", None)
     if sweep_future:
@@ -4498,7 +4546,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"❌ Error during named entity sweep future shutdown: {str(e)}")
+            logger.error(f"Error during named entity sweep future shutdown: {error_text(e)}")
 
     property_task = getattr(app.state, "property_sweep_task", None)
     if property_task:
@@ -4509,7 +4557,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"Error during property projection sweep shutdown: {str(e)}")
+            logger.error(f"Error during property projection sweep shutdown: {error_text(e)}")
 
     property_future = getattr(app.state, "property_sweep_future", None)
     if property_future:
@@ -4520,7 +4568,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"Error during property projection sweep future shutdown: {str(e)}")
+            logger.error(f"Error during property projection sweep future shutdown: {error_text(e)}")
 
     completion_task = getattr(app.state, "named_entity_completion_task", None)
     if completion_task:
@@ -4531,7 +4579,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"❌ Error during named entity completion shutdown: {str(e)}")
+            logger.error(f"Error during named entity completion shutdown: {error_text(e)}")
 
     completion_future = getattr(app.state, "named_entity_completion_future", None)
     if completion_future:
@@ -4542,13 +4590,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, RuntimeError):
             pass
         except Exception as e:
-            logger.error(f"❌ Error during named entity completion future shutdown: {str(e)}")
+            logger.error(f"Error during named entity completion future shutdown: {error_text(e)}")
 
     # Stop message consumers; the worker loop stays up for the clients bound to it, closed below.
     try:
         await stop_kafka_consumers(app_container, close_worker_loop=False)
     except Exception as e:
-        logger.error(f"❌ Error during application shutdown: {str(e)}")
+        logger.error(f"Error during application shutdown: {error_text(e)}")
 
     # The parse pool before the governor closes: its workers hold leases and
     # tokens of the governor's lane budget.
@@ -4557,14 +4605,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Cleared first, or the next submit in this process starts a new pool.
         parse_pool.set_resource_governor(None)
         if parse_pool.shutdown_parse_pool():
-            logger.info("✅ Parse worker pool shut down")
+            logger.info("Parse worker pool shut down")
     except Exception as e:
-        logger.error(f"❌ Error shutting down parse worker pool: {e}")
+        logger.error(f"Error shutting down parse worker pool: {error_text(e)}")
     try:
         from app.modules.parsers.pdf.docling_processor import shutdown_docling_pool
         shutdown_docling_pool()
     except Exception as e:
-        logger.error(f"❌ Error shutting down the Docling executor: {e}")
+        logger.error(f"Error shutting down the Docling executor: {error_text(e)}")
 
     # Stop the resource governor's sample loop after consumers (which hold
     # its gates) have drained, so nothing races a limit change mid-shutdown.
@@ -4576,45 +4624,47 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except asyncio.CancelledError:
         pass
     except Exception as e:
-        logger.error(f"❌ Error during resource governor shutdown: {str(e)}")
+        logger.error(f"Error during resource governor shutdown: {error_text(e)}")
     governor.close()
-    if ops_exporter is not None:
-        ops_exporter.stop()
+    platform_events.emit("resource_governor.stopped", service="indexing")
 
     try:
         accessible_records_cache = getattr(app.state, "accessible_records_cache", None)
         if accessible_records_cache is not None:
             await accessible_records_cache.close()
-            logger.info("✅ Accessible-records cache closed")
+            logger.info("Accessible-records cache closed")
     except Exception as e:
-        logger.error(f"❌ Error closing accessible-records cache: {e}")
+        logger.error(f"Error closing accessible-records cache: {error_text(e)}")
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:
         config_service = app_container.config_service()
         await config_service.close()
     except Exception as e:
-        logger.error(f"❌ Error closing configuration service: {e}")
+        logger.error(f"Error closing configuration service: {error_text(e)}")
 
     # After the clients bound to it (the accessible-records cache's, above): LoopLocal can
     # close a resource only on a loop that is still running.
     try:
         await _close_worker_loop(app_container)
     except Exception as e:
-        logger.error(f"❌ Error closing the shared worker loop: {e}")
+        logger.error(f"Error closing the shared worker loop: {error_text(e)}")
 
     try:
         from app.modules.parsers.pdf.pdf_rasterizer import shutdown_pdf_raster_pool
         if shutdown_pdf_raster_pool():
-            logger.info("✅ PDF rasterization process pool shut down")
+            logger.info("PDF rasterization process pool shut down")
     except Exception as e:
-        logger.error(f"❌ Error shutting down PDF rasterization pool: {e}")
+        logger.error(f"Error shutting down PDF rasterization pool: {error_text(e)}")
 
 
-set_service_suffix("-is")
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
 
 app = FastAPI(
-    lifespan=lifespan,
+    lifespan=boot_guard("indexing", lifespan, _boot_store, logging.getLogger("indexing.boot")),
     title="Vector Search API",
     description="API for semantic search and document retrieval with message consumer",
     version="1.0.0",
@@ -4624,8 +4674,9 @@ configure_app(app, "indexing")
 
 # Trace context and the request line.
 install_request_logging(app)
-# Telemetry: metrics middleware + pusher (started/stopped in lifespan).
-telemetry = setup_telemetry(app, service_name="indexing_service")
+# Plug-ins (app.plugins_manifest) add their request middleware here; started and stopped in lifespan.
+plugin_host = load_plugins("indexing_service")
+plugin_host.install(app)
 
 
 @app.get("/health")
@@ -4645,7 +4696,7 @@ async def health_check(request: Request) -> JSONResponse:
             except Exception as stats_error:
                 # Observability failure must not fail the liveness probe —
                 # the service itself is still healthy.
-                container.logger().warning("Resource governor stats failed: %s", stats_error)
+                container.logger().warning("Resource governor stats failed: %s", error_text(stats_error))
                 content["resource_governor"] = {"error": "unavailable"}
         from app.modules.parse_engine import wiring as parse_wiring
 
@@ -4672,7 +4723,7 @@ async def health_check(request: Request) -> JSONResponse:
                 try:
                     admission[str(entry[0])] = explain()
                 except Exception as stats_error:
-                    container.logger().warning("Admission stats failed for %s: %s", entry[0], stats_error)
+                    container.logger().warning("Admission stats failed for %s: %s", entry[0], error_text(stats_error))
                     admission[str(entry[0])] = {"error": "unavailable"}
             stats = getattr(consumer, "dispatch_stats", None)
             if not callable(stats):
@@ -4680,7 +4731,7 @@ async def health_check(request: Request) -> JSONResponse:
             try:
                 dispatch[str(entry[0])] = stats()
             except Exception as stats_error:
-                container.logger().warning("Dispatch stats failed for %s: %s", entry[0], stats_error)
+                container.logger().warning("Dispatch stats failed for %s: %s", entry[0], error_text(stats_error))
                 dispatch[str(entry[0])] = {"error": "unavailable"}
         if dispatch:
             content["dispatch"] = dispatch
@@ -4690,7 +4741,7 @@ async def health_check(request: Request) -> JSONResponse:
         try:
             content["openCircuits"] = open_circuits()
         except Exception as circuits_error:
-            container.logger().warning("Open circuit listing failed: %s", circuits_error)
+            container.logger().warning("Open circuit listing failed: %s", error_text(circuits_error))
             content["openCircuits"] = {"error": "unavailable"}
         worker = getattr(container, "worker_loop", None)
         worker_lag = getattr(worker, "lag_monitor", None) if isinstance(worker, WorkerLoop) else None
@@ -4720,13 +4771,13 @@ async def health_check(request: Request) -> JSONResponse:
             try:
                 content["stages"] = runtime.stats()
             except Exception as stats_error:
-                container.logger().warning("Pipeline stage stats failed: %s", stats_error)
+                container.logger().warning("Pipeline stage stats failed: %s", error_text(stats_error))
                 content["stages"] = {"error": "unavailable"}
         try:
             content["llm_gateway"] = get_llm_gateway().stats()
             content["llm_wire_hooks"] = wire_hook_status()
         except Exception as stats_error:
-            container.logger().warning("LLM gateway stats failed: %s", stats_error)
+            container.logger().warning("LLM gateway stats failed: %s", error_text(stats_error))
             content["llm_gateway"] = {"error": "unavailable"}
         failure = worker.failure if isinstance(worker, WorkerLoop) else None
         if failure is not None:

@@ -4,7 +4,7 @@ servers, knowledge, skills), moved verbatim out of `app/api/routes/agent.py`."""
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from logging import Logger
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +36,7 @@ from app.modules.agents.service.errors import AgentError, InvalidRequestError
 from app.modules.retrieval.selection_scope import max_selection_nodes
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils import error_class
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import is_live_identity
@@ -181,6 +182,7 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
     The key of the returned dict is the toolset name (lowercase); with
     instance-scoped tool ids on (P2.2), a toolset bound to an instance is keyed
     by name and instance, so two instances of one type stay two toolsets.
+    With it off, two instances of one type are refused, as for MCP servers.
     Each value carries the parsed fields: its ``name`` and optional instanceId.
     """
     toolsets_with_tools = {}
@@ -215,6 +217,11 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
                 "instanceId": instance_id,
                 "instanceName": instance_name,
             }
+        elif instance_id and toolsets_with_tools[entry_key].get("instanceId") not in (None, "", instance_id):
+            # Keyed by type, the second instance's tools would run with the first one's credentials.
+            raise InvalidRequestError(
+                f"Cannot attach two instances of the same action ('{toolset_name}') to one agent."
+            )
         elif instance_id and not toolsets_with_tools[entry_key].get("instanceId"):
             # Update instanceId if not yet set
             toolsets_with_tools[entry_key]["instanceId"] = instance_id
@@ -695,7 +702,7 @@ async def _resolve_mcp_attachments(
         try:
             personal = await _attached_personal_instances(kept, config_service, org_id)
         except Exception as e:
-            logger.error(f"Could not check the MCP servers of agent {agent.get('_key')} before saving it: {e}")
+            logger.error(f"Could not check the MCP servers of agent {agent.get('_key')} before saving it: {error_text(e)}")
             raise _mcp_attachments_unreadable() from e
     for instance_id in kept:
         stored = existing[instance_id]
@@ -1321,6 +1328,34 @@ def _parse_skills(raw_skills: list[Any]) -> list[str]:
     return names
 
 
+async def _skill_creations(
+    names: list[str], user_key: str, graph_provider: IGraphDBProvider, transaction: str | None = None,
+) -> dict[str, Mapping[str, Any] | None]:
+    """The creation of the skill under each name now (`GraphSkillStore.creation`)."""
+    from app.core.org_context import current_org_id
+    from app.edition_services import skill_store
+
+    store = skill_store(graph_provider, current_org_id(), user_key)
+    return {name: await store.creation(name, transaction=transaction) for name in names}
+
+
+def _links_creation(
+    link: Mapping[str, Any], creation: Mapping[str, Any], earlier: Mapping[str, Any] | None,
+) -> bool:
+    """Whether an agent's skill link was made to the creation of the skill that holds its name now. A link made before
+    links carried the generation counts when `earlier`, the creation read before the read that found the link, is this
+    same one: a skill's delete takes its links with it, so a link found while one creation held the name throughout
+    was made to it. A skill from before generations gets its first on an edit, which keeps its creation's time and
+    author; a skill created again under the name has its own."""
+    if link.get("toGeneration"):
+        return link["toGeneration"] == creation.get("generation")
+    if earlier is None:
+        return False
+    if earlier.get("generation") is None and creation.get("generation") is not None:
+        return all(earlier.get(f) == creation.get(f) for f in ("createdAtTimestamp", "createdBy"))
+    return earlier.get("generation") == creation.get("generation")
+
+
 async def _create_skill_edges(
     agent_key: str,
     skill_names: list[str],
@@ -1328,6 +1363,8 @@ async def _create_skill_edges(
     graph_provider: IGraphDBProvider,
     logger: Logger,
     transaction: str | None = None,
+    already_linked: Mapping[str | None, Mapping[str, Any]] | None = None,
+    earlier_creations: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> list[str]:
     """Create `agentHasSkill` edges from an agent to each assigned skill —
     mirrors `_create_toolset_edges`/`_create_knowledge_edges` in shape, but
@@ -1339,23 +1376,41 @@ async def _create_skill_edges(
     can share it. Any name that doesn't resolve is logged
     and skipped rather than failing the whole create/update — a stale
     skill reference in the payload should never block agent creation.
+
+    A name in `already_linked` (the agent's links before this save, by name) is linked again without those checks
+    while it names the same creation of the skill: a save keeps what the agent has, so a skill switched off,
+    deprecated or owned by someone else stays assigned, and the run decides whether to use it (`skills.offer`). A
+    skill created under that name since is another skill, and is checked like any new name. A link without a
+    generation needs its name's creation in `earlier_creations`, read before the link was (`_links_creation`).
     """
     if not skill_names:
         return []
+    already_linked = already_linked or {}
+    earlier_creations = earlier_creations or {}
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
+    from app.agents.agent_loop.skills.graph_store import SkillVisibility, member_teams
     from app.core.org_context import current_org_id
     from app.edition_services import skill_store
 
     org_id = current_org_id()
-    store = skill_store(graph_provider, org_id, user_key)
+    # A skill shared with the user (by name, a team of theirs or the org) can be linked as their own can.
+    store = skill_store(graph_provider, org_id, user_key, visibility=SkillVisibility.of(
+        [user_key], teams=await member_teams(graph_provider, org_id, [user_key]),
+    ))
     skills_collection = CollectionNames.AGENT_SKILLS.value
     time = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = []
     linked_names: list[str] = []
 
     for name in skill_names:
-        status = await store.get_status(name, transaction=transaction)
+        creation = await store.creation(name, transaction=transaction)
+        prior = already_linked.get(name)
+        status, kept_at = None, None
+        if prior is not None and creation is not None and _links_creation(prior, creation, earlier_creations.get(name)):
+            status, kept_at = SkillStatus.ACTIVE.value, int(prior.get("createdAtTimestamp") or 0)
+        if status is None:
+            status = await store.get_status(name, transaction=transaction)
         if status is None:
             log_event(logger, "agent.skill.skipped", reason=await store.hidden_reason(name, transaction=transaction), skill=name)
             continue
@@ -1366,13 +1421,17 @@ async def _create_skill_edges(
             # deprecated skill the UI never offers.
             log_event(logger, "agent.skill.skipped", reason="inactive", skill=name)
             continue
-        edges.append({
+        edge: dict[str, Any] = {
             "_from": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}",
             "_to": f"{skills_collection}/{org_id}_{name}",
             "skillName": name,
-            "createdAtTimestamp": time,
+            # A link kept keeps when it was first made, not this worker's clock.
+            "createdAtTimestamp": kept_at if kept_at is not None else time,
             "updatedAtTimestamp": time,
-        })
+        }
+        if creation is not None and creation.get("generation"):
+            edge["toGeneration"] = creation["generation"]
+        edges.append(edge)
         linked_names.append(name)
 
     if edges:
@@ -1575,23 +1634,34 @@ def _assert_no_personal_toolsets(
 
 
 async def _assert_knowledge_sources_exist(
-    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str,
+    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, *, user_id: str, user_key: str,
 ) -> None:
     """Every knowledge source attached to an agent must exist and be visible in the caller's
     organisation. A connectorId that resolves to nothing would be stored and then resolve to an
-    unknown source on every turn, so it is refused here, as a missing action or MCP server is."""
+    unknown source on every turn, so it is refused here, as a missing action or MCP server is.
+    A collection or a personal connector the caller cannot open is refused in the same words: the
+    agent would show them its name. Give only the sources a save adds, so that an editor can still
+    save an agent somebody else gave such a source."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return
     try:
         apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=ids)
+        found = {str(a.get("_key") or a.get("id")) for a in apps}
+        private = {
+            str(a.get("_key") or a.get("id")) for a in apps
+            if (a.get("type") == Connectors.KNOWLEDGE_BASE.value or a.get("scope") == ConnectorScope.PERSONAL.value)
+            and a.get("createdBy") not in (user_id, user_key)
+        }
+        if private:
+            opens = await graph_provider.get_user_apps(user_key)
+            found -= private - {str(a.get("_key") or a.get("id")) for a in opens}
     except Exception as e:
         error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
         raise AgentError(
             "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
             status_code=503,
         ) from e
-    found = {str(a.get("_key") or a.get("id")) for a in apps}
     missing = [cid for cid in ids if cid not in found]
     if missing:
         raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(missing)}.")

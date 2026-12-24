@@ -11,7 +11,9 @@ import base64
 import contextlib
 import copy
 import ctypes
+import functools
 import gc
+import hmac
 import math
 import os
 import struct
@@ -34,6 +36,7 @@ import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imp
 from app.ai_mode.contract import InvalidAiModeEnv
 from app.ai_mode.prefetch import (
     PREFETCH_COMMAND,
+    cache_holds,
     missing_model_message,
     pinned_revision,
 )
@@ -63,11 +66,11 @@ from app.modules.reranker.local_model import (
     LocalReranker,
 )
 from app.modules.reranker.wire_formats import RERANKER_STATE_HEADER
+from app.plugins import load_plugins
 from app.services.resource_governor.probe import (
     effective_cpu_count,
     effective_cpu_source,
 )
-from app.telemetry.setup import setup_telemetry
 from app.utils.embedding_precision import (
     INT8,
     QUANTIZER_VERSION,
@@ -77,7 +80,9 @@ from app.utils.embedding_precision import (
     openvino_runtime_requested,
     requested_runtime,
 )
+from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
 from app.utils.env_utils import bind_host, bind_port, env_positive_int, hf_hub_offline
+from app.utils.error_class import error_text
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import create_logger, install_log_redaction
 from app.utils.process_hardening import mark_process_non_dumpable
@@ -91,6 +96,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 
     from sentence_transformers import SentenceTransformer
+    from starlette.types import ASGIApp, Receive, Scope, Send
     from transformers import PreTrainedTokenizerBase
 
 logger = create_logger("embedding_service")
@@ -506,6 +512,12 @@ class EncodePriority(StrEnum):
 
 class EncodeAbandoned(Exception):
     """The caller left before its vectors were wanted; nobody will read the result."""
+
+
+class ModelMissingOffline(RuntimeError):
+    """The model is not whole in the cache (``cache_holds``) and hub downloads are off. Its text is
+    ``missing_model_message``: the model's name and the command that fetches it, never the input, so it is safe to
+    answer with."""
 
 
 # The longest an encode waits for its member tokens; a wait is always bounded.
@@ -1195,14 +1207,28 @@ class ModelManager:
                     return model
                 except Exception as local_exc:
                     if hf_hub_offline():
+                        if cache_holds(model_name, load_kwargs.get("revision")):
+                            # Every file is on disk, so this is not a missing model (a bad config, a broken
+                            # modules.json, no memory, ...): fetching would not help. The caller logs it, as it does
+                            # any other load failure.
+                            with self._download_status_lock:
+                                status.status = "failed"
+                                status.error = str(local_exc)
+                                status.updated_at = time.time()
+                            raise
                         # Never a download attempt: on an air-gapped host it can only fail, after a timeout.
-                        logger.error("ai_mode.model_missing", extra={"model": model_name, "fetch_command": PREFETCH_COMMAND})
+                        # The handler answers without logging, so the cause and its stack are kept on this line.
+                        logger.error(
+                            "ai_mode.model_missing",
+                            extra={"model": model_name, "fetch_command": PREFETCH_COMMAND},
+                            exc_info=local_exc,
+                        )
                         message = missing_model_message(model_name)
                         with self._download_status_lock:
                             status.status = "failed"
                             status.error = message
                             status.updated_at = time.time()
-                        raise RuntimeError(message) from local_exc
+                        raise ModelMissingOffline(message) from local_exc
                     logger.info(
                         "Model '%s' not found in local cache; downloading from Hub",
                         model_name,
@@ -1454,7 +1480,7 @@ async def _local_model_in_use(config_service: ConfigurationService | None) -> bo
             config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True
         )
     except Exception as exc:
-        logger.warning("Could not read AI model settings; skipping warm-up: %s", exc)
+        logger.warning("Could not read AI model settings; skipping warm-up: %s", error_text(exc))
         return False
     return embedder_in_use(ai_models)[0] in _LOCAL_EMBEDDING_PROVIDERS
 
@@ -1510,6 +1536,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ALLOW_REMOTE_CODE,
         sorted(ALLOWED_MODELS) if ALLOWED_MODELS is not None else "unrestricted",
     )
+    if _server_key() is None:
+        logger.error("embedding_server.no_secret_key: every route but /health refuses calls until SECRET_KEY is set")
 
     config_service: ConfigurationService | None = None
     try:
@@ -1518,7 +1546,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             key_value_store=EncryptedKeyValueStore(logger=logger),
         )
     except Exception as exc:
-        logger.warning("Failed to create configuration service: %s", exc)
+        logger.warning("Failed to create configuration service: %s", error_text(exc))
 
     # Alongside the embedding model's warm-up; uvicorn binds the port only after both.
     reranker_warm = spawn_detached(_warm_local_reranker(), name="reranker-warm")
@@ -1529,7 +1557,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.error(
                 "Failed to warm up default embedding model (will retry on first request): %s",
-                exc,
+                error_text(exc),
             )
     else:
         logger.info(
@@ -1544,10 +1572,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         reaper = spawn_detached(model_manager.run_idle_reaper(), name="embedding-idle-reaper")
 
     if config_service is not None:
-        try:
-            await telemetry.bind(config_service, logger).start()
-        except Exception as exc:
-            logger.warning("Failed to start telemetry pusher: %s", exc)
+        await plugin_host.start(config_service=config_service, logger=logger)
 
     yield
 
@@ -1556,19 +1581,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         reaper.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await reaper
-    if telemetry.pusher is not None:
-        await telemetry.pusher.stop()
+    await plugin_host.stop()
     if config_service is not None:
         try:
             await config_service.close()
         except Exception as exc:
-            logger.error("Error closing configuration service: %s", exc)
+            logger.error("Error closing configuration service: %s", error_text(exc))
 
 
 from app.api.middlewares.request_context import RequestContextMiddleware
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-es")
 
 
 async def _invalid_ai_mode_env(request: Request, exc: InvalidAiModeEnv) -> JSONResponse:
@@ -1596,11 +1617,36 @@ app.add_middleware(
     limits={"/v1/embeddings": MAX_EMBEDDING_REQUEST_BYTES, "/v1/rerank": MAX_EMBEDDING_REQUEST_BYTES},
 )
 
+_server_key = functools.cache(deployment_embedding_server_key)
+
+
+class ServerKeyMiddleware:
+    """Every route but ``/health`` takes the bearer key its callers derive from ``SECRET_KEY``. Raw ASGI, so a call
+    without it is refused before its body is read, and a route added later is covered without opting in."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") == "http" and scope.get("path") != "/health":
+            expected = _server_key()
+            sent = [value for name, value in scope.get("headers") or [] if name.lower() == b"authorization"]
+            if expected is None or len(sent) != 1 or not hmac.compare_digest(sent[0], f"Bearer {expected}".encode()):
+                await JSONResponse(
+                    {"detail": "Missing or invalid credentials"}, status_code=401, headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(ServerKeyMiddleware)
+
 # Trace context — outermost.
 app.add_middleware(RequestContextMiddleware)
 
-# Telemetry: metrics middleware + pusher (started/stopped in lifespan).
-telemetry = setup_telemetry(app, service_name="embedding_service")
+# Plug-ins (app.plugins_manifest) add their request middleware here; started and stopped in lifespan.
+plugin_host = load_plugins("embedding_service")
+plugin_host.install(app)
 
 
 PRECISION_HEADER = "X-Embedding-Precision"
@@ -1799,6 +1845,10 @@ async def create_embeddings(
             detail="Embedding capacity is busy; retry shortly.",
             headers={"Retry-After": str(EMBED_BACKPRESSURE_RETRY_AFTER_SECONDS)},
         ) from None
+    except ModelMissingOffline as exc:
+        # Already logged where the load failed (ai_mode.model_missing, with the cause's stack). Still a 500, not a
+        # 503: clients retry a 503, and no retry helps until an operator fetches the model. The answer says how.
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Embedding failed for model=%s", request.model)
         raise HTTPException(
@@ -1886,7 +1936,8 @@ def run(
     port: int | None = None,
     reload: bool = False,
 ) -> None:
-    host = host or bind_host()
+    # Only processes in this container call the embedding server, and every call is model work for whoever reaches it.
+    host = host or bind_host("127.0.0.1")
     resolved_port = port if port is not None else bind_port(EMBEDDING_SERVER_PORT, "EMBEDDING_SERVER_PORT")
     uvicorn.run(
         "app.embedding_main:app",

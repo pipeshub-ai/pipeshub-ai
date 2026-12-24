@@ -5,6 +5,7 @@ import contextlib
 
 import pytest
 
+from app.connectors.sources.gitlab import deleted_work_items as deletions
 from app.utils.logger import log_record_fields
 from tests.integration.gitlab_simulated.helpers import ends, fail, hook, pid
 from tests.integration.gitlab_simulated.world import World
@@ -60,6 +61,9 @@ async def test_sync_run_end_counts_agree_with_the_graph(world, org, trash: bool)
 
     for issue in issues[:2]:
         issue.deleted = True
+    await world.sync()                                  # the first 404 only marks them
+    assert len(await world.record_docs()) == stored
+    world.check_offset_ms += deletions.DELETION_LAG_S * 1000
     for issue in issues[2:5]:
         issue.title += " (edited)"
         gl.touch(issue)
@@ -327,7 +331,7 @@ async def test_issues_in_a_namespace_with_an_issues_and_number_segment_keep_thei
     gone = gl.add_issue(p, "Doomed", author=dev)
     await world.sync()
     gone.deleted = True
-    await world.sync()
+    await world.sync_confirmed()
     names = await world.names("TICKET")
     assert "Doomed" not in names and len(names) == 7
     diff = await world.diff()

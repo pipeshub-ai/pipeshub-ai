@@ -25,6 +25,7 @@ import {
   type SessionRepository,
 } from '../domain/repository';
 import { GATES_FIELD, requestedGates } from '../domain/run-gates';
+import type { SessionExecutionScope } from '../ports/chat-session-repository';
 import type { ResolvedRoute } from '../ports/routing-decider';
 import { transportError } from './errors';
 import { prepareResolvedTurn, signsResolvedTurn } from './resolved-turn-header';
@@ -42,9 +43,19 @@ import {
   type RunCommand,
 } from '../domain/commands';
 import { responseSink, writeSseHead } from './sse';
+import {
+  checkTurnDates,
+  TURN_DATE_KEYS,
+  turnDatesOf,
+} from '../../../libs/validators/turn-dates';
 import { formatSseFrame } from '../projection/frames';
 import { SURFACE_HEADER } from './surface-header';
 import { turnKeptOnClassicLoop } from './classic-turn-mark';
+import {
+  pinnedHostFields,
+  pinnedTurnHistory,
+  type PinnedTurnRows,
+} from './pinned-history';
 
 /** Legacy's own run deadline for a chat turn (the admission default). */
 const CHAT_TURN_DEADLINE_MS = RELEASE_DEFAULTS.runs.deadlineMs;
@@ -71,6 +82,7 @@ const RUN_INPUT_FIELDS = [
   'currentTime',
   'includeRetrievalContext',
   'keywordSearchBudget',
+  ...TURN_DATE_KEYS,
 ] as const;
 
 const ATTACHMENT_FIELDS = [
@@ -144,6 +156,8 @@ export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
   codeVectorScope:
     "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
+  noSources:
+    "a project question with every project source off searches only the project's own files; only today's loop applies that to the project's scope, and a durable run would search the whole project",
 };
 
 /** How the durable route takes a body field; undefined: it does not know the field, so the turn stays on legacy. */
@@ -207,6 +221,8 @@ export interface ChatTurnRouteOptions {
     identity: RequestIdentity,
     sessionId: string,
   ) => Promise<boolean>;
+  /** Frees an existing conversation of a run nobody can answer now, before today's loop takes the turn. */
+  setAsideWaiting?: (scope: SessionExecutionScope) => Promise<void>;
   /** G2 (ADR-INBOX-01): while the turn's stream is open its sender watches the conversation. */
   watchers?: Pick<RunWatchRegistry, 'watch'>;
 }
@@ -279,6 +295,7 @@ export function chatTurnInput(
   kind: 'chat' | 'agent',
   turn: ChatTurnKind = 'send',
   command?: RunCommand,
+  hostFields: ReadonlySet<string> = new Set<string>(),
 ): RunInputSnapshot | null {
   if (!isObject(body)) return null;
   const sent = present(body);
@@ -294,6 +311,9 @@ export function chatTurnInput(
   // `units` is the default `codeVectorScope`: the same turn as one that omits it, so it routes the same (no reason to keep it on today's loop).
   if (sent['codeVectorScope'] === 'units') delete sent['codeVectorScope'];
   const durable = (key: string): boolean => {
+    // A field the host's own checks served for a turn it pinned (`pinTurnHistory`); the run never carries it.
+    if (hostFields.has(key) && chatTurnFieldRole(key) === undefined)
+      return true;
     const role = chatTurnFieldRole(key);
     return role !== undefined && role !== 'legacy';
   };
@@ -325,7 +345,9 @@ export function chatTurnInput(
   picked['chatMode'] ??= kind === 'chat' ? 'quick' : 'auto';
   const parsed = (
     turn === 'regenerate' ? regenerateInputSchema : runInputSchema
-  ).safeParse(picked);
+  )
+    .superRefine(checkTurnDates)
+    .safeParse(picked);
   if (!parsed.success) return null;
   const input = parsed.data;
   return {
@@ -368,6 +390,7 @@ export function chatTurnInput(
     ...(input.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
+    ...turnDatesOf(input),
   };
 }
 
@@ -558,6 +581,18 @@ export function chatTurnMiddleware(
           return;
         }
       }
+      const asker = requestIdentity(req);
+      if (
+        options.setAsideWaiting !== undefined &&
+        sessionId !== undefined &&
+        asker !== null
+      ) {
+        await options.setAsideWaiting({
+          ...asker,
+          sessionId,
+          ...(agentKey !== null ? { agentKey } : {}),
+        });
+      }
       next();
     };
     /** G-41: the turn's model is one the sender's groups may use; false once the refusal is answered. */
@@ -716,7 +751,13 @@ export function chatTurnMiddleware(
         : {}),
     };
     const turn = options.turn ?? 'send';
-    const input = chatTurnInput(body, options.kind, turn, expandedCommand(res));
+    const input = chatTurnInput(
+      body,
+      options.kind,
+      turn,
+      expandedCommand(res),
+      pinnedHostFields(req),
+    );
     // A knowledge-limited token's turn stays with today's loop, which holds it to the limit; so does one a guard in
     // front of the harness kept there (a chat other people read or write in).
     if (
@@ -730,6 +771,23 @@ export function chatTurnMiddleware(
       service.declined({ ...who, chatMode }, 'surface_request_not_supported');
       await legacy();
       return;
+    }
+    // The earlier turns a guard in front of the harness chose for this turn's model; one it cannot give keeps the turn
+    // on today's loop, which reads them itself.
+    let pinnedHistory: ReadonlyArray<Record<string, unknown>> | undefined;
+    let turnRows: PinnedTurnRows | undefined;
+    const pinned = pinnedTurnHistory(req);
+    if (pinned !== undefined) {
+      try {
+        const built = await pinned();
+        pinnedHistory = built.previousConversations;
+        turnRows = built.rows;
+      } catch {
+        if (await refusedAsGatedAnswer(identity)) return;
+        service.declined({ ...who, chatMode }, 'surface_request_not_supported');
+        await legacy();
+        return;
+      }
     }
     const caller = surface === 'slack' ? slackCaller(req, body) : undefined;
     const reply = surface === 'slack' ? slackReply(req, body) : undefined;
@@ -748,6 +806,10 @@ export function chatTurnMiddleware(
         ...(codingEngine !== undefined ? { codingEngine } : {}),
         ...(repository !== undefined ? { repository } : {}),
         ...(sentGates.kind === 'gates' ? { gates: sentGates.gates } : {}),
+        ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
+        ...(pinnedHistory !== undefined && turnRows !== undefined
+          ? { turnRows }
+          : {}),
         ...(options.kind === 'chat' && durableRequested(body)
           ? { durableRequested: true }
           : {}),

@@ -345,6 +345,19 @@ export interface ChatKnowledgeFilters {
   recordsExact?: string[];
   /** "Answer only from" people: AND across clauses, OR inside one. */
   people?: PeopleFilterClause[];
+  /**
+   * The turn's date bounds. They are not part of the `filters` object on the wire: the payload builders in
+   * `api.ts` send them as top-level siblings of `filters`, so they travel with it through every request path.
+   */
+  dates?: TurnDates;
+}
+
+/** A turn's bounds on the source's own created / last-modified date: `YYYY-MM-DD`, as `/search` takes them. */
+export interface TurnDates {
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }
 
 /** The roles the composer's filters use. The server accepts more (OpenAPI `PeopleFilterClause`). */
@@ -356,11 +369,16 @@ export interface PeopleFilterClause {
   ids: string[];
 }
 
+/** How many rows the people pickers ask `GET /api/v1/search/people` for: a full page means more may exist. */
+export const PEOPLE_LOOKUP_LIMIT = 20;
+
 /** A row of `GET /api/v1/search/people`. */
 export interface PersonOption {
   id: string;
   name: string;
   isCurrentUser: boolean;
+  /** False for a member of your org with no record you can read in this scope: picking them matches nothing. */
+  linked: boolean;
 }
 
 /** What the chat UI remembers about a node it has listed or selected. */
@@ -374,6 +392,8 @@ export interface CollectionMeta {
   mimeType?: string | null;
   /** The place lookup was refused: deleted, or not readable by this user. */
   unavailable?: boolean;
+  /** When this tab learnt it can't be opened: only a project read started later lifts that. */
+  refusedAt?: number;
 }
 
 export interface AppliedFilterNode {
@@ -385,6 +405,13 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
+  /**
+   * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
+   * An empty name without this flag means the check could not answer.
+   */
+  unavailable?: boolean;
+  /** The source was deleted since the question was asked. */
+  deleted?: boolean;
 }
 
 export interface AppliedFilters {
@@ -398,6 +425,11 @@ export interface AppliedFilters {
    * anyone but the message's sender.
    */
   people?: AppliedPeopleClause[];
+  /** The date bounds the turn was sent with, for replay (same names as the request fields). */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }
 
 export interface AppliedPeopleClause {
@@ -440,6 +472,8 @@ export interface ChatCollectionAttachment {
 export interface AgentCapabilities {
   internalSearch: boolean;
   webSearch: boolean;
+  /** The agent's attached actions (toolsets and MCP servers) for this chat; absent means on. The server enforces it. */
+  actions?: boolean;
 }
 
 /** Default capabilities — both search modes enabled. */
@@ -1379,7 +1413,7 @@ export interface SandboxCommandRequest {
   modelProvider?: string;
   modelFriendlyName?: string;
   tools?: string[];
-  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean };
+  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean; actions?: boolean };
 }
 
 /** What `/sandbox` shows (SLASH3 §3.6): composed by the server without starting a sandbox. */
@@ -1728,6 +1762,8 @@ export interface MessagePart {
   engineHelper?: { task?: string };
   /** `approval`: the interaction the decision route takes; an engine's `tool_call`: the approval it waited for. */
   interactionId?: string;
+  /** An engine's `tool_call` whose end the engine never reported: its status is guessed from what followed it. */
+  endUnreported?: boolean;
   /** `approval`: where it was asked in the run's journal and after how many model turns (UXINT-1). */
   seq?: number;
   afterTurns?: number;
@@ -1781,6 +1817,7 @@ export interface MessagePart {
    * `TEXT_MESSAGE_END` alone does NOT settle the part — at that point it's
    * still ambiguous whether narration (tool call/reasoning follows) or the
    * final answer (`RUN_FINISHED` follows) is next.
+   * A `reasoning` part is `settled` at `REASONING_MESSAGE_END`.
    */
   settled?: boolean;
 }
@@ -1845,6 +1882,8 @@ export interface ConversationMessage {
   runOutcome?: unknown;
   /** ANSWER-CONTRACT-FU-2: the subject was not found; read by `notFoundOf`. */
   notFound?: unknown;
+  /** The answer was removed because a record it used was deleted (its text, citations and follow-ups are gone); read by `sourceRemovedOf`. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
   /**
@@ -1989,6 +2028,10 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** With `projectId`: who can read the new chat, when its author chose; unset takes the project's setting. */
+  projectVisibility?: 'private' | 'project';
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
   /**
    * `durable`: the default chat's Agent mode asks for the harness (ASSIST1).
    * `legacy`: the "New agent harness" switch is off (CTL-7). The server
@@ -2016,6 +2059,11 @@ export interface StreamChatRequest {
   toolApproval?: ToolApprovalAnswer;
   /** Compare mode only: asks the server for a `turn_started` event once the question is saved. */
   compareTurn?: true;
+  /**
+   * The fields the build adds to the body (`requestExtrasOf`), fixed when the question was asked. Unset: read when the
+   * body is built, from what the composer shows then.
+   */
+  requestExtras?: Record<string, unknown>;
 }
 
 export type ToolApprovalDecision = 'allow' | 'deny';
@@ -2191,6 +2239,22 @@ export interface ChatSlot {
    * source of truth and this field is not sent on follow-ups.
    */
   projectId: string | null;
+  /**
+   * The project the conversation is in, as its last history load, a check, a move made in this tab, or starting it
+   * here says: null for none, absent until then. The chat page shows a chat in its project's view only from this, and
+   * only in the open it was learnt in (`conversationProjectOpen`); never from the address alone.
+   */
+  conversationProjectId?: string | null;
+  /**
+   * The open (`useChatOpen`) in which `conversationProjectId` was asked or learnt. Any later open of the chat (it may
+   * have moved since, elsewhere) learns it again before the project's view is drawn.
+   */
+  conversationProjectOpen?: number;
+  /**
+   * The open in which reading where the conversation is failed (its history or a check): the plain view shows in it
+   * at once, without waiting for an answer that will not come.
+   */
+  conversationProjectFailedOpen?: number;
   /** True until the server assigns a real convId. */
   isTemp: boolean;
   /**
@@ -2401,7 +2465,17 @@ export interface QueuedSend {
   failed?: string;
   /** Sources the question names with `@`: they scope it when it goes. */
   mentionIds?: string[];
+  /**
+   * The fields the build added to requests when it was queued (`requestExtrasOf`, read by the caller of `queueSend`):
+   * it goes out with them, not with the ones of the chat shown when its turn comes. Absent: read when it is sent.
+   */
+  requestExtras?: Record<string, unknown>;
+  /** What was chosen for a question the setup card held: it goes out with it. */
+  turn?: TurnOptions;
 }
+
+/** The request fields the composer clears once a message is sent. */
+export type TurnOptions = Pick<StreamChatRequest, 'gates' | 'codingEngine' | 'repository'>;
 
 // ── Search types ──────────────────────────────────────────────────────
 
@@ -2415,6 +2489,10 @@ export interface SearchRequest {
   filters: Partial<ChatKnowledgeFilters>;
   /** false: not saved to search history (a refinement of a search already there). */
   saveHistory?: boolean;
+  /** A search inside a project: the server searches only the project's sources (`searchScopeOf`). */
+  projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
 }
 
 /** A person named on a result, worked out by the server for the reader. */
@@ -2479,7 +2557,9 @@ export interface SearchResultItem {
 export interface UnindexedMatch {
   recordId: string;
   recordName: string;
+  /** The app's name as the reader sees it (an instance may be renamed); `connectorId` names the app itself. */
   connector?: string | null;
+  connectorId?: string | null;
   note?: string;
 }
 

@@ -6,6 +6,7 @@
  */
 import { expect } from 'chai';
 import { createHash } from 'crypto';
+import { ConflictError } from '../../../src/libs/errors/http.errors';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import type { IdentityLookup } from '../../../src/libs/repositories/identity-lookup';
 import {
@@ -367,6 +368,29 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       await tokens.revokeAllForClientUserBecause(client, user, 'code_reuse_detected');
       expect((await fx.rawAccess(reused._id))?.revokedReason).to.equal('code_reuse_detected');
       expect(await lookup.resolveToken(otherUser.tokenHash)).to.not.equal(null);
+    });
+
+    it('revokeSignInBecause ends the tokens of one sign-in and leaves the same user\'s other sign-in with that client', async () => {
+      const user = fx.newId();
+      const client = uniq('app');
+      const pair = async (signInId: string) => {
+        const a = access({ userId: user, clientId: client, signInId });
+        const r = { tokenHash: sha(uniq('rt')), clientId: client, userId: user, orgId: ORG, scopes: ['a'], expiresAt: future(), signInId };
+        await tokens.issueAccess(a);
+        await tokens.issueRefresh(r);
+        return { a, r };
+      };
+      const [first, second] = [fx.newId(), fx.newId()];
+      const ended = await pair(first);
+      const kept = await pair(second);
+      expect((await tokens.findRefreshByHash(kept.r.tokenHash))?.previousTokenHash).to.equal(second);
+
+      await tokens.revokeSignInBecause(client, user, first, 'refresh_reuse_detected');
+
+      expect((await tokens.findAccessByHash(ended.a.tokenHash))?.revokedReason).to.equal('refresh_reuse_detected');
+      expect((await tokens.findRefreshByHash(ended.r.tokenHash))?.isRevoked).to.equal(true);
+      expect((await tokens.findAccessByHash(kept.a.tokenHash))?.isRevoked).to.equal(false);
+      expect((await tokens.findRefreshByHash(kept.r.tokenHash))?.isRevoked).to.equal(false);
     });
 
     it('revokeDelegatedForActor revokes live delegated tokens and reports how many; records who and why', async () => {
@@ -787,6 +811,46 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(await tokens.claimApprovedDevice(p!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(dn!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(ex!._id)).to.equal(null);
+    });
+
+    it('an approval is refused once the request is decided: approved by another person, or denied', async () => {
+      const approve = (id: string, user: string) =>
+        tokens.decideDevice(id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      const refusal = (p: Promise<unknown>): Promise<unknown> => p.then(() => undefined, (e: unknown) => e);
+      const [first, second] = [fx.newId(), fx.newId()];
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await approve(row._id, first);
+      await approve(row._id, first); // the same person confirming again
+      expect(await refusal(approve(row._id, second)), 'another person').to.be.instanceOf(ConflictError);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: first });
+      const denied = device();
+      await tokens.createDevice(denied);
+      const dn = (await tokens.findDeviceByUserCode(denied.userCode))!;
+      await tokens.decideDevice(dn._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect(await refusal(approve(dn._id, first)), 'after a denial').to.be.instanceOf(ConflictError);
+      expect((await tokens.findDeviceByUserCode(denied.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
+    });
+
+    it('a denial leaves an approved request approved, and is refused with ConflictError', async () => {
+      const user = fx.newId();
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      const refused = await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED }).then(() => undefined, (e: unknown) => e);
+      expect(refused).to.be.instanceOf(ConflictError);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: user });
+    });
+
+    it('a denial of a pending request, and a repeated denial, both stand', async () => {
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect((await tokens.findDeviceByUserCode(d.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
     });
   });
 }

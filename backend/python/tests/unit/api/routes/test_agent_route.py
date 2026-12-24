@@ -283,14 +283,14 @@ class TestParseToolsets:
         result = _parse_toolsets(raw)
         assert result["jira"]["instanceId"] == "inst-2"
 
-    def test_duplicate_toolset_does_not_overwrite_existing_instance_id(self) -> None:
-        from app.api.routes.agent import _parse_toolsets
+    def test_a_second_instance_of_one_type_is_refused(self) -> None:
+        from app.api.routes.agent import InvalidRequestError, _parse_toolsets
         raw = [
             {"name": "jira", "instanceId": "inst-1", "tools": []},
             {"name": "jira", "instanceId": "inst-2", "tools": []},
         ]
-        result = _parse_toolsets(raw)
-        assert result["jira"]["instanceId"] == "inst-1"
+        with pytest.raises(InvalidRequestError):
+            _parse_toolsets(raw)
 
 
 # =============================================================================
@@ -739,6 +739,52 @@ class TestChatStreamWithPlaceholder:
 
             mock_get_assistant.assert_called_once()
 
+    @staticmethod
+    async def _assistant_call_kwargs(body: bytes) -> dict:
+        from app.api.routes.agent import chat_stream
+
+        services = {
+            "graph_provider": AsyncMock(),
+            "retrieval_service": MagicMock(),
+            "reranker_service": MagicMock(),
+            "config_service": resolver_ready(AsyncMock()),
+            "logger": MagicMock(),
+            "llm": MagicMock(),
+            "entity_vector_store": None,
+        }
+        request = MagicMock()
+        request.body = AsyncMock(return_value=body)
+        request.app.state.toolset_registry = MagicMock()
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"email": "a@b.com", "_key": "k1"}), \
+             patch("app.api.routes.agent._enrich_user_info", new_callable=AsyncMock, return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_org_info", new_callable=AsyncMock, return_value={"orgId": "o1", "accountType": "enterprise"}), \
+             patch("app.api.routes.agent.get_assistant_agent", new_callable=AsyncMock) as mock_get_assistant, \
+             patch("app.api.routes.agent.get_llm_for_chat", new_callable=AsyncMock, return_value=(MagicMock(), {"isReasoning": True}, {})):
+            mock_get_assistant.return_value = ({
+                "name": "assistant", "knowledge": [], "toolsets": [], "models": [], "systemPrompt": "Test",
+            }, {})
+            with _stub_agent_loop():
+                await _drain(await chat_stream(request, "agentIdPlaceholder"))
+        mock_get_assistant.assert_called_once()
+        return mock_get_assistant.call_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_actions_off_builds_the_assistant_without_tools_or_their_credentials(self) -> None:
+        kwargs = await self._assistant_call_kwargs(b'{"query":"q","agentCapabilities":{"actions":false}}')
+        assert kwargs["actions_enabled"] is False
+        assert kwargs["mcp_enabled"] is False
+        assert kwargs["mcp_prefetch"] is None
+        assert kwargs["api_toolsets"] is False
+
+    @pytest.mark.asyncio
+    async def test_actions_on_leaves_the_assistant_to_the_org_flags(self) -> None:
+        kwargs = await self._assistant_call_kwargs(b'{"query":"q","agentCapabilities":{"actions":true}}')
+        assert kwargs["actions_enabled"] is not False
+        assert kwargs["mcp_enabled"] is not False
+        assert kwargs["api_toolsets"] is True
+
     @pytest.mark.asyncio
     async def test_response_is_returned_before_the_config_fan_out_runs(self) -> None:
         """The expensive half must not delay the response headers.
@@ -932,7 +978,7 @@ class TestGetAssistantAgentHelper:
                 return_value={"id": "u1", "_key": "u1"},
             )
             graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
-            graph_provider.get_user_apps.return_value = []
+            graph_provider.get_gated_apps.return_value = []
 
             import app.api.routes.agent as agent_module
             result, _tsauth = await agent_module.get_assistant_agent("u1", "o1", config_service, graph_provider, toolset_registry, logger)
@@ -962,7 +1008,7 @@ class TestGetAssistantAgentHelper:
                 return_value={"id": "u1", "_key": "u1"},
             )
             graph_provider.list_user_knowledge_bases = AsyncMock(return_value=(kbs, 2, {}))
-            graph_provider.get_user_apps = AsyncMock(return_value=[])
+            graph_provider.get_gated_apps = AsyncMock(return_value=[])
 
             import app.api.routes.agent as agent_module
             result, _tsauth = await agent_module.get_assistant_agent("u1", "o1", config_service, graph_provider, toolset_registry, logger)
@@ -992,7 +1038,7 @@ class TestGetAssistantAgentHelper:
             mock_get_toolsets.side_effect = Exception("Error")
             graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "u1"})
             graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
-            graph_provider.get_user_apps.side_effect = Exception("Error")
+            graph_provider.get_gated_apps.side_effect = Exception("Error")
 
             import app.api.routes.agent as agent_module
             result, _tsauth = await agent_module.get_assistant_agent("u1", "o1", config_service, graph_provider, toolset_registry, logger)

@@ -9,7 +9,7 @@ import {
   readableRecordIds,
   redactMessagesFor,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 
 /**
@@ -48,10 +48,10 @@ const openTheBreaker = async (): Promise<void> => {
 }
 
 describe('the viewer access check of one read', () => {
-  beforeEach(() => accessCheckBreaker.reset())
+  beforeEach(() => accessCheckBreakers.reset())
   afterEach(() => {
     sinon.restore()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
   })
 
   it('asks for every id of a read in one request', async () => {

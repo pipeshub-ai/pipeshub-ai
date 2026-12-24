@@ -145,6 +145,8 @@ class MemoryPinRef(_Frozen):
 
     recalled: tuple[str, ...] = ()
     write_scopes: tuple[str, ...] = ()
+    # The policy or the person's switch could not be read at admission: memory is unavailable for the whole run.
+    unavailable: bool = False
 
 
 class Attachment(_Frozen):
@@ -229,6 +231,9 @@ class RunContext(_Frozen):
     # A chat others read when the run was admitted (``x.pipeshub.history``): earlier turns reach the model as their
     # questions and answers' text, never their tool calls, results or reference data.
     history_answers_only: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly
+    # ``previous_conversations`` as Node shaped them, and nothing else of the session's journal.
+    history_pinned: bool = False
     memory: MemoryPinRef | None = None
     # The claim's attempt (sandboxes are labelled with it so the sweeper reaps what a dead attempt left).
     attempt_id: str | None = None
@@ -253,6 +258,9 @@ class RunContext(_Frozen):
     turn_time_range: dict[str, int] | None = None
     # The turn asked for deep research (``agentCapabilities.deepSearch``); applies only with web search on.
     deep_research: bool = False
+    # The turn switched Actions off (``agentCapabilities.actions``): the assistant is built without its toolsets,
+    # API toolsets and MCP servers, so none of their configuration or credentials is read for the run.
+    actions_off: bool = False
     # Where the run was started (``x.pipeshub.surface``); ``None``: not pinned (an older Node, or a child run).
     surface: str | None = None
     # A schedule's trigger started the run (TR-03, ``claim.trigger_context``): nobody waits in a chat to continue it.
@@ -271,10 +279,24 @@ class RunContext(_Frozen):
         """The current time the prompt shows: the client's, else, when the client gave a time
         zone, the run's admission time. Never the wall clock: a time read per turn makes
         every system prompt of the run different and the provider's prompt cache miss (EV4)."""
-        if self.current_time or not self.timezone or self.admitted_at is None:
+        return self.engine_time if self.current_time or self.timezone else None
+
+    @property
+    def engine_time(self) -> str | None:
+        """The current time a coding engine is told: ``prompt_time``, and the admission time too when the client gave
+        neither a time nor a zone. The loop's prompt names only the day then (``admitted_on``)."""
+        if self.current_time or self.admitted_at is None:
             return self.current_time
         admitted = datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC)
         return admitted.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    @property
+    def admitted_on(self) -> str | None:
+        """The UTC day the run was admitted, which the prompt names when the client gave neither a time nor a zone:
+        a run resumed after midnight keeps the prompt it started with."""
+        if self.admitted_at is None:
+            return None
+        return datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC).date().isoformat()
 
     @property
     def history_audience(self) -> HistoryAudience | None:
@@ -283,9 +305,14 @@ class RunContext(_Frozen):
 
     @property
     def workspace_id(self) -> str:
-        """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's."""
+        """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's.
+
+        A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too: the
+        session's is its first owner's, and after the chat's owner changed it holds files fetched under the previous
+        owner's access, which today's loop (no session workspace) shows nobody. Node's ``principalWorkspaceId`` names
+        the same."""
         collaborator = self.audience is not None and self.audience.session_role == "collaborator"
-        return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator)
+        return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator or self.history_pinned)
 
     @property
     def deep(self) -> bool:
@@ -415,14 +442,20 @@ class RunContext(_Frozen):
                 else None
             ),
             deep_research=bool(snapshot is not None and (snapshot.agent_capabilities or {}).get("deepSearch")),
+            actions_off=snapshot is not None and (snapshot.agent_capabilities or {}).get("actions") is False,
             admitted_at=run.created_at if run is not None else None,
-            previous_conversations=_visible_history(
-                snapshot.previous_conversations if snapshot is not None else (),
-                ext.audience,
-                spec.principal_ref,
-                answers_only=ext.history is not None,
+            previous_conversations=(
+                tuple(snapshot.previous_conversations if snapshot is not None else ())
+                if _pins_history(ext)
+                else _visible_history(
+                    snapshot.previous_conversations if snapshot is not None else (),
+                    ext.audience,
+                    spec.principal_ref,
+                    answers_only=ext.history is not None,
+                )
             ),
-            history_answers_only=ext.history is not None,
+            history_answers_only=ext.history is not None and not _pins_history(ext),
+            history_pinned=_pins_history(ext),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
                 snapshot.caller.display_name if snapshot is not None and snapshot.caller else None
@@ -462,11 +495,18 @@ class RunContext(_Frozen):
                 MemoryPinRef(
                     recalled=tuple(memory_id.root for memory_id in ext.memory.recalled),
                     write_scopes=tuple(ext.memory.write_scopes),
+                    unavailable=ext.memory.unavailable is True,
                 )
                 if ext.memory is not None
                 else None
             ),
         )
+
+
+def _pins_history(ext: PipeshubRunSpecExtension) -> bool:
+    """The host pinned the run's earlier turns (``x.pipeshub.history`` ``pinned``): the run gives its model exactly
+    those, as Node shaped them, and nothing else of the session's journal."""
+    return ext.history is not None and ext.history.earlier_turns == "pinned"
 
 
 def _turn_time_range(snapshot: RunInputSnapshot | None) -> dict[str, int] | None:

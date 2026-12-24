@@ -30,12 +30,13 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.agents.actions.knowledge_graph.ops.scope import resolve_scope
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
 )
 from app.utils.record_access import knowledge_user_id_of
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import ToolResult
@@ -377,12 +378,12 @@ class KnowledgeHub:
                 self.state, fetchable, names={item.id: item.name for item in response.items or []},
             )
             # Containers are named too: record groups, collections, apps.
-            note_shown(nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
+            note_named(self.state, nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
             return _format_browse_response(response)
 
         except Exception as e:
             logger_instance = self.state.get("logger", logger) if self.state else logger
-            logger_instance.error(f"Error in knowledge hub tool: {str(e)}", exc_info=True)
+            logger_instance.error(f"Error in knowledge hub tool: {error_text(e)}", exc_info=True)
             return False, json.dumps({
                 "status": "error",
                 "message": f"Knowledge hub error: {str(e)}",

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.harness.knowledge.read_gate import RecordReadGate
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -57,15 +58,15 @@ _THREAD_LOOKUP_CONCURRENCY = 8
 _REPLY_COUNT_MARKER = "Reply Count:"
 
 
-def _people_admission(
+def _turn_admission(
     scope_state: dict[str, Any] | None, graph_provider: IGraphDBProvider | None, org_id: str,
 ) -> AdmitIds | None:
-    """The turn's people scope as a check over ids, for the links named beside a record; None without a turn."""
+    """The turn's people and dates as a check over ids, for the links named beside a record; None without a turn."""
     if scope_state is None or graph_provider is None:
         return None
-    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+    from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
 
-    return lambda ids: ids_by_turn_people(scope_state, graph_provider, org_id, ids)
+    return lambda ids: ids_by_turn_filters(scope_state, graph_provider, org_id, ids)
 
 
 def _is_slack_meta(meta: dict[str, Any]) -> bool:
@@ -103,7 +104,7 @@ async def has_slack_connector_configured(
             for i in (instances or [])
         )
     except Exception as e:
-        logger.warning(f"Slack connector check failed: {e}")
+        logger.warning(f"Slack connector check failed: {error_text(e)}")
         return False
 
 
@@ -143,7 +144,7 @@ async def resolve_user_key(
     try:
         user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception as e:
-        logger.warning("Failed to resolve user key for %s: %s", user_id, e)
+        logger.warning("Failed to resolve user key for %s: %s", user_id, error_text(e))
         return None
     if not user:
         return None
@@ -165,7 +166,7 @@ async def user_can_access_node(
             folder_mime_types=FOLDER_MIME_TYPES,
         )
     except Exception as e:
-        logger.warning("Access check failed for node %s: %s", node_id, e)
+        logger.warning("Access check failed for node %s: %s", node_id, error_text(e))
         return False
     # A placeholder is listed for browsing but is not a record to open: it is refused like one the user cannot read.
     return node is not None and node.get("isPlaceholder") is not True
@@ -307,7 +308,7 @@ async def _fetch_record_by_id(
         return record
 
     except Exception as e:
-        logger.warning("Error fetching record %s: %s", record_id, str(e))
+        logger.warning("Error fetching record %s: %s", record_id, error_text(e))
         return None
 
 
@@ -342,7 +343,7 @@ async def _resolve_thread_record_group(
     try:
         record = await graph_provider.get_record_by_id(record_id)
     except Exception as e:
-        logger.warning(f"Failed to fetch record {record_id} from graph: {e}")
+        logger.warning(f"Failed to fetch record {record_id} from graph: {error_text(e)}")
         if raise_on_error:
             raise
         return None
@@ -397,7 +398,7 @@ async def _resolve_thread_record_group(
             )
         except Exception as e:
             logger.warning(
-                f"Failed to look up thread RG external_id={ext_thread_id}: {e}"
+                f"Failed to look up thread RG external_id={ext_thread_id}: {error_text(e)}"
             )
             if raise_on_error:
                 raise
@@ -434,7 +435,7 @@ async def _resolve_slack_channel_record(
     try:
         record = await graph_provider.get_record_by_id(record_id)
     except Exception as e:
-        logger.warning(f"Failed to fetch record {record_id} from graph: {e}")
+        logger.warning(f"Failed to fetch record {record_id} from graph: {error_text(e)}")
         if raise_on_error:
             raise
         return None
@@ -532,7 +533,7 @@ def _blob_store_for(
             graph_provider=graph_provider,
         )
     except Exception as e:
-        logger.warning("Slack thread tool: could not initialise BlobStorage: %s", e)
+        logger.warning("Slack thread tool: could not initialise BlobStorage: %s", error_text(e))
         return None
 
 
@@ -552,20 +553,31 @@ async def _within_scope(
     org_id: str,
     scope_state: dict[str, Any],
 ) -> set[str]:
-    """Of ``ids``, those the turn's scope admits (main #4255), publications laid over it (S11)."""
-    from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+    """Of ``ids``, those the turn's scope admits (main #4255), publications laid over it (S11), held to the turn's
+    people and dates as a read by id is."""
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_by_turn_dates,
+        ids_within_scope,
+    )
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
     from app.harness.knowledge.scope_overlay import published_within_scope
 
     user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return set()
     asked = sorted(ids)
-    inside = await ids_within_scope(scope_state, graph_provider, user_key, org_id, asked)
+    inside = await ids_within_scope(scope_state, graph_provider, user_key, org_id, asked, with_dates=True)
     # The read gate serves a published id only through a live publication.
-    inside |= await published_within_scope(
+    published = await published_within_scope(
         scope_state, graph_provider, user_key, org_id, [i for i in asked if i not in inside]
     )
-    return inside
+    if published:
+        # A publication lifts the place scope only: the turn's people and dates still hold.
+        for gate in (ids_by_turn_people, ids_by_turn_dates):
+            kept = await gate(scope_state, graph_provider, org_id, sorted(published))
+            if kept is not None:
+                published &= kept
+    return inside | published
 
 
 async def _readable_ids(
@@ -627,7 +639,7 @@ async def _read_channel_record(
                 timestamps, channel["channel_id"], channel["connector_id"], graph_provider,
             )
         except Exception as e:
-            logger.error(f"Looking up the threads of record {record_id} failed: {e}")
+            logger.error(f"Looking up the threads of record {record_id} failed: {error_text(e)}")
             return {"ok": False, "error": f"Failed to look up the threads of this record: {e}"}
     read_groups, unread_groups = groups[:MAX_THREADS_PER_RECORD], groups[MAX_THREADS_PER_RECORD:]
 
@@ -642,7 +654,7 @@ async def _read_channel_record(
             )
         except Exception as e:
             logger.error(
-                f"get_records_by_record_group failed for thread {group['record_group_id']}: {e}"
+                f"get_records_by_record_group failed for thread {group['record_group_id']}: {error_text(e)}"
             )
             return {"ok": False, "error": f"Failed to list thread records: {e}"}
         listings.append((group, list(listed or [])))
@@ -694,11 +706,11 @@ async def _read_channel_record(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, org_id, user_id=user_id, connection_sources=limit,
-        admit_ids=_people_admission(scope_state, graph_provider, org_id),
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
     )
     await keep_record_text_inside_connection(
         found_records, graph_provider, user_id or "", org_id, limit,
-        admit_ids=_people_admission(scope_state, graph_provider, org_id),
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
     )
 
     if threads:
@@ -838,7 +850,7 @@ async def _fetch_thread_records_impl(
             depth=0,
         )
     except Exception as e:
-        logger.error(f"get_records_by_record_group failed for thread {thread_rg_id}: {e}")
+        logger.error(f"get_records_by_record_group failed for thread {thread_rg_id}: {error_text(e)}")
         return {"ok": False, "error": f"Failed to list thread records: {e}"}
 
     if scope_state is not None:
@@ -899,11 +911,11 @@ async def _fetch_thread_records_impl(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, effective_org, user_id=user_id, connection_sources=limit,
-        admit_ids=_people_admission(scope_state, graph_provider, effective_org),
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
     )
     await keep_record_text_inside_connection(
         found_records, graph_provider, user_id or "", effective_org, limit,
-        admit_ids=_people_admission(scope_state, graph_provider, effective_org),
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
     )
 
     logger.info(

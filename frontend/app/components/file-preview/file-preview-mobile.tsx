@@ -1,11 +1,10 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { RelatedRecords } from '@/app/(main)/graph/components/related-records';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { FilePreviewRenderer } from './renderers/file-preview-renderer';
 import { FileDetailsTab } from './file-details-tab';
@@ -28,6 +27,7 @@ import {
   PREVIEW_TOOLBAR_PAGE,
   PREVIEW_TOOLBAR_VALUE,
 } from './preview-toolbar-styles';
+import { PreviewLoader } from './preview-loader';
 
 export function FilePreviewMobile({
   file,
@@ -48,7 +48,6 @@ export function FilePreviewMobile({
   onVersionChange,
   isSwitchingVersion,
   defaultTab,
-  relatedRecordId,
 }: FilePreviewProps) {
   const { t } = useTranslation();
   const hasCitations = citations && citations.length > 0;
@@ -147,6 +146,7 @@ export function FilePreviewMobile({
 
   return (
     <Box
+      className="fullscreen-view"
       style={{
         position: 'fixed',
         inset: 0,
@@ -220,7 +220,7 @@ export function FilePreviewMobile({
             </Button>
           )}
           {canDownload && (
-            <IconButton className="touch-hit"
+            <IconButton className="touch-size"
               variant="ghost"
               color="gray"
               size="1"
@@ -237,7 +237,7 @@ export function FilePreviewMobile({
               <MaterialIcon name="download" size={16} color="var(--slate-11)" />
             </IconButton>
           )}
-          <IconButton className="touch-hit"
+          <IconButton className="touch-size"
             variant="ghost"
             color="gray"
             size="1"
@@ -249,12 +249,6 @@ export function FilePreviewMobile({
         </Flex>
       </Flex>
 
-      {relatedRecordId ? (
-        <Box px="4" py="2">
-          <RelatedRecords recordId={relatedRecordId} />
-        </Box>
-      ) : null}
-
       {/* Content */}
       <Flex direction="column" style={{ flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative' }}>
         {showFileInfo ? (
@@ -262,7 +256,7 @@ export function FilePreviewMobile({
           <Flex
             direction="column"
             style={{ height: '100%', overflow: 'auto' }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {/* Back button header */}
             <Flex
@@ -306,18 +300,10 @@ export function FilePreviewMobile({
               transition: 'height 0.2s ease',
               boxSizing: 'border-box',
             }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {isLoading ? (
-              <Flex
-                align="center"
-                justify="center"
-                direction="column"
-                gap="3"
-                style={{ height: '100%' }}
-              >
-                <LottieLoader variant="loader" size={40} showLabel />
-              </Flex>
+              <PreviewLoader />
             ) : hasError ? (
               <Flex
                 direction="column"
@@ -350,6 +336,7 @@ export function FilePreviewMobile({
                   fileName={file.name}
                   fileType={file.type}
                   fileBlob={file.blob}
+                  rangeSource={file.rangeSource}
                   webUrl={linkedWebUrl}
                   previewRenderable={file.previewRenderable}
                   pagination={paginationControls}
@@ -502,7 +489,7 @@ export function FilePreviewMobile({
                   zIndex: 20,
                   isolation: 'isolate',
                 }}
-                onClick={() => setShowCitationsSheet(true)}
+                {...pressable(() => setShowCitationsSheet(true))}
               >
                 <Text size="1" style={{ color: 'var(--accent-12)', whiteSpace: 'nowrap' }}>
                   {t('filePreview.viewCitations')}
@@ -554,7 +541,7 @@ export function FilePreviewMobile({
             <Flex
               direction="column"
               gap="2"
-              className="file-preview-scroll-area"
+              className="file-preview-scroll-area keep-scrollbar"
               style={{ flex: 1, overflow: 'auto'}}
             >
               {citations!.map((citation, index) => (

@@ -2,21 +2,31 @@
 {{- include "pipeshub-ai.validateRequiredSecrets" . }}
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
+{{- include "pipeshub-ai.validateMessageBroker" . }}
+{{- include "pipeshub-ai.validateRedisBroker" . }}
+{{- include "pipeshub-ai.brokerUpgradeCheck" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "pipeshub-ai.fullname" . }}
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: main
 spec:
-  {{- if not .Values.autoscaling.enabled }}
+  {{- $range := include "pipeshub-ai.replicaRange" . | fromJson }}
+  {{- if not $range.set }}
   replicas: {{ .Values.replicaCount }}
+  {{- else if not $range.chart }}
+  {{- with include "pipeshub-ai.appReplicasHeld" . }}
+  replicas: {{ . }}
+  {{- end }}
   {{- end }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
-      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
+      {{- $rollout := include "pipeshub-ai.appRollout" . | fromJson }}
+      maxSurge: {{ $rollout.maxSurge }}
+      maxUnavailable: {{ $rollout.maxUnavailable }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
@@ -118,7 +128,7 @@ spec:
             - name: NODE_LOG_FILES
               value: {{ .Values.logging.nodeFiles.enabled | quote }}
             {{- if .Values.metrics.enabled }}
-            # Node serves its event-loop utilization here (/metrics), the autoscaler's per-process signal.
+            # Node serves its event-loop utilization here (/metrics), for a scraper.
             - name: METRICS_PORT
               value: {{ .Values.metrics.node.port | quote }}
             {{- end }}
@@ -185,9 +195,19 @@ spec:
             - name: SANDBOX_CAPACITY_DIVISOR
               value: {{ . | quote }}
             {{- end }}
+            {{- $brokerPath := hasPrefix "broker" (include "pipeshub-ai.sandboxPath" .) }}
+            {{- if $brokerPath }}
+            # The broker enforces sandbox.capacity.maxTotal (or its daemon's size) on every sandbox and reports it;
+            # this pod sizes its share from that (ADR-CAP-02), with the broker's memory share.
+            {{- if and .Values.sandbox.dind.enabled (not .Values.config.dockerHost) }}
+            - name: SANDBOX_MEMORY_SHARE
+              value: {{ .Values.sandbox.capacity.memoryShare | default "0.9" | quote }}
+            {{- end }}
+            {{- else }}
             {{- with (include "pipeshub-ai.sandboxMaxTotal" .) }}
             - name: SANDBOX_MAX_TOTAL
               value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- range $name, $key := dict "SANDBOX_MAX_PER_ORG" "maxPerOrg" "SANDBOX_MAX_PER_REQUEST" "maxPerRequest" "SANDBOX_MIN_TOTAL" "minTotal" "SANDBOX_CPU_FACTOR" "cpuFactor" "SANDBOX_SLOT_WAIT_S" "slotWaitSeconds" "SANDBOX_HOST_PID_LIMIT" "pidLimit" "SANDBOX_MEMORY_OVERCOMMIT" "memoryOvercommit" }}
             {{- /* Not `with`: a numeric 0 is a setting, not an empty value. */}}
@@ -230,6 +250,7 @@ spec:
               value: {{ .Values.parsing.clientConcurrency | quote }}
             {{- end }}
             {{- end }}
+          {{- with include "pipeshub-ai.hooks.appContainerEnv" . }}{{ . | trim | nindent 12 }}{{- end }}
           {{- with .Values.extraEnvFrom }}
           envFrom:
             {{- toYaml . | nindent 12 }}
@@ -261,6 +282,11 @@ spec:
             - name: node-logs
               mountPath: {{ .Values.logging.nodeFiles.path | quote }}
             {{- end }}
+            {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+            # The code graph's scratch tables: an ephemeral volume of their own, sized by codeGraph.scratch.
+            - name: code-graph-scratch
+              mountPath: /data/code-graph-scratch
+            {{- end }}
             {{- if .Values.persistence.enabled }}
             # Shared persistent data (uploads, local KV state, etc.). With multiple
             # replicas this PVC MUST be ReadWriteMany — validation in _helpers.tpl
@@ -275,6 +301,7 @@ spec:
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+            {{- with include "pipeshub-ai.hooks.appVolumeMounts" . }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if .Values.s3SignatureV4Preload }}
             - name: s3-sigv4
               mountPath: /etc/pipeshub/s3-sigv4
@@ -284,7 +311,19 @@ spec:
             - name: harness-metrics-credential
               mountPath: /run/pxh-monitoring
             {{- end }}
+          {{- if gt (include "pipeshub-ai.preStopSleep" . | int) 0 }}
+          # Keep everything serving while the Service and the load balancer take this pod out. At SIGTERM the process monitor stops the
+          # query service (search) first while Node still accepts, so a request still routed here would get a 503. The sleep runs before
+          # SIGTERM and counts in the grace period. It does not cover a pod the Service keeps routing to until readiness fails.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ include "pipeshub-ai.preStopSleep" . | quote }}]
+          {{- end }}
           {{- if .Values.healthCheck.startupProbe.enabled }}
+          # Stays on /api/v1/health, which answers once Node does. Waiting here for the Python services would restart a
+          # pod whose first start (imports on a slow node, a model download) outlasts the probe's window; readiness
+          # holds the traffic back instead, and never restarts anything.
           startupProbe:
             httpGet:
               path: /api/v1/health
@@ -296,7 +335,7 @@ spec:
           {{- end }}
           readinessProbe:
             httpGet:
-              path: /api/v1/health
+              path: {{ include "pipeshub-ai.appReadinessPath" . | quote }}
               port: backend
             initialDelaySeconds: {{ .Values.healthCheck.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.healthCheck.readinessProbe.periodSeconds }}
@@ -349,7 +388,7 @@ spec:
               readOnly: true
             {{- end }}
         {{- end }}
-        {{- if and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") }}
+        {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindContainer" . | nindent 8 }}
         {{- include "pipeshub-ai.dockerProxyContainer" (dict "root" . "profile" "legacy") | nindent 8 }}
         {{- end }}
@@ -363,7 +402,8 @@ spec:
       {{- if .Values.affinity }}
       affinity:
         {{- toYaml .Values.affinity | nindent 8 }}
-      {{- else if .Values.spreadAcrossNodes }}
+      {{- else if and .Values.spreadAcrossNodes (not (include "pipeshub-ai.appHoldsADisk" .)) }}
+      {{- /* Not with a disk only one node attaches: a replacement steered to another node would wait for it. */}}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -374,6 +414,17 @@ spec:
                     {{- include "pipeshub-ai.selectorLabels" . | nindent 20 }}
                     app.kubernetes.io/component: main
                 topologyKey: kubernetes.io/hostname
+      # Pod anti-affinity still counts a Terminating pod, so while a rolling update replaces a pod the scheduler sees
+      # both nodes as equally taken and may put the new pod beside the one that is still serving. Topology spread
+      # ignores Terminating pods, so it breaks that tie toward the node being vacated. Soft: a pod is never left Pending.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "pipeshub-ai.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: main
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
@@ -382,7 +433,7 @@ spec:
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
-        {{- if and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") }}
+        {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindVolume" . | nindent 8 }}
         {{- end }}
         - name: cache
@@ -395,6 +446,11 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+        - name: code-graph-scratch
+          emptyDir:
+            sizeLimit: {{ include "pipeshub-ai.codeGraphScratchSize" . | trim | quote }}
+        {{- end }}
         {{- if .Values.logging.nodeFiles.enabled }}
         - name: node-logs
           emptyDir: {}
@@ -410,6 +466,7 @@ spec:
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+        {{- with include "pipeshub-ai.hooks.appVolumes" . }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if .Values.s3SignatureV4Preload }}
         - name: s3-sigv4
           configMap:

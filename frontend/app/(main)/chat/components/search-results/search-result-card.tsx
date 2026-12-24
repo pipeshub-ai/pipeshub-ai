@@ -7,6 +7,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { getConnectorConfig } from '../message-area/response-tabs/citations/utils';
 import type { RecordPerson, SearchResultItem } from '@/chat/types';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
@@ -48,7 +49,7 @@ export function SearchResultCard({
   const hasLocationBadges = pageNums.length > 0 || blockNums.length > 0;
   const canOpenSource =
     isLocalFsSource ||
-    (!metadata.hideWeburl && !!metadata.webUrl);
+    (!metadata.hideWeburl && !!safeRecordUrl(metadata.webUrl));
   // Same gate as the Chat citation card (citation-card.tsx) — only files (not web
   // links) can be streamed into the preview panel.
   const showPreview =
@@ -79,9 +80,16 @@ export function SearchResultCard({
     >
       {/* ── HEADER — record name + action buttons ──────────────────── */}
       <Flex direction="column" gap="1">
-        <Flex align="center" justify="between" gap="2">
+        {/* On a phone the two buttons leave the name no room beside them, so they go under it. */}
+        <Flex
+          direction={isMobile ? 'column' : 'row'}
+          align={isMobile ? 'stretch' : 'center'}
+          justify="between"
+          gap="2"
+          data-testid="search-result-header"
+        >
           {/* Left: connector icon + record name */}
-          <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
+          <Flex align="center" gap="2" style={{ flex: isMobile ? undefined : 1, minWidth: 0 }}>
             <ConnectorIcon type={metadata.connector} size={16} />
             <Text
               size="2"

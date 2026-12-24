@@ -6,16 +6,16 @@ for how the manager is composed) for the Personal Settings > Skills UI:
 CRUD, versioning/rollback, resources, learning-loop candidate review,
 search, and the three-source package importer (npm / URL / upload).
 
-Every route uses `build_management_skill_manager`, the creator-scoped
-profile (see that factory's docstring) — a user only ever sees/edits their
-own custom skills here, plus org-wide `builtin` ones. Content mutations
-(update/patch/rollback/deprecate/delete) and resource write/delete of a
-builtin still 403; enable/disable of a builtin is allowed for org admins
-only (`fetch_caller_role`). A non-owner attempt to mutate someone else's
-custom skill is invisible (404) because the store's `SkillVisibility`
-filters on `createdBy`. The exception is an organization admin (live role
-from Node, checked per request) on enable/disable and delete, who may act
-on any skill in the org.
+Every route uses `build_management_skill_manager` (see that factory's
+docstring): a user sees their own custom skills, those shared with them (by
+person, team or the whole org) and the org-wide `builtin` ones. Access to a
+custom skill comes only from a share: its owner (author) does everything, an
+editor changes its content and files, a viewer reads and uses it; only the
+owner shares, disables, enables or deletes it. Someone else's skill that is
+not shared with the caller is invisible (404). Content mutations of a builtin
+403; enable/disable of a builtin is for org admins only (`fetch_caller_role`).
+An organization admin has no other access to members' skills; they may
+transfer every skill of one user to another (`POST /_transfer`).
 
 Authorization: `SKILL_READ`/`SKILL_WRITE` OAuth scopes (mirrors every other
 resource in this service — see `AGENT_READ`/`AGENT_WRITE` in `agent.py`).
@@ -32,11 +32,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import replace
 from enum import Enum
 from logging import Logger
-from typing import Annotated, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
 from urllib.parse import quote
 
 import yaml
@@ -86,18 +84,24 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     resource_bytes,
 )
 from app.agents.agent_loop.skills.bundle_source import (
+    CHECKED_BUNDLES,
     SKILL_READER_IDENTITY,
     GraphSkillSource,
+    keep_bundle,
     manifest_digest,
 )
 from app.agents.agent_loop.skills.graph_store import (
     MAX_DISPLAY_NAME,
     GraphSkillStore,
-    SharedSkillRights,
+    ShareTarget,
+    SkillGraphUnreadable,
     SkillLabels,
+    SkillRole,
     SkillScope,
+    SkillShare,
     SkillSharing,
     SkillVisibility,
+    move_skills,
 )
 from app.agents.agent_loop.skills.manager_factory import (
     build_management_skill_manager,
@@ -113,10 +117,14 @@ from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
 from app.core.org_context import bound_org_id, current_org_id, org_of
-from app.harness.supply_chain.skills import SkillTrust, with_imported_source
+from app.harness.supply_chain.skills import (
+    SkillTrust,
+    SkillUntrusted,
+    with_imported_source,
+)
 from app.services.featureflag.platform_settings import is_skills_enabled
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.services.skills.binary_resources import admitted_content
+from app.services.skills.binary_resources import CheckedFile, check_file, too_large
 from app.services.skills.npm_command_parser import (
     CatalogSpec,
     NpmCommandParseError,
@@ -129,11 +137,16 @@ from app.services.skills.package_importer import (
     PackageImportError,
     SkillPackageImporter,
 )
-from app.telemetry.identity import domain_from_email
-from app.utils.user_lookup import get_user_or_503
+from app.utils.email_domain import domain_from_email
+from app.utils.error_class import error_text
+from app.utils.user_lookup import get_document_or_503, get_user_or_503, is_live_identity
+from app.utils.user_messages import DATABASE_UNREACHABLE
 from harness_core.logs import HarnessLog
-from harness_core.skills import SkillRef
+from harness_core.skills import SkillBundleUnavailable, SkillRef
 from harness_core.supply_chain.skill_scan import scan_skill
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping
 
 _SUPPLY_LOG = HarnessLog.named("app.harness.supply_chain")
 
@@ -156,9 +169,6 @@ async def _require_skills_enabled(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Skills are disabled for this organization.")
 
 
-# A file of a kind the edition does not let a skill hold.
-_NOT_ADMITTED = "This kind of file can't be added to a skill."
-
 # Shown when skill files can't be stored or read right now (storage unreachable or not configured).
 SKILL_FILES_UNAVAILABLE = "Skill files are unavailable right now. Try again shortly."
 # Shown when a skill file is gone from storage or no longer matches its hash: retrying cannot help.
@@ -166,8 +176,8 @@ SKILL_FILES_DAMAGED = "A file of this skill is missing or damaged in storage. Up
 
 
 class _SkillRoute(APIRoute):
-    """Every route of this router answers 503, not 500, when skill files can't be stored or read: the request
-    was fine and can be retried."""
+    """Every route of this router answers 503, not 500, when skill files, or the skill itself, can't be stored or
+    read: the request was fine and can be retried."""
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Any]]:
         handler = super().get_route_handler()
@@ -179,6 +189,8 @@ class _SkillRoute(APIRoute):
                 raise HTTPException(status_code=409, detail=SKILL_FILES_DAMAGED) from e
             except SkillResourcesUnavailable as e:
                 raise HTTPException(status_code=503, detail=SKILL_FILES_UNAVAILABLE) from e
+            except SkillGraphUnreadable as e:
+                raise HTTPException(status_code=503, detail=DATABASE_UNREACHABLE, headers={"Retry-After": "5"}) from e
 
         return files_unavailable_is_503
 
@@ -226,11 +238,39 @@ class InvocationRequest(BaseModel):
     model: bool = True
 
 
-class PublishRequest(BaseModel):
-    """Who a /command is shared with (SLASH1 S4): only its author, one of the caller's teams, or the org."""
+class ShareEntry(BaseModel):
+    """One share: a person (their user id), a team (its id) or the whole org (no id), as an editor or a viewer."""
 
-    scope: Literal["personal", "team", "org"]
+    target: Literal["user", "team", "org"]
+    id: str | None = Field(default=None, min_length=1, max_length=128)
+    role: Literal["editor", "viewer"] = "viewer"
+
+
+class PublishRequest(BaseModel):
+    """Who a skill is shared with, replacing its shares. The older body, ``scope`` and ``teamId``, is read as one
+    viewer share (``personal``: none)."""
+
+    shares: list[ShareEntry] | None = Field(default=None, max_length=200)
+    scope: Literal["personal", "team", "org"] | None = None
     team_id: str | None = Field(default=None, alias="teamId", min_length=1, max_length=128)
+
+    model_config = {"populate_by_name": True}
+
+    def entries(self) -> list[ShareEntry]:
+        if self.shares is not None:
+            return self.shares
+        if self.scope == SkillScope.ORG:
+            return [ShareEntry(target="org")]
+        if self.scope == SkillScope.TEAM:
+            return [ShareEntry(target="team", id=self.team_id)]
+        return []
+
+
+class TransferRequest(BaseModel):
+    """An admin's transfer of every skill one user owns to another (both user ids of the caller's org)."""
+
+    from_user_id: str = Field(alias="fromUserId", min_length=1, max_length=128)
+    to_user_id: str = Field(alias="toUserId", min_length=1, max_length=128)
 
     model_config = {"populate_by_name": True}
 
@@ -368,17 +408,18 @@ def _metadata_to_dict(m: SkillMetadata) -> dict[str, Any]:
 
 
 def _command_owner(m: SkillMetadata, sharing: SkillSharing | None) -> str:
-    """Whose text a /command sends, as the menu's badge shows it (SLASH1 D4)."""
+    """Whose text a /command sends, as the menu's badge shows it (SLASH1 D4): shared with the org, shared with a
+    team or people (the menu's team group), or only its author's."""
     if m.source == SkillSource.BUILTIN:
         return "pipeshub"
-    if sharing is not None and sharing.scope in SkillScope.SHARED:
-        return sharing.scope
+    if sharing is not None and sharing.shared:
+        return SkillScope.ORG if sharing.scope == SkillScope.ORG else SkillScope.TEAM
     return "you"
 
 
 def _person_name(user: dict[str, Any] | None, org_id: str) -> str | None:
     """A live member's name; None for a user who is gone, deleted or of another org (shown as a former member)."""
-    if not isinstance(user, dict) or org_of(user) not in (None, org_id) or user.get("isActive") is False:
+    if not isinstance(user, dict) or org_of(user) not in (None, org_id) or not is_live_identity(user):
         return None
     full = user.get("fullName") or " ".join(p for p in (user.get("firstName"), user.get("lastName")) if p)
     return (full.strip() or None) if isinstance(full, str) else None
@@ -390,10 +431,20 @@ def _team_name(team: dict[str, Any] | None, org_id: str) -> str | None:
     return team.get("name") or None
 
 
-async def _author_user(graph: IGraphDBProvider, author_id: str, org_id: str) -> dict[str, Any] | None:
-    """An author is stamped under the graph key (REST) or the user id (run time); the user id is looked up in ``org_id``."""
-    user = await graph.get_document(author_id, CollectionNames.USERS.value)
-    return user if user is not None else await graph.get_user_by_user_id(author_id, org_id=org_id)
+async def _author_user(
+    graph: IGraphDBProvider, author_id: str, org_id: str, *, strict: bool = False,
+) -> dict[str, Any] | None:
+    """An author is stamped under the graph key (REST) or the user id (run time); the user id is looked up in ``org_id``.
+    ``strict`` answers a failed read with 503 instead of None, for a route that turns None into 404."""
+    try:
+        user = await graph.get_document(author_id, CollectionNames.USERS.value, raise_on_error=strict)
+        return user if user is not None else await graph.get_user_by_user_id(
+            author_id, org_id=org_id, raise_on_error=strict,
+        )
+    except Exception as e:
+        if not strict:
+            raise
+        raise HTTPException(status_code=503, detail="The user directory could not be read. Try again.") from e
 
 
 async def _sharing_names(
@@ -403,7 +454,7 @@ async def _sharing_names(
     authors: dict[str, dict[str, Any] | None] = {}
     teams: dict[str, str | None] = {}
     for sharing in sharings:
-        if sharing.scope not in SkillScope.SHARED:
+        if not sharing.shared:
             continue
         author = sharing.author_id
         if author and author not in authors:
@@ -421,13 +472,15 @@ def _sharing_to_dict(
     authors: dict[str, dict[str, Any] | None],
     teams: dict[str, str | None],
     org_id: str,
+    role: str | None = None,
 ) -> dict[str, Any]:
-    """Names for display, read now (S4). ``authorId`` is the author's user id, which a sent message keeps instead
-    of their name, so an erased author shows as a former member everywhere."""
-    if sharing is None or sharing.scope not in SkillScope.SHARED:
+    """Names for display, read now (S4), and the caller's ``role`` (null for a builtin). ``authorId`` is the
+    author's user id, which a sent message keeps instead of their name, so an erased author shows as a former member
+    everywhere."""
+    if sharing is None or not sharing.shared:
         return {
             "scope": SkillScope.PERSONAL, "teamId": None, "team": None,
-            "author": None, "authorId": None, "authorFormer": False,
+            "author": None, "authorId": None, "authorFormer": False, "role": role,
         }
     user = authors.get(sharing.author_id) if sharing.author_id else None
     return {
@@ -437,7 +490,30 @@ def _sharing_to_dict(
         "author": _person_name(user, org_id),
         "authorId": user.get("userId") if user else None,
         "authorFormer": user is None,
+        "role": role,
     }
+
+
+async def _share_entries(graph: IGraphDBProvider, org_id: str, sharing: SkillSharing) -> list[dict[str, Any]]:
+    """A skill's shares for its owner's sharing panel, each named now: a person by their user id (the id the web app
+    shares with), a team by its id. A person who is gone and a team that was deleted are left out: their share no
+    longer applies."""
+    entries: list[dict[str, Any]] = []
+    for share in sharing.shares:
+        entry: dict[str, Any] = {"target": share.target, "id": share.id, "role": share.role, "name": None}
+        if share.target == ShareTarget.USER and share.id:
+            # Strict: this list is written back whole, so a failed read must not drop a live share from it.
+            user = await _author_user(graph, share.id, org_id, strict=True)
+            entry["name"] = _person_name(user, org_id)
+            if entry["name"] is None:
+                continue
+            entry["id"] = user.get("userId") or share.id  # type: ignore[union-attr]
+        elif share.target == ShareTarget.TEAM and share.id:
+            entry["name"] = _team_name(await get_document_or_503(graph, share.id, CollectionNames.TEAMS.value), org_id)
+            if entry["name"] is None:
+                continue
+        entries.append(entry)
+    return entries
 
 
 def _labels_to_dict(labels: SkillLabels | None) -> dict[str, Any]:
@@ -462,9 +538,15 @@ def _preview_to_dict(preview: ImportPreview) -> dict[str, Any]:
         # Text files, as `finalize` takes them back; `files` lists every file, binary ones too.
         "resources": {p: r for p, r in preview.resources.items() if isinstance(r, str)},
         "files": [
-            {"path": p, "size": len(resource_bytes(r)), "binary": isinstance(r, bytes)}
+            {
+                "path": p, "size": len(resource_bytes(r)), "binary": isinstance(r, bytes),
+                "warning": preview.file_warnings.get(p) or None,
+            }
             for p, r in sorted(preview.resources.items())
         ],
+        # Files the import leaves out, each with why: a save stores nothing while any is listed, unless
+        # `acceptRefusals` confirms the import without them.
+        "refused": [{"path": p, "reason": r} for p, r in preview.refused.items()],
         # Pass back to the `/import/{npm,url,upload}/save` route so the save stores this content and no other.
         "digest": preview.digest,
         "warnings": preview.warnings,
@@ -672,14 +754,32 @@ async def _load_skill_metadata(manager: SkillManager, name: str) -> SkillMetadat
     return skill.metadata
 
 
+def _role(ctx: dict[str, Any], sharing: SkillSharing | None) -> str | None:
+    """The caller's role on a skill (`SkillRole`): owner, editor or viewer; None for a builtin or one they cannot
+    see. Only a share gives anyone but its owner access: an organization admin has none of their own."""
+    return sharing.role_for((ctx["userKey"], ctx["userId"]), ctx["teams"]) if sharing is not None else None
+
+
+def _edits(ctx: dict[str, Any], sharing: SkillSharing | None) -> bool:
+    """Whether the caller works on the skill rather than only uses it: anyone but a viewer. Only they read its
+    earlier versions: those may hold text its owner has since removed."""
+    return _role(ctx, sharing) != SkillRole.VIEWER
+
+
 def _require_manager_of(ctx: dict[str, Any], sharing: SkillSharing | None) -> None:
-    """A team or org command is changed by those who govern it (an org admin; a team's owner), never by whoever
-    happens to see it. Personal skills are already the caller's own: the store shows no one else's."""
-    if sharing is None or sharing.scope not in SkillScope.SHARED:
-        return
-    if not ctx["rights"].manages(sharing.scope, sharing.team_id):
-        who = "an organization admin" if sharing.scope == SkillScope.ORG else "an owner of its team or an organization admin"
-        raise HTTPException(status_code=403, detail=f"This command is shared; only {who} can change it.")
+    """A viewer reads and uses a skill shared with them; its owner and its editors change it."""
+    if _role(ctx, sharing) == SkillRole.VIEWER:
+        raise HTTPException(
+            status_code=403,
+            detail="This skill is shared with you to use; only its owner or an editor can change it.",
+        )
+
+
+def _require_owner_of(ctx: dict[str, Any], sharing: SkillSharing | None, action: str) -> None:
+    """Sharing, availability and deletion are its owner's alone. A skill with no doc is left to the store, which
+    refuses it too."""
+    if sharing is not None and _role(ctx, sharing) != SkillRole.OWNER:
+        raise HTTPException(status_code=403, detail=f"Only the skill's owner can {action} it.")
 
 
 async def _reject_if_builtin_skill(manager: SkillManager, name: str, ctx: dict[str, Any]) -> SkillMetadata:
@@ -704,31 +804,21 @@ async def _reject_if_builtin_skill(manager: SkillManager, name: str, ctx: dict[s
 
 async def _moderation_manager(request: Request, name: str) -> tuple[SkillManager, SkillMetadata]:
     """Manager and metadata for a route that changes a skill's availability or
-    deletes it. Custom skills: the creator, as the creator-scoped store decides, or
-    for a team or org command those who govern it. A builtin, or a skill the caller
-    cannot see: an organization admin, whose role is checked here, never taken from
-    the request. Members get 403 on a builtin and 404 on a co-worker's skill."""
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
-    missing: HTTPException | None = None
-    metadata: SkillMetadata | None = None
-    try:
-        metadata = await _load_skill_metadata(manager, name)
-    except HTTPException as exc:
-        if exc.status_code != 404:
-            raise
-        missing = exc
-    if metadata is not None and metadata.source != SkillSource.BUILTIN:
-        _require_manager_of(ctx, await ctx["store"].sharing(name))
+    deletes it. A custom skill: its owner alone; whoever it is shared with gets 403,
+    anyone else 404. A builtin: an organization admin, whose role is checked here,
+    never taken from the request; members get 403."""
+    manager, ctx = await _build_manager(request)
+    metadata = await _load_skill_metadata(manager, name)
+    if metadata.source != SkillSource.BUILTIN:
+        _require_owner_of(ctx, await ctx["store"].sharing(name), "disable, enable or delete")
         return manager, metadata
     if not await _is_admin(request):
-        if missing is not None:
-            raise missing
         raise HTTPException(
             status_code=403,
             detail=f"{name!r} is a built-in skill; only an organization admin can change its availability.",
         )
     manager, _ctx = await _build_manager(request, is_admin=True)
-    return manager, await _load_skill_metadata(manager, name)
+    return manager, metadata
 
 
 # ============================================================================
@@ -771,7 +861,7 @@ async def _get_user_key(user_id: str, graph_provider: IGraphDBProvider, logger: 
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"skills: failed to resolve user {user_id}: {e}")
+        logger.error(f"skills: failed to resolve user {user_id}: {error_text(e)}")
         raise HTTPException(status_code=500, detail="Failed to retrieve user information") from e
 
 
@@ -789,61 +879,26 @@ async def _is_admin(request: Request) -> bool:
     return confirmed_role(await fetch_caller_role(request, request.app.container.config_service())).is_admin
 
 
-AskAdmin = Callable[[], Awaitable[bool]]
-
-
-def _admin_question(request: Request) -> AskAdmin:
-    """Asks Node whether the caller is an org admin, when called. A route that may need the answer passes this to
-    ``_build_manager``; a route that never does passes nothing, so it can be seen not to ask."""
-    return lambda: _is_admin(request)
-
-
-async def _build_manager(
-    request: Request,
-    *,
-    ask_admin: AskAdmin | None = None,
-    manage: str | None = None,
-    admin: bool = False,
-    governs: bool = False,
-    is_admin: bool = False,
-) -> tuple[SkillManager, dict[str, Any]]:
-    """The caller's skills manager. It reads their own skills, the builtins and the team and org commands shared
-    with them (SLASH1 S4), and changes the shared commands it governs. ``ask_admin`` is called only when the answer
-    matters: the route needs it (``admin``), or the skill it would change (``manage``), or any skill of the org
-    (``governs``, the editor's listing), is shared and not the caller's team's. ``is_admin``: the route has checked
-    that the caller is an org admin; the manager then sees every skill of the org, to list or moderate it."""
-    if ask_admin is None and (admin or manage is not None or governs):
-        raise TypeError("_build_manager needs ask_admin to decide shared-skill rights")
+async def _build_manager(request: Request, *, is_admin: bool = False) -> tuple[SkillManager, dict[str, Any]]:
+    """The caller's skills manager. It reads their own skills, the builtins and the skills shared with them (by
+    person, by one of their teams or with the org); what it may change follows their role on each (`SkillRole`).
+    ``is_admin``: the route has checked that the caller is an org admin; the manager may then change a builtin's
+    availability, and nothing more."""
     services = await _get_services(request)
     user_context = _get_user_context(request)
     graph = services["graph_provider"]
     org_id = current_org_id()
     user_key = await _get_user_key(user_context["userId"], graph, services["logger"])
     teams = await _team_roles(graph, user_key, org_id, services["logger"])
-    rights = SharedSkillRights(owned_teams=frozenset(t for t, role in teams.items() if role == "OWNER"))
-    if not admin and (manage is not None or governs):
-        docs = (
-            [await graph.get_document(f"{org_id}_{manage}", CollectionNames.AGENT_SKILLS.value)]
-            if manage is not None
-            else await graph.get_nodes_by_filters(CollectionNames.AGENT_SKILLS.value, {"orgId": org_id})
-        )
-        admin = any(
-            (sharing := SkillSharing.of(d)).scope in SkillScope.SHARED and not rights.manages(sharing.scope, sharing.team_id)
-            for d in docs if d
-        )
-    if is_admin:
-        rights = replace(rights, org_admin=True)
-    elif admin and ask_admin is not None:
-        rights = replace(rights, org_admin=await ask_admin())
     visibility = SkillVisibility.of([user_key], teams=teams)
     manager = await build_management_skill_manager(
-        graph, org_id, user_key, services["retrieval_service"], visibility=visibility, rights=rights,
+        graph, org_id, user_key, services["retrieval_service"], visibility=visibility,
         is_admin=is_admin,
     )
     from app.edition_services import skill_store
 
-    store = skill_store(graph, org_id, user_key, visibility=visibility, rights=rights)
-    return manager, {**services, **user_context, "userKey": user_key, "teams": teams, "rights": rights, "store": store}
+    store = skill_store(graph, org_id, user_key, visibility=visibility)
+    return manager, {**services, **user_context, "userKey": user_key, "teams": teams, "store": store}
 
 
 # ============================================================================
@@ -861,7 +916,7 @@ async def list_skills(
     q: str | None = None,
     invocation: Literal["user"] | None = None,
 ) -> JSONResponse:
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), governs=invocation != "user")
+    manager, ctx = await _build_manager(request)
     # Only the read/list route seeds builtins (write routes stay pure): a
     # fresh org otherwise sees no builtin skills until its first chat, since
     # seeding is normally a runtime (agent-turn) side effect — see
@@ -882,22 +937,13 @@ async def list_skills(
     if invocation == "user":
         # The composer's / menu (SLASH1 D6): what this caller may send as a command, with whose it is.
         metadatas = [m for m in metadatas if m.invocation_user and m.status == SkillStatus.ACTIVE]
-    else:
-        # The editor lists what the caller may change; team and org commands they only use stay in the menu.
-        rights: SharedSkillRights = ctx["rights"]
-        metadatas = [
-            m for m in metadatas
-            if (s := sharings.get(m.name)) is None
-            or s.scope not in SkillScope.SHARED
-            or s.author_id == ctx["userKey"]
-            or rights.manages(s.scope, s.team_id)
-        ]
+    # The skills page lists the caller's own and those shared with them, each with the caller's role.
     authors, teams = await _sharing_names(ctx["graph_provider"], current_org_id(), [s for m in metadatas if (s := sharings.get(m.name))])
     reviews = await _review_standings(request, ctx, [m.name for m in metadatas if m.source == SkillSource.IMPORTED])
     return JSONResponse(status_code=200, content={"skills": [
         {
             **_metadata_to_dict(m),
-            **_sharing_to_dict(sharings.get(m.name), authors, teams, current_org_id()),
+            **_sharing_to_dict(sharings.get(m.name), authors, teams, current_org_id(), _role(ctx, sharings.get(m.name))),
             "owner": _command_owner(m, sharings.get(m.name)),
             **_labels_to_dict(labels.get(m.name)),
             **({"review": reviews[m.name]} if m.name in reviews else {}),
@@ -906,46 +952,45 @@ async def list_skills(
     ]})
 
 
-@router.get("/admin/skills", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
-async def list_org_skills(
-    request: Request,
-    status: str | None = None,
-    source: str | None = None,
-    q: str | None = None,
-) -> JSONResponse:
-    """Every skill in the organization, for an organization admin to find what they
-    may disable or delete (`POST /{name}/disable`, `DELETE /{name}`). Metadata only:
-    no body and no resources. The role is read live from Node, never from the request;
-    anyone else gets 403."""
-    if not await _is_admin(request):
-        raise HTTPException(status_code=403, detail="Only an organization admin can list every skill.")
-    manager, _ctx = await _build_manager(request, is_admin=True)
-    filt = SkillFilter(
-        query=q,
-        status=_filter_value(SkillStatus, status, "status"),
-        source=_filter_value(SkillSource, source, "source"),
-    )
-    metadatas = await manager.list_skills(filt)
-    return JSONResponse(status_code=200, content={"skills": [_metadata_to_dict(m) for m in metadatas]})
-
-
 async def _review_standings(request: Request, ctx: dict[str, Any], names: list[str]) -> dict[str, Any]:
     """Whether agents may use each imported skill, and why not (ADR-SEC-01), for the skills page."""
     if not names:
         return {}
     trust = SkillTrust(request.app.container.config_service())
+    org_id = current_org_id()
     out: dict[str, Any] = {}
-    for name in names:
-        digest, files = await _current_bundle(ctx["graph_provider"], current_org_id(), name)
-        if digest is not None:
-            try:
-                out[name] = await trust.standing(current_org_id(), name, digest, files)
-            except Exception:
-                out[name] = {"state": "untrusted", "reasonCode": "review_unreadable", "digest": digest, "findings": []}
+    gate = asyncio.Semaphore(_REVIEW_READS)
+
+    async def review(name: str) -> None:
+        async with gate:
+            digest, files = await _listed_bundle(ctx["graph_provider"], org_id, name)
+            if digest is not None:
+                try:
+                    out[name] = await trust.standing(org_id, name, digest, files)
+                except Exception:
+                    out[name] = {"state": "untrusted", "reasonCode": "review_unreadable", "digest": digest, "findings": []}
+
+    await asyncio.gather(*(review(name) for name in names))
     return out
 
 
-@router.get("/categories", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
+_LISTED_BUNDLES = CHECKED_BUNDLES
+_REVIEW_READS = 8
+
+
+async def _listed_bundle(graph: IGraphDBProvider, org_id: str, name: str) -> tuple[str | None, Mapping[str, bytes]]:
+    """`_current_bundle`, with the files of a digest already read taken from memory: the digest comes from the
+    stored metadata, and only bundles whose files were read and hashed to that digest are kept."""
+    digest = await GraphSkillSource(graph).content_digest(org_id, SkillRef(name=name, version=None))
+    if digest is not None and (files := _LISTED_BUNDLES.get(digest)) is not None:
+        _LISTED_BUNDLES.move_to_end(digest)
+        return digest, files
+    digest, files = await _current_bundle(graph, org_id, name)
+    keep_bundle(_LISTED_BUNDLES, digest, files)
+    return digest, files
+
+
+@router.get("/_categories", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
 async def get_categories(request: Request) -> JSONResponse:
     manager, _ctx = await _build_manager(request)
     categories = await manager.get_categories()
@@ -953,7 +998,7 @@ async def get_categories(request: Request) -> JSONResponse:
     return JSONResponse(status_code=200, content={"categories": categories, "tags": tags})
 
 
-@router.get("/search", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
+@router.get("/_search", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
 async def search_skills(
     request: Request, q: str = "", category: str | None = None, limit: int = Query(10, ge=1, le=100),
 ) -> JSONResponse:
@@ -979,13 +1024,19 @@ async def get_skill(request: Request, name: str) -> JSONResponse:
         raise _handle_registry_error(e) from e
     sharing = await ctx["store"].sharing(name)
     authors, teams = await _sharing_names(ctx["graph_provider"], current_org_id(), [sharing] if sharing else [])
+    role = _role(ctx, sharing)
     return JSONResponse(
         status_code=200,
         content={
             **_skill_to_dict(skill),
-            **_sharing_to_dict(sharing, authors, teams, current_org_id()),
+            **_sharing_to_dict(sharing, authors, teams, current_org_id(), role),
+            # Who else it is shared with is its owner's to see and change.
+            "shares": await _share_entries(ctx["graph_provider"], current_org_id(), sharing)
+            if sharing is not None and role == SkillRole.OWNER else [],
             "owner": _command_owner(skill.metadata, sharing),
             **_labels_to_dict(await ctx["store"].label(name)),
+            # `{path: warning}` of the files stored with one (a macro, an external link, ...).
+            "fileWarnings": await ctx["store"].file_warnings(name),
         },
     )
 
@@ -1013,7 +1064,23 @@ async def expand_command(request: Request, name: str, payload: ExpandRequest) ->
         ) from e
     # The digest a skill pin names (SKP1): the run's command is the content it was admitted with, which
     # `PinnedSkills` resolves from history whatever the command became since (D4).
-    digest = await GraphSkillSource(ctx["graph_provider"]).content_digest(current_org_id(), SkillRef(name, m.version))
+    try:
+        digest = await GraphSkillSource(ctx["graph_provider"]).trusted_digest(
+            current_org_id(), SkillRef(name, m.version), SkillTrust(request.app.container.config_service())
+        )
+    except SkillUntrusted as e:
+        if e.undecided:
+            raise HTTPException(status_code=503, detail="This command can't be checked right now. Try again shortly.") from e
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "command_not_approved",
+                "message": "This command can't be used: the safety check held it back. Its owner can see why on the Skills page.",
+                "names": [],
+            },
+        ) from e
+    except SkillBundleUnavailable:
+        digest = None
     if digest is None:
         raise HTTPException(status_code=503, detail="This command cannot be pinned right now.")
     sharing = await ctx["store"].sharing(name)
@@ -1036,18 +1103,6 @@ async def expand_command(request: Request, name: str, payload: ExpandRequest) ->
     )
 
 
-@router.get("/commands/share-targets", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
-async def command_share_targets(request: Request) -> JSONResponse:
-    """Where the caller may share a /command (SLASH1 S4): the teams they own, and the org when they are its admin."""
-    _manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), admin=True)
-    rights: SharedSkillRights = ctx["rights"]
-    teams = []
-    for team_id in sorted(rights.owned_teams):
-        team = await ctx["graph_provider"].get_document(team_id, CollectionNames.TEAMS.value)
-        teams.append({"id": team_id, "name": (team or {}).get("name") or team_id})
-    return JSONResponse(status_code=200, content={"org": rights.org_admin, "teams": teams})
-
-
 @router.get("/commands/provenance", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
 async def command_provenance(
     request: Request,
@@ -1066,30 +1121,89 @@ async def command_provenance(
 
 
 @router.post("/{name}/publish", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
-async def publish_command(request: Request, name: str, payload: PublishRequest) -> JSONResponse:
-    """Share a /command with one of the caller's teams or the org, or take it back (SLASH1 D4 ``publish``).
-
-    An org command is an org admin's to publish and change; a team command its team's owners' (or an org
-    admin's). The team must be one of the caller's org: its id comes from the body, so it is checked here."""
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), admin=True)
-    metadata = await _reject_if_builtin_skill(manager, name, ctx)
-    team_id = payload.team_id if payload.scope == SkillScope.TEAM else None
-    if payload.scope == SkillScope.TEAM and team_id is None:
-        raise HTTPException(status_code=400, detail="A team command needs teamId.")
-    if payload.scope in SkillScope.SHARED and not metadata.invocation_user:
-        raise HTTPException(status_code=400, detail="Only a /command can be shared with a team or the organization.")
-    if team_id is not None and team_id not in ctx["rights"].owned_teams:
-        team = await ctx["graph_provider"].get_document(team_id, CollectionNames.TEAMS.value)
-        if not isinstance(team, dict) or org_of(team) != current_org_id():
-            raise HTTPException(status_code=404, detail="Team not found.")
+async def publish_command(
+    request: Request,
+    name: str,
+    payload: PublishRequest,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> JSONResponse:
+    """Share a skill (any skill, not only a /command) with people, teams and the whole org, each as an editor or a
+    viewer, replacing its shares; an empty list takes it back to its owner alone. Only its owner shares it. A
+    person must be a member of the caller's org and a team one of its teams: their ids come from the body, so they
+    are checked here. ``If-Match``: the skill's ``updatedAt`` the list was read at; a skill saved since is a 409,
+    so a list read before another change never replaces it."""
+    if payload.shares is None and payload.scope is None:
+        raise HTTPException(status_code=400, detail="Say who to share the skill with: shares.")
+    expected_updated_at = _parse_if_match(if_match)
+    manager, ctx = await _build_manager(request)
+    # A skill the caller cannot see is a 404; a builtin is no one's to share; any other is its owner's alone.
+    if (await _load_skill_metadata(manager, name)).source == SkillSource.BUILTIN:
+        raise HTTPException(status_code=403, detail="A built-in skill cannot be shared.")
+    _require_owner_of(ctx, await ctx["store"].sharing(name), "share")
+    graph: IGraphDBProvider = ctx["graph_provider"]
+    org_id = current_org_id()
+    shares: list[SkillShare] = []
+    for entry in payload.entries():
+        if entry.target == ShareTarget.ORG:
+            shares.append(SkillShare(ShareTarget.ORG, None, entry.role))
+            continue
+        if not entry.id:
+            raise HTTPException(status_code=400, detail=f"A {entry.target} share needs an id.")
+        if entry.target == ShareTarget.TEAM:
+            if _team_name(await get_document_or_503(graph, entry.id, CollectionNames.TEAMS.value), org_id) is None:
+                raise HTTPException(status_code=404, detail="Team not found.")
+            shares.append(SkillShare(ShareTarget.TEAM, entry.id, entry.role))
+            continue
+        user = await _author_user(graph, entry.id, org_id, strict=True)
+        if _person_name(user, org_id) is None or not user.get("_key"):  # type: ignore[union-attr]
+            raise HTTPException(status_code=404, detail="User not found.")
+        if user["_key"] != ctx["userKey"]:  # type: ignore[index]
+            shares.append(SkillShare(ShareTarget.USER, user["_key"], entry.role))  # type: ignore[index]
     try:
-        sharing = await ctx["store"].share(name, payload.scope, team_id)
+        sharing = await ctx["store"].share(name, shares, expected_updated_at=expected_updated_at)
     except SkillConflictError as e:
         raise _handle_conflict_error(e) from e
     except RegistryError as e:
         raise _handle_registry_error(e) from e
-    authors, teams = await _sharing_names(ctx["graph_provider"], current_org_id(), [sharing])
-    return JSONResponse(status_code=200, content={"name": name, **_sharing_to_dict(sharing, authors, teams, current_org_id())})
+    authors, teams = await _sharing_names(graph, org_id, [sharing])
+    return JSONResponse(status_code=200, content={
+        "name": name,
+        **_sharing_to_dict(sharing, authors, teams, org_id, SkillRole.OWNER),
+        "shares": await _share_entries(graph, org_id, sharing),
+    })
+
+
+@router.post("/_transfer", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def transfer_skills(request: Request, payload: TransferRequest) -> JSONResponse:
+    """An organization admin moves every skill one user owns (a removed or deactivated user's, or anyone's) to
+    another member, who then owns them with their shares as they were. The role is read live from Node, never from
+    the request; anyone else gets 403. Both are users of the caller's org; the new owner must be a live member."""
+    if not await _is_admin(request):
+        raise HTTPException(status_code=403, detail="Only an organization admin can transfer skills.")
+    services = await _get_services(request)
+    org_id = _caller_org(request)
+    graph: IGraphDBProvider = services["graph_provider"]
+    source = await _author_user(graph, payload.from_user_id, org_id, strict=True)
+    if not isinstance(source, dict) or org_of(source) != org_id or not source.get("_key"):
+        raise HTTPException(status_code=404, detail="The user whose skills to transfer was not found.")
+    heir = await _author_user(graph, payload.to_user_id, org_id, strict=True)
+    if _person_name(heir, org_id) is None or not heir.get("_key"):  # type: ignore[union-attr]
+        raise HTTPException(status_code=404, detail="The new owner was not found.")
+    if heir["_key"] == source["_key"]:  # type: ignore[index]
+        raise HTTPException(status_code=400, detail="The new owner is the same user.")
+    actor = await _get_user_key(_get_user_context(request)["userId"], graph, services["logger"])
+    if heir["_key"] == actor:  # type: ignore[index]
+        # An admin has no access of their own to members' skills; a transfer must not give them one.
+        raise HTTPException(
+            status_code=400, detail="You cannot transfer skills to yourself. Choose another member as the new owner.",
+        )
+    moved = await move_skills(
+        graph, org_id, [source["_key"], source.get("userId")], heir["_key"], actor=actor,  # type: ignore[index]
+    )
+    services["logger"].info(
+        "skills: transferred %d skill(s) from %s to %s", moved, source["_key"], heir["_key"],  # type: ignore[index]
+    )
+    return JSONResponse(status_code=200, content={"transferred": moved})
 
 
 @router.get("/{name}/export", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
@@ -1101,7 +1215,12 @@ async def export_skill(request: Request, name: str) -> PlainTextResponse:
         raise _handle_registry_error(e) from e
     return PlainTextResponse(
         content=render_skill_md(skill), media_type="text/markdown",
-        headers={"Content-Disposition": f'attachment; filename="{name}.SKILL.md"'},
+        # A download like any skill file (`get_resource`): never sniffed into a page, never kept in a shared cache.
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}.SKILL.md"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
@@ -1173,6 +1292,11 @@ def _staged_paths(raw: str, count: int) -> list[str]:
     return paths
 
 
+def _upload_size(file: UploadFile, data: bytes) -> int:
+    """The size the upload declares, else what was read of it (only one byte past the cap is ever read)."""
+    return file.size if isinstance(file.size, int) else len(data)
+
+
 async def _read_staged_files(paths: list[str], files: list[UploadFile]) -> dict[str, str | bytes]:
     """Each part read bounded (one byte past the cap is enough to refuse) and admitted as `PUT /{name}/resource/file`
     admits one file. The first refusal ends the read; nothing has been stored."""
@@ -1180,11 +1304,8 @@ async def _read_staged_files(paths: list[str], files: list[UploadFile]) -> dict[
     for path, file in zip(paths, files, strict=True):
         data = await file.read(MAX_RESOURCE_FILE_BYTES + 1)
         if len(data) > MAX_RESOURCE_FILE_BYTES:
-            raise _file_refusal(413, f"A skill file is at most {MAX_RESOURCE_FILE_BYTES // (1 << 20)} MB.", path)
-        content = await asyncio.to_thread(admitted_content, path, data)
-        if content is None:
-            raise _file_refusal(415, _NOT_ADMITTED, path)
-        resources[path] = content
+            raise _file_refusal(413, too_large(path, _upload_size(file, data), MAX_RESOURCE_FILE_BYTES), path)
+        resources[path] = (await _admitted(path, data)).content
     return resources
 
 
@@ -1218,7 +1339,7 @@ async def update_skill(
     payload: SkillWriteRequest,
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     existing_metadata = await _reject_if_builtin_skill(manager, name, ctx)
     content = _build_content(payload, name=name, existing=existing_metadata)
     try:
@@ -1241,7 +1362,7 @@ async def patch_skill_body(
     payload: PatchBodyRequest,
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
     try:
         ok = await manager.patch(
@@ -1271,7 +1392,7 @@ async def rename_skill(
 ) -> JSONResponse:
     """UI-B4: the name people see. The skill's id (``name``) stays, so agents that use it, its installation, its
     /command and its history keep reaching it; a name another skill of the org shows is refused (409)."""
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
     store: GraphSkillStore = ctx["store"]
     try:
@@ -1286,8 +1407,10 @@ async def rename_skill(
 
 @router.post("/{name}/deprecate", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
 async def deprecate_skill(request: Request, name: str, payload: DeprecateRequest) -> JSONResponse:
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
+    # Deprecating retires the skill for everyone who uses it: its owner's alone, as disabling is.
+    _require_owner_of(ctx, await ctx["store"].sharing(name), "deprecate")
     try:
         ok = await manager.deprecate(name, payload.reason, payload.replaced_by)
     except SkillConflictError as e:
@@ -1304,7 +1427,7 @@ async def deprecate_skill(request: Request, name: str, payload: DeprecateRequest
 @router.post("/{name}/disable", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
 async def disable_skill(request: Request, name: str) -> JSONResponse:
     """Reversible mute — see `SkillManager.disable`. Custom skills: the
-    creator, or an org admin. Builtin skills: org admin only. An
+    owner only. Builtin skills: org admin only. An
     illegal transition (already disabled, or deprecated) surfaces as 409
     via `_handle_registry_error`."""
     manager, _metadata = await _moderation_manager(request, name)
@@ -1382,13 +1505,15 @@ async def delete_skill(request: Request, name: str, detach: Annotated[bool, Quer
 async def list_versions(request: Request, name: str) -> JSONResponse:
     """The current version first, then the archived ones newest first, each author named as people see them.
     The current version is listed because its save's note lives on the skill, not in the archive, and authors are
-    named here because the stored ``updatedBy`` is a graph key no screen can show (UIADOPT2-FU-1)."""
+    named here because the stored ``updatedBy`` is a graph key no screen can show (UIADOPT2-FU-1). Who only uses a
+    shared skill gets its current version alone: earlier ones may hold text its owner has since removed."""
     manager, ctx = await _build_manager(request)
+    store: GraphSkillStore = ctx["store"]
+    await _load_skill_metadata(manager, name)  # 404 for a skill the caller cannot see or one deleted
     try:
-        versions = await manager.list_versions(name)
+        versions = await manager.list_versions(name) if _edits(ctx, await store.sharing(name)) else []
     except RegistryError as e:
         raise _handle_registry_error(e) from e
-    store: GraphSkillStore = ctx["store"]
     entries: list[dict[str, Any]] = [
         {"version": v.version, "updatedBy": v.updated_by, "createdAt": v.created_at, "summary": v.summary, "current": False}
         for v in versions
@@ -1429,9 +1554,16 @@ async def _current_version_entry(manager: Any, store: GraphSkillStore, name: str
 
 @router.get("/{name}/versions/{version}", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
 async def get_version(request: Request, name: str, version: str) -> JSONResponse:
-    manager, _ctx = await _build_manager(request)
+    """A version of the skill. Who only uses a shared skill reads its current version alone; any other is
+    answered as one that does not exist."""
+    manager, ctx = await _build_manager(request)
+    await _load_skill_metadata(manager, name)  # 404 for a skill the caller cannot see or one deleted
     try:
-        skill = await manager.get_version(name, version)
+        if _edits(ctx, await ctx["store"].sharing(name)):
+            skill = await manager.get_version(name, version)
+        else:
+            current = await manager.get_skill(name)
+            skill = current if current is not None and current.metadata.version == version else None
     except RegistryError as e:
         raise _handle_registry_error(e) from e
     if skill is None:
@@ -1441,7 +1573,7 @@ async def get_version(request: Request, name: str, version: str) -> JSONResponse
 
 @router.post("/{name}/rollback", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
 async def rollback_skill(request: Request, name: str, payload: RollbackRequest) -> JSONResponse:
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
     try:
         metadata = await manager.rollback(name, payload.version)
@@ -1463,14 +1595,16 @@ async def get_resource(request: Request, name: str, path: str = Query(..., min_l
         content = await manager.load_resource(name, path)
     except RegistryError as e:
         raise _handle_registry_error(e) from e
+    # A download, never rendered, text or not: the browser must not guess the type of what a skill author
+    # uploaded, open an `.html` or `.svg` file inline, or keep a copy of a private file in a shared cache.
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": _attachment(path.rsplit("/", 1)[-1]),
+        "Cache-Control": "private, no-store",
+    }
     if isinstance(content, bytes):
-        # A download, never rendered: the browser must not guess the type of what a skill author uploaded.
-        return Response(
-            content=content,
-            media_type="application/octet-stream",
-            headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": _attachment(path.rsplit("/", 1)[-1])},
-        )
-    return PlainTextResponse(content=content)
+        return Response(content=content, media_type="application/octet-stream", headers=headers)
+    return PlainTextResponse(content=content, headers=headers)
 
 
 def _attachment(filename: str) -> str:
@@ -1500,19 +1634,21 @@ async def _write_resource(manager: SkillManager, name: str, path: str, content: 
 
 @router.put("/{name}/resource", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
 async def write_resource(request: Request, name: str, payload: ResourceWriteRequest) -> JSONResponse:
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
     # Text, but a file of a binary kind (a `.pdf` written as text) still goes past the binary policy.
-    await _write_resource(manager, name, payload.path, await _admitted(payload.path, payload.content.encode("utf-8")))
+    checked = await _admitted(payload.path, payload.content.encode("utf-8"))
+    await _write_resource(manager, name, payload.path, checked.content)
     return JSONResponse(status_code=200, content={"status": "success"})
 
 
-async def _admitted(path: str, data: bytes) -> str | bytes:
-    """`admitted_content`, or 415. The check may read the whole file (an Office file's parts): off the event loop."""
-    content = await asyncio.to_thread(admitted_content, path, data)
-    if content is None:
-        raise HTTPException(status_code=415, detail=_NOT_ADMITTED)
-    return content
+async def _admitted(path: str, data: bytes) -> CheckedFile:
+    """`check_file`, or a 415 that names the file and says why (``detail.path``). The check may read the whole file
+    (an Office file's parts): off the event loop."""
+    checked = await asyncio.to_thread(check_file, path, data)
+    if checked.content is None:
+        raise _file_refusal(415, checked.refusal, path)
+    return checked
 
 
 @router.put("/{name}/resource/file", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
@@ -1521,19 +1657,21 @@ async def upload_resource(
 ) -> JSONResponse:
     """Adds or replaces a file from an upload. A UTF-8 file is stored as text; any other file only when the
     edition admits it (`binary_resources.py`)."""
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
     # One byte past the cap is enough to refuse: an upload is never read whole before it is bounded.
     data = await file.read(MAX_RESOURCE_FILE_BYTES + 1)
     if len(data) > MAX_RESOURCE_FILE_BYTES:
-        raise HTTPException(status_code=413, detail=f"A skill file is at most {MAX_RESOURCE_FILE_BYTES // (1 << 20)} MB.")
-    await _write_resource(manager, name, path, await _admitted(path, data))
-    return JSONResponse(status_code=200, content={"status": "success"})
+        raise _file_refusal(413, too_large(path, _upload_size(file, data), MAX_RESOURCE_FILE_BYTES), path)
+    checked = await _admitted(path, data)
+    await _write_resource(manager, name, path, checked.content)
+    # The warning the file is stored with (a macro, an external link, ...), or null.
+    return JSONResponse(status_code=200, content={"status": "success", "warning": checked.warning or None})
 
 
 @router.delete("/{name}/resource", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
 async def remove_resource(request: Request, name: str, path: str = Query(..., min_length=1)) -> JSONResponse:
-    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
     try:
         ok = await manager.remove_resource(name, path)
@@ -1602,7 +1740,6 @@ async def _learners_manager(ctx: dict[str, Any], learner_key: str) -> SkillManag
     return await build_management_skill_manager(
         graph, org_id, learner_key, ctx["retrieval_service"],
         visibility=SkillVisibility.of([learner_key], teams=teams),
-        rights=SharedSkillRights(owned_teams=frozenset(t for t, role in teams.items() if role == "OWNER")),
     )
 
 
@@ -1659,6 +1796,9 @@ class ImportSaveParams(BaseModel):
     name: str | None = None
     category: str | None = None
     subcategory: str | None = None
+    # Import without the files the preview listed as refused. Without it, a source with any refused file is not
+    # imported at all (422): never half of a package the user did not agree to.
+    accept_refusals: bool = Field(False, alias="acceptRefusals")
 
 
 def _preview_response(preview: ImportPreview) -> JSONResponse:
@@ -1679,6 +1819,12 @@ async def _save_preview(request: Request, preview: ImportPreview, params: Import
         raise HTTPException(
             status_code=409, detail="The skill changed since it was previewed. Preview it again before saving.",
         )
+    if preview.refused and not params.accept_refusals:
+        raise HTTPException(status_code=422, detail={
+            "message": f"{len(preview.refused)} file(s) can't be imported, so nothing was imported: "
+            + "; ".join(preview.refused.values()),
+            "refused": [{"path": p, "reason": r} for p, r in preview.refused.items()],
+        })
     return await _persist_import(
         request, preview.content, preview.resources, params.name, params.category, params.subcategory, None,
     )
@@ -1802,7 +1948,7 @@ async def finalize_import(request: Request, payload: FinalizeImportRequest) -> J
     by design (DRY): the preview step already normalized npm/URL/upload
     into the same `content`/`resources` shape. Text files only; the `save`
     routes store binary files too."""
-    resources = {path: await _admitted(path, text.encode("utf-8")) for path, text in payload.resources.items()}
+    resources = {path: (await _admitted(path, text.encode("utf-8"))).content for path, text in payload.resources.items()}
     return await _persist_import(
         request, payload.content, resources, payload.name, payload.category, payload.subcategory,
         payload.attestation,

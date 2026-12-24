@@ -59,10 +59,18 @@ PINNED = {
     # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
+    18: "39144a9eaf9e40a7a75552f04e2e87b6e6c14b43d883a41f04d96c51c2103892",  # + indexedRevisionId
+    19: "a6c87411d3dff446d9242e08ded83bd9a901b2630f886a0f1ff5f3cc470c92f7",  # + BOX PERSONAL connectorName
+    20: "c6021e827436e545fd725c7d46f62eb66cc38f491ae5ff1a1651f20d60c8d795",  # + sourceVersionTimestamp, sourceVersionRevisionId, sourceVersionPendingAt, statedDocumentTimestamp, statedDocumentDateBy, statedDocumentDateVia
+    # Builds of the artifact-repair change stamped 20 for their own rule (19 + pendingVersionRunId:
+    # 87b9478ccd12d6be1281515a67cee1ed928b5c4934956737e64d50668954d975), which collides with main's 20 above and is recorded
+    # here only; 21 is above both.
+    21: "0107e0c89bf8ed7945c3b45f7f95a26e8a464b98b052d071940366c6756eae99",  # + pendingVersionRunId
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
+    2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -76,6 +84,17 @@ APPS_PINNED = {
     6: "135532f980ebbb86e7298eca7d23c0104be023edc7702c251084bc155bce6575",  # + entityFacetsState, Phase, AfterKey, Errors, Exhausted
     # Builds with the property sweep stamped 6 for their own rule (5 + propSweepEpoch, propSweep); 7 is above both.
     7: "f126a589f37741f194a8c265c4a163d255d2eb2107cda444064cda2276e94c7e",  # 6 + propSweepEpoch, propSweep
+    8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
+    9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
+    10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
+    11: "eb8613495d79a9dae4c0cced61e444bb2eb12527d65373bccfb7686b75d4c771",  # + failedSyncsInARow
+    12: "239de0ad84910230520c8d70c4db0238f1a7c9a297ee513923232ee8a8a1a16c",  # + syncRunPod, syncStopRequestedFor
+    13: "01c5ea72ff86ef69762f89c0e09fb732dd75227b37bb46347c7987fd0d24804f",  # + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled
+    # Builds of the records-when-off change stamped 12 and 13 for their own rules, without the fields of main's 12 and 13. Their 12
+    # (75159e118d8f0b577f69f34e6693d0bbde9e6b75d72aa8dca5dc05076d3bb6a8: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt)
+    # and 13 (c665d55a2a604692354bdca08452c16356f1d01a0d51d5c28da1c1d0360f383d: + handedOffSeq) collide with those above and are
+    # recorded here only; 14 is above both.
+    14: "83c2dc2d988acd7b13fe3d5a29e4f106bc8e32c01102f6274932ef924f9c6f53",  # + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq
 }
 
 
@@ -137,10 +156,14 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
 AGENT_SKILLS_PINNED = {
     1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
     2: "945c86593ec79c4cb170a7d4689636d8365e5664ecaf2bceaa15954f8622fe7d",  # skill files in blob storage
+    3: "471c6137d2e3c0964d0a0d3311a55d761f0e3764c52d64c4b9c88f0e8f2e1980",  # the approval stamp of a learned skill
+    4: "90aad74e53817536134ce8976d85ef72eb1fcc1a3810e6157f859be4f58f04ed",  # skill shares with roles; a warning stored with each skill file
 }
 AGENT_SKILL_VERSIONS_PINNED = {
     1: "ecbf10133e2fe13a820ba339a4af05566488938044dbe0a91b531d56539988b9",
     2: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # skill files in blob storage
+    3: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # unchanged rule; the generation moves with the skills rule
+    4: "bf16ebf115d2193cfe053edf17b6cf8480469dfcec2def6cfaeb5fd1029e43f4",  # the shares a deleted skill had; a warning stored with each skill file
 }
 
 
@@ -234,8 +257,26 @@ _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"
 _SYNTHETIC_TABLES = {"records": {1: _H1, 2: _H2}, "apps": {1: _H3}}
 
 
+# A build whose rules extend these keeps its own generations in this optional file, in the ledger's format: they join the
+# pins above and count as ledger lines. Absent here.
+EXTRA_LEDGER = LEDGER.with_name("schema_pins_extra.ledger")
+
+
+def _with_extra_pins(tables: dict[str, dict[int, str]], ledger: Ledger, extra_text: str) -> Ledger:
+    """Adds the extra file's pins to ``tables`` in place; returns the ledger with its lines."""
+    extra = _read_ledger(extra_text)
+    taken = sorted(k for k in extra if k in ledger)
+    assert not taken, f"extra pins {taken} are also in the shared ledger: take numbers of their own"
+    for (table, generation), digest in extra.items():
+        tables[table][generation] = digest
+    return {**ledger, **extra}
+
+
+_LEDGER_WITH_EXTRA = _with_extra_pins(_TABLES, _read_ledger(LEDGER.read_text()), EXTRA_LEDGER.read_text() if EXTRA_LEDGER.is_file() else "")
+
+
 def test_the_pins_only_ever_append_to_the_ledger() -> None:
-    assert _pin_problems(_read_ledger(LEDGER.read_text()), _TABLES) == []
+    assert _pin_problems(_LEDGER_WITH_EXTRA, _TABLES) == []
 
 
 def test_a_synthetic_ledger_agrees_with_its_pins() -> None:
@@ -360,6 +401,40 @@ def test_ci_accepts_a_base_without_a_ledger(tmp_path: Path) -> None:
     assert _check(repo).returncode == 0
 
 
+_EXTRA_REL = "backend/python/tests/unit/schema/schema_pins_extra.ledger"
+
+
+def _check_default(repo: Path) -> subprocess.CompletedProcess[str]:
+    """The check as CI calls it: the base ref only, so it reads the shared ledger and the optional extra one beside it."""
+    return _run(repo, sys.executable, "-I", str(_SCRIPT), "main", check=False)
+
+
+def test_ci_rejects_a_changed_line_of_the_extra_ledger(tmp_path: Path) -> None:
+    """Pins kept in the optional extra ledger are shipped too: a rewritten line there fails like one in the shared ledger."""
+    repo = _repo_with_ledger(tmp_path)
+    (repo / _EXTRA_REL).write_text(f"records 101 {_H1}\n")
+    _run(repo, "git", "add", "-A")
+    _run(repo, "git", "commit", "-qm", "an extra pin")
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    assert _check_default(repo).returncode == 0
+    (repo / _EXTRA_REL).write_text(f"records 101 {_H2}\n")
+    _run(repo, "git", "commit", "-qam", "rewrite it")
+    result = _check_default(repo)
+    assert result.returncode == 1
+    assert f"records 101 {_H1}" in result.stderr
+    _run(repo, "git", "rm", "-q", _EXTRA_REL)
+    _run(repo, "git", "commit", "-qm", "drop it")
+    assert _check_default(repo).returncode == 1
+
+
+def test_ci_accepts_a_tree_without_an_extra_ledger(tmp_path: Path) -> None:
+    repo = _repo_with_ledger(tmp_path)
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    (repo / _REL).write_text(f"records 1 {_H1}\nrecords 2 {_H2}\n")
+    _run(repo, "git", "commit", "-qam", "append")
+    assert _check_default(repo).returncode == 0
+
+
 def test_ci_rejects_a_changed_base_line(tmp_path: Path) -> None:
     repo = _repo_with_ledger(tmp_path)
     _run(repo, "git", "checkout", "-q", "-b", "pr")
@@ -419,3 +494,75 @@ def test_a_gap_in_the_pinned_generations_is_seen() -> None:
     """The negative control: pins that skip a number (a change that took 17 when 16 was next) do not satisfy the rule above."""
     gapped = {g: h for g, h in PINNED.items() if g != 14}
     assert sorted(gapped) != list(range(min(gapped), RECORD_SCHEMA_GENERATION + 1))
+
+
+def test_the_agent_skills_rule_accepts_the_approval_stamp_the_store_writes() -> None:
+    """`GraphSkillStore.create_skill(approved_by=...)` stamps `approvedBy` and `approvedAtTimestamp`; the strict rule must
+    allow them or approving a learned skill fails on ArangoDB and on the validated Neo4j path."""
+    props = agent_skills_schema["rule"]["properties"]
+    assert props["approvedBy"] == {"type": "string"}
+    assert props["approvedAtTimestamp"] == {"type": "number"}
+
+
+_VERSION_TIME_KEYS = {
+    "sourceVersionTimestamp": 1_780_000_000_000,
+    "sourceVersionRevisionId": "rev-2",
+    "sourceVersionPendingAt": 1_780_000_000_000,
+    "statedDocumentTimestamp": 1_779_926_400_000,
+    "statedDocumentDateBy": "user-1",
+    "statedDocumentDateVia": "user",
+}
+
+
+def _minimal_record(**extra: object) -> dict:
+    return {
+        "recordName": "a.pdf", "externalRecordId": "e1", "recordType": "FILE", "origin": "CONNECTOR",
+        "createdAtTimestamp": 1, "connectorId": "c1", **extra,
+    }
+
+
+def test_the_version_time_and_stated_date_keys_are_in_generation_18() -> None:
+    import jsonschema
+
+    assert RECORD_SCHEMA_GENERATION >= 18
+    jsonschema.validate(_minimal_record(**_VERSION_TIME_KEYS), record_schema["rule"])
+    # Null is how a write removes a stale pair or marker.
+    jsonschema.validate(_minimal_record(**dict.fromkeys(_VERSION_TIME_KEYS)), record_schema["rule"])
+    jsonschema.validate(_minimal_record(statedDocumentDateVia="app"), record_schema["rule"])
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("sourceVersionTimestamp", "2026-05-28"),
+        ("sourceVersionRevisionId", 7),
+        ("sourceVersionPendingAt", "soon"),
+        ("statedDocumentTimestamp", "2026-05-28"),   # never an ISO string: every stored time is epoch ms
+        ("statedDocumentTimestamp", "28/05/2026"),
+        ("statedDocumentTimestamp", 1_779_926_400_001),   # not 00:00 UTC of a day
+        ("statedDocumentDateBy", 3),
+        ("statedDocumentDateVia", "someone"),
+    ],
+)
+def test_the_new_keys_refuse_wrong_types(key: str, value: object) -> None:
+    import jsonschema
+
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(_minimal_record(**{key: value}), record_schema["rule"])
+
+
+def test_extra_pins_join_the_tables_and_the_ledger() -> None:
+    """A build whose rules extend these keeps its own generations in `schema_pins_extra.ledger` (absent here): they join
+    the pins and count as ledger lines, and they may not take a number the shared ledger already has."""
+    tables = {"records": {1: _H1}, "apps": {}}
+    ledger = _with_extra_pins(tables, _read_ledger(f"records 1 {_H1}\n"), f"records 101 {_H2}\napps 101 {_H3}\n")
+    assert tables == {"records": {1: _H1, 101: _H2}, "apps": {101: _H3}}
+    assert _pin_problems(ledger, tables) == []
+    with pytest.raises(AssertionError, match="also in the shared ledger"):
+        _with_extra_pins({"records": {1: _H1}}, _read_ledger(f"records 1 {_H1}\n"), f"records 1 {_H2}\n")
+
+
+def test_no_extra_pins_change_nothing() -> None:
+    tables = {"records": {1: _H1}}
+    assert _with_extra_pins(tables, _read_ledger(f"records 1 {_H1}\n"), "") == {("records", 1): _H1}
+    assert tables == {"records": {1: _H1}}

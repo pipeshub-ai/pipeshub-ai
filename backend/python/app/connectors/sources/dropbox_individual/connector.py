@@ -26,6 +26,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     oauth_app_not_linked_error,
@@ -114,6 +115,8 @@ from app.sources.client.dropbox.dropbox_ import (
 )
 from app.sources.client.dropbox.endpoint import dropbox_api_base_url
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
+from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 
 
@@ -786,10 +789,10 @@ class DropboxIndividualConnector(BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -797,10 +800,10 @@ class DropboxIndividualConnector(BaseConnector):
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 
@@ -855,7 +858,7 @@ class DropboxIndividualConnector(BaseConnector):
                 if is_auth_error(result.error):
                     self._health.auth_failed(result.error)
                     return
-                self.logger.error(f"Dropbox List Folder failed: {error_kind(result.error)}")
+                self.logger.warning(f"Dropbox List Folder failed: {error_kind(result.error)}")
                 self._health.skipped(f"listing of Dropbox account {user_id}", error_kind(result.error))
                 return
 
@@ -935,7 +938,8 @@ class DropboxIndividualConnector(BaseConnector):
         try:
             await self._sync_steps()
         except Exception as ex:
-            log_unexpected(self.logger, f"❌ Error in Dropbox Individual connector run: {type(ex).__name__}", ex)
+            # sync_run.end is the one line; its text can quote a member's email, so it is left out there too.
+            error_class.mark_error(ex, hide_text=True)
             if is_auth_error(ex):
                 self._health.auth_failed(ex)
             else:
@@ -991,8 +995,10 @@ class DropboxIndividualConnector(BaseConnector):
 
         The account's email may be another PipesHub user's (someone connects a Dropbox account under a colleague's
         address). Saving it as the connector's user would give that colleague the whole account, so it is saved
-        only when it is the creator's own; the creator is always linked, and any other user an earlier version
-        linked through the account's email is unlinked.
+        only when it is the creator's own. For the same reason it is not registered as the connector's source
+        account (``register_authenticated_source_user``), which gives an existing user with that address a relation
+        to the app; the records inherit the app, so the creator needs neither. A link an earlier version made that
+        way, and any other user it linked, are removed. With no creator email nobody keeps a relation.
         """
         await self._load_creator_email()
         creator = (self.creator_email or "").lower()
@@ -1000,13 +1006,8 @@ class DropboxIndividualConnector(BaseConnector):
         if creator and account_email == creator:
             await self.data_entities_processor.on_new_app_users([self._get_current_user_as_app_user(account_data)])
         await self.ensure_creator_user_app_relation()
-        await self.register_authenticated_source_user(account_data.email, account_data.account_id)
-        if creator:
-            stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
-            others = [u for u in stored if (u.email or "").lower() != creator]
-            if others:
-                self.logger.info(f"Unlinking {len(others)} user(s) who are not this personal connector's creator")
-                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, others)
+        await self.data_entities_processor.unlink_authenticator(self.connector_id)
+        await self.withdraw_app_users_except_creator()
 
     async def _create_personal_record_group(self, user_id: str, user_email: str, display_name: str) -> RecordGroup:
         """
@@ -1080,6 +1081,7 @@ class DropboxIndividualConnector(BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
@@ -1113,10 +1115,10 @@ class DropboxIndividualConnector(BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Dropbox Individual records")
+            self.logger.debug(f"Starting reindex for {len(records)} Dropbox Individual records")
 
             # Ensure Dropbox client is initialized
             if not self.data_source:
@@ -1142,7 +1144,7 @@ class DropboxIndividualConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {type(e).__name__}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
                     continue
 
             # Update DB only for records that changed at source
@@ -1157,12 +1159,12 @@ class DropboxIndividualConnector(BaseConnector):
                     if not done:
                         self.logger.warning(f"Paths below {new_path} could not all be rewritten; a full sync "
                                             "writes them again")
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non-updated records")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during Dropbox Individual reindex: {type(e).__name__}", e)
@@ -1202,7 +1204,7 @@ class DropboxIndividualConnector(BaseConnector):
 
             # Check if deleted
             if isinstance(entry, DeletedMetadata):
-                self.logger.info(f"Record {record.id} has been deleted at source")
+                self.logger.debug(f"Record {record.id} has been deleted at source")
                 return None
 
             # Unchanged content and place: only a re-index is wanted.
@@ -1222,7 +1224,7 @@ class DropboxIndividualConnector(BaseConnector):
             if not record_update or record_update.is_deleted:
                 return None
 
-            self.logger.info(f"Record {external_id} has changed at source. Updating.")
+            self.logger.debug(f"Record {external_id} has changed at source. Updating.")
             record_update.record.id = record.id
             return (record_update.record, record_update.new_permissions or [])
 

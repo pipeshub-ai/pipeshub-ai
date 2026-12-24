@@ -39,6 +39,7 @@ from app.services.graph_db.common.utils import (
 )
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
+from app.utils.error_class import error_text as _error_text
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
@@ -59,6 +60,7 @@ DEFAULT_POOL_LIMIT = 100
 # ArangoDB errorNum values a caller may treat as "another writer won" rather than as an outage.
 ARANGO_CONFLICT = 1200
 ARANGO_UNIQUE_CONSTRAINT_VIOLATED = 1210
+ARANGO_DATABASE_NOT_FOUND = 1228
 
 
 class ArangoQueryError(Exception):
@@ -285,6 +287,17 @@ async def _send_until_landed(
     return answers
 
 
+
+def _same_schema(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """The live validation schema of a collection holds what ``wanted`` says: the rule, the level (strict when unstated)
+    and the message (empty when unstated); the server adds the schema's ``type`` itself."""
+    if not live:
+        return False
+    # Compared as JSON text: Python equality would call True and 1 (or 1.0) the same, and an enum change would be skipped.
+    norm = lambda s: json.dumps([s.get("rule"), s.get("level") or "strict", s.get("message") or ""], sort_keys=True, separators=(",", ":"))  # noqa: E731
+    return norm(live) == norm(wanted)
+
+
 class ArangoHTTPClient:
     """Fully async HTTP client for ArangoDB REST API
 
@@ -382,11 +395,18 @@ class ArangoHTTPClient:
         try:
             session = await self._get_session()
 
-            # Test connection
-            async with session.get(f"{self.base_url}/_api/version") as resp:
+            # Asked through the application's database, not _system: a login of its own has no access to _system.
+            # 404: the server answered as an administrator and the database is not created yet (the provider creates it).
+            async with session.get(f"{self.base_url}/_db/{self.database}/_api/version") as resp:
                 if resp.status == HttpStatusCode.OK.value:
                     version_info = await resp.json()
                     self.logger.info(f"Connected to ArangoDB {version_info.get('version')}")
+                    return True
+                # Only ArangoDB's own "database not found" body counts: a proxy's empty or HTML 404 is no server.
+                if resp.status == HttpStatusCode.NOT_FOUND.value and ArangoQueryError(
+                    "Connect", resp.status, await resp.text()
+                ).error_num == ARANGO_DATABASE_NOT_FOUND:
+                    self.logger.info("Connected to ArangoDB; database '%s' does not exist yet", self.database)
                     return True
                 else:
                     self.logger.error(f"Connection test failed: {resp.status}")
@@ -411,7 +431,7 @@ class ArangoHTTPClient:
                         future = asyncio.run_coroutine_threadsafe(session.close(), loop)
                         await asyncio.wait_for(asyncio.wrap_future(future), timeout=5)
                 except Exception as error:
-                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", error)
+                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", _error_text(error))
             self.logger.info("Disconnected from ArangoDB")
 
     # ==================== Error Checking Helpers ====================
@@ -452,15 +472,14 @@ class ArangoHTTPClient:
     # ==================== Database Management ====================
 
     async def database_exists(self, db_name: str) -> bool:
-        """Check if database exists"""
-        url = f"{self.base_url}/_api/database"
+        """Whether the database exists and this login may use it (``GET /_db/{name}/_api/database/current``).
+
+        Listing every database needs access to _system, which the application's own login does not have."""
+        url = f"{self.base_url}/_db/{db_name}/_api/database/current"
         session = await self._get_session()
 
         async with session.get(url) as resp:
-            if resp.status == HttpStatusCode.OK.value:
-                result = await resp.json()
-                return db_name in result.get("result", [])
-            return False
+            return resp.status == HttpStatusCode.OK.value
 
     async def create_database(self, db_name: str) -> bool:
         """Create database"""
@@ -605,7 +624,7 @@ class ArangoHTTPClient:
                 else:
                     self.logger.warning("could not abort transaction %s: %s", txn_id, await resp.text())
         except Exception as exc:  # the caller gets RecordSchemaNarrowError; its owner's clean-up sends the abort again
-            self.logger.warning("could not abort transaction %s: %s", txn_id, exc)
+            self.logger.warning("could not abort transaction %s: %s", txn_id, _error_text(exc))
 
     def _widen_records_schema_in_background(self) -> None:
         """Widen the schema in a task of its own, never inside the transaction that was refused."""
@@ -615,10 +634,10 @@ class ArangoHTTPClient:
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
     async def physical_memory_bytes(self) -> int | None:
-        """The server's memory as it reports it (``GET /_admin/statistics``, ``server.physicalMemory``; it honours
+        """The server's memory as it reports it (``GET /_db/{database}/_admin/statistics``, ``server.physicalMemory``; it honours
         ``ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY``); None when the server does not say."""
         session = await self._get_session()
-        async with session.get(f"{self.base_url}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+        async with session.get(f"{self.base_url}/_db/{self.database}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
             if resp.status != HttpStatusCode.OK.value:
                 # e.g. 403 for a user that may not read the statistics: the caller falls back to its fixed chunk; say so once per call.
                 self.logger.warning("graph.provider.step_failed op=physical_memory_bytes http_status=%s", resp.status)
@@ -1536,9 +1555,33 @@ class ArangoHTTPClient:
             "schema": schema
         }
 
+        # A properties change takes the collection's exclusive lock, which queues every new transaction that declares the
+        # collection until the open ones end. A start that finds the rule already in place must not send it again.
+        # ``timeout`` bounds the read and the write together: a caller may hold a lease only that long, so a write that
+        # would start after it is not sent.
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        try:
+            if _same_schema(await asyncio.wait_for(self.get_collection_schema(name), timeout), schema):
+                self.logger.info(f"Schema for '{name}' is already in place, not rewritten")
+                return True
+        except TimeoutError:
+            if deadline is not None:
+                self.logger.warning("db.schema.read_timed_out", extra={"collection": name, "timeout_s": timeout})
+                return False
+            # no caller deadline: a read the session timed out is unreadable now, as below
+        except Exception:
+            pass  # unreadable now: write it, as before
+
+        request_timeout = aiohttp.helpers.sentinel
+        if deadline is not None:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                self.logger.warning("db.schema.no_time_left", extra={"collection": name, "timeout_s": timeout})
+                return False
+            request_timeout = aiohttp.ClientTimeout(total=remaining)
         try:
             session = await self._get_session()
-            request_timeout = aiohttp.ClientTimeout(total=timeout) if timeout is not None else aiohttp.helpers.sentinel
             async with session.put(url, json=payload, timeout=request_timeout) as resp:
                 if resp.status == HttpStatusCode.OK.value:
                     self.logger.info(f"Schema updated for collection '{name}'")

@@ -3,10 +3,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
-import { RelatedRecords } from '@/app/(main)/graph/components/related-records';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { FilePreviewTabs } from './file-preview-tabs';
 import { FilePreviewRenderer } from './renderers/file-preview-renderer';
@@ -16,7 +14,7 @@ import { CitationsPanel } from './citations-panel';
 import { VersionSwitcher } from './version-switcher';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, getTabsForSource, isNonFileRecord, tabAfterTabsChange, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { downloadPreviewFile, formatFileSize, getTabsForSource, isNonFileRecord, tabAfterTabsChange, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
 import { useOrgHref } from '@/lib/navigation';
 import { PDF_ZOOM_MAX, PDF_ZOOM_MIN } from './types';
@@ -29,6 +27,7 @@ import {
   PREVIEW_TOOLBAR_PAGE,
   PREVIEW_TOOLBAR_VALUE,
 } from './preview-toolbar-styles';
+import { PreviewLoader } from './preview-loader';
 
 /**
  * Props for FilePreviewInlinePanel.
@@ -80,7 +79,6 @@ export function FilePreviewInlinePanel({
   showDownload,
   onDownload,
   onChat,
-  relatedRecordId,
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
@@ -114,6 +112,9 @@ export function FilePreviewInlinePanel({
     () => getTabsForSource(source, { hideFileDetails, showRecordDetails }),
     [source, hideFileDetails, showRecordDetails],
   );
+  const singleTab = tabs.filter((tab) => tab.visible).length <= 1;
+  const fileType = (resolvePreviewIconExtension(recordDetails, file.sourceType ?? file.type, undefined) || file.name.split('.').pop() || '').toUpperCase();
+  const fileFacts = [fileType, file.size ? formatFileSize(file.size) : ''].filter(Boolean).join(' · ');
 
   const paginationVisibility = shouldShowPagination(
     file.type,
@@ -214,18 +215,26 @@ export function FilePreviewInlinePanel({
             size={ICON_SIZES.FILE_ICON_LARGE}
             fallbackIcon="description"
           />
-          <Text
-            size="2"
-            weight="medium"
-            style={{
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              color: 'var(--slate-12)',
-            }}
-          >
-            {file.name}
-          </Text>
+          <Flex direction="column" style={{ minWidth: 0 }}>
+            <Text
+              size="2"
+              weight="medium"
+              style={{
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                color: 'var(--slate-12)',
+              }}
+            >
+              {file.name}
+            </Text>
+            {/* With no Details tab to hold them, the type and size sit under the name. */}
+            {singleTab && fileFacts && (
+              <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                {fileFacts}
+              </Text>
+            )}
+          </Flex>
           {linkedWebUrl && (
             <a
               href={linkedWebUrl}
@@ -298,13 +307,8 @@ export function FilePreviewInlinePanel({
         </Flex>
       </Flex>
 
-      {relatedRecordId ? (
-        <Box px="4" pt="3">
-          <RelatedRecords recordId={relatedRecordId} />
-        </Box>
-      ) : null}
-
-      {/* ── Tabs ── */}
+      {/* ── Tabs: none for a lone Preview ── */}
+      {!singleTab && (
       <Box
         style={{
           flexShrink: 0,
@@ -317,6 +321,7 @@ export function FilePreviewInlinePanel({
       >
         <FilePreviewTabs tabs={tabs} activeTab={activeTab} onTabChange={handleTabChange} />
       </Box>
+      )}
 
       {/* ── Content area (tab body + optional citations column) ──
           `position: relative` so the left-edge resize handle can use absolute positioning.
@@ -361,18 +366,10 @@ export function FilePreviewInlinePanel({
                 overflow: 'auto',
                 boxSizing: 'border-box',
               }}
-              className="file-preview-scroll-area"
+              className="file-preview-scroll-area keep-scrollbar"
             >
               {isLoading ? (
-                <Flex
-                  align="center"
-                  justify="center"
-                  direction="column"
-                  gap="3"
-                  style={{ height: '100%' }}
-                >
-                  <LottieLoader variant="loader" size={40} showLabel />
-                </Flex>
+                <PreviewLoader />
               ) : hasError && activeTab === 'preview' ? (
                 <Flex
                   direction="column"
@@ -392,6 +389,7 @@ export function FilePreviewInlinePanel({
                   fileName={file.name}
                   fileType={file.type}
                   fileBlob={file.blob}
+                  rangeSource={file.rangeSource}
                   webUrl={linkedWebUrl}
                   previewRenderable={file.previewRenderable}
                   pagination={paginationControls}

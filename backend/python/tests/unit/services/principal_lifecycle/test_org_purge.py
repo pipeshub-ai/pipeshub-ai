@@ -19,6 +19,7 @@ from app.services.principal_lifecycle.purge_results import (
     org_result_key,
     write_org,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -98,6 +99,7 @@ class Graph:
         return self.nodes_left
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class Config:
     def __init__(self, keys: dict | None = None) -> None:
         self.keys = dict(keys or {})
@@ -548,10 +550,6 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/agentHarness/credentials/o1abc/users/u1/anthropic": {},
         "/services/agentHarness/credentials/o2abc/users/u2/anthropic": {},
         "/services/agentHarness/credentialKeys": {},
-        "/services/platform/sessionEnded/o1abc/u1": {"at": 1, "type": "LOGOUT"},
-        "/services/platform/sessionEnded/o1abc/_org": {"at": 1, "type": "ORG REMOVED"},
-        "/services/platform/sessionEnded/o2abc/u2": {"at": 1, "type": "LOGOUT"},
-        "/services/platform/sessionEnded/o1abcd/_org": {"at": 1, "type": "ORG REMOVED"},
     }
     config = Config(keys)
     deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
@@ -560,26 +558,39 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/agentHarness/credentialKeys",
         "/services/agentHarness/credentials/o2abc/users/u2/anthropic",
         "/services/demoData/o2abc/workspace",
-        "/services/platform/sessionEnded/o1abcd/_org",
-        "/services/platform/sessionEnded/o2abc/u2",
         "/services/storageMigration/flatToHierarchical/o2abc",
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_session_ended_record_the_store_fails_to_delete_fails_the_pass(tmp_path) -> None:
-    key = "/services/platform/sessionEnded/o1abc/u1"
+async def test_the_session_end_records_are_left_to_node_and_a_store_refusing_them_does_not_fail_the_pass(tmp_path) -> None:
+    # Node writes them and its org erase removes them; a store that refuses this service those keys (or any delete of
+    # them) must not stop the pass.
+    keys = {
+        "/services/platform/sessionEnded/o1abc/u1": {"at": 1, "type": "LOGOUT"},
+        "/services/platform/sessionEnded/o1abc/_org": {"at": 1, "type": "ORG REMOVED"},
+    }
+    touched: list[str] = []
 
-    class FailingDelete(Config):
+    class RefusingSessionEnds(Config):
+        async def list_keys_in_directory(self, directory) -> list[str]:
+            if directory.startswith("/services/platform/sessionEnded/"):
+                touched.append(directory)
+                raise PermissionError("not this service's keys")
+            return await super().list_keys_in_directory(directory)
+
         async def delete_config(self, k) -> bool:
-            # The real service answers False when the store fails, and keeps the key.
-            return False if k == key else await super().delete_config(k)
+            if k.startswith("/services/platform/sessionEnded/"):
+                touched.append(k)
+                return False
+            return await super().delete_config(k)
 
-    config = FailingDelete({key: {"at": 1}})
+    config = RefusingSessionEnds(keys)
     deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
     result = await purge_org(deps, "o1abc", dry_run=False)
-    assert result["state"] == "failed"
-    assert key in config.keys
+    assert result["state"] == "done"
+    assert touched == []
+    assert sorted(config.keys) == sorted(keys)
 
 
 # Keys named by an org that something other than ``delete_org_global_keys`` removes, with what.
@@ -590,6 +601,8 @@ _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/janitor/orgPurge/results/": "Node's org erase, once the org is erased",
     "/services/janitor/orgPurge/requested/": "Node's org erase, once the org is erased",
     "/services/janitor/userPurge/results/": "Node's user purge, which reads it",
+    # Read here only: Node writes the session ends and its org erase removes them.
+    "/services/platform/sessionEnded/": "Node's org erase",
     # Read here only: Node writes the bindings and erases them.
     "/services/controlPlane/bindings/": "Node",
     "/services/controlPlane/credentials/": "Node",
@@ -678,3 +691,25 @@ async def test_an_erase_removes_the_record_index_documents_and_is_done_only_when
         assert (result["state"], result["reason"], result["vector"]) == ("busy", "residual", late)
     else:
         assert result["state"] == "done" and store.docs["o1"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_orgs_version_time_lanes_go_before_its_connectors(tmp_path, monkeypatch) -> None:
+    """The demand lanes of the org's connectors (ids of records waiting for a version-time read) are dropped first, also
+    for connectors already being deleted and when the graph sweep takes the connectors; never the knowledge bases'."""
+    from app.services.principal_lifecycle import org_purge
+
+    apps = [{"_key": "c1", "type": "Drive"}, {"_key": "c2", "type": "Jira", "status": "DELETING"}, {"_key": "kb", "type": KB}]
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=apps)
+    deps, order = _deps(graph, tmp_path)
+
+    async def dropped(connector_ids: list[str]) -> bool:
+        order.append(f"lanes:{','.join(connector_ids)}")
+        return True
+
+    monkeypatch.setattr(org_purge, "drop_version_time_demand", dropped)
+    await purge_org(deps, "o1", dry_run=False)
+    assert order[:2] == ["lanes:c1,c2", "connector_delete"]
+    order.clear()
+    await purge_org(deps, "o1", dry_run=False, connectors_in_graph=True)
+    assert order[0] == "lanes:c1,c2"

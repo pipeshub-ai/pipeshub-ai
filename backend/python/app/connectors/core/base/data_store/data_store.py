@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -402,12 +402,6 @@ class BaseDataStore(ABC):
         """The ids of the users holding a grant on each of the connector's record groups with these external ids. A failed
         read raises."""
         raise NotImplementedError
-
-    async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
-        """Delete every user's own PERMISSION edges to this connector's nodes when the user is not linked to the connector
-        (no USER_APP_RELATION edge), checked in the same statement. Returns how many were deleted."""
-        raise NotImplementedError
-
     async def get_user_granted_records(self, connector_id: str, user_id: str) -> list[dict[str, Any]]:
         """The connector's records the user holds a direct USER grant on (``id``, ``externalRecordId``, ``recordType``)."""
         raise NotImplementedError
@@ -480,6 +474,11 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         pass
+
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        """Update an existing sync point only if every ``expected`` field still holds its value (``None`` matches a
+        missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
 
     @abstractmethod
     async def get_edges_from_node(
@@ -568,6 +567,14 @@ class BaseDataStore(ABC):
         ``to_collections`` with ``edges``, atomically; see
         ``IGraphDBProvider.replace_record_entity_relations``."""
         pass
+
+    async def replace_records_entity_relations(
+        self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        """``replace_record_entity_relations`` for each record; see ``IGraphDBProvider.replace_records_entity_relations``."""
+        for record_id, edges in edges_by_record.items():
+            await self.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
 
     @abstractmethod
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:

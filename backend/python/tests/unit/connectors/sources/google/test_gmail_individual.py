@@ -902,7 +902,7 @@ class TestIndividualDriveAttachmentFallback:
             "app.connectors.sources.google.gmail.individual.connector.GoogleClient.build_from_services",
             new_callable=AsyncMock,
             return_value=self._drive_refusing_metadata("insufficientFilePermissions"),
-        ), caplog.at_level(logging.INFO, logger="test_gmail_individual"):
+        ), caplog.at_level(logging.DEBUG, logger="test_gmail_individual"):
             result = await connector._process_gmail_attachment(
                 user_email="user@example.com", message_id="msg-1",
                 attachment_info=attachment_info, parent_mail_permissions=[],

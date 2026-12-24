@@ -143,6 +143,33 @@ describe('configuration_manager/validator/validators', () => {
     })
   })
 
+  describe('local storage mount name', () => {
+    const save = async (body: Record<string, unknown>) => {
+      const next = sinon.stub()
+      await ValidationMiddleware.validate(storageValidationSchema)({ params: {}, query: {}, body } as any, {} as any, next)
+      return next.firstCall.args[0] as { statusCode?: number; message?: string } | undefined
+    }
+
+    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', '', 'a\u0000b', 'a\u001fb', '.. .', '...', ' ', 'a.', 'a ', ' a', '.. ', 'a\u00a0', 'x'.repeat(256), 'é'.repeat(128)]) {
+      it(`refuses ${JSON.stringify(mountName)} with a 400 that says what a mount name may hold`, async () => {
+        const error = await save({ storageType: 'local', mountName })
+        expect(error?.statusCode).to.equal(400)
+        expect(error?.message).to.include('A mount name is one folder name of at most 255 bytes')
+      })
+    }
+
+    for (const mountName of ['PipesHub', 'Team Files', '.hidden', 'a.b', 'x'.repeat(255), 'é'.repeat(127) + 'a', undefined]) {
+      it(`accepts ${JSON.stringify(mountName)}`, async () => {
+        expect(await save({ storageType: 'local', mountName })).to.equal(undefined)
+      })
+    }
+
+    it('leaves S3 and Azure Blob saves alone', async () => {
+      expect(await save({ storageType: 's3', s3Region: 'us-east-1', s3BucketName: 'b' })).to.equal(undefined)
+      expect(await save({ storageType: 'azureBlob', azureBlobConnectionString: 'c', containerName: 'c' })).to.equal(undefined)
+    })
+  })
+
   describe('azureBlobConfigSchema', () => {
     it('should accept valid Azure config with individual params', () => {
       const data = {
@@ -619,6 +646,14 @@ describe('configuration_manager/validator/validators', () => {
     })
   })
 
+  it('update: a flag that was not sent is not filled in', () => {
+    const { body } = updateProviderRequestSchema.parse({
+      params: { modelType: 'llm', modelKey: 'k' },
+      body: { provider: 'openAI', configuration: { model: 'm' } },
+    })
+    expect(body).to.not.have.any.keys('isDefault', 'isMultimodal', 'isReasoning', 'contextLength')
+  })
+
   // Embedding models only: nothing is stored for another type that PipesHub does not act on.
   describe('rateLimit model type', () => {
     const limit = { requestsPerMinute: 5000 }
@@ -626,7 +661,7 @@ describe('configuration_manager/validator/validators', () => {
     const issuesOf = (result: { success: boolean; error?: { issues: { message: string; path: PropertyKey[] }[] } }) =>
       result.success ? [] : result.error!.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)
 
-    for (const type of ['llm', 'ocr']) {
+    for (const type of ['llm', 'tts']) {
       it(`add: refuses a non-null rateLimit on ${type}`, () => {
         const result = addProviderRequestSchema.safeParse({
           body: { modelType: type, provider: 'openAI', configuration: { model: 'm', rateLimit: limit } },
@@ -729,5 +764,21 @@ describe('configuration_manager/validator/validators', () => {
         `body.models.0.configuration.rateLimit.requestsPerMinute: rateLimit.requestsPerMinute must be a whole number from 1 to ${RATE_LIMIT_MAX}, or null for no limit.`,
       ])
     })
+  })
+
+  it('refuses a display name over 100 characters when adding, editing and adding several', () => {
+    const accepted = (length: number): boolean[] => {
+      const configuration = { model: 'm', modelFriendlyName: 'n'.repeat(length) }
+      const body = { modelType: 'llm', provider: 'openAI', configuration }
+      return [
+        addProviderRequestSchema.safeParse({ body }).success,
+        updateProviderRequestSchema.safeParse({ params: { modelType: 'llm', modelKey: 'k' }, body }).success,
+        batchAddModelsRequestSchema.safeParse({
+          body: { ...body, configuration: {}, models: [{ model: 'm', modelFriendlyName: configuration.modelFriendlyName }] },
+        }).success,
+      ]
+    }
+    expect(accepted(100)).to.deep.equal([true, true, true])
+    expect(accepted(101)).to.deep.equal([false, false, false])
   })
 })

@@ -39,7 +39,12 @@ from app.harness.citations import TELEMETRY_EVENT
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.grounding import GROUNDING_CARD_KEY
 from app.harness.labels import label_wire, own_work
-from app.harness.memories import RECALLED_EVENT, recalled_data
+from app.harness.memories import (
+    RECALLED_EVENT,
+    memory_unavailable_notice,
+    memory_unchecked_after_admission,
+    recalled_data,
+)
 from harness_core.contracts import validate_contract
 from harness_core.journal.types import NewEvent
 from harness_core.kernel.agent.tool_loop import (
@@ -160,9 +165,13 @@ class PipesHubPresenter:
         report_confidence: bool = True,
         max_turns: int | None = None,
         model: str | None = None,
+        history_pinned: bool = False,
+        memory_notice: bool = True,
     ) -> None:
         """``report_confidence``: the run's own confidence goes on the answer, as legacy's agent route
-        reports it; its ``/chat/stream`` does not (``run_chat_stream``), so a chat run passes False."""
+        reports it; its ``/chat/stream`` does not (``run_chat_stream``), so a chat run passes False.
+        ``history_pinned``: the run's model is given its host's earlier turns, so its label counts no import
+        (``own_work``). ``memory_notice``: the claim's Node accepts the worker's ``memory_unavailable`` notice."""
         from app.agents.agent_loop.tool_summarizer import PipesHubToolSummarizer
 
         self._report_confidence = report_confidence
@@ -171,6 +180,8 @@ class PipesHubPresenter:
         # What ``run_usage`` names (opt-in telemetry): the run's turn cap and model, as legacy's agent had them.
         self._max_turns = max_turns
         self._model = model
+        self._history_pinned = history_pinned
+        self._memory_notice = memory_notice
         self._context = context
         self._registry = registry
         self._summarizer = summarizer or PipesHubToolSummarizer()
@@ -254,6 +265,10 @@ class PipesHubPresenter:
         recalled = recalled_data(slots)
         if recalled is not None:
             events.append(self._event(RECALLED_EVENT, recalled))
+        # Memory that could not be checked once the run had started: the person is told, as Node tells them when it
+        # could not check it at admission.
+        if self._memory_notice and memory_unchecked_after_admission(slots):
+            events.append(memory_unavailable_notice())
         unavailable = slots.get(PRE_RUN_SLOT_PREFIX + UNAVAILABLE_STEP)
         for entry in unavailable if isinstance(unavailable, list) else []:
             if isinstance(entry, dict):
@@ -591,7 +606,7 @@ class PipesHubPresenter:
             if ending.answer is not None
             else (ending.texts[-1] if ending.texts else "")
         )
-        label, integrity = own_work(ending.events, run_id)
+        label, integrity = own_work(ending.events, run_id, history_pinned=self._history_pinned)
         clarifying = _clarification(ending)
         if clarifying is not None:
             intent, questions, card = clarifying

@@ -1,8 +1,14 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { readableRecordIds } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import {
+  historyForModel,
+  readableRecordIds,
+  redactMessagesFor,
+  redactSearchesFor,
+} from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { buildAIResponseMessage } from '../../../../src/modules/enterprise_search/utils/utils'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import {
   runWithRequestContext,
@@ -45,10 +51,10 @@ const asCaller = <T>(limit: unknown, fn: () => Promise<T>): Promise<T> =>
   })
 
 describe("a read held to its token's knowledge limit", () => {
-  beforeEach(() => accessCheckBreaker.reset())
+  beforeEach(() => accessCheckBreakers.reset())
   afterEach(() => {
     sinon.restore()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
   })
 
   it('sends the limit with the access request of the caller’s own read', async () => {
@@ -85,5 +91,71 @@ describe("a read held to its token's knowledge limit", () => {
     await asCaller({}, () => readableRecordIds(appConfig, CAROL, ['r']))
 
     expect(bodiesOf(execute)[0]).to.deep.equal({ recordIds: ['r'], webUrls: [], knowledgeLimit: { apps: [], recordGroups: [], records: [] } })
+  })
+})
+
+describe("what a token limited to some knowledge reads of its owner's past", () => {
+  const readable = (...ids: string[]) =>
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+      const body = typeof this.body === 'string' ? JSON.parse(this.body) : this.body
+      return {
+        statusCode: 200,
+        data: { accessible: body.recordIds.filter((id: string) => ids.includes(id)), accessibleUrls: [], unmatchedUrls: [], names: {}, deleted: [] },
+      } as any
+    })
+  const question = { messageType: 'user_query', content: 'What is the code word?' }
+  const answer = (extra: object = {}) => ({ messageType: 'bot_response', content: 'HERON', citations: [], ...extra })
+  const read = async (extra: object, limit: unknown = LIMIT) =>
+    (await asCaller(limit, () => redactMessagesFor(appConfig, CAROL, [question, answer(extra)] as any[], () => CAROL.userId)))[1] as any
+
+  beforeEach(() => accessCheckBreakers.reset())
+  afterEach(() => {
+    sinon.restore()
+    accessCheckBreakers.reset()
+  })
+
+  it('hides an answer that names no source, from the reader and from the model', async () => {
+    readable('q')
+    const hidden = await read({})
+    expect(hidden.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(hidden.content).to.not.include('HERON')
+
+    const [, told] = await asCaller(LIMIT, () => historyForModel(appConfig, CAROL, [question, answer()] as any[]))
+    expect((told as any).content).to.equal('')
+  })
+
+  it('judges an answer by all its run read, not only by what it cited', async () => {
+    readable('q')
+    expect((await read({ sourcesRead: { recordIds: ['r'], complete: true } })).answerHidden).to.not.equal(undefined)
+    expect((await read({ sourcesRead: { recordIds: ['q'], complete: true } })).content).to.equal('HERON')
+  })
+
+  it('leaves a session, and a token with no limit, as before', async () => {
+    readable()
+    expect((await read({}, null)).content).to.equal('HERON')
+    expect((await read({ sourcesRead: { recordIds: ['r'], complete: true } }, null)).content).to.equal('HERON')
+  })
+
+  it('shows an answer without a source that the same limit asked for, and no other limit reads it', async () => {
+    readable('q')
+    const saved = await asCaller(LIMIT, async () =>
+      buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hello', citations: [] } } as any),
+    )
+    expect(saved.sourcesRead).to.deep.equal({ recordIds: [], complete: true, within: LIMIT })
+    expect((await read({ ...saved })).content).to.equal('Hello')
+    expect((await read({ ...saved }, { ...LIMIT, records: ['z'] })).answerHidden).to.not.equal(undefined)
+    expect(buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hello', citations: [] } } as any)).to.not.have.property('sourcesRead')
+  })
+
+  it('gives the text of a past search only when it can reach all the search found', async () => {
+    readable('q')
+    const search = (records: Record<string, string>) => ({ userId: CAROL.userId, query: 'heron', citationIds: ['c1'], records })
+    const texts = async (limit: unknown) =>
+      (await asCaller(limit, () => redactSearchesFor(appConfig, CAROL, [search({ q: '{}' }), search({ q: '{}', r: '{}' }), search({})]))).map((s) => s.query)
+    const [inside, partly, nothing] = await texts(LIMIT)
+    expect(inside).to.equal('heron')
+    expect(partly).to.not.include('heron')
+    expect(nothing).to.not.include('heron')
+    expect(await texts(undefined)).to.deep.equal(['heron', 'heron', 'heron'])
   })
 })

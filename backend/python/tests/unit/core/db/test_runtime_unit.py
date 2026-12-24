@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import threading
+import time
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ import yaml
 
 from app.core import org_context
 from app.core.db import (
+    CachedPlanInvalidated,
     CommitOutcomeUnknown,
     ConnectionLost,
     DbConfig,
@@ -24,6 +26,7 @@ from app.core.db import (
     DeadlockDetected,
     KernelDB,
     LockTimeout,
+    PoolTimeout,
     ProfileEpochMismatch,
     PrologueFailed,
     SerializationConflict,
@@ -51,6 +54,7 @@ def _tx(**kw) -> Tx:
     t = Tx(None, _db(), klass="query", idempotent=kw.get("idempotent", False), request_id="r")  # type: ignore[arg-type]
     t.completed = kw.get("completed", 0)
     t.commit_sent = kw.get("commit_sent", False)
+    t.begun = kw.get("begun", False)
     return t
 
 
@@ -67,6 +71,12 @@ def test_config_validates_and_derives_from_the_pooler() -> None:
     for pooler in ("pgbouncer_txn", "azure_pgbouncer", "pgbouncer_session"):
         assert DbConfig(service="query", dsn="x", pooler=pooler).statement_cache_size == 0
     assert DbConfig(service="query", dsn="x", pooler="none").statement_cache_size == 100  # only a direct connection
+
+
+def test_a_pooler_that_tracks_prepared_statements_keeps_the_cache_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    for value, size in (("1", 100), ("true", 100), ("0", 0), ("", 0)):
+        monkeypatch.setenv("PG_POOLER_PREPARED", value)
+        assert DbConfig(service="query", dsn="x").statement_cache_size == size
     assert DbConfig(service="whatever", dsn="x").timeout_class == "api"
     assert "x@h" not in repr(DbConfig(service="query", dsn="postgresql://x:secret@h/db"))
     for bad in ({"service": "Bad Name; drop"}, {"dsn": ""}, {"pooler": "pgpool"}):
@@ -91,6 +101,20 @@ async def test_a_kernel_db_gets_the_editions_org_limits_hook_unless_the_caller_n
 
 def test_pooled_connection_sends_no_client_reset() -> None:
     assert PooledConnection.get_reset_query(object()) == ""  # type: ignore[arg-type]
+
+
+async def test_a_connection_going_back_to_the_pool_restarts_its_idle_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """asyncpg calls ``reset`` on every release: the ping's idle time counts from there, not from when the connection was opened."""
+    async def no_reset(self: object, *, timeout: float | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(asyncpg.Connection, "reset", no_reset)
+    monkeypatch.setattr(asyncpg.Connection, "__del__", lambda self: None)  # built without a socket: nothing to close
+    con = PooledConnection.__new__(PooledConnection)
+    con.idle_since = before = time.monotonic() - 300
+    await con.reset(timeout=1)
+    assert con.idle_since >= before + 300
+    del con
 
 
 def test_uow_has_no_org_parameter() -> None:
@@ -133,6 +157,7 @@ def test_request_id_is_sanitised() -> None:
     [
         (_pg(asyncpg.SerializationError, "40001"), SerializationConflict),
         (_pg(asyncpg.DeadlockDetectedError, "40P01"), DeadlockDetected),
+        (_pg(asyncpg.InvalidCachedStatementError, "0A000"), CachedPlanInvalidated),
         (_pg(asyncpg.QueryCanceledError, "57014"), DbTimeout),
         (_pg(asyncpg.LockNotAvailableError, "55P03"), LockTimeout),
         (_pg(asyncpg.ConnectionDoesNotExistError, "08003"), ConnectionLost),
@@ -161,14 +186,108 @@ def test_a_missing_codec_is_not_a_lost_connection() -> None:
     assert isinstance(_db().map_error(codec, _tx(), prologue=True), PrologueFailed)
 
 
-def test_unclassified_errors_pass_through_and_timeouts_are_not_connection_loss() -> None:
+def test_unclassified_errors_pass_through() -> None:
     db, tx = _db(), _tx()
     unique = _pg(asyncpg.UniqueViolationError, "23505")
     assert db.map_error(unique, tx) is unique
-    assert db.map_error(TimeoutError(), tx).__class__ is TimeoutError
     assert isinstance(db.map_error(_pg(asyncpg.InsufficientPrivilegeError, "42501"), tx, prologue=True), PrologueFailed)
     assert isinstance(db.map_error(_pg(asyncpg.ObjectNotInPrerequisiteStateError, "55000"), tx, prologue=True), ProfileEpochMismatch)
     assert db.map_error(_pg(asyncpg.ObjectNotInPrerequisiteStateError, "55000"), tx).__class__ is asyncpg.ObjectNotInPrerequisiteStateError
+
+
+def test_no_reply_within_the_reply_bound_is_a_lost_connection() -> None:
+    """asyncpg raises TimeoutError only when the pool's reply bound passed: the connection is dropped, and a COMMIT with no reply
+    has an unknown outcome (``isinstance(mapped, ConnectionLost)`` turns it into CommitOutcomeUnknown)."""
+    assert isinstance(_db().map_error(TimeoutError(), _tx()), ConnectionLost)
+
+
+@pytest.mark.parametrize(
+    ("tx_kw", "safe"),
+    [({}, False), ({"idempotent": True}, False),
+     ({"begun": True}, True), ({"begun": True, "idempotent": True}, True), ({"begun": True, "completed": 2}, False),
+     ({"begun": True, "completed": 2, "idempotent": True}, True),
+     ({"begun": True, "completed": 2, "idempotent": True, "commit_sent": True}, False)],
+)
+def test_no_reply_before_the_transaction_began_is_never_retried(tx_kw: dict, safe: bool) -> None:
+    """Before BEGIN and the prologue answered, the wait may be the pooler's queue for a server connection, which a re-run only
+    lengthens. Once they answered, the unit holds a server connection, so the path itself went silent: the usual rule applies."""
+    assert _db().map_error(TimeoutError(), _tx(**tx_kw)).retry_safe is safe
+
+
+class _GoesSilent:
+    """A pooled connection whose first unit gets BEGIN and the prologue answered and no reply to its first statement; every later
+    unit's BEGIN gets no reply (the path stays dead)."""
+
+    def __init__(self) -> None:
+        self.units = 0
+
+    def transaction(self, **_: object) -> _GoesSilent:
+        self.units += 1
+        return self
+
+    def _begin(self) -> None:
+        if self.units > 1:
+            raise TimeoutError
+
+    async def start(self) -> None:
+        self._begin()
+
+    async def rollback(self) -> None:
+        return None
+
+    async def fetchrow(self, sql: str, *args: object) -> dict:  # the write prologue
+        return {"r": "none", "started": 1}
+
+    async def execute(self, sql: str, *args: object) -> str:  # a read unit's BEGIN + prologue, settings, lineage
+        if sql.lstrip().upper().startswith("BEGIN"):
+            self._begin()
+        return "OK"
+
+    async def fetchval(self, sql: str, *args: object) -> object:
+        raise TimeoutError  # the unit's first statement
+
+    def is_in_transaction(self) -> bool:
+        return True
+
+    def is_closed(self) -> bool:
+        return False
+
+    def terminate(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize(("write", "idempotent", "opts"), [
+    (False, True, {}),
+    (True, True, {}),
+    (True, False, {"settings": {"app.x": "1"}, "lineage": True}),  # its own set_config statements answered: not statements of the unit
+])
+async def test_a_unit_whose_first_statement_gets_no_reply_after_begin_runs_once_more(write: bool, idempotent: bool, opts: dict) -> None:
+    """BEGIN answered, so the silence is the path, not the pooler's queue: one re-run on a new connection. Its BEGIN gets no reply
+    either, so that attempt is not retried and the unit stops after two."""
+    db = KernelDB(DbConfig(service="connectors", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    con = _GoesSilent()
+    db._pool = SimpleNamespace(acquire=lambda timeout: asyncio.sleep(0, con), release=lambda c: asyncio.sleep(0))
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(ConnectionLost) as lost:
+        await db.run(lambda tx: tx.fetchval("SELECT 1"), write=write, idempotent=idempotent, **opts)
+    assert (con.units, lost.value.retry_safe) == (2, False)
+
+
+async def test_a_unit_whose_first_reply_never_comes_is_run_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    opened = 0
+
+    @asynccontextmanager
+    async def silent(*_a: object, **_k: object):  # noqa: ANN202
+        nonlocal opened
+        opened += 1
+        raise db.map_error(TimeoutError(), _tx())
+        yield
+
+    monkeypatch.setattr(db, "_open_org", silent)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(ConnectionLost):
+        await db.run(lambda tx: tx.fetchval("SELECT 1"))
+    assert opened == 1
 
 
 @pytest.mark.parametrize(
@@ -220,6 +339,42 @@ async def test_serialization_and_deadlock_retry_then_succeed(no_sleep) -> None:
     db = _FakeDb([SerializationConflict("a"), DeadlockDetected("b"), None])
     assert await db.run(_body) == "ok" and db.attempts == 3
     assert len(no_sleep) == 2 and 0.01 <= no_sleep[0] < 0.02 and 0.02 <= no_sleep[1] < 0.04  # jittered exponential, 10 ms base
+
+
+async def test_a_cached_statement_a_schema_change_outdated_is_retried_like_a_conflict(no_sleep) -> None:
+    db = _FakeDb([CachedPlanInvalidated("p"), CachedPlanInvalidated("p"), None])
+    assert await db.run(_body) == "ok" and db.attempts == 3
+    db = _FakeDb([CachedPlanInvalidated("p")] * 4 + [None])
+    with pytest.raises(CachedPlanInvalidated):
+        await db.run(_body)
+    assert db.attempts == 4
+
+
+@pytest.mark.parametrize("error", [CachedPlanInvalidated("p"), SerializationConflict("s")])
+async def test_a_unit_that_met_an_outdated_statement_drops_its_connection(error: Exception) -> None:
+    """Its server connection behind a pooler still holds the outdated statement: the client leaves inside the transaction, so the pooler closes it."""
+    class Con:
+        terminated = False
+
+        def is_closed(self) -> bool:
+            return False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    class Txn:
+        rolled_back = False
+
+        async def rollback(self) -> None:
+            self.rolled_back = True
+
+    con, txn = Con(), Txn()
+    try:
+        raise error
+    except Exception:
+        await KernelDB._abort(KernelDB.__new__(KernelDB), con, txn, SimpleNamespace(discard=False))  # type: ignore[arg-type]
+    dropped = isinstance(error, CachedPlanInvalidated)
+    assert (con.terminated, txn.rolled_back) == (dropped, not dropped)
 
 
 async def test_retries_stop_after_three(no_sleep) -> None:
@@ -606,10 +761,10 @@ def test_metric_names_do_not_collide_with_the_other_telemetry_modules() -> None:
     import pkgutil
 
     import app.core.db.uow  # noqa: F401
-    import app.telemetry.modules as modules
+    import app.plugins.telemetry.modules as modules
 
     for m in pkgutil.iter_modules(modules.__path__):
-        importlib.import_module(f"app.telemetry.modules.{m.name}")
+        importlib.import_module(f"app.plugins.telemetry.modules.{m.name}")
 
 
 def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> None:
@@ -698,6 +853,47 @@ def _side_db(monkeypatch: pytest.MonkeyPatch) -> tuple[KernelDB, list[_FakePool]
     db = KernelDB(DbConfig(service="indexing", dsn="postgresql://x@h/db"))
     db._pool = _FakePool()  # type: ignore[assignment]
     return db, made
+
+
+class _StopAtFirstUnit(_FakePool):
+    async def acquire(self, **_k: object) -> object:
+        raise _Stop
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize(("service", "klass"), [("query", "query"), ("indexing", "indexing"), ("node", "api")])
+def test_every_pool_bounds_a_reply_by_its_class_statement_budget_and_slack(monkeypatch: pytest.MonkeyPatch, service: str, klass: str) -> None:
+    """Every pool: the home, reserved and jobs pools ``start`` opens, and the ones another event loop gets."""
+    from app.core.db import config as db_config
+    got: list[tuple[str, float]] = []
+
+    async def fake_create_pool(*_a: object, application_name: str, reply_s: float, **_k: object) -> _FakePool:
+        got.append((application_name, reply_s))
+        return _StopAtFirstUnit()
+
+    monkeypatch.setattr("app.core.db.uow.create_pool", fake_create_pool)
+    db = KernelDB(DbConfig(service=service, dsn="postgresql://x@h/db", jobs_dsn="postgresql://j@h/db"))
+
+    async def start() -> None:
+        with pytest.raises(_Stop):          # the pools are made; the capability probe is not this test's
+            await db.start()
+        db._pool = db._jobs_pool = _FakePool()  # type: ignore[assignment]
+    asyncio.run(start())
+
+    async def side() -> None:               # not the home loop: pools of its own
+        await db._pool_here(jobs=False)
+        await db._pool_here(jobs=True)
+    asyncio.run(side())
+
+    def bound(k: str) -> float:
+        return (db_config.TIMEOUT_CLASSES[k].statement_ms + db_config.REPLY_SLACK_MS) / 1000
+    name = f"pipeshub-{service}/{db.cfg.app_version}"
+    assert got == [(name, bound(klass)), (f"{name}/reserved", bound(klass)), (f"{name}/jobs", bound("jobs")),
+                   (name, bound(klass)), (f"{name}/jobs", bound("jobs"))]
+    assert all(c.reply_ms > c.statement_ms for c in db_config.TIMEOUT_CLASSES.values())
 
 
 def test_a_unit_started_on_another_loop_gets_a_pool_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -848,12 +1044,174 @@ def test_close_terminates_closed_loop_pools_and_leaves_a_running_loops_to_that_l
     live.close()
 
 
+class _Idle:
+    """A pooled connection idle for ``idle_s`` whose ping (``SELECT 1`` with its own timeout) gets a reply or not."""
+
+    def __init__(self, idle_s: float, *, answers: bool) -> None:
+        self.idle_since, self.answers = time.monotonic() - idle_s, answers
+        self.pinged = self.terminated = self.released = 0
+        self.ran: list[str] = []
+
+    def transaction(self, **_: object) -> _Idle:
+        return self
+
+    async def rollback(self) -> None:
+        return None
+
+    async def execute(self, sql: str, *args: object) -> str:  # a read unit's BEGIN + prologue, then its COMMIT
+        self.ran.append(sql.split()[0].upper())
+        return "OK"
+
+    async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+        if timeout is not None:  # the pool's ping: the unit's own statements carry no timeout of their own
+            self.pinged += 1
+            if not self.answers:
+                raise TimeoutError
+            return 1
+        self.ran.append(sql)
+        return 2
+
+    def is_in_transaction(self) -> bool:
+        return True
+
+    def is_closed(self) -> bool:
+        return bool(self.terminated)
+
+    def terminate(self) -> None:
+        self.terminated += 1
+
+
+class _TwoConnections:
+    def __init__(self, *cons: _Idle) -> None:
+        self.free = list(cons)
+
+    async def acquire(self, timeout: float) -> _Idle:
+        return self.free.pop(0)
+
+    async def release(self, con: _Idle) -> None:
+        con.released += 1
+
+
+@pytest.mark.parametrize(("idle_s", "answers", "replaced"), [
+    (181, False, True),     # idle past the limit, the path dropped it: replaced before the unit
+    (181, True, False),     # idle past the limit, still answers: used
+    (10, False, False),     # idle under the limit: no ping
+])
+async def test_a_long_idle_connection_that_does_not_answer_a_ping_is_replaced_before_the_unit(
+        idle_s: float, answers: bool, replaced: bool) -> None:
+    from app.core.db.pool import PING_S
+
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    old, fresh = _Idle(idle_s, answers=answers), _Idle(0, answers=True)
+    db._pool = _TwoConnections(old, fresh)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")):
+        assert await db.run(lambda tx: tx.fetchval("SELECT 2")) == 2
+    used = fresh if replaced else old
+    assert used.ran == ["BEGIN", "SELECT 2", "COMMIT"] and used.released == 1
+    assert (fresh if used is old else old).ran == []
+    assert (old.pinged, old.terminated, old.released) == ((1, 1, 1) if replaced else (int(idle_s > 180), 0, 1))
+    assert fresh.pinged == 0 and PING_S <= 2
+
+
+async def test_every_long_idle_connection_that_does_not_answer_is_replaced_until_one_does() -> None:
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    dead, also_dead, fresh = _Idle(181, answers=False), _Idle(500, answers=False), _Idle(0, answers=False)
+    db._pool = _TwoConnections(dead, also_dead, fresh)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")):
+        assert await db.run(lambda tx: tx.fetchval("SELECT 2")) == 2
+    assert [(c.pinged, c.terminated) for c in (dead, also_dead, fresh)] == [(1, 1), (1, 1), (0, 0)]  # a new connection is not pinged
+    assert fresh.ran == ["BEGIN", "SELECT 2", "COMMIT"]
+
+
+async def test_a_unit_cancelled_during_the_ping_drops_that_connection() -> None:
+    """Its reply may still come, so the connection is not handed out again (terminating it frees its pool slot)."""
+    class _CancelledPing(_Idle):
+        async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+            raise asyncio.CancelledError
+
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    con = _CancelledPing(181, answers=True)
+    db._pool = _TwoConnections(con)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(asyncio.CancelledError):
+        await db.run(lambda tx: tx.fetchval("SELECT 2"))
+    assert (con.terminated, con.ran) == (1, [])
+
+
+async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_connection() -> None:
+    """``pool_wait_ms`` bounds getting a connection, ping and replacement included: past it the held one is dropped (PoolTimeout)."""
+    class _SlowPing(_Idle):
+        async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+            if timeout is not None:
+                self.pinged += 1
+                await asyncio.sleep(timeout)  # no reply: asyncpg gives up after the timeout it was given
+                raise TimeoutError
+            return await super().fetchval(sql, *args)
+
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    old, fresh = _SlowPing(181, answers=False), _Idle(0, answers=True)
+    db._pool = _TwoConnections(old, fresh)
+    t0 = time.monotonic()
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(PoolTimeout):
+        async with db.uow(pool_wait_ms=100) as tx:
+            await tx.fetchval("SELECT 2")
+    assert time.monotonic() - t0 < 0.5 and (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
+
+
+class _LateReply(_Idle):
+    """Its first unit statement gets no reply within the bound (asyncpg's TimeoutError); the connection still answers the rest."""
+
+    async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+        if sql == "SELECT 'slow'":
+            self.ran.append(sql)
+            raise TimeoutError
+        return await super().fetchval(sql, *args, timeout=timeout)
+
+
+@pytest.mark.parametrize("in_savepoint", [False, True])
+async def test_a_unit_that_catches_its_lost_connection_still_fails_and_drops_the_connection(in_savepoint: bool) -> None:
+    """A reply that never came may still come: the transaction may have gone on without the unit, so the unit never commits on it,
+    sends nothing more on it, and the connection is dropped, whatever the body did with the error."""
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    con = _LateReply(0, answers=True)
+    db._pool = _TwoConnections(con)
+
+    async def body(tx: Tx) -> str:
+        try:
+            if in_savepoint:
+                async with tx.savepoint("s"):
+                    await tx.fetchval("SELECT 'slow'")
+            else:
+                await tx.fetchval("SELECT 'slow'")
+        except ConnectionLost:
+            pass  # a body that swallows the error
+        return "done"
+
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(ConnectionLost):
+        async with db.uow() as tx:
+            await body(tx)
+    assert "COMMIT" not in con.ran and not any("ROLLBACK" in s for s in con.ran) and con.terminated == 1, con.ran
+
+
+def test_an_idle_pooled_connection_is_closed_before_a_load_balancer_drops_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A load balancer or NAT on the path drops an idle flow without a word after 4 minutes by default (Azure's), and the next
+    BEGIN on that connection then waits for the reply bound and fails. The pool closes an idle connection above its floor before that."""
+    monkeypatch.setenv("PG_CORE_URL", "postgresql://x@h/db")
+    monkeypatch.delenv("PG_POOL_IDLE_SECONDS", raising=False)
+    for c in (DbConfig(service="query", dsn="postgresql://x@h/db"), DbConfig.from_env("query")):
+        assert 0 < c.pool_idle_seconds < 240
+
+
 def test_pool_sizes_idle_time_and_minimum_come_from_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("PG_CORE_URL", "postgresql://x@h/db")
     for key in ("PG_POOL_MAX", "PG_JOBS_POOL_MAX", "PG_POOL_IDLE_SECONDS", "PG_POOL_MIN"):
         monkeypatch.delenv(key, raising=False)
     c = DbConfig.from_env("indexing")
-    assert (c.pool_max, c.jobs_pool_max, c.pool_idle_seconds, c.pool_min) == (10, 3, 300.0, 1)  # unchanged for every other deployment
+    assert (c.pool_max, c.jobs_pool_max, c.pool_idle_seconds, c.pool_min) == (10, 3, 180.0, 1)  # unchanged for every other deployment
     monkeypatch.setenv("PG_POOL_MAX", "4")
     monkeypatch.setenv("PG_JOBS_POOL_MAX", "2")
     monkeypatch.setenv("PG_POOL_IDLE_SECONDS", "30")
@@ -1061,7 +1419,7 @@ async def test_a_pool_that_cannot_open_its_first_connection_raises_connection_lo
 
     monkeypatch.setattr(pool_mod.asyncpg, "create_pool", AsyncMock(side_effect=refusal))
     with pytest.raises(ConnectionLost) as raised:
-        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t")
+        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t", reply_s=15)
     assert raised.value.__cause__ is refusal and classify_error(raised.value) == "unavailable"
     assert raised.value.retry_safe is (refusal is not _FULL)
     assert isinstance(raised.value, TooManyConnections) is (refusal is _FULL)
@@ -1075,7 +1433,7 @@ async def test_a_pool_refused_for_its_configuration_or_timing_out_raises_the_err
 
     monkeypatch.setattr(pool_mod.asyncpg, "create_pool", AsyncMock(side_effect=refusal))
     with pytest.raises(type(refusal)) as raised:
-        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t")
+        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t", reply_s=15)
     assert raised.value is refusal
 
 
@@ -1256,3 +1614,65 @@ async def test_an_allowed_write_runs_where_writes_are_refused_and_every_other_wr
     with pytest.raises(ValueError, match="not an allowed write"):
         with allowed_write("kg.records"):
             pytest.fail("an unnamed write is never allowed")
+
+
+# ---- db.pool.sampled: the pool's size, read when a connection is handed out -----------------------------------------
+
+async def test_the_pool_size_is_announced_when_a_connection_is_handed_out() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.db.config import TIMEOUT_CLASSES
+    from tests.support.platform_event_capture import captured_events, facts
+
+    pool = MagicMock(acquire=AsyncMock(side_effect=lambda **_k: MagicMock()), release=AsyncMock())
+    pool.get_size.return_value, pool.get_idle_size.return_value, pool.get_max_size.return_value = 7, 2, 20
+
+    async def open_once() -> None:
+        try:
+            async with _db()._open(pool, role="r", org_id="", request_id="q", klass=next(iter(TIMEOUT_CLASSES)), write=False):
+                pass
+        except Exception:  # a mocked connection may not open a unit; the pool was read before it
+            pass
+
+    await open_once()
+    pool.get_size.assert_not_called()  # nobody listened: the pool is not asked
+
+    with captured_events("db.pool.sampled") as events:
+        await open_once()
+
+    assert facts(events, "db.pool.sampled") == [{"service": _db().cfg.service, "pool_size": 7, "pool_idle": 2, "pool_max": 20}]
+
+
+async def test_a_reserved_lane_read_takes_the_reserved_pool_and_no_other_read_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.core.db.uow import reserved_lane
+    db = _db()
+    main, reserved = object(), object()
+    db._pool, db._reserved_pool, db._home_loop = main, reserved, asyncio.get_running_loop()  # type: ignore[assignment]
+    used: list[object] = []
+
+    @asynccontextmanager
+    async def fake_open(pool: object, **_kw: object):  # noqa: ANN202
+        used.append(pool)
+        yield None
+    monkeypatch.setattr(db, "_open", fake_open)
+    async with db.runtime_uow():
+        pass
+    with reserved_lane():
+        async with db.runtime_uow():
+            pass
+    async with db.runtime_uow():
+        pass
+    assert used == [main, reserved, main]
+
+
+@pytest.mark.parametrize(("dsn", "database", "want"), [
+    ("postgresql://u:p@bouncer:6432/pipeshub?sslmode=require", "pipeshub_signin", "postgresql://u:p@bouncer:6432/pipeshub_signin?sslmode=require"),
+    ("postgresql://u:p@bouncer:6432/pipeshub", "", ""),
+    ("host=bouncer dbname=pipeshub", "pipeshub_signin", ""),
+])
+def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypatch: pytest.MonkeyPatch, dsn: str, database: str, want: str) -> None:
+    monkeypatch.setenv("PG_CORE_URL", dsn)
+    monkeypatch.setenv("PG_RESERVED_DATABASE", database)
+    assert DbConfig.from_env("query").reserved_dsn == want

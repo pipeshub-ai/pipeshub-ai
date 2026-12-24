@@ -6,10 +6,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import HTTPException
-from gitlab_server_fake import FakeGitLab, SeenRequest, parse_time
+from gitlab_server_fake import GUEST, PLANNER, FakeGitLab, SeenRequest, parse_time
 from gitlab_world import ALICE, BOB, WEB, build_acme, web_issue_ids, web_mr_ids
 
 from app.config.constants.arangodb import ProgressStatus
+from app.connectors.sources.gitlab.constants import DELETION_LAG_S
 
 if TYPE_CHECKING:
     from gitlab_store_fakes import FakeRecordsDb
@@ -326,7 +327,7 @@ async def test_every_issue_streams_when_a_group_is_simply_named_issues(harness, 
         assert f"BODY-{iid}" in await _stream_text(connector, db.records[str(NS_PROJ * 1000 + iid)])
 
 
-async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harness, gitlab, db) -> None:
+async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harness, gitlab, db, deletion_clock) -> None:
     _project_under(gitlab, "acme/issues/2024/web")
     for iid in (7, 8, 2024):
         gitlab.add_issue(NS_PROJ, iid, f"Issue {iid}", f"2026-09-0{iid % 9 + 1}T10:00:00Z", author=ALICE)
@@ -337,6 +338,7 @@ async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harne
 
     gitlab.projects[NS_PROJ].issues = [i for i in gitlab.projects[NS_PROJ].issues if i["iid"] != 8]  # 8 deleted
     await harness.sync()
+    deletion_clock.advance(DELETION_LAG_S)              # the second 404 must come 15 minutes after the first
     await harness.sync()
 
     remaining = set(db.by_type("TICKET"))
@@ -345,7 +347,7 @@ async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harne
 
 
 async def test_the_deletion_check_removes_nothing_live_among_merge_requests_in_such_a_namespace(
-    harness, gitlab, db
+    harness, gitlab, db, deletion_clock
 ) -> None:
     _project_under(gitlab, "acme/merge_requests/5/web")
     for iid in (1, 2, 3):
@@ -354,6 +356,7 @@ async def test_the_deletion_check_removes_nothing_live_among_merge_requests_in_s
     await harness.sync()
     gitlab.projects[NS_PROJ].merge_requests = [m for m in gitlab.projects[NS_PROJ].merge_requests if m["iid"] != 3]
     await harness.sync()
+    deletion_clock.advance(DELETION_LAG_S)              # the second 404 must come 15 minutes after the first
     await harness.sync()
 
     remaining = set(db.by_type("PULL_REQUEST"))
@@ -378,7 +381,7 @@ async def test_a_record_whose_url_has_no_item_number_streams_a_400(harness, gitl
     assert isinstance(err.value.__cause__, ValueError)
 
 
-async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_issue(harness, gitlab, db) -> None:
+async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_issue(harness, gitlab, db, deletion_clock) -> None:
     """No issue 2024 exists; one other issue is deleted. The check removes that one and no live issue."""
     _project_under(gitlab, "acme/issues/2024/web")
     for iid in (7, 8, 9):
@@ -387,8 +390,74 @@ async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_iss
     await harness.sync()
     gitlab.projects[NS_PROJ].issues = [i for i in gitlab.projects[NS_PROJ].issues if i["iid"] != 9]
     await harness.sync()
+    deletion_clock.advance(DELETION_LAG_S)              # the second 404 must come 15 minutes after the first
     await harness.sync()
 
     remaining = set(db.by_type("TICKET"))
     assert {str(NS_PROJ * 1000 + 7), str(NS_PROJ * 1000 + 8)} <= remaining
     assert str(NS_PROJ * 1000 + 9) not in remaining
+
+
+async def test_a_planner_demoted_to_guest_keeps_only_the_confidential_issues_they_wrote(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    harness.set_sync_filter("project_ids", "in", ["acme/web"], "select")
+    gitlab.add_user(6, "erin", email="erin@example.com")
+    gitlab.projects[WEB].members[BOB] = PLANNER
+    gitlab.projects[WEB].members[6] = PLANNER
+    gitlab.add_issue(WEB, 2, "Salary review", "2026-09-02T10:00:00Z", confidential=True, author=ALICE)
+    gitlab.add_issue(WEB, 3, "Bob's report", "2026-09-03T10:00:00Z", confidential=True, author=BOB)
+    gitlab.add_issue(WEB, 4, "Later work", "2026-09-04T10:00:00Z", author=ALICE)
+    await harness.sync()
+    assert {"bob@example.com", "erin@example.com"} <= db.access("11002") & db.access("11003")
+
+    gitlab.projects[WEB].members[BOB] = GUEST
+    gitlab.projects[WEB].members[6] = GUEST
+    await harness.sync()
+
+    assert "bob@example.com" in db.access("11003")
+    assert "bob@example.com" not in db.access("11002")
+    assert "erin@example.com" not in db.access("11002") | db.access("11003")
+
+
+async def test_unreadable_members_withhold_a_confidential_issues_exceptions(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    harness.set_sync_filter("project_ids", "in", ["acme/web"], "select")
+    gitlab.add_issue(WEB, 3, "Bob's report", "2026-09-03T10:00:00Z", confidential=True, author=BOB)
+    connector = await harness.sync()
+    assert "bob@example.com" in db.access("11003")
+
+    gitlab.fail("GET", r"/members/all", 200, body=[])
+    gitlab.add_issue(WEB, 3, "Bob's report, edited", "2026-09-05T10:00:00Z", confidential=True, author=BOB)
+    connector = await harness.sync_incomplete(connector)
+    assert any("GitLab listed none" in p for p in connector.sync_problems), "the unchecked access is reported"
+
+    assert db.records["11003"].record_name == "Bob's report, edited", "the issue is written, not failed"
+    assert "bob@example.com" not in db.access("11003"), "who may read it is unknown: no exception"
+    assert harness.checkpoints.issues_checkpoint(WEB) >= ms("2026-09-05T10:00:00Z")
+
+    await connector.reindex_records([db.records["11003"]])
+    assert "bob@example.com" not in db.access("11003")
+
+    gitlab.clear_faults()
+    await harness.sync(connector)
+    assert "bob@example.com" in db.access("11003"), "the next run that reads the members gives it back"
+
+
+async def test_unknown_readers_are_read_once_and_do_not_hold_the_checkpoint(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    harness.set_sync_filter("project_ids", "in", ["acme/web"], "select")
+    await harness.sync()
+    gitlab.fail("GET", r"/members/all", 200, body=[])
+
+    checkpoints = []
+    for day in (5, 6):
+        for iid in (1, 2, 3):
+            gitlab.add_issue(WEB, iid, f"secret {iid}", f"2026-09-0{day}T1{iid}:00:00Z", confidential=True,
+                             author=BOB)
+        seen = len(gitlab.requests)
+        await harness.sync_incomplete()
+        by_id = [r for r in gitlab.requests[seen:] if r.path.endswith(f"/projects/{WEB}/members/all")]
+        assert len(by_id) == 1, "the grant step's read only: the issues reuse its unknown answer"
+        checkpoints.append(harness.checkpoints.issues_checkpoint(WEB))
+    assert checkpoints[0] >= ms("2026-09-05T13:00:00Z")
+    assert checkpoints[1] >= ms("2026-09-06T13:00:00Z"), "every issue was written: the checkpoint moves on"
