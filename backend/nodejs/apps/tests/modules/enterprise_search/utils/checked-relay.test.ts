@@ -268,7 +268,7 @@ describe('the sources a running answer names to its asker', () => {
   }
   for (const [name, frame] of Object.entries(unreadable)) {
     it(`a frame that names sources and can't be read is left out, the rest goes: ${name}`, async () => {
-      const warned = sinon.stub(Logger.getInstance({ service: 'Checked relay' }), 'warn')
+      const warned = sinon.stub(Logger.prototype, 'warn')
       const word = (text: string) => `event: TEXT_MESSAGE_CONTENT\ndata: {"delta":"${text}"}\n\n`
       const written: string[] = []
       const relay = new CheckedRelay((text) => written.push(text), new LiveSources((ids) => Promise.resolve(new Set(ids))))

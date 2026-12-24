@@ -5,7 +5,7 @@ event: STATE_DELTA
 data: {"type": "STATE_DELTA", "runId": "uuid-2", "delta": [{"op": "replace", "path": "/citations", "value": []}, {"op": "replace", "path": "/normalizedAnswer", "value": "Which report do you need?"}, {"op": "replace", "path": "/rawLength", "value": 25}]}
 
 event: STATE_SNAPSHOT
-data: {"type": "STATE_SNAPSHOT", "runId": "uuid-2", "snapshot": {"final": true, "answer": "Which report do you need?", "citations": [], "confidence": null, "answerMatchType": "Clarification Needed"}}
+data: {"type": "STATE_SNAPSHOT", "runId": "uuid-2", "snapshot": {"final": true, "answer": "Which report do you need?", "citations": [], "confidence": null, "answerMatchType": "Clarification Needed"}, "sourcesRead": {"recordIds": [], "complete": true}}
 
 event: RUN_FINISHED
 data: {"type": "RUN_FINISHED", "runId": "uuid-2", "threadId": "conv-golden", "result": {"answer": "Which report do you need?", "citations": [], "confidence": null, "answerMatchType": "Clarification Needed", "sourcesRead": {"recordIds": [], "complete": true}}}
