@@ -155,11 +155,18 @@ async def test_an_idle_worker_with_its_listeners_up_rests_past_its_poll_and_a_wr
     async def orgs() -> list[str]:
         return [org]
     worker = KgWorker(pg_db, orgs, dsn=_listen_dsn(), poll_s=0.2)
+    woken = [0]
+    notified = worker._on_notify
+
+    def counted(payload: str) -> None:                                        # another test's write on the shared database wakes it too
+        woken[0] += 1
+        notified(payload)
+    worker._on_notify = counted  # type: ignore[method-assign]
     worker.start()
     try:
         assert await until(lambda: _listening(worker) and worker.passes >= 1, 20)
-        rested = worker.passes
-        assert not await until(lambda: worker.passes > rested + 1, 3), "an idle worker whose listeners are up polled"
+        rested, seen = worker.passes, woken[0]
+        assert not await until(lambda: worker.passes - rested > 1 + woken[0] - seen, 3), "an idle worker whose listeners are up polled"
         await _projects_a_write(p, org)                                           # the notification at commit wakes it
     finally:
         await worker.stop()
