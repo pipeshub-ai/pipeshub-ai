@@ -313,7 +313,7 @@ async def test_a_stored_document_the_store_says_is_gone_is_not_available_not_a_s
         result = await _fetch_with_stored_read(graph, records, StorageDocumentNotFoundError("doc-secret-path gone"))
     assert result["unavailable_reasons"] == {"r1": UNAVAILABLE}
     fields = failure_line(caplog.records, "fetch_record.stored_document_missing", "not_found", logging.WARNING,
-                          "doc-secret-path")
+                          "doc-secret-path", handler="_download")
     assert fields.get("record_id") == "r1"
 
 
@@ -329,3 +329,79 @@ async def test_any_other_stored_read_failure_is_still_a_storage_error(where: str
     exc = ConnectionError("storage down") if error == "storage_down" else StorageLookupUnavailableError("mapping not re-read")
     result = await _fetch_with_stored_read(graph, records, exc)
     assert result["unavailable_reasons"] == {"r1": STORAGE_ERROR}
+
+
+# Through the real reader: get_record, BlobStorage.get_record_from_storage and _download_record with its relookup.
+# Only the gateway's answer and the mapping lookup are faked. "No content" only when storage positively says the
+# document is gone; any failure on the way, a failed relookup included, stays a storage error.
+_SAME, _NEW = {"record_doc_id": "d1"}, {"record_doc_id": "d2"}
+_vrids = iter(range(1 << 30))
+
+
+async def _fetch_through_reader(answers: list[Any], lookups: list[Any], where: str) -> tuple[dict[str, Any], int]:
+    """``answers``: per gateway read, an int status (raised as the storage error for it) or an envelope dict.
+    ``lookups``: per mapping lookup, a mapping dict, None, or an exception to raise."""
+    from app.modules.transformers import blob_storage as bs
+
+    answers, lookups, reads = list(answers), list(lookups), [0]
+    vrid = f"v-reader-{next(_vrids)}"  # fresh per case: no memo or decoded-record cache shared between cases
+
+    async def envelope(*_: object, **__: object) -> dict[str, Any]:
+        reads[0] += 1
+        answer = answers.pop(0)
+        if isinstance(answer, int):
+            raise bs._storage_status_error(answer, f"Failed to retrieve record from storage: status {answer}")
+        return answer
+
+    async def lookup(*_: object, **__: object) -> dict[str, Any] | None:
+        answer = lookups.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    doc = {**_INDEXED, "virtualRecordId": vrid}
+    graph = FakeGraph(access={(READER, "r1")}, documents={"r1": dict(doc)})
+    records = {} if where == "by_id" else {vrid: {**doc, "id": "r1"}}
+    with patch.object(bs.BlobStorage, "_fetch_record_envelope", envelope), \
+            patch.object(bs.BlobStorage, "get_document_id_by_virtual_record_id", lookup), \
+            patch.object(bs.BlobStorage, "_get_auth_and_config", AsyncMock(return_value=({}, "http://storage.invalid", "s3"))), \
+            patch.object(bs.BlobStorage, "_cached_signed_url", AsyncMock(return_value=None)), \
+            patch("app.modules.artifacts.reader.artifact_read_mode", AsyncMock(return_value="legacy")), \
+            patch("app.utils.fetch_full_record.attach_connector_instance_names", AsyncMock()), \
+            patch("app.utils.fetch_full_record._RecordResolver._ensure_frontend_url", AsyncMock()), \
+            patch.object(bs, "record_cache_bytes", lambda: 0):
+        result = await _fetch(graph, records)
+    return result, reads[0]
+
+
+@pytest.mark.parametrize("where", ["by_id", "map_entry"])
+@pytest.mark.parametrize(("answers", "lookups", "want"), [
+    pytest.param([404], [_SAME, _SAME], UNAVAILABLE, id="404-relookup-same-document-gone"),
+    pytest.param([404], [_SAME, ConnectionError("graph down")], STORAGE_ERROR, id="404-relookup-fails-unknown-not-gone"),
+    pytest.param([404, 404], [_SAME, _NEW], UNAVAILABLE, id="404-new-document-also-404"),
+    pytest.param([404, 500], [_SAME, _NEW], STORAGE_ERROR, id="404-new-document-read-500"),
+    pytest.param([404, 503], [_SAME, _NEW], STORAGE_ERROR, id="404-new-document-read-503"),
+    pytest.param([500], [_SAME], STORAGE_ERROR, id="500"),
+    pytest.param([502], [_SAME], STORAGE_ERROR, id="502"),
+    pytest.param([503] * 5, [_SAME], STORAGE_ERROR, id="503-after-retries"),
+    pytest.param([401], [_SAME], STORAGE_ERROR, id="401"),
+    pytest.param([403], [_SAME], STORAGE_ERROR, id="403"),
+    pytest.param([409], [_SAME], STORAGE_ERROR, id="409"),
+    pytest.param([400], [_SAME], STORAGE_ERROR, id="400"),
+    pytest.param([], [ConnectionError("graph down")], STORAGE_ERROR, id="mapping-lookup-fails"),
+    pytest.param([], [None], UNAVAILABLE, id="no-mapping"),
+    pytest.param([{}], [_SAME], STORAGE_ERROR, id="envelope-without-record-or-url"),
+])
+async def test_only_a_storage_answer_that_the_document_is_gone_is_no_content(
+    where: str, answers: list[Any], lookups: list[Any], want: str,
+) -> None:
+    result, _ = await _fetch_through_reader(answers, lookups, where)
+    assert result["unavailable_reasons"] == {"r1": want}
+
+
+@pytest.mark.parametrize("where", ["by_id", "map_entry"])
+async def test_a_404_whose_relookup_names_a_readable_document_is_served(where: str) -> None:
+    record = {"id": "r1", "record_name": "r1.pdf", "block_containers": {"blocks": [], "block_groups": []}}
+    result, reads = await _fetch_through_reader([404, {"record": record}], [_SAME, _NEW], where)
+    assert not result.get("unavailable_reasons"), result
+    assert reads == 2
