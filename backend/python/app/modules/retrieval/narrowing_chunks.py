@@ -119,7 +119,9 @@ def candidate_virtual_ids(responses: Sequence[dict[str, Any]], cap: int) -> list
 
 
 def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]:
-    """``final`` (the fusing search) with the flags and notices the earlier merged answer carried."""
+    """``final`` (the fusing search) with the flags and notices the earlier merged answer carried. When either lost matches to
+    storage, the message says so too: the fusing search reads only the records the readable chunks found, so it cannot win back
+    what storage could not read."""
     out = dict(final)
     for flag in _FLAGS:
         if earlier.get(flag) and not out.get(flag):
@@ -127,4 +129,6 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
     if notices:
         out["accessNotices"] = notices if not all(isinstance(n, str) for n in notices) else list(dict.fromkeys(notices))
+    if any(r.get("searchIncomplete") == STORAGE_INCOMPLETE_MESSAGE for r in (final, earlier)):
+        return said_incomplete(out)
     return out

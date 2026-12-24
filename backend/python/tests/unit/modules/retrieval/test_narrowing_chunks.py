@@ -148,6 +148,25 @@ class TestAStorageOutageInOneChunk:
         assert (out["status"], out["status_code"]) == (Status.STORAGE_UNAVAILABLE.value, 503)
 
     @pytest.mark.asyncio
+    async def test_a_fused_answer_after_a_chunk_storage_could_read_nothing_of_says_it_is_incomplete(self, service) -> None:
+        plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
+
+        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+            if _chunk_sink is not None:
+                _chunk_sink["narrowing"] = plan
+            vals = tuple(_narrowing.values) if _narrowing else ("c1",)
+            if vals == ("c1",):
+                return _outage()
+            return _answer([_hit("p2", 0.8, "r2")], message="Query processed successfully. Relevant records retrieved.")
+
+        service._search_with_filters_once = once
+        out = await _search(service)
+        assert (out["status"], out["status_code"]) == (OK, 200)
+        assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["p2"]
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
+    @pytest.mark.asyncio
     async def test_a_final_fusing_search_storage_could_read_nothing_of_keeps_the_merged_answer(self, service) -> None:
         plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
 
@@ -195,6 +214,14 @@ class TestJoinFlags:
         assert out["searchIncomplete"] is True and out["narrowingIncomplete"] is True
         assert out["accessNotices"] == ["n2", "n1"]
         assert out["searchResults"] == final["searchResults"]
+
+    def test_an_earlier_answer_that_lost_matches_to_storage_keeps_saying_so(self) -> None:
+        final = _answer([_hit("p1", 0.5, "r1")], message="Query processed successfully. Relevant records retrieved.")
+        earlier = _answer([], searchIncomplete=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE, message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
+        out = join_flags(final, earlier)
+        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert final["message"].startswith("Query processed")
 
     def test_its_own_flags_win_and_the_inputs_are_not_changed(self) -> None:
         final = _answer([], searchIncomplete="mine")
