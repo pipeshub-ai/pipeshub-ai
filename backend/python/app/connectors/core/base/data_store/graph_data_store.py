@@ -6,7 +6,7 @@ import inspect
 import logging
 import random
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional, TypeVar
@@ -45,8 +45,11 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.attributes.claims import ClaimWriteOutcome
+from app.modules.attributes.values_pass import ChunkRead, write_chunk
 from app.services.graph_db import edge_effects
 from app.services.graph_db.common.app_visibility import is_app_deleting
+from app.services.graph_db.common.grant_locks import retried_work
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
 from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
@@ -276,6 +279,17 @@ def _retry_reports_conflict(exception: Exception) -> bool:
     return not _ON_LAST_ATTEMPT.get() and _is_deadlock_error(exception)
 
 
+def _one_work(fn: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
+    """Runs ``fn`` (a retrying runner) as one unit of work (``grant_locks.retried_work``): a grant lock an attempt lost is taken first by
+    the next attempt only."""
+    @functools.wraps(fn)
+    async def run(*args: Any, **kwargs: Any) -> _T:  # noqa: ANN401
+        with retried_work():
+            return await fn(*args, **kwargs)
+    run.__wrapped__ = getattr(fn, "__wrapped__", fn)  # type: ignore[attr-defined]      # the undecorated function, as before
+    return run
+
+
 def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: int = _TIMEOUT_ATTEMPTS):
     """
     Decorator that retries an async function on deadlocks and write conflicts,
@@ -363,7 +377,7 @@ def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: i
             finally:
                 if own_budget is not None:
                     reset_timeout_budget(own_budget)
-        return wrapper
+        return _one_work(wrapper)
     return decorator
 
 read_collections = [
@@ -1984,6 +1998,13 @@ class GraphDataStore(DataStoreProvider):
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
         return await self.graph_provider.get_existing_record_keys(record_ids)
 
+    async def write_claim_chunk(
+        self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
+    ) -> ClaimWriteOutcome:
+        # Claim maps never decide access or place: no connector moves, so nothing is fenced or bumped.
+        return await write_chunk(self.graph_provider, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
+                                 connector_id=connector_id)
+
     @asynccontextmanager
     async def transaction(self, explicit: bool | None = None) -> AsyncContextManager["TransactionStore"]:
         """``_transaction``, with ``in_store_transaction()`` true for the block."""
@@ -2126,6 +2147,7 @@ class GraphDataStore(DataStoreProvider):
                         self.logger.error("could not mark connector %s scope-unsafe", connector_id)
             raise
 
+    @_one_work
     async def execute_in_transaction(self, func, *args, explicit: bool | None = None, **kwargs) -> None:
         """Execute function within graph database transaction.
 
@@ -2155,6 +2177,7 @@ class GraphDataStore(DataStoreProvider):
                 )
                 await asyncio.sleep(delay)
 
+    @_one_work
     async def execute_idempotent_in_transaction(
         self,
         func: Callable[..., Awaitable[_T]],

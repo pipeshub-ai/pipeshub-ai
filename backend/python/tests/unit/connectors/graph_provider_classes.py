@@ -17,7 +17,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 
 READS = frozenset("""
     link_referrers link_key_states owed_link_holders owed_link_keys link_backfill_page
-    count_version_time_pending get_version_time_pending_page page_records_for_version_time
+    read_deletion_log count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
@@ -26,6 +26,7 @@ READS = frozenset("""
     count_org_nodes
     sample_record_ids_in_group
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
+    count_connector_records_by_status count_records_indexed_since
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
     check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope count_records_by_indexing_status
     count_kb_owners count_legacy_kb_record_groups count_nodes_by_filters filter_accessible_record_ids
@@ -57,7 +58,7 @@ READS = frozenset("""
     get_knowledge_hub_warm_samples get_legacy_kb_record_groups get_linked_records get_message_id_header_by_key
     get_named_entities_by_ids get_named_entities_for_record get_named_entity_date_spans get_named_entity_mentions_from_records
     get_named_entity_mentions_in_records get_named_entity_values_in_records get_neighbors_by_relationship_types
-    get_neighbors_for_nodes_by_relationship_types get_node_depths_batch get_node_relations_batch get_nodes_by_field_in
+    get_neighbors_for_nodes_by_relationship_types get_node_depths_batch get_node_relations_batch get_nodes_by_field_in get_nodes_to_compare_and_set
     get_nodes_by_field_prefix get_nodes_by_filters get_nodes_updated_since get_org_apps get_organization_record_reach get_organization_users get_page_token_db
     get_parent_record_ids_by_relation_type get_people_by_emails get_permitted_entity_records get_person_by_email get_person_by_source_key get_purgeable_trashed_records
     get_record_by_conversation_index get_record_by_external_id get_record_by_external_revision_id get_record_by_id
@@ -94,6 +95,7 @@ READS = frozenset("""
 HARMLESS = frozenset("""
     replace_record_refs attach_link_keys set_link_eligibility finish_key_probe materialise_links
     ensure_record_group_walk_index drop_record_group_walk_index
+    log_scope_deletion trim_deletion_log purge_deletion_log
     stamp_external_org_parents
     stamp_external_org_parents delete_unlinked_taxonomy_nodes relink_classified_departments
     delete_agent delete_agent_template update_agent update_agent_template
@@ -146,6 +148,7 @@ STRUCTURAL = frozenset("""
 
 PATCH = frozenset("""
     batch_update_nodes batch_upsert_nodes compare_and_set_record_fields update_node update_node_fields_if update_nodes_if
+    compare_and_set_nodes
     update_node_fields_if_match update_node_if_match update_nodes_fields_if_match
     remove_nodes_by_field
 """.split())

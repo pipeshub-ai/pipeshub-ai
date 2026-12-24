@@ -132,3 +132,62 @@ async def test_a_flip_in_the_entity_sync_cancels_the_prefetched_reads() -> None:
         await orch.index(TransformContext(record=_record()))
     await asyncio.sleep(0)
     assert seen and seen[0].cancelled()
+
+
+async def test_the_metadata_is_stamped_with_the_run_that_wrote_the_stored_copy_and_completed_it() -> None:
+    """CIT-3b prerequisite: the saved reconciliation metadata names the run's stored write and the lastIndexTimestamp its
+    COMPLETED write stores, so a reader can tell it from metadata another run left behind."""
+    from app.modules.reconciliation.service import INDEX_RUN
+    from app.modules.transformers.stored_write import STORED_WRITE
+    from app.modules.transformers.transformer import ReconciliationContext
+
+    orch = _sink("NOT_STARTED")
+    orch._save_reconciliation_metadata = type(orch)._save_reconciliation_metadata.__get__(orch)
+    orch._update_indexing_status = type(orch)._update_indexing_status.__get__(orch)
+    orch.graph_provider.update_node_fields_if = AsyncMock(return_value=True)
+    ctx = TransformContext(record=_record())
+    ctx.reconciliation_context = ReconciliationContext(new_metadata={"hash_to_block_ids": {"h": ["b1"]}})
+    clock = iter(range(1_000, 2_000))  # every read of the clock a new time: the stamp must be the one COMPLETED stores
+    with patch.object(sink_module, "notify_record_indexed", AsyncMock()), \
+            patch.object(sink_module, "get_epoch_timestamp_in_ms", lambda: next(clock)):
+        await orch.index(ctx)
+
+    saved = orch.blob_storage.save_reconciliation_metadata.await_args
+    completed = orch.graph_provider.update_node_fields_if.await_args.args[2]
+    assert saved.args[3][INDEX_RUN] == {
+        "virtualRecordId": "vr-1",
+        "indexedAt": completed["lastIndexTimestamp"],
+        "storedRun": ctx.settings[STORED_WRITE].run,
+    }
+    assert saved.args[3]["hash_to_block_ids"] == {"h": ["b1"]}
+    assert INDEX_RUN not in ctx.reconciliation_context.new_metadata  # the run's own copy is not changed
+    assert saved.kwargs["require_mapping"] is True
+    assert orch.blob_storage.save_reconciliation_metadata.await_count == 1
+
+
+async def test_a_replacement_copy_whose_commit_is_refused_releases_the_metadata_saved_under_it() -> None:
+    """The metadata is saved under the new copy before the commit; a refused commit releases that copy, and the release purges
+    its ``metadata_<vrid>`` document by name. Saved after the commit, it would outlive the release."""
+    from app.exceptions.indexing_exceptions import SupersededRun
+    from app.modules.indexing import keep_old_copy
+    from app.modules.reconciliation.service import INDEX_RUN
+    from app.modules.transformers.transformer import ReconciliationContext
+    from tests.support.swap_world import FakeGraph, committer
+
+    order: list[tuple[str, str]] = []
+    graph = FakeGraph({"rec-1": {"orgId": "org-1", "virtualRecordId": "old", "indexingStatus": "FAILED", "pendingVirtualRecordId": "vr-1"}})
+    swap, _ = committer(graph)
+    swap._release_unheld = AsyncMock(side_effect=lambda org, vrid: order.append(("release", vrid)))
+    orch = _sink("NOT_STARTED")
+    orch.swap = swap
+    orch._save_reconciliation_metadata = type(orch)._save_reconciliation_metadata.__get__(orch)
+    orch._update_indexing_status = type(orch)._update_indexing_status.__get__(orch)
+    orch.blob_storage.save_reconciliation_metadata = AsyncMock(side_effect=lambda org, rec, vrid, *_a, **_k: order.append(("save", vrid)))
+    ctx = TransformContext(record=_record())
+    ctx.reconciliation_context = ReconciliationContext(new_metadata={"pointedBlocks": ["b1"]})
+    run = keep_old_copy.SwapRun("rec-1", "org-1", "old", "vr-1", False)
+    with patch.object(keep_old_copy, "current_swap", return_value=run), pytest.raises(SupersededRun):
+        await orch.index(ctx)
+
+    assert order == [("save", "vr-1"), ("release", "vr-1")]
+    assert INDEX_RUN in orch.blob_storage.save_reconciliation_metadata.await_args.args[3]

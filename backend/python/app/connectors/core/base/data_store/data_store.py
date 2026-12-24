@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -17,6 +17,8 @@ from app.models.entities import (
     UserGroup,
 )
 from app.models.permission import Permission
+from app.modules.attributes.claims import ClaimWriteOutcome
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 
 
@@ -67,6 +69,17 @@ class DataStoreProvider(ABC):
         read and write in one statement and be visible immediately.
         """
         pass
+
+    async def write_claim_chunk(
+        self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
+    ) -> ClaimWriteOutcome:
+        """Write one values-pass chunk of the connector's records as connector claims (``values_pass.write_chunk``):
+        read-merge-CAS per record on ``attrRev``, each round one statement.
+
+        Deliberately not transactional, like ``compare_and_set_indexing_status``: a CAS round must see writes other
+        processes committed, so it runs after the transaction that upserted the records has committed, never inside one.
+        """
+        raise NotImplementedError
 
     @abstractmethod
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
