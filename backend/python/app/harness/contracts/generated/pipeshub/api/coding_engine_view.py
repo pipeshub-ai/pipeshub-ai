@@ -68,7 +68,7 @@ class Engine2(BaseModel):
     state: Annotated[
         Literal['ok', 'action_needed', 'unknown'],
         Field(
-            description='ok: the check passes. action_needed: it does not, and `fix` says what to do, unless another check blocks it (reasonCode needs_engine_sandbox), which carries no fix of its own. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed. A server whose own SANDBOX_MODE gives engines no sandbox is action_needed, not unknown.'
+            description='ok: the check passes. action_needed: it does not, and `fix` says what to do, unless another check blocks it (reasonCode needs_engine_sandbox), which carries no fix of its own. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed. A server whose own SANDBOX_MODE gives engines no sandbox, or that has no address for the sandbox broker, is action_needed, not unknown.'
         ),
     ]
 
@@ -96,14 +96,14 @@ class SetupCheck(BaseModel):
     state: Annotated[
         Literal['ok', 'action_needed', 'unknown'],
         Field(
-            description='ok: the check passes. action_needed: it does not, and `fix` says what to do, unless another check blocks it (reasonCode needs_engine_sandbox), which carries no fix of its own. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed. A server whose own SANDBOX_MODE gives engines no sandbox is action_needed, not unknown.'
+            description='ok: the check passes. action_needed: it does not, and `fix` says what to do, unless another check blocks it (reasonCode needs_engine_sandbox), which carries no fix of its own. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed. A server whose own SANDBOX_MODE gives engines no sandbox, or that has no address for the sandbox broker, is action_needed, not unknown.'
         ),
     ]
     reason_code: Annotated[
         Literal['code_execution_off', 'no_sandbox_broker', 'needs_engine_sandbox', 'broker_unreachable'] | None,
         Field(
             alias='reasonCode',
-            description='Why, where the state alone does not say. code_execution_off (engine_sandbox, action_needed): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox, action_needed): SANDBOX_MODE runs code without the sandbox broker (e2b, local). needs_engine_sandbox (engine_runs, isolation, images; action_needed, no fix): waits on engine_sandbox. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached (no such host, refused, timed out). Absent otherwise, and from a Node older than it.',
+            description='Why, where the state alone does not say. code_execution_off (engine_sandbox, action_needed): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox, action_needed): SANDBOX_MODE runs code without the sandbox broker (e2b, local), or no address is set for one. needs_engine_sandbox (engine_runs, isolation, images; action_needed, no fix): waits on engine_sandbox. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached (no such host, refused, timed out). Absent otherwise, and from a Node older than it.',
         ),
     ] = None
     engines: Annotated[

@@ -38,7 +38,8 @@ export interface RetainedDeltas<F extends LiveFrame = LiveDelta> {
  * expiring buffer the worker publishes token deltas (and, on its own
  * channel, command output) to. Best effort: a failure here degrades a stream
  * to journal-only, never fails it (L-5). Adapters: Redis Streams
- * (`adapters/redis/redis-live-bus.ts`) and in-memory.
+ * (`adapters/redis/redis-live-bus.ts`) and in-memory (an install without a
+ * Redis server, whose workers post their frames to the internal listener).
  */
 export interface LiveBus<F extends LiveFrame = LiveDelta> {
   read(runId: string): Promise<RetainedDeltas<F>>;
@@ -49,4 +50,9 @@ export interface LiveBus<F extends LiveFrame = LiveDelta> {
     onDeltas: (deltas: F[]) => void,
     onError: (error: unknown) => void,
   ): LiveBusSubscription;
+}
+
+/** The writing side, where frames reach this process instead of a Redis both sides share. */
+export interface LiveSink<F extends LiveFrame = LiveDelta> {
+  publish(delta: F): void;
 }

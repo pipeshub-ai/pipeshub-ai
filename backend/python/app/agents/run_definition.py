@@ -21,14 +21,19 @@ from pydantic import (
 
 from app.agents.agent_environment import stored_agent_environment
 from app.agents.agent_gates import stored_agent_gates
+from app.agents.mcp.naming import name_part
 from app.agents.role_models import stored_role_models
 from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
-from harness_core.skills import SkillBundleInvalid, SkillRef
+from harness_core.logs import HarnessLog
+from harness_core.skills import SkillBundleInvalid, SkillBundleUnavailable, SkillRef
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping
 
+    from app.agents.agent_loop.skills.bundle_source import SkillCheck
     from app.harness.assembly.descriptor_pins import ToolDescriptorSource
+
+_LOG = HarnessLog.named("app.agents.run_definition")
 
 # The system assistant definition (ASSIST1): the built-in assistant's Agent mode, under the name legacy gives
 # Universal Agent Mode. Node's `ASSISTANT_AGENT_DEFINITION_KEY`.
@@ -82,6 +87,8 @@ class RunDefinitionMcpServer(_Wire):
     type_id: str | None = Field(default=None, alias="typeId")
     tools: tuple[RunDefinitionTool, ...] = ()
     unavailable: RunDefinitionMcpUnavailable | None = None
+    # With ``unavailable`` or ``held``: how its tools' full names start after ``mcp_``, so Node can tell a pick that may be one of them.
+    namespace: str | None = None
     # D-MCP-5: tools of the server the description scanner held back from the run, by name; Node tells the person.
     held: tuple[str, ...] = ()
     # D-LAZY-2: granted whole, its tools named and pinned at the run's first use of it; asked for by Node only for a
@@ -93,6 +100,8 @@ class RunDefinitionMcpServer(_Wire):
         data: dict[str, Any] = handler(self)
         if data.get("unavailable") is None:
             data.pop("unavailable", None)
+        if data.get("namespace") is None:
+            data.pop("namespace", None)
         if not data.get("held"):
             data.pop("held", None)
         for key in ("atFirstUse", "at_first_use"):
@@ -255,7 +264,12 @@ def build_run_definition(
             name=_text(server.get("name")) or instance_id,
             typeId=_text(server.get("typeId")),
             tools=_tools(server.get("tools")),
-            unavailable=_unavailable(server.get("unavailable")),
+            unavailable=(unavailable := _unavailable(server.get("unavailable"))),
+            namespace=(
+                name_part(namespace)
+                if (unavailable or server.get("held")) and (namespace := _text(server.get("namespace")))
+                else None
+            ),
             held=tuple(str(name) for name in server.get("held") or ()),
             atFirstUse=server.get("atFirstUse") is True,
         )
@@ -330,22 +344,33 @@ def _knowledge(entries: list[object]) -> list[RunDefinitionKnowledge]:
 class SkillDigestSource(Protocol):
     async def content_digest(self, tenant_id: str, skill: SkillRef) -> str | None: ...
 
+    async def trusted_digest(self, tenant_id: str, skill: SkillRef, trust: SkillCheck) -> str | None: ...
+
 
 async def pin_skill_content(
-    definition: AgentRunDefinition, source: SkillDigestSource, tenant_id: str
+    definition: AgentRunDefinition, source: SkillDigestSource, tenant_id: str, *, trust: SkillCheck | None = None
 ) -> AgentRunDefinition:
     """Each granted skill with the digest of its content now, so a run sees this content however the
-    skill changes later. A skill with nothing to pin keeps no digest and Node pins it by name and version."""
+    skill changes later. A skill with nothing to pin keeps no digest and Node pins it by name and version.
 
-    async def pinned(skill: RunDefinitionSkill) -> RunDefinitionSkill:
+    ``trust`` leaves out a skill it refuses at that content (ADR-SEC-01 D3), and one gone or unreadable since the
+    offer: a run never starts on less than its pins, so pinning one would only hold the run until it fails."""
+
+    async def pinned(skill: RunDefinitionSkill) -> RunDefinitionSkill | None:
         try:
             ref = SkillRef(skill.name, skill.version)
         except SkillBundleInvalid:
             return skill
-        return skill.model_copy(update={"bundle_digest": await source.content_digest(tenant_id, ref)})
+        if trust is None:
+            return skill.model_copy(update={"bundle_digest": await source.content_digest(tenant_id, ref)})
+        try:
+            return skill.model_copy(update={"bundle_digest": await source.trusted_digest(tenant_id, ref, trust)})
+        except SkillBundleUnavailable as refused:
+            _LOG.warning("run_definition.skill_left_out", orgId=tenant_id, skill=skill.name, reasonCode=refused.reason)
+            return None
 
     skills = await asyncio.gather(*(pinned(skill) for skill in definition.skills))
-    return definition.model_copy(update={"skills": tuple(skills)})
+    return definition.model_copy(update={"skills": tuple(skill for skill in skills if skill is not None)})
 
 
 async def with_offered_skills(
@@ -460,7 +485,7 @@ async def assistant_mcp_servers(
     no tool list, so ``manifests`` names them: the MCP hub's approved manifest under the hub, else the tools live
     discovery found (``LiveMcpDescriptors``). A server neither names gets no tool, and the run none of it; it carries
     why (``unlisted_mcp_reason`` over its listing's ``failures``), so the person is told what to do (MCPNOTE-1)."""
-    from app.agents.mcp.service import mcp_tool_full_name
+    from app.agents.mcp.service import mcp_tool_full_name, server_namespace
 
     recorded: dict[str, list[str]] = {}
     failures = list(failures)
@@ -474,7 +499,7 @@ async def assistant_mcp_servers(
         approved = await manifests.approved_mcp_tools(instance_id) if instance_id else None
         names = sorted(approved.tools) if approved is not None else []
         tools = [{"name": name, "fullName": mcp_tool_full_name(server, name)} for name in names]
-        entry = {**server, "tools": tools}
+        entry = {**server, "tools": tools, "namespace": server_namespace(server)}
         if held.get(instance_id or ""):
             entry["held"] = held[instance_id or ""]
         if not tools:

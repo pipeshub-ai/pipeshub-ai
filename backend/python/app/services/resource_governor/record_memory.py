@@ -58,7 +58,8 @@ class MemoryFigures:
 
     ``room``: records the memory still holds beyond what is admitted (negative: over-committed). ``dynamic_headroom_gb``: what is left of
     the soft limit now, this worker's share. ``declared_gb``: the pool's declared size per record. ``k_hat``: the learned used to
-    declared ratio. ``k_obs``: the same ratio read over the records that have landed (never below the prior).
+    declared ratio. ``k_obs``: the same ratio read over the records that have landed (never below the prior). ``idle_gb`` and
+    ``used_gb``: the idle reading and the memory in use the room was computed from, for the log line of a limit change.
     """
 
     room: int
@@ -66,6 +67,13 @@ class MemoryFigures:
     declared_gb: float
     k_hat: float
     k_obs: float
+    idle_gb: float | None = None
+    used_gb: float | None = None
+
+    def describe(self) -> str:
+        """The room and what it was computed from, in one word per figure."""
+        known = "" if self.idle_gb is None or self.used_gb is None else f" idle={self.idle_gb:.2f}GiB used={self.used_gb:.2f}GiB"
+        return f"room={self.room} per_record={max(self.k_hat, self.k_obs) * self.declared_gb:.2f}GiB{known}"
 
 
 @runtime_checkable
@@ -137,6 +145,8 @@ class DeclaredMemoryReader:
             declared_gb=size,
             k_hat=self._ratio_tracker.value,
             k_obs=k_obs,
+            idle_gb=self._idle_gb,
+            used_gb=resident,
         )
 
     def _ratio(self, declared_unlanded_gb: float) -> float | None:

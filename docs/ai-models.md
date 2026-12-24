@@ -135,6 +135,45 @@ The bundled embedding server (`app/embedding_main.py`) holds a local model in me
 - **Weight precision.** `EMBEDDING_SERVER_PRECISION=int8` is an explicit opt-in (`auto`, the default, keeps the usual 32-bit floating-point weights, called fp32). It stores the large weight matrices of the transformer as 8-bit integers in a file that is memory-mapped: about 0.85 GiB less memory in use for `BAAI/bge-large-en-v1.5` (1.27 GiB against 2.13 GiB after encoding, no higher peak) and about 12 percent slower encoding (14.4 s against 12.8 s for one batch). Search stays close to fp32 but is not identical: the top result is the same as fp32 for 96.4 to 98.4 percent of queries (about 3.5 percent get another first result), top-10 overlap is 0.97 to 0.98, and accuracy on near-duplicate hard negatives is within noise. An index remembers the precision it was built with: while the embedding server and the index disagree, events that write vectors wait (nothing fails), and the Services page says so. To switch, set the value, restart the embedding server, then in Workspace > Connectors run "Clean up embeddings" and "Reindex embeddings"; the cleanup deletes the whole search index, and search finds nothing until the reindex has finished. To go back, set the old value again and the waiting events continue within ten minutes. Stop indexing instances of an older version before opting in: they do not check. See [indexing-service.md](./indexing-service.md#414-embedding-weight-precision).
 - **One copy per model.** The cache is keyed by model name alone, so `trust_remote_code` never loads the same weights twice. Requests that set it are still refused with 403 unless `EMBEDDING_SERVER_ALLOW_REMOTE_CODE=true`.
 
+## Reranking search results outside the Private modes (experimental, off by default)
+
+Outside the Private AI modes, search merges keyword and vector results and does not rerank them. An admin can turn on a reranking step that sends the top passages to a hosted reranking service and uses the order it returns. It is off by default, and an install that does not turn it on behaves exactly as before.
+
+**Two things must both be set.**
+
+1. The deployment names the service in its environment. Without a URL and a model, nothing is reranked even when the flag is on.
+
+   | Variable | Meaning |
+   |---|---|
+   | `RERANKER_URL` | The full address of the rerank endpoint, for example `https://api.cohere.com/v2/rerank`. Use `https://`; `http://` is accepted only for a local or private host (see below). |
+   | `RERANKER_MODEL` | The model name sent to it, for example `rerank-v3.5`. |
+   | `RERANKER_API_KEY` | Optional. Sent as `Authorization: Bearer <key>`. Never logged and never part of an error. |
+   | `RERANKER_WIRE_FORMAT` | `cohere` (default; also what Jina, LiteLLM, vLLM and Infinity speak) or `voyage`. Any other value means no service is configured. |
+
+2. An admin turns on **Rerank Search Results** in Workspace → Labs (advanced flags; `ENABLE_SEARCH_RERANK`).
+
+**What leaves the deployment.** For each search, the question and the text of up to 64 passages (each cut to 1,600 characters, with its record's name) are sent to the service at `RERANKER_URL`. Only passages the asker may read are sent: the step runs after the permission filter, as in the Private modes. Point the URL at a service inside your network if passages must not leave it.
+
+**Encryption in transit.** Over `http://` the question, the passages, the record names and the key travel unencrypted, so an `http://` address is accepted only when it is this machine or a private network: a loopback or private IP address, `localhost`, a single-label name (a Compose or Kubernetes service such as `http://tei:8080/rerank`), or a name ending in `.internal`, `.local`, `.lan` or `.home.arpa` (`endpoint_is_local`, `app/ai_mode/locality.py`). It must be reached directly, not through `HTTP_PROXY`, and each connection is made only if the name resolves to private addresses alone. Any other `http://` address counts as no service configured: search is not reranked, and one warning in the log names the host. An `https://` address is always accepted.
+
+**Where it applies.**
+
+- The first-turn search of a chat and the agents' search tool (`evidence_for` in `RetrievalService.search_with_filters`, consumed by `KnowledgeContextBuilder`). When a record is too long to show whole, the passages kept are the ones the reranker put first.
+- The search API: `POST /search`, which the MCP server's search tool and the public search endpoint call, and `POST /retrieve` (`_reranked` in `app/api/routes/search.py`).
+  - On `/search` a ranked search is reranked. A timeline search is not: its limit is per period and its order is by date. A record whose name is the typed text still comes first, and the suggestions from outside the asked dates keep the search's order.
+  - On `/retrieve` the candidates are reranked before `maxChunksPerRecord` is applied and the page is cut.
+  - After a rerank the cut to the number asked for follows the reranker's order alone. Without one (the flag is off, or the rerank failed, timed out, was refused or was skipped) the cut keeps a passage holding the typed words ahead of one that does not, as it always did.
+  - The reranker reads the query as typed, never the model's rewrites of it (`rewriteQuery`).
+  - Each passage's `score` stays the search's own score, raised just enough that sorting by score gives the reranker's order. The reranker's own score is not returned.
+
+Not reranked: an agent search that names several connectors, or several knowledge bases, at once. It runs one search per source, and each source keeps its own results. An agent search that names one connector and one knowledge base is a single search and is reranked like any other.
+
+**What it changes.** The search fetches a first stage of at least 50 readable passages (`FIRST_STAGE_PASSAGES`), the service scores them in one call, and the caller gets the number of results it asked for, best first. Queries in any language are reranked. None of the Private modes' cuts apply: no score floor, no token budget, and no "nothing relevant" answer without the model (`EvidencePlan.hosted`, `app/modules/retrieval/context/evidence.py`).
+
+**When the service fails.** A timeout (1.8 seconds for the call), an HTTP error, an answer that is not the expected JSON, or a refusal by the organization's placement rule leaves the results in the search's own order and the count asked for. They are the best of the deeper first stage, so they can differ slightly from the same search with the flag off, which reads fewer candidates. On the search API the call gets at most the time the request's deadline (`SEARCH_DEADLINE_SECONDS`) can spare, and is not started when that is nothing; the request's timing line shows it as `rerank=<ms>`. Every search logs one `evidence.selected` line with `rerank_documents`, `rerank_scored`, `rerank_timeouts`, `rerank_errors` and `rerank_ms`; a failure also logs `evidence.rerank_failed` with the error's class and no text.
+
+**Private modes.** An organization in a Private mode keeps its own plan and never calls this service, and its `/search` and `/retrieve` answers are unchanged: the plan is not built for it, the placement check refuses a reranker that is not local, and the client's request guard refuses the request (`standard_reranker`, `app/modules/reranker/factory.py`).
+
 ## Query instruction (BGE, experimental, off by default)
 
 Set `EMBEDDING_QUERY_INSTRUCTION=true` to enable; unset, queries are sent unchanged. Ranking evidence is mixed (dense gains, hybrid neutral, one slice regressed), so it stays opt-in. When on, BGE v1/v1.5 English embedding models (`bge-small|base|large[-en][-v1.5]`, local or hosted, by the configured model id) expect `Represent this sentence for searching relevant passages: ` in front of search *queries*. `app/utils/query_instruction.py` (`instruct_query`) adds it on the dense query embedding in chunk search (`retrieval_service.py`), entity search and the skill index. Passages and chunks are embedded as-is at index time, so stored vectors are unchanged, and the sparse (BM25) query is never prefixed. bge-m3 and the zh models are left alone, as is every non-BGE model. New query-embedding paths should call `instruct_query`.

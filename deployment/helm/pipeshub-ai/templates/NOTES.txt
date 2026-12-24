@@ -15,6 +15,17 @@ guard back on (<chart> is the chart and version you are upgrading with, which in
 
   helm upgrade {{ .Release.Name }} <chart> --namespace {{ .Release.Namespace }} --reuse-values --set allowRename=false
 {{- end }}
+{{- $rollout := include "pipeshub-ai.appRollout" . | fromJson }}
+{{- if or $rollout.surgeRaised $rollout.unavailableZeroed }}
+
+rollingUpdate: the app rolls surge-first, so an old pod stays until its replacement is Ready. A rollout needs room for one more app pod.
+{{- if $rollout.surgeRaised }}
+  Your rollingUpdate.maxSurge ({{ $rollout.givenSurge }}) is replaced by 1.
+{{- end }}
+{{- if $rollout.unavailableZeroed }}
+  Your rollingUpdate.maxUnavailable ({{ $rollout.givenUnavailable }}) is replaced by 0.
+{{- end }}
+{{- end }}
 {{- if lt (include "pipeshub-ai.preStopSleep" . | int) (int .Values.preStopSleepSeconds) }}
 
 WARNING: terminationGracePeriodSeconds ({{ .Values.terminationGracePeriodSeconds }}) leaves {{ include "pipeshub-ai.preStopSleep" . }} s for the app pod's preStop sleep, not the
@@ -89,7 +100,8 @@ what the chart and the services did before the security programme, so an
 upgraded release changes no behaviour (ADR-OPS-07). Adopt the hardened profile
 with --set hardened=true; on a new install, do that now. It flips, unless you
 set the item yourself: network policies with a namespace default-deny,
-a read-only root filesystem for the app and the sandbox broker, the sandbox
+a read-only root filesystem for the app, the sandbox broker and the stores the
+chart runs (Neo4j, Qdrant, ArangoDB, etcd, builtin MongoDB and Redis), the sandbox
 broker as the coding sandbox (config.sandboxMode), Kafka's SCRAM login, MongoDB
 and Qdrant running non-root, and in the services (PIPESHUB_HARDENED): refusing a
 weak secretKey and anonymous stores, HKDF keys for new writes, security headers
@@ -274,6 +286,11 @@ one.
   For container isolation:
     --set config.sandboxMode=broker --set sandbox.dind.enabled=true
 
+{{- else if eq $path "off" }}
+
+Code execution is off (config.sandboxMode=off): the code tools are not offered
+and no Docker daemon runs.
+
 {{- else if eq $path "e2b" }}
 
 run_code executes OFF-CLUSTER on E2B. Nothing runs on this pod. Set E2B_API_KEY
@@ -327,7 +344,7 @@ pods can run). Set sandbox.capacity.maxTotal to override.
 
 {{- end }}
 
-{{- if .Values.sandbox.dind.enabled }}
+{{- if and .Values.sandbox.dind.enabled (ne $path "off") }}
 
 -- The `dind` sidecar is PRIVILEGED --
 
