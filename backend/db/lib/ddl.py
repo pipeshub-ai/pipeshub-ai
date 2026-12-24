@@ -74,7 +74,7 @@ def ensure_partitioned_index(conn: Connection, table: str, name: str, cols: str,
 
 def _build(conn: Connection, table: str, schema: str, idx: str, cols: str, u: str, w: str = "", *, blocking: bool = False, using: str = "") -> None:
     def run(sql: str) -> None:
-        # Online, a statement that takes the table's lock (SHARE for a plain build, which writers wait behind) gives up after 2 s and retries, so it
+        # Online, a statement that takes the table's lock (SHARE for a plain build, which writers wait behind) gives up after LOCK_WAIT and retries, so it
         # never queues writers behind a long transaction; in a revision the session's own lock_timeout applies (a retry cannot run in a failed transaction).
         if blocking:
             conn.exec_driver_sql(sql)
@@ -128,9 +128,14 @@ def _plain_if_empty(conn: Connection, table: str, plain: str) -> bool:
     return bool(empty)
 
 
-def _retry[T](conn: Connection, step: Callable[[], T], attempts: int = 3, backoff: float = 0.5) -> T:
-    """Run ``step`` under a 2 s lock_timeout; a lock timeout is retried with backoff."""
-    conn.exec_driver_sql("SET lock_timeout = '2s'")
+# How long one DDL statement waits for its lock, here and in a migration's session (env.py). Below the 2 s an application unit waits for
+# one: readers queued behind a waiting DDL statement wait at most this long, so their own lock wait never fires because of it.
+LOCK_WAIT = "1s"
+
+
+def _retry[T](conn: Connection, step: Callable[[], T], attempts: int = 5, backoff: float = 0.5) -> T:
+    """Run ``step`` under a ``LOCK_WAIT`` lock_timeout; a lock timeout is retried with backoff."""
+    conn.exec_driver_sql(f"SET lock_timeout = '{LOCK_WAIT}'")
     try:
         for i in range(attempts):
             try:

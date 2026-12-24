@@ -113,6 +113,18 @@ session really holds it, and refuses (exit 2) when it does not, which is what ha
 Exit codes: 0 done, 1 a migration failed, 2 configuration, 3 lock wait timed out
 (`PG_MIGRATE_LOCK_TIMEOUT_S`, default 600; a waiting run polls the lock instead of waiting in a statement, so it holds no snapshot that a running
 `CREATE INDEX CONCURRENTLY` would wait for), 4 `kernel.rls_violations` not empty.
+5 and 6 are not used by `db.migrate` (they are `db.maintain`'s), 7 a lock the upgrade needs was still held at `PG_MIGRATE_DDL_WAIT_S`.
+
+Each statement of a revision waits at most 1 s for a lock (`lock_timeout`, `ddl.LOCK_WAIT`; the online steps outside the upgrade's
+transaction wait as long). That is below the 2 s an application unit waits for one, so the readers and writers that queue behind a
+waiting DDL statement are held up at most that long. Readers of a table that an earlier statement of the same upgrade already locked still
+wait until the upgrade commits. A lock timeout rolls the attempt back (on an existing install the whole upgrade is one transaction),
+and the runner tries again after 1, 2, 4 ... 30 s until `PG_MIGRATE_DDL_WAIT_S` (default 360, at least 1) has passed. No attempt starts
+after it. It then exits 7, naming each session that the upgrade's session waited for, as `pg_blocking_pids` reports it: its pid, login
+and application name, and how long it was seen blocking. It never names the query or the runner's own sessions. A long transaction on a
+table the upgrade does not touch costs it nothing. An online index build (`CREATE INDEX CONCURRENTLY`) waits, without a limit, for every
+transaction older than its snapshot. Each progress line (every 10 s) names the sessions it waits for, which may hold no lock on the table
+at all.
 
 An upgrade of an installed database runs in this order: the lock, then the **online column step**, then the **online index step**, then one transaction
 (revisions, epochs, checks), then the **retired-index drops**. The online column step adds the `ONLINE_COLUMNS` of every pending revision,

@@ -8,6 +8,7 @@ Exit codes: 0 done | 1 a migration failed | 2 bad configuration | 3 lock wait ti
 """
 import contextlib
 import functools
+import itertools
 import os
 import re
 import sys
@@ -30,6 +31,7 @@ from db.locations import DB_DIR, version_locations
 from db.schema_requirements import heads
 
 EXIT_FAILED, EXIT_CONFIG, EXIT_LOCK, EXIT_CHECK = 1, 2, 3, 4
+EXIT_DDL_LOCK = 7      # a lock the upgrade needs was still held at PG_MIGRATE_DDL_WAIT_S (5 and 6 are db.maintain's)
 LOCK_KEY = "pipeshub:migrate"
 # A dead peer is noticed within about a minute, so a killed runner does not keep its lock session.
 KEEPALIVES = {"keepalives": 1, "keepalives_idle": 20, "keepalives_interval": 10, "keepalives_count": 3}
@@ -147,17 +149,92 @@ def alembic_config(url: str) -> Config:
     return cfg
 
 
-def _upgrade_with_retries(cfg: Config, target: str) -> None:
-    """A revision that times out waiting for a lock rolled back its own transaction: re-run it."""
-    base = float(os.environ.get("PG_MIGRATE_RETRY_BASE_S", "1"))
-    for attempt in range(5):
+def ddl_wait_s() -> float:
+    """``PG_MIGRATE_DDL_WAIT_S`` (default 360): how long an upgrade keeps retrying a lock it waited ``ddl.LOCK_WAIT`` for and did not get.
+    The default outlasts the 5 min an indexing unit may stay open, so only a job or an operator's session can use it up."""
+    raw = os.environ.get("PG_MIGRATE_DDL_WAIT_S", "360")
+    try:
+        wait_s = float(raw)
+    except ValueError:
+        raise RunnerError(EXIT_CONFIG, f"PG_MIGRATE_DDL_WAIT_S must be a number of seconds, got {raw!r}") from None
+    if not 1 <= wait_s < float("inf"):
+        raise RunnerError(EXIT_CONFIG, f"PG_MIGRATE_DDL_WAIT_S must be at least 1 second, got {raw!r}")
+    return wait_s
+
+
+# Who keeps the session ``%s`` from a lock: read only while it waits for one (pg_blocking_pids takes the lock manager), never the query text.
+BLOCKERS_SQL = ("SELECT b.pid, a.usename, a.application_name FROM pg_stat_activity w "
+                "CROSS JOIN LATERAL unnest(CASE WHEN w.wait_event_type = 'Lock' THEN pg_blocking_pids(w.pid) END) AS b(pid) "
+                "LEFT JOIN pg_stat_activity a ON a.pid = b.pid WHERE w.pid = %s")
+
+
+def _who(row: tuple) -> str:
+    pid, user, app = row
+    return "a prepared transaction" if pid == 0 else f"pid {pid} (login {user or '?'}, application {app or '-'})"
+
+
+class _Blockers:
+    """The sessions the upgrade's session waited for, sampled from a session of its own while the attempts run. The runner's own sessions
+    (``cfg.attributes["runner_pids"]``) are never named."""
+
+    POLL_S = 0.2
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg, self.seen = cfg, {}               # pid -> [who, seconds seen blocking]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._poll, daemon=True)
+
+    def __enter__(self) -> "_Blockers":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def _poll(self) -> None:
+        dsn = make_url(self.cfg.attributes["url"]).set(drivername="postgresql").render_as_string(hide_password=False)
         try:
-            return command.upgrade(cfg, target)
-        except OperationalError as exc:
-            if getattr(exc.orig, "sqlstate", None) != "55P03" or attempt == 4:
-                raise
-            log(f"lock timeout, retrying ({attempt + 1}/4)")
-            time.sleep(base * 2**attempt)
+            with psycopg.connect(dsn, autocommit=True, connect_timeout=10, **KEEPALIVES) as c:
+                own = {c.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}
+                while not self._stop.wait(self.POLL_S):
+                    if pid := self.cfg.attributes.get("upgrade_pid"):
+                        for row in c.execute(BLOCKERS_SQL, (pid,)).fetchall():
+                            if row[0] not in own:
+                                self.seen.setdefault(row[0], [_who(row), 0.0])[1] += self.POLL_S
+        except Exception as exc:                    # naming is a report: the deadline bounds the run without it
+            log(f"the sessions holding a lock cannot be named ({type(exc).__name__})")
+
+    def describe(self) -> str:
+        found = sorted(self.seen.values(), key=lambda w: -w[1])
+        return "; ".join(f"{who}, seen blocking for {s:.0f}s" for who, s in found) or "sessions that could not be named"
+
+
+def _lock_timeout(exc: Exception) -> bool:
+    """55P03 from a revision: SQLAlchemy wraps it for ``op.execute``, a ``.sql`` revision (``run_sql``, the raw cursor) raises psycopg's own."""
+    return getattr(getattr(exc, "orig", exc), "sqlstate", None) == "55P03"
+
+
+def _upgrade_with_retries(cfg: Config, target: str) -> None:
+    """A revision that times out waiting for a lock rolled back its transaction: re-run the upgrade until ``PG_MIGRATE_DDL_WAIT_S`` has
+    passed (no attempt starts after it), then stop with ``EXIT_DDL_LOCK`` naming who held the lock."""
+    base = float(os.environ.get("PG_MIGRATE_RETRY_BASE_S", "1"))
+    wait_s = cfg.attributes.get("ddl_wait_s") or ddl_wait_s()
+    deadline = time.monotonic() + wait_s
+    with _Blockers(cfg) as blockers:
+        for attempt in itertools.count():
+            try:
+                return command.upgrade(cfg, target)
+            except (OperationalError, psycopg.errors.LockNotAvailable) as exc:
+                left = deadline - time.monotonic()
+                if not _lock_timeout(exc):
+                    raise
+                if left <= 0:
+                    raise RunnerError(EXIT_DDL_LOCK, f"a lock the upgrade needs was still held after {wait_s:g}s (PG_MIGRATE_DDL_WAIT_S) by "
+                                      f"{blockers.describe()}; the revision waiting for it was rolled back: run the upgrade again once "
+                                      "they end") from exc
+                log(f"lock timeout, retrying ({attempt + 1}; {left:.0f}s of PG_MIGRATE_DDL_WAIT_S left)")
+                time.sleep(min(base * 2**min(attempt, 10), 30.0, left))
     raise AssertionError("unreachable")
 
 
@@ -175,7 +252,7 @@ def build_memory() -> str | None:
 def _online(url: str, memory: str | None) -> Engine:
     """Sessions outside the upgrade's transaction, as the owner role, for index builds and drops. No statement_timeout (a build reads a whole
     leaf) and no lock_timeout for CREATE INDEX CONCURRENTLY (its lock lets readers and writers through; it waits for older transactions, which a
-    timeout would turn into an invalid index); every statement that takes a lock writers wait for runs under ddl._retry's 2 s."""
+    timeout would turn into an invalid index); every statement that takes a lock writers wait for runs under ddl._retry's 1 s."""
     opts = (f"-c role={OWNER_ROLE} -c statement_timeout=0 -c lock_timeout=0 -c client_connection_check_interval=5s"
             + (f" -c maintenance_work_mem={memory}" if memory else ""))
     return create_engine(url, poolclass=NullPool, isolation_level="AUTOCOMMIT", connect_args={"options": opts, **KEEPALIVES})
@@ -194,7 +271,8 @@ PROGRESS_EVERY_S = 10.0
 
 @contextlib.contextmanager
 def _progress(c: Connection, qname: str) -> Iterator[None]:
-    """Log the build's ``pg_stat_progress_create_index`` row every ``PROGRESS_EVERY_S`` seconds, read from a second session."""
+    """Log the build's ``pg_stat_progress_create_index`` row, and the sessions it waits for, every ``PROGRESS_EVERY_S`` seconds, read
+    from a second session."""
     pid = c.exec_driver_sql("SELECT pg_backend_pid()").scalar()
     stop = threading.Event()
 
@@ -208,6 +286,10 @@ def _progress(c: Connection, qname: str) -> Iterator[None]:
                                             "FROM pg_stat_progress_create_index WHERE pid = %s", (pid,)).first()
                     if row and not stop.is_set():          # a poll that outlived the join may read the next index's build on the same pid
                         log(f"index {qname}: {row[0]}, blocks {row[1]}/{row[2]}, partitions {row[3]}/{row[4]}")
+                    # A concurrent build waits for every older transaction, which may hold no lock on the table: name them.
+                    for who in [_who(r) for r in p.exec_driver_sql(BLOCKERS_SQL, (pid,)).all()]:
+                        if not stop.is_set():
+                            log(f"index {qname}: waiting for {who}")
         except Exception as exc:                        # progress is only reported: the build goes on without it
             log(f"index {qname}: no progress report ({type(exc).__name__})")
     t = threading.Thread(target=poll, daemon=True)
@@ -238,7 +320,7 @@ def _online_column(col: dict) -> tuple[str, str, str]:
 
 def _add_online(c: Connection, modules: list, started: list[tuple[str, str]]) -> None:
     """Add the ``ONLINE_COLUMNS`` of the pending revisions before their transaction: nullable, no default, so each ADD COLUMN changes the catalog only
-    (no rewrite, no scan) under ddl._retry's 2 s lock_timeout, and an ONLINE_INDEXES entry of the same revisions can key on it. The revision's own
+    (no rewrite, no scan) under ddl._retry's 1 s lock_timeout, and an ONLINE_INDEXES entry of the same revisions can key on it. The revision's own
     ``ADD COLUMN IF NOT EXISTS`` then does nothing. A table a pending revision creates is skipped, as is a column that exists. ``started`` receives the
     columns added, which are dropped again if the upgrade does not commit (they are lines of the security surface, as the indexes are)."""
     for table, name, type_ in [_online_column(col) for m in modules for col in getattr(m, "ONLINE_COLUMNS", ())]:      # every entry checked before any is added
@@ -305,7 +387,7 @@ def drop_online(c: Connection, qname: str) -> None:
     """Drop an index and every index of its tree a stopped or failed build left unattached, valid or not (dropping the parent takes only the
     attached ones with it). ddl names a child's index after its tree path, ``<leaf>_<parent>_<name>``, so they are found by walking the table's
     partitions from the parent index's table, never by a name pattern alone. A partitioned index (the parent, or an intermediate one such as
-    ``nodes_def_<name>``) cannot be dropped CONCURRENTLY: its drop is a catalog change of a moment, under ddl._retry's 2 s lock_timeout. A
+    ``nodes_def_<name>``) cannot be dropped CONCURRENTLY: its drop is a catalog change of a moment, under ddl._retry's 1 s lock_timeout. A
     leaf's index is dropped CONCURRENTLY."""
     schema, name = ddl._ident(qname).split(".")
     tree: list[tuple[str, str | None]] = []           # (index, the partition it must be on)
@@ -454,9 +536,11 @@ def run(argv: list[str]) -> None:
     url = migrate_url()
     kv_mode = kv_access_mode()
     memory = build_memory()
+    wait_s = ddl_wait_s()
     with locked(url) as conn:
         _ensure_kernel_schema(conn)
         cfg = alembic_config(url)
+        cfg.attributes.update(ddl_wait_s=wait_s, runner_pids={conn.info.backend_pid})
         if cmd == "upgrade":
             _path["existing_install"] = _has_revisions(conn)
             if _path["existing_install"] and (ahead := _ahead_of_this_build(conn, cfg)):

@@ -53,7 +53,8 @@ def run() -> None:
                            connect_args={
         # client_connection_check_interval: a statement still running after the runner was killed is
         # cancelled within seconds instead of finishing (and holding its locks) up to statement_timeout.
-        "options": "-c lock_timeout=5s -c statement_timeout=15min -c idle_in_transaction_session_timeout=10min "
+        # lock_timeout is ddl.LOCK_WAIT (written out: the lint test reads this text); db.migrate retries a lock timeout to its deadline.
+        "options": "-c lock_timeout=1s -c statement_timeout=15min -c idle_in_transaction_session_timeout=10min "
                    "-c client_connection_check_interval=5s",
         **KEEPALIVES,
     })
