@@ -93,7 +93,7 @@ fi
 echo "Docker: running"
 echo ""
 
-if kind get clusters | grep -q "^${CLUSTER_NAME}$"; then
+if kind get clusters | grep "^${CLUSTER_NAME}$" >/dev/null; then
   echo "Cluster '${CLUSTER_NAME}' already exists, reusing it."
 else
   echo "Creating Kubernetes cluster..."
@@ -123,12 +123,19 @@ kubectl get nodes
 echo ""
 
 generate_hex() {
-  local length="$1"
+  local length="$1" hex
   if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex "$((length / 2))"
+    hex="$(openssl rand -hex "$((length / 2))")" || hex=""
   else
-    tr -dc 'a-f0-9' </dev/urandom | head -c "${length}"
+    # tr never ends: head stops it, and under pipefail its SIGPIPE status would end this set -e script.
+    hex="$( set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "${length}" )" || hex=""
   fi
+  # Without pipefail a tr that failed part-way looks like success, and Helm would store the short credential for good.
+  if [[ "${#hex}" -ne "${length}" || "${hex}" == *[!0-9a-f]* ]]; then
+    echo "Error: could not generate a ${length}-character random credential (got ${#hex} characters)." >&2
+    return 1
+  fi
+  printf '%s\n' "${hex}"
 }
 
 read_k8s_secret() {
@@ -144,7 +151,7 @@ read_k8s_secret() {
 
 namespace_has_stateful_pvcs() {
   kubectl get pvc -n "${NAMESPACE}" -o name 2>/dev/null \
-    | grep -qE 'mongodb|neo4j|redis'
+    | grep -E 'mongodb|neo4j|redis' >/dev/null
 }
 
 reset_namespace_for_fresh_install() {

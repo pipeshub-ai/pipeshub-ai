@@ -23,6 +23,11 @@ export interface AgentUseRequest {
    * them either way (`grantedTools`).
    */
   actionsOff?: boolean;
+  /**
+   * With `mcpFirstUse`: the MCP tools the run's client picked, by full name. The servers granted whole that one is
+   * named after also name the tools they are known to offer, for the pick to be matched against. Absent: they name none.
+   */
+  mcpNames?: readonly string[];
 }
 
 /**

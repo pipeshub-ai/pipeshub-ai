@@ -44,6 +44,7 @@ NODE_PORTS: dict[str, str] = {
     # ADR-UI-01 D1, D2 (UI-B1): a person's runs and the chat list's facts; the seen marks on the conversation.
     "RunLists": "describeExecutionStoreContract",
     "ConversationSeenMarks": "describeConversationSeenContract",
+    "PartRegistry": "describePartRegistryContract",
     "ActorGroupMembership": "describeActorGroupMembershipContract",
     "AgentErasureQueue": "describeAgentErasureQueueContract",
     "AuditAnchorSink": "describeAuditAnchorSinkContract",
@@ -54,8 +55,10 @@ NODE_PORTS: dict[str, str] = {
     "ControlPlaneLiveness": "describeControlPlaneLivenessContract",
     "DataKeyStore": "describeDataKeyStoreContract",
     "ErasureJobStore": "describeErasureJobStoreContract",
+    "ErasuresKeepingRunText": "describeErasureJobStoreContract",
     "JournalTail": "describeJournalTailContract",
     "LiveBus": "describeLiveBusContract",
+    "LiveSink": "describeLiveBusContract",
     "OrgCatalogRows": "describeCatalogStoreContract",
     "LiveBusEraser": "describeLiveBusContract",
     "PayloadReferences": "describePayloadReferencesContract",

@@ -58,7 +58,7 @@ EXPECTED_ROUTES = {
     "GET /repos/acme/widgets", "GET /repositories/{n}", "GET /repos/acme/widgets/collaborators",
     "GET /repos/acme/widgets/branches/main", "GET /repos/acme/widgets/contents/.gitattributes",
     "GET /repos/acme/widgets/issues", "GET /repos/acme/widgets/issues/{n}", "GET /repos/acme/widgets/issues/{n}/comments",
-    "GET /repos/acme/widgets/issues/{n}/dependencies/blocking",
+    "GET /repos/acme/widgets/issues/{n}/dependencies/blocking", "GET /repos/acme/widgets/milestones",
     "GET /repos/acme/widgets/pulls", "GET /repos/acme/widgets/pulls/{n}", "GET /repos/acme/widgets/pulls/{n}/comments",
     "GET /repos/acme/widgets/pulls/{n}/commits", "GET /repos/acme/widgets/pulls/{n}/files",
     "GET /repos/acme/widgets/pulls/{n}/reviews",
@@ -69,6 +69,7 @@ EXPECTED_ROUTES = {
 # next run read the endpoints, is the run allowed to report success while a rule fires).
 ONE_SHOT = [r"^/rate_limit$", r"^/user$", r"^/orgs/acme/members$", r"^/orgs/acme/outside_collaborators$", r"^/repos/acme/widgets$",
             r"/collaborators$", r"/issues$", r"/issues/1$", r"/issues/1/comments$", r"/issues/5/dependencies/blocking$",
+            r"/milestones$",
             r"/pulls$", r"/pulls/6/(files|reviews)$", r"/pulls/6/comments$", r"/pulls/6/commits$",
             r"/git/trees/", r"/git/blobs/"]
 
@@ -77,7 +78,7 @@ GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
                [{"op": "add_issue", "repo": "widgets", "title": "People change"}]),
     "repository": ([fault(r"^/repos/acme/widgets$"), fault(r"^/repositories/\d+$"), fault(r"/branches/main$")],
                    [{"op": "add_issue", "repo": "widgets", "title": "Repository change"}]),
-    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$")],
+    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$"), fault(r"/milestones$")],
                [{"op": "add_issue", "repo": "widgets", "title": "Issue change", "key": "chg",
                  "comments": [{"user": "bob", "body": "late"}]},
                 {"op": "add_issue", "repo": "widgets", "title": "Blocks chg", "blocking": ["chg"]}]),
