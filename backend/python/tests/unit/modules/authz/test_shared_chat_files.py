@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -120,6 +121,25 @@ async def test_the_teams_are_read_in_the_transaction_of_the_check(chats: SharedC
     chats.opens = {(ORG, "u-carol", FILE)}
     assert (await closed_chat_files(provider, CAROL, ORG, [FILE], "txn-1")).closed == set()
     provider.get_user_team_roles.assert_awaited_once_with(CAROL, ORG, transaction="txn-1")
+
+
+@pytest.mark.parametrize("slow", ["get_edges_to_node", "get_nodes_by_field_in", "get_user_team_roles", "node"])
+async def test_a_slow_read_or_answer_ends_with_the_limit_of_the_check(
+    chats: SharedChats, monkeypatch: pytest.MonkeyPatch, slow: str,
+) -> None:
+    provider = _provider(SHARED)
+    chats.opens = {(ORG, "u-carol", FILE)}
+
+    async def never(*_: object, **__: object) -> None:
+        await asyncio.sleep(30)
+
+    if slow == "node":
+        monkeypatch.setattr("app.services.janitor.node_call.post_to_node", never)
+    else:
+        monkeypatch.setattr(provider, slow, never)
+    async with asyncio.timeout(5):
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await provider.check_access(CAROL, ORG, node_ids=[FILE], timeout=0.05)
 
 
 async def test_no_answer_is_an_outage_never_access(chats: SharedChats) -> None:
