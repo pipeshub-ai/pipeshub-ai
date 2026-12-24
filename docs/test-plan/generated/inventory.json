@@ -3072,6 +3072,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/test_journal_item_bounds.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_keyring_rotation.py",
      "level": "unit",
      "markers": []
@@ -15258,6 +15263,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py",
      "level": "unit",
      "markers": []
@@ -19548,6 +19558,26 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_record_block_position.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_controls.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_cursor.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_oracle.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_route.py",
      "level": "unit",
      "markers": []
     },
@@ -27400,6 +27430,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/test_citations.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_citations_failed_delta.py",
      "level": "unit",
      "markers": []
     },

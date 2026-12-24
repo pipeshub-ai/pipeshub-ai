@@ -4655,6 +4655,8 @@
           "pruned": "{{count}} हटाए गए, अब साइट पर नहीं हैं",
           "sitemapUrls": "साइटमैप में {{count}} मिले",
           "resumed": "अधूरे सिंक को आगे बढ़ाया",
+          "versionTimesPending": "संस्करण तिथियाँ: {{count, number}} बाकी",
+          "versionTimesEta": "संस्करण तिथियाँ: {{count, number}} बाकी, लगभग {{days, number(style: unit; unit: day; unitDisplay: long)}} शेष",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7825,6 +7827,10 @@
       "version": "संस्करण",
       "createdAt": "निर्माण तिथि",
       "updatedAt": "अद्यतन तिथि",
+      "versionDate": "संस्करण तिथि",
+      "documentDate": "दस्तावेज़ तिथि",
+      "statedByUser": "एक उपयोगकर्ता द्वारा बताई गई",
+      "statedByApp": "एक ऐप द्वारा बताई गई",
       "collection": "संग्रह",
       "permissions": "अनुमतियाँ",
       "noPermissions": "कोई अनुमति निर्धारित नहीं",
