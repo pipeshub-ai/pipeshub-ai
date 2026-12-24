@@ -984,7 +984,7 @@ def api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[st
         from app.models.entities import EDITION_FIELDS_KEY, clean_edition_fields
 
         fields = clean_edition_fields(out[EDITION_FIELDS_KEY])
-        if (shown := source_metadata().shown_fields(fields, org_of(record))) != fields:
+        if (shown := source_metadata().shown_fields(dict(fields), org_of(record))) != fields:
             out[EDITION_FIELDS_KEY] = shown
     # A date-only value is answered as its day, formatted in UTC here at the edge, never as the stored epoch ms.
     for field in DATE_ONLY_FIELDS:
@@ -1005,6 +1005,30 @@ def api_records(records: list[object] | dict[str, object]) -> list[object] | dic
     if isinstance(records, dict):
         return {key: api_record(value) if isinstance(value, dict) else value for key, value in records.items()}
     return [api_record(value) if isinstance(value, dict) else value for value in records]
+
+
+async def _source_metadata_ready(records: Iterable[object]) -> None:
+    """``SourceMetadataReader.ready`` for each org the ``records`` name, so ``api_record`` shows their source metadata
+    as that org's settings say."""
+    from app.connectors.core.base.source_metadata import source_metadata
+    from app.core.org_context import org_of
+
+    orgs = {org_of(record) for record in records if isinstance(record, dict) and record.get("editionFields")}
+    reader = source_metadata()
+    for org_id in sorted(orgs, key=str):
+        await reader.ready(org_id)
+
+
+async def shown_api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[str, Any]:
+    """``api_record`` for a response: the reader is ready for the record's org before it is asked what to show."""
+    await _source_metadata_ready((record,))
+    return api_record(record, keep=keep)
+
+
+async def shown_api_records(records: list[object] | dict[str, object]) -> list[object] | dict[str, object]:
+    """``api_records`` for a response, the reader ready for every org the records name."""
+    await _source_metadata_ready(records.values() if isinstance(records, dict) else records)
+    return api_records(records)
 
 
 # A Recently deleted row for a multi-select delete names this many of its other items.

@@ -521,3 +521,139 @@ class TestRecordSerializerReadGate:
         with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
             returned = api_record({"_key": "r1", "orgId": "org-a", "editionFields": {"version": "2", "hidden": "x"}})
         assert returned["editionFields"] == {"version": "2"} and reader.shown_for == ["org-a"]
+
+
+class _InPlaceReader(_Reader):
+    """A reader that withholds by removing the key from the mapping it is given and returning that same mapping."""
+
+    def shown_fields(self, fields: dict[str, Any], org_id: str | None) -> dict[str, Any]:
+        self.shown_for.append(org_id)
+        fields.pop("hidden", None)
+        return fields
+
+
+class TestAReaderMayChangeWhatItIsGiven:
+    """A reader is handed the caller's own copy: one that withholds in place still withholds, and the caller's fields
+    (a record model's, a stored document's) are left as they were."""
+
+    def test_the_record_endpoint_answers_without_the_withheld_field(self) -> None:
+        from app.services.graph_db.common.utils import api_record
+
+        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=_InPlaceReader()):
+            returned = api_record({"_key": "r1", "orgId": "org-a", "editionFields": {"version": "2", "hidden": "x"}})
+        assert returned["editionFields"] == {"version": "2"}
+
+    @pytest.mark.asyncio
+    async def test_a_search_document_answers_without_the_withheld_field(self) -> None:
+        records = [{**BASE_DOCS["slack-1"], "orgId": "org-a", "editionFields": {"version": "2.3", "hidden": "x"}}]
+        with patch("app.utils.chat_helpers.source_metadata", return_value=_InPlaceReader()):
+            await describe_search_records(records, None, "org-a", user_id="user-1")
+        assert records[0]["editionFields"] == {"version": "2.3"}
+        assert records[0]["headerDetails"] == ["version: 2.3"]
+
+    def test_a_record_header_leaves_the_records_own_fields_as_they_were(self) -> None:
+        from app.models.entities import Record, RecordType
+
+        record = Record(
+            id="r1", org_id="org-a", record_name="n", record_type=RecordType.FILE, external_record_id="e", version=1,
+            connector_id="c", edition_fields={"version": "2", "hidden": "x"},
+        )
+        reader = _InPlaceReader()
+        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+            context = record.to_llm_context()
+        assert "version: 2" in context and "hidden" not in context
+        assert record.edition_fields == {"version": "2", "hidden": "x"}
+        assert reader.shown_for == ["org-a"]
+
+
+class TestEveryRecordAnswerIsReadyFirst:
+    """A response that returns stored records awaits the reader's ``ready`` for each record's org before it is asked
+    what to show: the record endpoint (also through a publication), the record update answer and the search API."""
+
+    @pytest.mark.asyncio
+    async def test_a_record_is_shown_after_the_reader_is_ready_for_its_org(self) -> None:
+        from app.services.graph_db.common.utils import shown_api_record
+
+        order: list[str] = []
+
+        class _Ordered(_Reader):
+            async def ready(self, org_id: str | None) -> None:
+                order.append(f"ready:{org_id}")
+
+            def shown_fields(self, fields: dict[str, Any], org_id: str | None) -> dict[str, Any]:
+                order.append(f"shown:{org_id}")
+                return super().shown_fields(fields, org_id)
+
+        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=_Ordered()):
+            returned = await shown_api_record({"_key": "r1", "orgId": "org-a", "editionFields": {"v": "1", "hidden": "x"}})
+        assert order == ["ready:org-a", "shown:org-a"]
+        assert returned["editionFields"] == {"v": "1"}
+
+    @pytest.mark.asyncio
+    async def test_search_results_ready_the_reader_for_every_org_they_name(self) -> None:
+        from app.services.graph_db.common.utils import shown_api_records
+
+        reader = _Reader()
+        records = {
+            "v1": {"_key": "r1", "orgId": "org-a", "editionFields": {"v": "1"}},
+            "v2": {"_key": "r2", "orgId": "org-b", "editionFields": {"v": "2"}},
+            "v3": {"_key": "r3", "orgId": "org-c"},
+        }
+        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+            await shown_api_records(records)
+        assert reader.ready_for == ["org-a", "org-b"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_read_through_a_publication_is_shown_after_the_reader_is_ready(self) -> None:
+        import app.edition_config  # noqa: F401  (binds the edition seams before the router loads)
+        from app.connectors.api import router as router_mod
+
+        reader = _Reader()
+        doc = {"_key": "r1", "orgId": "org-a", "recordName": "n", "editionFields": {"v": "1", "hidden": "x"}}
+        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+            answered = await router_mod._published_record_details("r1", doc)
+        assert reader.ready_for == ["org-a"]
+        assert answered["record"]["editionFields"] == {"v": "1"}
+
+    def test_no_route_serializes_a_record_without_awaiting_the_reader(self) -> None:
+        import ast
+        from pathlib import Path
+
+        app_root = Path(__file__).resolve().parents[3] / "app"
+        owner = app_root / "services" / "graph_db" / "common" / "utils.py"
+        callers = [
+            f"{path.relative_to(app_root)}:{node.lineno}"
+            for path in app_root.rglob("*.py") if path != owner
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", getattr(node.func, "attr", None)) in ("api_record", "api_records")
+        ]
+        assert callers == [], "use shown_api_record / shown_api_records, which await the reader first: " + ", ".join(callers)
+
+
+class TestARecordIsShownForItsOwnOrg:
+    """A record built without its type document (a Confluence page) or from the graph alone (a linked record, a grep
+    hit) keeps the org it was stored under, which the reader decides what to show by."""
+
+    def test_the_generic_record_keeps_its_org(self) -> None:
+        from app.utils.chat_helpers import create_record_instance_from_dict
+
+        record = create_record_instance_from_dict({
+            "id": "r1", "org_id": "org-a", "record_name": "Page", "record_type": "CONFLUENCE_PAGE",
+            "connector_name": "CONFLUENCE", "version": 1,
+        })
+        assert record is not None and record.org_id == "org-a"
+
+    def test_a_record_read_from_the_graph_alone_keeps_its_org(self) -> None:
+        from app.utils.chat_helpers import (
+            _build_record_dict_from_graph_base,
+            create_record_instance_from_dict,
+        )
+
+        record_dict = _build_record_dict_from_graph_base({
+            "_key": "r1", "orgId": "org-a", "recordName": "Page", "recordType": "CONFLUENCE_PAGE",
+            "connectorName": "CONFLUENCE", "editionFields": {"v": "1"},
+        })
+        assert record_dict["org_id"] == "org-a"
+        record = create_record_instance_from_dict(record_dict)
+        assert record is not None and record.org_id == "org-a"

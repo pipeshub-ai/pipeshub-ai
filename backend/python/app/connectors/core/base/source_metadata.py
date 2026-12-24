@@ -91,7 +91,9 @@ class SourceMetadataReader(ABC):
 
     def shown_fields(self, fields: EditionFields, org_id: str | None) -> EditionFields:
         """The held ``fields`` of a record of ``org_id`` (the record's own org) that a reader is shown, wherever the record
-        or a header built from it is returned (``api_record``, ``Record.to_llm_context``, the search API); all of them here."""
+        or a header built from it is returned (``api_record``, ``Record.to_llm_context``, the search API); all of them here.
+        ``fields`` is the caller's own copy, which a reader may change: a caller tells what was withheld by comparing the
+        answer with the fields it holds. An async caller awaits ``ready`` for ``org_id`` first."""
         return fields
 
     def context_lines(self, fields: EditionFields) -> list[str]:

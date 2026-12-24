@@ -989,6 +989,8 @@ _GRAPH_TO_RECORD_FIELDS: dict[str, str] = {
     "origin": "origin",
     "sourceCreatedAtTimestamp": "source_created_at",
     "sourceLastModifiedTimestamp": "source_updated_at",
+    # The org a record's source metadata is shown for (``SourceMetadataReader.shown_fields``) is the record's own.
+    "orgId": "org_id",
 }
 
 
@@ -1141,6 +1143,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
         try:
             return Record(
                 id=record_dict.get("id", ""),
+                org_id=record_dict.get("org_id") or "",
                 record_name=record_dict.get("record_name", ""),
                 record_type=RecordType(record_dict.get("record_type")),
                 connector_name=parsed_connector(record_dict.get("connector_name")),
@@ -2548,7 +2551,7 @@ async def describe_search_records(
     await reader.ready(org_id)
     for doc in docs.values():
         fields = clean_edition_fields(doc.get(EDITION_FIELDS_KEY))
-        shown = reader.shown_fields(fields, org_of(doc))
+        shown = reader.shown_fields(dict(fields), org_of(doc))
         if fields and shown != fields:
             doc[EDITION_FIELDS_KEY] = shown
         lines = reader.context_lines(shown)
@@ -4394,7 +4397,7 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                     # what a reader of the record is shown (the result reaches the run's journal and its tools).
                     from app.core.org_context import org_of
 
-                    record["edition_fields"] = source_metadata().shown_fields(edition_fields, org_of(graphDb_record))
+                    record["edition_fields"] = source_metadata().shown_fields(dict(edition_fields), org_of(graphDb_record))
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)

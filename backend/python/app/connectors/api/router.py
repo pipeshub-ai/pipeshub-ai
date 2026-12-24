@@ -140,7 +140,6 @@ from app.connectors.core.base.error.stream_errors import (
     to_internal_service_error,
     to_stream_error,
 )
-from app.connectors.core.base.source_metadata import source_metadata
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthProvider,
     OAuthStateError,
@@ -305,7 +304,7 @@ from app.services.graph_db.common.app_visibility import (
     RECORDS_WHEN_OFF_VALUES,
     records_when_off,
 )
-from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
+from app.services.graph_db.common.utils import org_id_from_app_edge, shown_api_record
 from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -1361,12 +1360,12 @@ async def _publication_raw_read(
         raise denied
 
 
-def _published_record_details(record_id: str, doc: dict | None) -> dict:
+async def _published_record_details(record_id: str, doc: dict | None) -> dict:
     """The details answer for a record a live ``full`` publication discloses to a reader without access of their
     own (H2): the record, read-only through the publication; the KB, folder and metadata are its owners' view."""
     if not doc:
         raise HTTPException(status_code=404, detail="You do not have access to this record")
-    record = {key: value for key, value in api_record(doc).items() if key not in ("_key", "_id", "_rev")}
+    record = {key: value for key, value in (await shown_api_record(doc)).items() if key not in ("_key", "_id", "_rev")}
     record["id"] = doc.get("_key") or doc.get("id") or record_id
     return {
         "record": {
@@ -3013,7 +3012,7 @@ async def get_record_by_id(
             # still owed is read first by its connector's next run.
             await note_version_time_demand([doc])
         if not has_access:
-            published = _published_record_details(record_id, doc)
+            published = await _published_record_details(record_id, doc)
             await hide_record_parents_from_reader(graph_provider, org_id, user_id, published)
             return published
         # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
@@ -3025,11 +3024,10 @@ async def get_record_by_id(
         )
         hide_source_paths(request, has_access, (doc or {}).get("connectorId"))
         record: object = cast("dict[str, object]", has_access).get("record")
-        await source_metadata().ready(org_id)  # ``api_record`` shows its source metadata as the org's settings say
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)
-            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
+            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **(await shown_api_record(record))}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
     except HTTPException:
