@@ -11,15 +11,16 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, Optional
-from uuid import uuid4
 
 if TYPE_CHECKING:
     from jinja2 import Template
 
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
     is_jira_ticket_record,
 )
@@ -50,8 +51,22 @@ from app.models.entities import (
     TicketRecord,
     clean_edition_fields,
     edition_fields_of,
+    held_name,
+    hides_web_url,
+    learn_app_types,
+    link_source_of,
+    parsed_connector,
+    shown_web_url,
 )
-from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
+from app.models.source_dates import (
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    SOURCE_VERSION_PENDING_FIELD,
+    SOURCE_VERSION_REVISION_FIELD,
+    SOURCE_VERSION_TIME_FIELD,
+    STATED_DOCUMENT_TIMESTAMP_FIELD,
+    epoch_ms,
+    stated_day_ms,
+)
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
@@ -69,6 +84,14 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.vector_db.collection_registry import CollectionRegistry  # noqa: TC001
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
+from app.utils.citation_fields import (
+    CHAT_SOURCE_KIND,
+    CONTENT_REVISION,
+    citation_fields,
+    is_chat_record,
+    mark_fetched,
+    rfc3339,
+)
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.image_utils import get_extension_from_mimetype
@@ -93,7 +116,9 @@ valid_group_labels = [
         GroupType.CONVERSATION.value
     ]
 
-from app.utils.error_class import error_text  # noqa: E402
+from app.modules.retrieval import degraded_notice  # noqa: E402
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError  # noqa: E402
+from app.utils.error_class import error_text, log_failure  # noqa: E402
 from app.utils.record_block_selection import (  # noqa: E402
     API_READ_HINTS,
     FETCH_RECORD_HINTS,
@@ -354,6 +379,10 @@ def _is_base64_image_uncached(s: str) -> bool:
         pass
 
     return False
+
+
+# What an image block with no text of its own is cited as.
+IMAGE_PLACEHOLDER_TEXT = "image"
 
 
 def image_block_text(block: dict[str, Any]) -> str:
@@ -899,7 +928,6 @@ def get_record_id_shortener_if_enabled(state: dict[str, Any]) -> "RecordIdShorte
 
 # Create a logger for this module
 logger = create_logger("chat_helpers")
-
 def generate_text_fragment_url(
     base_url: str, text_snippet: str, source_format: SourceFormat | None = None
 ) -> str:
@@ -961,6 +989,40 @@ _GRAPH_TO_RECORD_FIELDS: dict[str, str] = {
     "sourceLastModifiedTimestamp": "source_updated_at",
 }
 
+
+def record_graph_map(record: object, record_id: str) -> dict[str, Any]:
+    """A record read from the graph (a parsed ``Record``, or a snake_case dict) as the graph document ``get_record``
+    reads. ``connectorName`` is the name the stored document held: a parser reads a missing or unknown one as the
+    knowledge base, which keeps its stored link, so the parsed ``connector_name`` must never stand in for it."""
+    if isinstance(record, dict):
+        get = record.get
+        source = held_name(record.get("connector_name"))
+    else:
+        def get(key: str, default: object = None) -> object:
+            return getattr(record, key, default)
+        source = link_source_of(record)
+
+    def plain(value: object) -> object:
+        return getattr(value, "value", value)
+
+    return {
+        "id": record_id,
+        "_key": record_id,
+        "recordName": get("record_name"),
+        "recordType": plain(get("record_type")),
+        "version": get("version"),
+        "origin": plain(get("origin")),
+        "connectorName": plain(source),
+        "connectorId": get("connector_id"),
+        "webUrl": get("weburl"),
+        "previewRenderable": get("preview_renderable", True),
+        "hideWeburl": get("hide_weburl", False),
+        "mimeType": plain(get("mime_type")),
+        "sourceCreatedAtTimestamp": get("source_created_at"),
+        "sourceLastModifiedTimestamp": get("source_updated_at"),
+    }
+
+
 # The graph holds a record's dates and what set them; a blob keeps the dates
 # the record had when it was indexed.
 _GRAPH_DATE_FIELDS: dict[str, str] = {
@@ -968,7 +1030,16 @@ _GRAPH_DATE_FIELDS: dict[str, str] = {
     "sourceCreatedAtTimestamp": "source_created_at",
     "sourceLastModifiedTimestamp": "source_updated_at",
     SOURCE_TIMESTAMP_ORIGIN_FIELD: "source_timestamp_origin",
+    # The version time is valid only for the revision it was read for, so the revisions come with it.
+    "externalRevisionId": "external_revision_id",
+    SOURCE_VERSION_TIME_FIELD: "source_version_at",
+    SOURCE_VERSION_REVISION_FIELD: "source_version_revision",
+    SOURCE_VERSION_PENDING_FIELD: "source_version_pending_at",
+    STATED_DOCUMENT_TIMESTAMP_FIELD: "stated_document_at",
 }
+
+
+_GRAPH_OWNED_FIELDS = ("source_version_at", "source_version_revision", "source_version_pending_at", "stated_document_at")
 
 
 def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
@@ -981,12 +1052,23 @@ def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_of_another: bool) -> None:
-    """Sets ``record``'s dates from its graph document. A stored copy that belongs
-    to another record keeps none of its own, even where the graph has none."""
+    """Sets ``record``'s dates, and when its content was indexed, from its graph document. A stored
+    copy that belongs to another record keeps none of its own, even where the graph has none: nor
+    the revision it was stored at, which a citation of this record must not carry."""
+    # The graph's revision, put in its place below, may be newer than the stored text: a citation names the text's own.
+    record.setdefault(CONTENT_REVISION, "" if copy_of_another else record.get("external_revision_id") or "")
     if copy_of_another:
         for name in _GRAPH_DATE_FIELDS.values():
             record.pop(name, None)
+    else:
+        # Written by the graph after the blob was stored (a read lands, a marker goes, a stated day changes): the graph's
+        # value or nothing, never the blob's.
+        for name in _GRAPH_OWNED_FIELDS:
+            record.pop(name, None)
     record.update(graph_record_dates(base_doc))
+    indexed_at = rfc3339(base_doc.get("lastIndexTimestamp"))
+    if indexed_at:
+        record["indexed_at"] = indexed_at
 
 
 def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
@@ -994,7 +1076,13 @@ def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
         "source_created_at": record_dict.get("source_created_at") or None,
         "source_updated_at": record_dict.get("source_updated_at") or None,
         "source_timestamp_origin": record_dict.get("source_timestamp_origin") or None,
+        "source_version_at": epoch_ms(record_dict.get("source_version_at")),
+        "source_version_revision": record_dict.get("source_version_revision") or None,
+        "source_version_pending_at": epoch_ms(record_dict.get("source_version_pending_at")),
+        "stated_document_at": stated_day_ms(record_dict.get("stated_document_at")),
     }
+    if isinstance(record_dict.get("external_revision_id"), str):
+        args["external_revision_id"] = record_dict["external_revision_id"]
     # Left unset when unknown: the model's default is the time it is built.
     created_at = epoch_ms(record_dict.get("created_at"))
     if created_at is not None:
@@ -1053,7 +1141,8 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 id=record_dict.get("id", ""),
                 record_name=record_dict.get("record_name", ""),
                 record_type=RecordType(record_dict.get("record_type")),
-                connector_name=Connectors(record_dict.get("connector_name")) if record_dict.get("connector_name") else Connectors.KNOWLEDGE_BASE,
+                connector_name=parsed_connector(record_dict.get("connector_name")),
+                stored_connector_name=held_name(record_dict.get("connector_name")),
                 mime_type=record_dict.get("mime_type", ""),
                 external_record_id=record_dict.get("external_record_id", ""),
                 weburl=record_dict.get("weburl", ""),
@@ -1082,7 +1171,8 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
             "external_record_id": record_dict.get("external_record_id", ""),
             "version": version,
             "origin": OriginTypes(record_dict.get("origin")) if record_dict.get("origin") else OriginTypes.UPLOAD,
-            "connector_name": Connectors(record_dict.get("connector_name")) if record_dict.get("connector_name") else Connectors.KNOWLEDGE_BASE,
+            "connector_name": parsed_connector(record_dict.get("connector_name")),
+            "stored_connector_name": held_name(record_dict.get("connector_name")),
             "connector_id": connector_id,
             "mime_type": record_dict.get("mime_type", ""),
             **_record_date_args(record_dict),
@@ -1310,6 +1400,8 @@ def _merge_graph_into_blob_record(
     # A link the graph hides stays hidden, whatever the blob copy says; another
     # record's copy does not hide this one's.
     stored_hides = not copy_of_another and merged.get("hide_weburl")
+    # The record's own flag only: a link its source may not keep is replaced where it is shown (``shown_web_url``),
+    # which gives the record's page; read as hidden, the header would give no link at all.
     merged["hide_weburl"] = bool(stored_hides or base_doc.get("hideWeburl"))
     # The source's fields are this record's own in the graph; a stored copy's are never used.
     merged["edition_fields"] = edition_fields_of(base_doc)
@@ -1355,6 +1447,7 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["source_created_at"] = base_doc.get("sourceCreatedAtTimestamp")
     record_dict["source_updated_at"] = base_doc.get("sourceLastModifiedTimestamp")
     record_dict.update(graph_record_dates(base_doc))
+    record_dict[CONTENT_REVISION] = ""  # no stored text was read
     record_dict["hide_weburl"] = bool(base_doc.get("hideWeburl"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
@@ -1453,7 +1546,10 @@ def _base_record_context_metadata_from_graph(
     external_id = base_graph_doc.get("externalRecordId") or "N/A"
     connector_id = base_graph_doc.get("connectorId") or "N/A"
     mime_type = base_graph_doc.get("mimeType")
-    web_url = base_graph_doc.get("webUrl")
+    web_url = shown_web_url(
+        base_graph_doc.get("webUrl"), base_graph_doc.get("hideWeburl"), base_graph_doc.get("connectorName"),
+        base_graph_doc.get("id") or base_graph_doc.get("_key"), frontend_url, connector_id=base_graph_doc.get("connectorId"),
+    )
 
     lines = [
         f"Record ID: {record_id}",
@@ -1465,9 +1561,7 @@ def _base_record_context_metadata_from_graph(
     ]
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
-    if web_url and not base_graph_doc.get("hideWeburl"):
-        if not str(web_url).startswith("http") and frontend_url:
-            web_url = f"{frontend_url.rstrip('/')}/{str(web_url).lstrip('/')}"
+    if web_url:
         lines.append(f"Web URL: {web_url}")
     return "\n".join(lines)
 
@@ -1842,6 +1936,8 @@ async def _resolve_target_metadata(
         type_docs = await _fetch_type_specific_docs_batched(
             graph_provider, out_of_context_ids, doc_index
         )
+        # Only the hit records' apps were learned: a related record's link would read its app as unknown.
+        await learn_app_types(graph_provider, [doc_index[rid].get("connectorId") for rid in out_of_context_ids])
 
         ctx_results = await gather_with_concurrency(
             GRAPH_FANOUT_CONCURRENCY,
@@ -3061,6 +3157,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                     logger.warning("FK enrichment: could not fetch blob for vrid %s", vrid)
                     virtual_record_id_to_result[vrid] = None
                     continue
+                mark_fetched(rec)
                 # Graph DB returns camelCase — normalize to snake_case on rec
                 try:
                     graph_rec = await graph_provider.get_document(
@@ -3077,11 +3174,12 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                         rec["connector_name"] = graph_rec.get("connectorName")
                         rec["connector_id"] = graph_rec.get("connectorId")
                         await attach_connector_instance_names(graph_provider, [graph_rec], connection_sources)
+                        await learn_app_types(graph_provider, [graph_rec.get("connectorId")])
                         rec["connector_instance_name"] = graph_rec.get("connectorInstanceName")
                         rec["preview_renderable"] = graph_rec.get("previewRenderable", True)
                         rec["mime_type"] = graph_rec.get("mimeType")
                         rec["weburl"] = graph_rec.get("webUrl")
-                        rec["hide_weburl"] = graph_rec.get("hideWeburl", False)
+                        rec["hide_weburl"] = bool(graph_rec.get("hideWeburl"))
                         rec["source_created_at"] = graph_rec.get("sourceCreatedAtTimestamp")
                         rec["source_updated_at"] = graph_rec.get("sourceLastModifiedTimestamp")
                         _put_graph_dates(rec, graph_rec, copy_of_another=copy_of_another)
@@ -3401,10 +3499,20 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     async def _fetch_record(virtual_record_id: str) -> None:
         # One unreadable blob (e.g. its storage document was deleted) must not
         # fail the whole search; treat it like a record that fetched empty.
+        record_id = ((virtual_to_record_map or {}).get(virtual_record_id) or {}).get("_key")
         try:
             await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs)
+        except StorageDocumentNotFoundError as e:
+            # The store says it is gone: an answer, not an outage.
+            log_failure(logger, "record_fetch.gone", e, level=logging.WARNING, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            virtual_record_id_to_result[virtual_record_id] = None
         except Exception as e:
-            logger.warning("Skipping record %s: fetch failed: %s", virtual_record_id, error_text(e))
+            # Anything else (storage could not say, a storage 500, a failed signed read) is unknown, not gone: the
+            # record is left out and the answer's context is marked partial, as search marks its page.
+            log_failure(logger, "record_fetch.unreadable", e, level=logging.ERROR, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            degraded_notice.note(degraded_notice.STORAGE_UNAVAILABLE)
             virtual_record_id_to_result[virtual_record_id] = None
 
     await asyncio.gather(*[_fetch_record(virtual_record_id) for virtual_record_id in records_to_fetch])
@@ -4065,7 +4173,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             else:
                 page_num = None
             data = block.get("data") if block else None
-            if data:
+            if block_type == BlockType.IMAGE.value and block:
+                # The words read off the image (a scan, a slide, a poster) are what its citation quotes.
+                block_text = image_block_text(block) or IMAGE_PLACEHOLDER_TEXT
+            elif data:
                 if block_type == GroupType.TABLE.value:
                     # Handle both dict and string data types
                     if isinstance(data, dict):
@@ -4081,8 +4192,6 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                         block_text = str(data)
                 elif block_type == BlockType.TEXT.value:
                     block_text = data
-                elif block_type == BlockType.IMAGE.value:
-                    block_text = "image"
                 elif block_type == BlockType.CODE.value:
                     # Code blocks store source text in data["text"]
                     if isinstance(data, dict):
@@ -4123,11 +4232,11 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             if preview_renderable is None:
                 preview_renderable = record.get("preview_renderable", True)
 
-            hide_weburl = meta.get("hideWeburl")
-            if hide_weburl is None:
-                hide_weburl = record.get("hide_weburl", False)
-
-
+            # Either flag hides the link: a hit cannot reopen a link its record hides.
+            hide_weburl = hides_web_url(
+                meta.get("hideWeburl") or record.get("hide_weburl"), meta.get("connector") or record.get("connector_name"),
+                meta.get("connectorId") or record.get("connector_id"),
+            )
 
             web_url = meta.get("webUrl") or record.get("weburl", "")
             origin = meta.get("origin") or record.get("origin", "")
@@ -4137,8 +4246,9 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             live = is_live_record_id(recordId)
             if live:
                 preview_renderable = False
-            if hide_weburl and recordId and not live:
-                web_url = f"/record/{recordId}"
+            if hide_weburl:
+                # Never the stored link: the record's own page, or none for a live record or one with no id.
+                web_url = f"/record/{recordId}" if recordId and not live else ""
             elif (
                 web_url
                 and origin != "UPLOAD"
@@ -4189,6 +4299,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
+            enhanced_metadata.update(citation_fields(record, block, record_id=recordId))
+            if is_chat_record(record, recordId):
+                # Reduced to references once resolved as the answer's citation (`finish_answer_citations`).
+                enhanced_metadata["sourceKind"] = CHAT_SOURCE_KIND
             slide_number = (citation_metadata or {}).get("slide_number") or meta.get("slideNumber")
             if slide_number:
                 enhanced_metadata["slideNumber"] = slide_number
@@ -4228,10 +4342,14 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
+            mark_fetched(record)
             # A stored copy's source fields are never this record's: the content is one copy for every record with the
             # same bytes. They come from the record's own graph document below, or the record holds none.
             record.pop("edition_fields", None)
             graphDb_record = (virtual_to_record_map or {}).get(virtual_record_id)
+            if graphDb_record and graph_provider is not None:
+                # The link rule reads the record's app (``keeps_source_link``).
+                await learn_app_types(graph_provider, [graphDb_record.get("connectorId")])
             if graphDb_record:
                 record_type = graphDb_record.get("recordType")
                 record_key = graphDb_record.get("id") or graphDb_record.get("_key")
@@ -4257,8 +4375,12 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)
+                # Put in front of the model while its version time is still owed: read first by its connector's next run.
+                await note_version_time_demand([graphDb_record])
                 if graphDb_record.get("location"):
                     record["location"] = graphDb_record["location"]
+                    if graphDb_record.get(LOCATION_GROUP_IDS_KEY):
+                        record[LOCATION_GROUP_IDS_KEY] = graphDb_record[LOCATION_GROUP_IDS_KEY]
                 if graphDb_record.get("publicationId"):
                     # Only a publication put this record in reach (P2.13): labels and raw reads key off it.
                     record["publicationId"] = graphDb_record["publicationId"]
@@ -4356,7 +4478,7 @@ async def create_record_from_vector_metadata(
             "record_name": metadata.get("recordName", ""),
             "record_type": metadata.get("recordType", ""),
             "external_record_id": metadata.get("externalRecordId", virtual_record_id),
-            "external_revision_id": metadata.get("externalRevisionId", virtual_record_id),
+            "external_revision_id": metadata.get("externalRevisionId"),
             "version": metadata.get("version",""),
             "origin": metadata.get("origin",""),
             "connector_name": metadata.get("connector") or metadata.get("connectorName",""),
@@ -4526,9 +4648,10 @@ def create_block_from_metadata(metadata: dict[str, Any],page_content: str) -> di
         else:
             data = metadata.get("blockText",page_content)
 
-        # Create the Block structure
+        block_id = metadata.get("blockId")
+        # The point's own block id, or none: a made-up id would be published as the cited block's identity.
         return {
-            "id": str(uuid4()),  # Generate unique ID
+            **({"id": block_id} if isinstance(block_id, str) and block_id else {}),
             "index": metadata.get("blockNum")[0] if metadata.get("blockNum") and len(metadata.get("blockNum")) > 0 else 0, # TODO: blockNum indexing might be different for different file types
             "type": block_type,
             "format": "txt",

@@ -241,6 +241,7 @@ FLAG_BUILD=false
 FLAG_NO_PULL=false
 OFFLINE_BUNDLE="${PIPESHUB_OFFLINE_BUNDLE:-}"
 FLAG_ROTATE_SIGNING_SECRETS=false
+FLAG_STORE_USERS=false
 FLAG_REMOVE_CA_CERTS=false
 FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
@@ -291,6 +292,11 @@ Options:
                        OAuth access token stops working. Requires an
                        existing .env. Combine with --upgrade to rotate during
                        an image refresh. Pass --yes to skip the confirm prompt.
+      --store-users    Give the app its own MongoDB and ArangoDB logins (no administrator rights), and
+                       add the logins a move to PostgreSQL uses apart from it (an ArangoDB fencer, a
+                       Neo4j migrator). A new install has them; an existing one keeps the app on the
+                       administrator's login until this is passed (with --upgrade). Writes the
+                       passwords to .env; the *-users services create the logins at the next start
       --ca-cert FILE   Trust an internal CA (PEM or DER) for outbound HTTPS, e.g.
                        to a self-hosted wiki. Repeat for several CAs (root and
                        intermediates). Replaces any CAs set by an earlier run
@@ -403,6 +409,7 @@ while [[ $# -gt 0 ]]; do
     --reconfigure)       FLAG_RECONFIGURE=true ;;
     --upgrade)           FLAG_UPGRADE=true ;;
     --rotate-signing-secrets) FLAG_ROTATE_SIGNING_SECRETS=true ;;
+    --store-users)       FLAG_STORE_USERS=true ;;
     --skip-gvisor)       FLAG_SKIP_GVISOR=true ;;
     --install-gvisor)    FLAG_INSTALL_GVISOR=true ;;
     --enable-engines)    FLAG_ENABLE_ENGINES=true ;;
@@ -538,6 +545,56 @@ heal_regenerable_credentials() {
     info "Generated ${key} in ${ENV_FILE} (SEC-D-06, ADR-KEY-02)."
   done
 }
+
+# The stores' own logins (mongodb-users, arango-users and neo4j-users in docker-compose.yml): the app's, with no administrator
+# rights, and the ArangoDB fencer's and Neo4j migrator's that a move to PostgreSQL uses apart from it. A store whose volume is not
+# created yet gets them; an existing one only when asked (--store-users), so an upgrade keeps the app on the administrator's login
+# it ran with. A saved value is always kept, in the form .env holds it (quotes too). Sets the variables; prints nothing.
+# A saved login value in a form `. .env` and Compose read alike: the installer exports what it sources, and Compose prefers that
+# to its own reading of .env. A single-quoted value, and a variable reference (braced or not) unquoted or in double quotes, stay as
+# written (both read them alike); any other goes through sourceable_env_value, which single-quotes a ~ that Bash would expand
+# and Compose would not. Dies, naming the key and never the value, on one no form keeps ($$, $(...), a backslash, a comment).
+store_user_saved() { # args: key -> the saved value in that form, "" when unset
+  local v r re='^([A-Za-z0-9_.:/@%+=,-]|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)*$'
+  v="$(existing_or_new "$1" "")"
+  if [[ ${#v} -ge 2 && "$v" == \'*\' && "${v:1:${#v}-2}" != *[\'\\]* ]]; then printf '%s' "$v"; return 0; fi
+  if [[ "$v" == *\$* ]]; then
+    r="$v"; [[ ${#r} -lt 2 || "$r" != \"*\" ]] || r="${r:1:${#r}-2}"
+    if [[ "$r" =~ $re ]]; then printf '%s' "$v"; return 0; fi
+  elif r="$(sourceable_env_value "$v")"; then
+    printf '%s' "$r"; return 0
+  fi
+  die "${1} in ${ENV_FILE} would be read one way by this installer and another by Compose. Write it in single quotes, or with only letters, digits, . _ : / @ % + = , - and variable references, then run again."
+}
+store_user_password() { # args: key generate(true|false) -> the saved value; else a new one when asked; else nothing
+  local v
+  v="$(store_user_saved "$1")" || exit
+  [[ -n "$v" || "$2" != true ]] || v="$(gen_secret 16)"
+  printf '%s' "$v"
+}
+store_user_credentials() { # args: asked(true|false) mongo_password; reads PROJECT_NAME, DATA_STORE
+  local mongo=false arango=false neo4j=false
+  if [[ -n "$(_unquote "$2")" ]]; then   # without it MongoDB checks no login (ensure_mongo_root_user adds one first)
+    mongo="$1"; volume_exists "${PROJECT_NAME}_mongodb_data" || mongo=true
+  fi
+  case "${DATA_STORE:-}" in
+    arangodb) arango="$1"; volume_exists "${PROJECT_NAME}_arango_data" || arango=true ;;
+    neo4j) neo4j="$1"; volume_exists "${PROJECT_NAME}_neo4j_data" || neo4j=true ;;
+  esac
+  MONGO_APP_PASSWORD="$(store_user_password MONGO_APP_PASSWORD "$mongo")"
+  ARANGO_APP_PASSWORD="$(store_user_password ARANGO_APP_PASSWORD "$arango")"
+  ARANGO_FENCER_PASSWORD="$(store_user_password ARANGO_FENCER_PASSWORD "$arango")"
+  NEO4J_MIGRATOR_PASSWORD="$(store_user_password NEO4J_MIGRATOR_PASSWORD "$neo4j")"
+  # A password saved without its name (the opt-in Compose file of an earlier release named the user pipeshub_app by default).
+  MONGO_APP_USERNAME="$(store_user_saved MONGO_APP_USERNAME)"
+  [[ -z "$MONGO_APP_PASSWORD" || -n "$MONGO_APP_USERNAME" ]] || MONGO_APP_USERNAME=pipeshub_app
+  ARANGO_APP_USERNAME="$(store_user_saved ARANGO_APP_USERNAME)"
+  [[ -z "$ARANGO_APP_PASSWORD" || -n "$ARANGO_APP_USERNAME" ]] || ARANGO_APP_USERNAME=pipeshub_app
+}
+# Saved in this order, each password before its name: a save cut short leaves at most a password without its name, which the
+# next run names (above), never a name without its password, which mongodb-users and arango-users refuse to start on.
+STORE_USER_ENV_KEYS=(MONGO_APP_PASSWORD MONGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_FENCER_PASSWORD
+                     NEO4J_MIGRATOR_PASSWORD)
 
 # SEC-D-08: the host address the app port is published on. Docker's published ports bypass ufw and firewalld, so
 # keeping the app on this machine has to be the bind address. An explicit choice wins; otherwise a public URL means other
@@ -1363,7 +1420,7 @@ manual_prefetch_command() { # the fetch an operator runs by hand, through the im
 }
 
 prefetch_private_models() {
-  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  local mode rc=0 new_install=false checked="" fetch="cd /app/python && python -m app.ai_mode.prefetch"
   [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
   # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
   # hands the model volume to the app user and drops to that user.
@@ -1372,10 +1429,18 @@ prefetch_private_models() {
     -e "PIPESHUB_PREFETCH_NEW_INSTALL=${new_install}" pipeshub-ai sh -c)
   mode="$(ai_mode_floor)"
   [[ -n "$mode" && "$mode" != cloud ]] || return 0
-  "${run[@]}" "$fetch --check" >/dev/null 2>&1 || rc=$?
+  # Kept for the failure message: the check also loads Docling's PDF models and names a damaged directory.
+  checked="$("${run[@]}" "$fetch --check" 2>&1 >/dev/null)" || rc=$?
   if [[ "$rc" == 0 ]]; then
     success "AI mode ${mode}: its models are already in the model volume"
     return 0
+  fi
+  # Exit 3: Docling's PDF models are where Docling reads them but do not load, and a fetch cannot change that (the
+  # operator's DOCLING_ARTIFACTS_PATH, or a load that ran out of memory or did not finish): say so now, fetch nothing.
+  if [[ "$rc" == 3 ]]; then
+    [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
+    die "AI mode ${mode}: Docling's PDF models do not load, and fetching the models would not change that; the stack was not started.
+  Fix what the message above names, then re-run install.sh."
   fi
   if [[ "$rc" != 2 ]]; then
     info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
@@ -1390,6 +1455,7 @@ prefetch_private_models() {
     warn "AI mode ${mode}: the pinned models are in the model volume, but the saved embedding model was not checked: the settings store is not running. If the app then logs ai_mode.model_missing, run the command it names."
     return 0
   fi
+  [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
     $(manual_prefetch_command)
@@ -4735,6 +4801,7 @@ if ! ${SKIP_WIZARD:-false}; then
   else
     NEO4J_PASSWORD="$(get_existing_val NEO4J_PASSWORD "$(gen_secret 16)")";  ARANGO_PASSWORD=""
   fi
+  store_user_credentials "$FLAG_STORE_USERS" "$MONGO_PASSWORD"
 
   success "Secrets ready (existing values preserved; new ones generated for any that were missing)."
 
@@ -4860,10 +4927,17 @@ DATA_STORE=${DATA_STORE}
 ARANGO_DB_NAME=es
 ARANGO_USERNAME=root
 ARANGO_PASSWORD=${ARANGO_PASSWORD}
+# The app's own login (no access to _system) and the fencer a move to PostgreSQL uses; arango-users creates both. Empty: the app
+# signs in as root (an install from before them; ./install.sh --upgrade --store-users sets them).
+ARANGO_APP_USERNAME=${ARANGO_APP_USERNAME}
+ARANGO_APP_PASSWORD=${ARANGO_APP_PASSWORD}
+ARANGO_FENCER_PASSWORD=${ARANGO_FENCER_PASSWORD}
 
 # Neo4j (active when DATA_STORE=neo4j)
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=${NEO4J_PASSWORD}
+# A login apart from the app's, for a move to PostgreSQL (neo4j-users creates pipeshub_migrator).
+NEO4J_MIGRATOR_PASSWORD=${NEO4J_MIGRATOR_PASSWORD}
 NEO4J_DATABASE=neo4j
 # Neo4j memory. The heap, page cache and transaction memory are derived from NEO4J_MEMORY_LIMIT when
 # Neo4j starts (at least 3977M). Set one of the three below only to pin it; the rest is derived from what
@@ -4914,6 +4988,10 @@ $(optional_env_line PG_SHM "$PG_SHM" "1g")
 # ── MongoDB ──────────────────────────────────────────────────────────────────
 MONGO_USERNAME=${MONGO_USERNAME}
 MONGO_PASSWORD=${MONGO_PASSWORD}
+# The app's own login, readWrite on its database only; mongodb-users creates it. Empty: the app signs in as the administrator
+# above (an install from before it; ./install.sh --upgrade --store-users sets it).
+MONGO_APP_USERNAME=${MONGO_APP_USERNAME}
+MONGO_APP_PASSWORD=${MONGO_APP_PASSWORD}
 # If MongoDB crash-loops with a segfault (exit 139) on a newer host kernel, try
 # the rseq tunable first so the supported MongoDB version can stay pinned.
 $(optional_env_line MONGO_GLIBC_TUNABLES "$MONGO_GLIBC_TUNABLES" "glibc.pthread.rseq=1")
@@ -5262,6 +5340,26 @@ case "${DATA_STORE:-}" in
     success "Repaired graph DB configuration in .env (DATA_STORE=${DATA_STORE})."
     ;;
 esac
+
+# After the DATA_STORE repair above, which picks the graph store whose logins these are.
+if ${SKIP_WIZARD:-false}; then
+  store_user_credentials "$FLAG_STORE_USERS" "$(env_unquoted MONGO_PASSWORD)"
+  _added=""
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
+    _saved="$(get_existing_val "$_k" "")"
+    [[ -n "${!_k}" && "$_saved" != "${!_k}" ]] || continue
+    persist_env_var "$_k" "${!_k}"
+    [[ "$_k" != *_PASSWORD || -n "$(_unquote "$_saved")" ]] || _added+=" $_k"   # a saved one put in quotes is not new
+  done
+  # .env keeps the saved form; Compose prefers the exported value to --env-file's, so it gets the one Compose would read from
+  # .env, as sourcing .env gives it: quotes removed, a variable reference expanded unquoted and in double quotes, none in single.
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
+    printf -v "$_k" '%s' "$(set -a; . "$ENV_FILE" >/dev/null; printf '%s' "${!_k}")"; export "${_k?}"
+  done
+  [[ -z "$_added" ]] || info "Generated${_added} in ${ENV_FILE}: the stores' own logins are written at this start."
+  [[ -n "$MONGO_APP_PASSWORD" || -n "${MONGO_URI:-}" ]] || \
+    info "The app signs in to its stores as their administrator; ./install.sh --upgrade --store-users gives it logins of its own."
+fi
 
 # Code execution (D1): an .env from before the sandbox broker has no
 # SANDBOX_MODE, which then meant docker with the socket in the app container.
@@ -5783,6 +5881,17 @@ mongo_counts_js() {
 JS
 }
 
+# The app's own MongoDB login once MongoDB gets its root user at launch (ensure_mongo_root_user): store_user_credentials gives
+# MongoDB none without MONGO_PASSWORD, so a --store-users run (or a new volume) that only now has one would leave the app on the
+# administrator's login. A saved login is kept. Saved password first, then name (see STORE_USER_ENV_KEYS). args: asked(true|false)
+give_mongo_app_login() {
+  [[ "$1" == true && -z "${MONGO_APP_PASSWORD:-}" ]] || return 0
+  MONGO_APP_PASSWORD="$(gen_secret 16)"; MONGO_APP_USERNAME="${MONGO_APP_USERNAME:-pipeshub_app}"
+  persist_env_var MONGO_APP_PASSWORD "$MONGO_APP_PASSWORD"; persist_env_var MONGO_APP_USERNAME "$MONGO_APP_USERNAME"
+  export MONGO_APP_PASSWORD MONGO_APP_USERNAME
+  info "Generated MONGO_APP_PASSWORD in ${ENV_FILE}: the app signs in to MongoDB with a login of its own from this start."
+}
+
 # R50OFF-FU-2: an install whose MONGO_PASSWORD was empty has no root user, and MongoDB ran without authentication.
 # The replica-set key turns authentication on, which would lock everyone out, so before anything starts MongoDB with a
 # password this creates the root user on the existing volume (through the probe, which runs without --auth) and writes
@@ -5796,7 +5905,7 @@ ensure_mongo_root_user() {
   [[ -z "${MONGO_URI:-}" ]] || return 0
   if ! volume_exists "$volume"; then
     # The hardened MongoDB refuses an empty password; with warn, or on the compatibility profile, it starts without one.
-    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; fi
+    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; give_mongo_app_login true; fi
     return 0
   fi
   project_has_mongodb || return 0
@@ -5841,6 +5950,7 @@ ensure_mongo_root_user() {
   MONGO_PASSWORD="$password"
   persist_env_var MONGO_PASSWORD "$MONGO_PASSWORD"
   success "Created MongoDB's root user '${user}'; its password is MONGO_PASSWORD in ${ENV_FILE}."
+  give_mongo_app_login "${FLAG_STORE_USERS:-false}"
 }
 
 # Converts this project's standalone MongoDB volume to replica set rs0 in place.

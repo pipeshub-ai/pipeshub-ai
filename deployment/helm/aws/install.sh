@@ -15,6 +15,9 @@ SECRET_NAME="${SECRET_NAME:-pipeshub-ai-secrets}"
 STORAGE_CLASS="${STORAGE_CLASS:-gp3}"
 PIPESHUB_TOPOLOGY="${PIPESHUB_TOPOLOGY:-dedicated}"
 PIPESHUB_INGRESS="${PIPESHUB_INGRESS:-true}"
+# A key deploy.sh restored from Secrets Manager. Unexported, so helm and kubectl do not inherit it.
+RESTORED_SECRET_KEY="${PIPESHUB_SECRET_KEY:-}"
+unset PIPESHUB_SECRET_KEY
 
 die() { echo "install-eks: $*" >&2; exit 1; }
 # A TLS policy of the ALB is accepted only when AWS names it as TLS 1.2 or newer
@@ -106,14 +109,31 @@ if kubectl get secret -n "${NAMESPACE}" "${SECRET_NAME}" >/dev/null 2>&1; then
   echo "install-eks: reusing secret ${SECRET_NAME}"
 else
   echo "install-eks: creating secret ${SECRET_NAME}"
-  kubectl create secret generic "${SECRET_NAME}" -n "${NAMESPACE}" \
-    --from-literal=secret-key="$(openssl rand -hex 32)" \
-    --from-literal=mongodb-username=root \
-    --from-literal=mongodb-password="$(openssl rand -hex 24)" \
-    --from-literal=redis-password="$(openssl rand -hex 24)" \
-    --from-literal=neo4j-password="$(openssl rand -hex 24)" \
-    --from-literal=qdrant-api-key="$(openssl rand -hex 24)"
+  secret_key="${RESTORED_SECRET_KEY:-$(openssl rand -hex 32)}"
+  mongodb_password="$(openssl rand -hex 24)"
+  redis_password="$(openssl rand -hex 24)"
+  neo4j_password="$(openssl rand -hex 24)"
+  qdrant_api_key="$(openssl rand -hex 24)"
+  # A manifest on stdin: an argument would be visible in the process list.
+  b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+  kubectl create -f - <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ${SECRET_NAME}
+  namespace: ${NAMESPACE}
+type: Opaque
+data:
+  secret-key: $(b64 "$secret_key")
+  mongodb-username: $(b64 root)
+  mongodb-password: $(b64 "$mongodb_password")
+  redis-password: $(b64 "$redis_password")
+  neo4j-password: $(b64 "$neo4j_password")
+  qdrant-api-key: $(b64 "$qdrant_api_key")
+EOF
+  unset secret_key mongodb_password redis_password neo4j_password qdrant_api_key
 fi
+unset RESTORED_SECRET_KEY
 
 helm dependency build "${CHART}"
 

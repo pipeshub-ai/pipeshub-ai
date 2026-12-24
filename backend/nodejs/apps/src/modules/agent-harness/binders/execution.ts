@@ -1,7 +1,7 @@
 import type { OperatorStops } from '../ports/operator-stops';
 import { AGENT_HARNESS_OPERATOR_CONTROLS } from './tokens';
 import { groupAccessOf } from './group-access';
-import { claimFloorEvery } from '../config';
+import { claimFloorEvery, recordCitedMemorySource } from '../config';
 import { HttpEngineAvailability } from '../adapters/http/http-engine-availability';
 import { createExecutionStore } from '../../../libs/repositories/agent-harness/execution';
 import type { ApproverNoticeOutbox } from '../ports/approval-links';
@@ -39,15 +39,14 @@ import { WorkspaceService } from '../application/workspace-service';
 import { profileExecutor, runSpecResolver } from '../domain/run-spec';
 import { EngineProfileCeilings } from '../ports/engine-profiles';
 import type { ExecutionStore } from '../ports/execution-store';
-import {
-  AGENT_HARNESS_MEMORY_SETTINGS,
-  MemoryEraser,
-  MemorySettings,
-  MemoryStore,
-} from '../ports/memory-store';
-import { PERSONAL_MEMORY } from '../domain/memory';
+import { MemoryEraser, MemoryStore } from '../ports/memory-store';
 import { Logger } from '../../../libs/services/logger.service';
-import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
+import {
+  boundOrNull,
+  HarnessBinder,
+  HarnessBindingContext,
+  memorySettingsOf,
+} from './context';
 import { harnessLogMeta } from '../application/harness-log';
 import { AGENT_HARNESS_CHILD_PINNING } from './control-plane-pin';
 import type { ChildPinning } from '../application/admission/child-pinning';
@@ -321,10 +320,7 @@ function bindMemories(
     ) ?? ((options) => new MemoryService(options));
   const memories = make({
     store: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
-    settings: boundOrNull<MemorySettings>(
-      container,
-      AGENT_HARNESS_MEMORY_SETTINGS,
-    ) ?? { read: () => Promise.resolve(PERSONAL_MEMORY) },
+    settings: memorySettingsOf(container),
     access: container.get<SharedCitationService>(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),
@@ -339,6 +335,11 @@ function bindMemories(
       ? { actors: dependencies.schedules.actors }
       : {}),
     logger,
+  });
+  // MEM-V2-CIT-3b: memory citations are re-checked on record events and in the sweep, only while the org's memory is on.
+  recordCitedMemorySource({
+    memories: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
+    memoryOn: async (orgId) => (await memories.policy(orgId)).mode !== 'off',
   });
   // A run's end settles the memories it proposed with its turn label (P7.3).
   executions.onRunLabelled((run, label) => {

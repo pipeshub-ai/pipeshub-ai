@@ -772,7 +772,7 @@ class AzureBlobConnector(BaseConnector):
             containers_to_sync, containers_list_payload
         )
         if gone:
-            self.logger.info(f"Containers deleted in Azure: {sorted(gone)}")
+            self.logger.debug(f"Containers deleted in Azure: {sorted(gone)}")
             for name in sorted(gone):
                 await remove_container(
                     self.data_entities_processor, self.connector_id, name,
@@ -834,12 +834,14 @@ class AzureBlobConnector(BaseConnector):
         async def sync_one(container_name: str) -> None:
             async with semaphore:
                 try:
-                    self.logger.info(f"Syncing container: {container_name}")
+                    self.logger.debug(f"Syncing container: {container_name}")
                     await self._sync_container(container_name)
                 except Exception as e:
                     failed[container_name] = self._log_failure(f"Error syncing container {container_name}", e)
+                self.progress.advance_units("container")
 
         self._queued_removals = []
+        self.progress.set_units("container", 0, len([n for n in container_names if n]))
         try:
             await asyncio.gather(*(sync_one(name) for name in container_names if name))
             queued, self._queued_removals = self._queued_removals, None
@@ -956,11 +958,11 @@ class AzureBlobConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
@@ -968,11 +970,11 @@ class AzureBlobConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 created_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: after {after_dt}")
+                self.logger.debug(f"Applying created date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 created_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: before {before_dt}")
+                self.logger.debug(f"Applying created date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
 
@@ -1114,7 +1116,7 @@ class AzureBlobConnector(BaseConnector):
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for container {container_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for container {container_name}: {scope.describe()}")
         recorded = await recorded_record_ids(self.data_entities_processor, self.connector_id, container_name)
         listed: set[str] = set()
         unrecorded: list[dict] = []
@@ -1123,6 +1125,7 @@ class AzureBlobConnector(BaseConnector):
             prefix_listed, prefix_complete = await self._sync_container_prefix(container_name, prefix, scope, recorded, unrecorded)
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self.logger.info(f"Listed {len(listed)} blobs in container {container_name}")
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
         if not complete:
@@ -1223,7 +1226,7 @@ class AzureBlobConnector(BaseConnector):
             filter_value = extensions_filter.value
             operator = extensions_filter.get_operator()
             operator_str = operator.value if hasattr(operator, 'value') else str(operator)
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for container {container_name}: "
                 f"operator={operator_str}, extensions={filter_value}"
             )
@@ -1266,7 +1269,7 @@ class AzureBlobConnector(BaseConnector):
                 raise ConnectionError(response.error or "Unknown error")
 
             if response.data is None:
-                self.logger.info(f"No blobs found in container {container_name}")
+                self.logger.debug(f"No blobs found in container {container_name}")
                 return listed, False
 
             async for blob in self._paced(response.data):
@@ -1298,6 +1301,7 @@ class AzureBlobConnector(BaseConnector):
                         continue
 
                     if not scope.includes_file(blob_name):
+                        self.progress.note_filtered("folder")
                         continue
 
                     # Check extension filter
@@ -1305,9 +1309,11 @@ class AzureBlobConnector(BaseConnector):
                         self.logger.debug(
                             f"Skipping {blob_name}: does not pass extension filter"
                         )
+                        self.progress.note_filtered("extension")
                         continue
 
                     if not self._pass_date_filters(blob_dict, *user_date_filters):
+                        self.progress.note_filtered("date")
                         continue
 
                     # Kept before processing: a blob that fails to process still exists.
@@ -1366,7 +1372,7 @@ class AzureBlobConnector(BaseConnector):
                     unjudged = unjudged or not judged
                     continue
 
-            self.logger.info(f"Processed {blob_count} blobs from container {container_name}")
+            self.logger.debug(f"Processed {blob_count} blobs from container {container_name}")
 
         except Exception as e:
             self._log_failure(f"Error listing blobs in container {container_name}", e)
@@ -1613,7 +1619,7 @@ class AzureBlobConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from Azure Blob
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_name} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1637,10 +1643,10 @@ class AzureBlobConnector(BaseConnector):
                         else:
                             self._moved_record_ids.add(existing_record.id)
                 if taken_by:
-                    self.logger.info(f"New document: {normalized_name} is a copy of {taken_by}, not a move")
+                    self.logger.debug(f"New document: {normalized_name} is a copy of {taken_by}, not a move")
 
                 if existing_record:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_name} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:
@@ -1977,10 +1983,10 @@ class AzureBlobConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Azure Blob records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Azure Blob records")
 
             if not self.data_source:
                 self.logger.error("Azure Blob connector is not initialized.")
@@ -2009,11 +2015,11 @@ class AzureBlobConnector(BaseConnector):
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during Azure Blob reindex: {e}", exc_info=True)

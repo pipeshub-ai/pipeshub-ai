@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
 import { applyStoreUmbrella } from './libs/config/storeUmbrella';
+import { enforceTlsFloor } from './libs/config/store-tls';
 import { checkStartup } from './edition';
 import { Logger } from './libs/services/logger.service';
 import {
@@ -18,6 +19,7 @@ import { RETRY_POLICY } from './libs/http/retry-policy';
 
 // Loads environment variables
 config({ quiet: true });
+enforceTlsFloor();
 applyStoreUmbrella();
 checkStartup();
 // The imports above created the logger before .env was loaded.

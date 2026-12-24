@@ -4,7 +4,7 @@ Every node is a row of ``graph.nodes (org_id, coll, id, doc jsonb)`` and every e
 name the callers use. All reads and writes run in the ambient org (row-level security), through ``app.core.db``.
 
 The provider is composed of one mixin per group of methods, each in its own module: ``identity`` (users, orgs, groups, roles), ``people`` and
-``organizations`` (the people and external organisations records name), ``permissions`` (the access check), ``codegraph`` (code links and pipeline stage states) and ``core`` (generic documents and edges). A method no
+``organizations`` (the people and external organisations records name), ``permissions`` (the access check), ``codegraph`` (code links and pipeline stage states), ``graph_import`` (the target of a graph copied from another store, ``GraphImportTarget``) and ``core`` (generic documents and edges). A method no
 mixin defines raises ``NotImplementedInPostgres``; ``unimplemented()`` lists them (the coverage list).
 """
 from __future__ import annotations
@@ -20,12 +20,16 @@ from app.services.graph_db.common.record_group_stamp import (
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres, PgBase
 from app.services.graph_db.postgres.codegraph import CodeGraphMixin
+from app.services.graph_db.postgres.connector_declarations import (
+    ConnectorDeclarationsMixin,
+)
 from app.services.graph_db.postgres.core import CoreMixin
 from app.services.graph_db.postgres.delete import DeleteMixin
 from app.services.graph_db.postgres.entities import EntityMixin
 from app.services.graph_db.postgres.entity_access import EntityAccessMixin
 from app.services.graph_db.postgres.entity_reads import EntityReadsMixin
 from app.services.graph_db.postgres.explorer import ExplorerMixin
+from app.services.graph_db.postgres.graph_import import GraphImportMixin
 from app.services.graph_db.postgres.hierarchy import HierarchyMixin, HubMixin
 from app.services.graph_db.postgres.identity import IdentityMixin
 from app.services.graph_db.postgres.kb import KbMixin
@@ -48,9 +52,11 @@ from app.services.graph_db.postgres.trash import TrashMixin
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from app.services.permissions.ports import StampGraph
+
 __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 
-_MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, CoreMixin)
+_MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, ConnectorDeclarationsMixin, GraphImportMixin, CoreMixin)
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
     instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph
@@ -58,18 +64,26 @@ for _m in _MIXINS:
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
+    captures_writes = False      # the copy's target, never its source
     transaction_sees_later_commits = True      # write transactions are read committed
     ENTITY_INDEX_PAGE_ORDER = "c"      # records page in byte order (the vetted connector page), not the database's default collation
+    record_rows_max = 10_000      # its listing reads more per readable document than the other stores (record rows' "too broad" bound)
     kh_grants_per_connector = True      # a global listing's page reads its grants itself (from kg when it holds them current: ``kh_pages_read_grants``)
     kh_skip_rows = 1000      # a connector page's cost is its fixed part (state, access classes) more than its rows: read the rows before a numbered page in few reads
     kh_collection_dated_by_ingest = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first
 
     def serves(self, method: str) -> bool:
-        """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed."""
-        return method not in _STUBBED
+        """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed or refused."""
+        return method not in _STUBBED and method not in _REFUSED
+
+    def permission_stamp_graph(self) -> "StampGraph":
+        """Not served yet: scope fields stay on the stale marker here and no sweep starts (`graph_serves_scope_fields` asks `serves`)."""
+        raise NotImplementedInPostgres("PostgresGraphProvider.permission_stamp_graph is not implemented")
 
 
 _STUBBED: set[str] = set()
+#: Concrete interface methods this provider overrides only to refuse (`NotImplementedInPostgres`).
+_REFUSED = frozenset({"permission_stamp_graph"})
 
 
 def unimplemented() -> list[str]:

@@ -394,3 +394,25 @@ class TestEdgeBatching:
         )
 
         assert await ch._fetch_edges_for_records(provider, ["r1"]) == {"r1": []}
+
+
+class TestLinkedRecordSourceLink:
+    @pytest.mark.asyncio
+    async def test_a_related_record_of_a_source_that_keeps_links_keeps_its_link(self) -> None:
+        """A record reached only as a related record has its app learned before its link is decided: nothing else in
+        the request read that app, and an unknown app gives the record page."""
+        from app.models.entities import forget_app_types
+
+        box_link = "https://app.box.com/file/123"
+        doc = {"id": "r9", "_key": "r9", "recordName": "memo", "recordType": "FILE", "connectorName": "BOX",
+               "connectorId": "box-app", "webUrl": box_link, "origin": "CONNECTOR"}
+        provider = _graph_provider({RECORDS: [doc]})
+        provider.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": "Box"}
+                                          if (key, coll) == ("box-app", "apps") else None)
+        provider.get_virtual_record_ids_for_record_ids = AsyncMock(return_value={})
+        forget_app_types()
+        try:
+            context_map = await ch._resolve_target_metadata({"r9"}, {"r9": doc}, provider, set(), None, None, "org")
+        finally:
+            forget_app_types()
+        assert box_link in context_map["r9"] and "/record/r9" not in context_map["r9"], context_map

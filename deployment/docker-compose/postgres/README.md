@@ -57,7 +57,7 @@ Two Prometheus exporters, on by default when `install.sh` runs PostgreSQL (the `
 | `PostgresDown`, `PgBouncerDown` (critical) | an exporter cannot connect to the server or the pooler for 1 minute |
 | `PostgresConnectionsNearMax` (warning), `PostgresConnectionsExhausted` (critical) | client connections use more than 80% / 95% of what `max_connections` leaves after the reserved slots (`reserved_connections` counts as 0 before PostgreSQL 16) |
 | `PgBouncerClientsWaiting` (warning) | a client has waited 2 s or more for a server connection for 2 minutes (PgBouncer drops it at `query_wait_timeout`, 5 s) |
-| `PgBouncerServerPoolSaturated`, `PgBouncerClientConnectionsNearMax` (warning) | 90% of `max_db_connections`, or 80% of `max_client_conn`, is in use |
+| `PgBouncerServerPoolSaturated`, `PgBouncerClientConnectionsNearMax` (warning) | 90% of the `[users]` pools in `pgbouncer.ini` together (or of an alias's own `max_db_connections`), or 80% of `max_client_conn`, is in use |
 | `PostgresWalArchiveFailing` (warning) | `archive_command` keeps failing (`pg_stat_archiver.failed_count` rising for 10 minutes) |
 | `PostgresWalArchiveStalled` (critical) | no WAL segment was archived for an hour while archiving fails |
 | `PostgresWalPilingUp` (warning) | `pg_wal` holds more than twice `max_wal_size` for 15 minutes |

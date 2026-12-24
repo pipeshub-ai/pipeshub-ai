@@ -468,6 +468,7 @@ async def test_connector_delete_still_finds_trashed_records(backend) -> None:
     assert not any("isDeleted" in q for q in queries)
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 @pytest.mark.parametrize("method", ["delete_record_by_external_id", "remove_user_access_to_record"])
 async def test_connector_writes_look_up_trashed_records(backend, method) -> None:
