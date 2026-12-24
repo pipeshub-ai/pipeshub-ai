@@ -58,7 +58,6 @@ import {
   sharingOf,
 } from './changes';
 import { unusedCitationIds } from './citations';
-import { liveAccounts } from './live-accounts';
 import {
   REDACT_PAGE,
   namesGraphRecord,
@@ -4403,15 +4402,14 @@ export class MongoConversationRepository implements ConversationRepository {
               ),
             },
           },
-          { userId: 1, metadata: 1, isDeleted: 1, sharedWith: 1 },
+          { metadata: 1, isDeleted: 1 },
         )
           .read('primary')
           .lean<
             Array<
-              FileSession & {
+              Pick<FileSession, 'metadata'> & {
                 _id: mongoose.Types.ObjectId;
                 isDeleted?: boolean;
-                sharedWith?: Array<{ userId?: unknown; accessLevel?: string }>;
               }
             >
           >()
@@ -4433,51 +4431,10 @@ export class MongoConversationRepository implements ConversationRepository {
           author: putBy.get(recordId)?.userId ?? writerOf(message),
           noted: putBy.has(recordId) && putBy.get(recordId)?.assumed !== true,
           copied: message.copied,
-          chat: chat && {
-            ownerId: String(chat.userId),
-            metadata: chat.metadata,
-            writers: (chat.sharedWith ?? [])
-              .filter((share) => share.accessLevel === 'write')
-              .map((share) => String(share.userId)),
-          },
+          chat: chat && { metadata: chat.metadata },
         }));
     });
-    return rowsCarrying(rows, ownerOf, {
-      wroteIn: (sessionIds, userIds) =>
-        this.wroteIn(orgId, sessionIds, userIds),
-      accounts: (userIds) => liveAccounts(orgId, userIds),
-    });
-  }
-
-  /** Which of `userIds` a row of each session names, as `<session>/<user>`. */
-  private async wroteIn(
-    orgId: string,
-    sessionIds: readonly string[],
-    userIds: readonly string[],
-  ): Promise<ReadonlySet<string>> {
-    const people = userIds.filter((id) => validIds(id)).map(oid);
-    if (people.length === 0) return new Set();
-    const rows = await ChatSessionMessage.find(
-      {
-        orgId: oid(orgId),
-        sessionId: { $in: sessionIds.map(oid) },
-        $or: [
-          { senderId: { $in: people } },
-          { authorUserId: { $in: people } },
-          { requestedBy: { $in: people } },
-        ],
-      },
-      { sessionId: 1, senderId: 1, authorUserId: 1, requestedBy: 1 },
-    )
-      .read('primary')
-      .lean<Array<RowAuthorship & { sessionId: unknown }>>();
-    return new Set(
-      rows.flatMap((row) =>
-        [row.senderId, row.authorUserId, row.requestedBy].map(
-          (id) => `${String(row.sessionId)}/${String(id)}`,
-        ),
-      ),
-    );
+    return rowsCarrying(rows, ownerOf);
   }
 
   async findAttachmentCarriers(

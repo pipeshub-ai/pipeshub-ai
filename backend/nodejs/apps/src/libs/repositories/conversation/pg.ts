@@ -153,7 +153,6 @@ import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importConversationDocs } from './pg-import';
 import * as answerShares from './answer-shares/pg';
 import { unusedCitationIds } from './citations';
-import { liveAccounts } from './live-accounts';
 import {
   REDACT_PAGE,
   namesGraphRecord,
@@ -5048,8 +5047,7 @@ export class PgConversationRepository
           author: string | null;
           noted: boolean;
           copied: boolean;
-          writers: string[];
-          user_id: string | null;
+          chat_id: string | null;
           metadata: unknown;
         }>(
           SQL(`/* pipeshub:conversation.attachment_carriers */ SELECT m.session_id, m.seq,
@@ -5058,9 +5056,7 @@ export class PgConversationRepository
                  WHERE p->>'recordId' = $2::text LIMIT 1), @{WRITER}) AS author,
                COALESCE(m.harness->'filesPutBy' @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
                  AND NOT m.harness->'filesPutBy' @> jsonb_build_array(jsonb_build_object('recordId', $2::text, 'assumed', true)), false) AS noted,
-               COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.user_id, s.metadata,
-               ARRAY(SELECT w.user_id::text FROM conversation.session_members w
-                 WHERE w.org_id = m.org_id AND w.session_id = m.session_id AND w.access_level = 'write') AS writers
+               COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.id AS chat_id, s.metadata
              FROM conversation.chat_messages m
              LEFT JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
             WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
@@ -5077,42 +5073,12 @@ export class PgConversationRepository
             author: row.author,
             noted: row.noted,
             copied: row.copied,
-            chat:
-              row.user_id === null
-                ? null
-                : {
-                    ownerId: row.user_id,
-                    metadata: row.metadata,
-                    writers: row.writers,
-                  },
+            chat: row.chat_id === null ? null : { metadata: row.metadata },
           });
       }
       return found;
     });
-    return rowsCarrying(rows, ownerOf, {
-      wroteIn: (sessionIds, userIds) =>
-        this.wroteIn(orgId, sessionIds, userIds),
-      accounts: (userIds) => liveAccounts(orgId, userIds),
-    });
-  }
-
-  /** Which of `userIds` a row of each session names, as `<session>/<user>`. */
-  private wroteIn(
-    orgId: string,
-    sessionIds: readonly string[],
-    userIds: readonly string[],
-  ): Promise<ReadonlySet<string>> {
-    return inUnit(undefined, { write: false }, async (k) => {
-      assertOrg(k, orgId);
-      const { rows } = await k.query<{ session_id: string; user_id: string }>(
-        `/* pipeshub:conversation.wrote_in */ SELECT DISTINCT m.session_id, u.id AS user_id
-           FROM conversation.chat_messages m
-          CROSS JOIN LATERAL (VALUES (m.sender_id::text), (m.author_user_id::text), (m.requested_by::text)) u(id)
-          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND u.id = ANY($3::text[])`,
-        [k.orgId, sessionIds, userIds],
-      );
-      return new Set(rows.map((row) => `${row.session_id}/${row.user_id}`));
-    });
+    return rowsCarrying(rows, ownerOf);
   }
 
   async findAttachmentCarriers(

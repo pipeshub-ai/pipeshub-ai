@@ -45,7 +45,7 @@ class CarriedLookupError(Exception):
 
 
 class CarriedLookup(Protocol):
-    """Which of the records a message carries. Of one whose uploader is given, only what they sent and copies count."""
+    """Which of the records a message carries. A file someone else is noted to have put there is not."""
 
     async def __call__(
         self, org_id: str, record_ids: list[str], uploaders: Mapping[str, str] | None = None,

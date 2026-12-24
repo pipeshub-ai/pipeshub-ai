@@ -278,7 +278,7 @@ export interface UnsentAttachments {
 
 /**
  * Which conversation's message carries each upload (CLEANUP-G5); an id no message carries is absent. With its uploader
- * in `ownerOf`, a message someone else sent does not carry it, unless it is a copy.
+ * in `ownerOf`, a message someone else is noted to have put it on does not carry it, unless it is a copy.
  */
 export interface AttachmentCarriers {
   /** Orgs whose uploads the collector looks at. */
