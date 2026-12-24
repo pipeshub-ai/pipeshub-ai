@@ -299,7 +299,7 @@ async def test_a_private_mode_never_reaches_the_hosted_reranker(hosted_env, wire
 _SECRET_PATH = "/v2/rerank?token=tok-never-logged"
 
 
-def _name(monkeypatch, url: str, key: str | None = None) -> None:  # noqa: ANN001
+def _name(monkeypatch, url: str, key: str | None = None) -> None:
     from app.modules.reranker import factory
     from tests.support.ai_mode_world import clear_proxy_env
 

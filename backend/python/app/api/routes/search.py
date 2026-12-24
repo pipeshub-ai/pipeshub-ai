@@ -1346,7 +1346,7 @@ async def retrieve(
                     queries = _queries_for_search(body.query, None, None)
                 timer.mark("query_transform")
                 rerank = await _rerank_plan(
-                    container.config_service(), user.get("orgId"), body.query, body.limit, logger,
+                    container.config_service(), current_org_id(), body.query, body.limit, logger,
                 )
                 if rerank is not None:
                     fetch_limit = max(fetch_limit, rerank.search_limit)
