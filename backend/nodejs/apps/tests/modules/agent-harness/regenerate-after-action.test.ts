@@ -6,6 +6,7 @@ import {
   ranApprovedCall,
   refuseRepeatedAction,
 } from '../../../src/modules/agent-harness/application/started-actions';
+import { EVENT_SCHEMAS } from '../../../src/modules/agent-harness/contracts/generated/core';
 import type { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
 import { type StoredAnswer, SCHEDULE_CREATED_EVENT } from '../../../src/modules/agent-harness/domain/started-actions';
 import { transportError } from '../../../src/modules/agent-harness/transport/errors';
@@ -18,14 +19,27 @@ const RUN = 'run-ux5';
 const OUT = { egress: 'external', argsLeaveBoundary: true };
 const IN = { egress: 'none', argsLeaveBoundary: false };
 
+/** Takes a field only as the real journal would: an id of another form is not a test of anything. */
+class CheckedJournal extends ActivityJournal {
+  override add(type: string, data: Record<string, unknown>, writer?: 'worker' | 'node'): JournalEvent {
+    const schemas = EVENT_SCHEMAS as unknown as Record<
+      string,
+      { shape: { data: { shape: Record<string, { parse(value: unknown): unknown }> } } } | undefined
+    >;
+    const schema = schemas[type];
+    if (schema) for (const [field, value] of Object.entries(data)) schema.shape.data.shape[field].parse(value);
+    return super.add(type, data, writer);
+  }
+}
+
 const run = (id = RUN): ActivityJournal => {
-  const journal = new ActivityJournal(id);
+  const journal = new CheckedJournal(id);
   journal.add('run.admitted', {}, 'node');
   return journal;
 };
 
 const intent = (journal: ActivityJournal, data: Record<string, unknown>, invocationId = 't1.0'): ActivityJournal => {
-  journal.add('tool.intent', { invocationId, toolId: 'tool', argsDigest: 'd', ...data });
+  journal.add('tool.intent', { invocationId, toolId: 'jira@default/create_issue', argsDigest: `sha256:${'d'.repeat(64)}`, ...data });
   return journal;
 };
 

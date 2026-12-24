@@ -21,7 +21,7 @@ export interface RegenerateBackend extends ContractBackend {
 const intent = (effect: string, egress: string) =>
   workerEvent('tool.intent', {
     invocationId: 't1.0',
-    toolId: 'jira.create_issue',
+    toolId: 'jira@default/create_issue',
     argsDigest: `sha256:${'b'.repeat(64)}`,
     effect,
     sink: { egress, argsLeaveBoundary: egress !== 'none' },
