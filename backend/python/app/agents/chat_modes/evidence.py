@@ -30,6 +30,7 @@ from app.utils.citations import (
     canonicalize_loose_ref_links,
     extract_tiny_ref,
     is_citation_label,
+    ref_number,
 )
 
 if TYPE_CHECKING:
@@ -238,7 +239,7 @@ _BARE_URL_RE: Final = re.compile(
     re.IGNORECASE,
 )
 # Link words that are only a citation number say nothing once the link is gone.
-_NUMBER_ONLY_RE: Final = re.compile(r"[\d\s,;.]*")
+_AROUND_A_NUMBER: Final = " \t\n,;."
 _SLOT: Final = "\x00"
 
 
@@ -277,7 +278,7 @@ def accepted_turn_citations(
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
         removed_refs += _ids_in(match.group(0))
-        dropped = is_citation_label(words) or _NUMBER_ONLY_RE.fullmatch(words)
+        dropped = is_citation_label(words.strip(_AROUND_A_NUMBER), (ref_number(target),))
         return "" if dropped else space + words
 
     def bracket(match: re.Match[str]) -> str:
@@ -374,7 +375,7 @@ def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
     for m in _LINK_RE.finditer(prose):
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
-        label = is_citation_label(words) or _NUMBER_ONLY_RE.fullmatch(words)
+        label = is_citation_label(words.strip(_AROUND_A_NUMBER), (ref_number(target),))
         if bang or not (label or _RECORD_LINK_RE.search(target)):
             continue
         found.append((m.start(2), m.end(), "" if label else words))

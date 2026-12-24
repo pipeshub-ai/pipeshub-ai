@@ -344,7 +344,7 @@ class TranscriptCollector(EventEmitter):
         seen: dict[str, int] = {}
 
         def _badge(m: re.Match[str], written: str, num: int, url: str) -> str:
-            kept = kept_citation_link_text(m.group(1), written)
+            kept = kept_citation_link_text(m.group(1), written, (m.group('ref') or '',))
             return f"{kept} [{num}]({url})" if kept else f"[{num}]({url})"
 
         def _replacer(m: re.Match[str], written: str) -> str:

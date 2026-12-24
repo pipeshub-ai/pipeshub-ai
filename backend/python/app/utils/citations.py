@@ -643,6 +643,8 @@ _CITATION_LABEL_RE = re.compile(
     r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?',
     re.IGNORECASE,
 )
+# Digits that are a figure of the sentence, not a source's number: "527", "2024", "1,250".
+_FIGURE_RE = re.compile(r'\d{3,}|\d{1,3}(?:,\d{3})+')
 # Link text that only names the target: a ref token or a record id.  Meaningless to a reader,
 # so it goes even when the link is dead and no badge replaces it.
 _LINK_ID_TEXT_RE = re.compile(
@@ -661,13 +663,26 @@ _LINK_TEXT_ECHO_WINDOW = 2000
 _CLOSING_BRACKET_RE = re.compile(r'[ \t]*\)')
 
 
-def is_citation_label(link_text: str) -> bool:
-    """Link words that only say "source" (in any of the product's languages) or give a citation number."""
-    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()))
+def ref_number(target: str) -> str:
+    """The number a ref token carries: "7" for "ref7" and "https://ref7.xyz", else ""."""
+    match = re.match(r'(?:https?://)?ref(\d+)', target)
+    return match.group(1) if match else ''
 
 
-def _is_label_or_id(link_text: str) -> bool:
-    return bool(is_citation_label(link_text) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
+def is_citation_label(link_text: str, own_numbers: Collection[str] = ()) -> bool:
+    """Link words that only say "source" (in any of the product's languages) or give a citation number.
+
+    A figure is no citation number unless it is the source's own (``own_numbers``: its ref's, its badge's). One or two
+    digits always count as one: "[42](ref1)" cannot be told from a citation.
+    """
+    words = link_text.strip()
+    if _FIGURE_RE.fullmatch(words) and words not in own_numbers:
+        return False
+    return bool(_CITATION_LABEL_RE.fullmatch(words))
+
+
+def _is_label_or_id(link_text: str, own_numbers: Collection[str] = ()) -> bool:
+    return bool(is_citation_label(link_text, own_numbers) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
 
 
 def _is_url_text(link_text: str) -> bool:
@@ -679,10 +694,10 @@ def _is_real_url_text(link_text: str) -> bool:
     return _is_url_text(link_text) and not _is_label_or_id(link_text)
 
 
-def _is_citation_label(link_text: str) -> bool:
+def _is_citation_label(link_text: str, own_numbers: Collection[str] = ()) -> bool:
     """True when link text carries no prose: a generic label ("source", "ref 2")
     or the target itself (a URL, ref or record id)."""
-    return _is_label_or_id(link_text) or _is_url_text(link_text)
+    return _is_label_or_id(link_text, own_numbers) or _is_url_text(link_text)
 
 
 def _already_written(kept: str, preceding: str) -> bool:
@@ -692,14 +707,14 @@ def _already_written(kept: str, preceding: str) -> bool:
     return bool(echo.search(preceding[-(len(kept) + _LINK_TEXT_ECHO_WINDOW):]))
 
 
-def kept_citation_link_text(link_text: str, preceding: str) -> str:
+def kept_citation_link_text(link_text: str, preceding: str, own_numbers: Collection[str] = ()) -> str:
     """The prose a citation link keeps in the sentence once its link becomes a badge.
 
     Empty for a label, and for text the answer already wrote just before the
     link (``the Q3 review [Q3 review](ref1)``) or before the badges in front of
     it (``[Q3 review](ref1, ref2)`` expands to one link per ref).
     """
-    if _is_citation_label(link_text):
+    if _is_citation_label(link_text, own_numbers):
         return ''
     kept = link_text.strip()
     return '' if _already_written(kept, preceding) else kept
@@ -875,12 +890,13 @@ def _renumber_citation_links(
         full_url = _resolve_ref(raw_target, ref_to_url)
         new_num = url_to_citation_num.get(full_url)
         dropped = new_num is None and full_url in uncited
+        own_numbers = (ref_number(raw_target), str(new_num))
         # Looked up raw above; written into the badge with parentheses encoded.
         full_url = _badge_url(full_url)
         out += text[pos:match.start()]
         pos = match.end()
         if dropped:
-            kept = kept_citation_link_text(match.group(1), out)
+            kept = kept_citation_link_text(match.group(1), out, own_numbers)
             if kept:
                 out += _spaced(kept, out)
             else:
@@ -896,7 +912,7 @@ def _renumber_citation_links(
             # Dead links before this one are stripped only after the walk; strip them in
             # the window the echo check reads, so their kept text counts as written.
             written = _strip_unresolved_ref_citations(out[-(len(match.group(1)) + _LINK_TEXT_ECHO_WINDOW):])
-            kept = kept_citation_link_text(match.group(1), written)
+            kept = kept_citation_link_text(match.group(1), written, own_numbers)
             if kept:
                 kept = _source_label_as_shown(
                     kept, written, text[pos:], source_words.get(new_num, ()), source_names.get(new_num, '')
@@ -906,10 +922,10 @@ def _renumber_citation_links(
     return _strip_unresolved_ref_citations(out)
 
 
-def dead_link_text(link_text: str, written: str) -> str:
+def dead_link_text(link_text: str, written: str, own_numbers: Collection[str] = ()) -> str:
     """What a citation link that resolves to nothing leaves after ``written``: its words, or nothing for a label, an
     id or words the answer already wrote just before it."""
-    if _is_label_or_id(link_text):
+    if _is_label_or_id(link_text, own_numbers):
         return ''
     kept = link_text.strip()
     return '' if _already_written(kept, written) else _spaced(kept, written)
@@ -925,7 +941,10 @@ def _strip_unresolved_ref_citations(text: str) -> str:
     ``[source](ref209)`` links in the UI.  The link goes; descriptive text
     ("India – Wikipedia") stays in the sentence, a label goes with it.
     """
-    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, lambda m, written: dead_link_text(m.group(1), written))
+    def text_of(m: re.Match[str], written: str) -> str:
+        return dead_link_text(m.group(1), written, (ref_number(m.group(0)[len(m.group(1)) + 3:]),))
+
+    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, text_of)
 
 
 def _extract_block_index_from_url(url: str) -> int | None:

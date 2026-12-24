@@ -2581,6 +2581,20 @@ class TestDescriptiveLinkTextIsKept:
         assert out == f"The cap is 15% [1]({self.U1})."
 
     @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    @pytest.mark.parametrize("figure", ["527", "2024", "1,250", "12,500,000"])
+    def test_a_figure_written_as_link_text_stays_in_the_answer(self, normalizer, figure) -> None:
+        out = self._normalize(normalizer, f"The team closed [{figure}](ref1) tickets.")
+        assert out == f"The team closed {figure} [1]({self.U1}) tickets."
+        assert self._normalize(normalizer, out) == out
+        assert self._normalize(normalizer, f"The team closed [{figure}](ref9) tickets.") == f"The team closed {figure} tickets."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    def test_a_long_number_that_is_the_sources_own_is_a_label(self, normalizer) -> None:
+        text, _ = normalizer("The cap is 15% [124](ref124).", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
+        assert text == f"The cap is 15% [1]({self.U1})."
+        assert self._normalize(normalizer, "The cap is 15% [124](ref124).") == "The cap is 15% ."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
     def test_several_links_in_one_sentence(self, normalizer) -> None:
         out = self._normalize(
             normalizer,
