@@ -333,6 +333,34 @@ async def test_a_run_stopped_as_it_resumes_into_a_freeze_its_leader_died_in_thaw
     assert r.row().state is S.VERIFIED_PRE
 
 
+@pytest.mark.parametrize("blocked_at", ["verified_final", "drained"])
+async def test_a_run_blocked_after_the_docs_flip_re_fences_drains_and_verifies_when_resumed(blocked_at) -> None:
+    """The re-fence after a failed switch (or after a red re-verify) keeps failing and blocks the run. When the operator resumes
+    it, the graph is fenced, drained and verified again before the switch, never switched on the verify from before the block."""
+    r = Rig()
+    r.switch_faults.append(RuntimeError("lock timeout"))
+    fence_ok = 1 if blocked_at == "verified_final" else 2
+    if blocked_at == "drained":
+        r.w.fault("graph", "verify_final", lambda: None, RuntimeError("red"))
+    r.w.fault("graph", "fence", *[lambda: None] * fence_ok, *[RuntimeError("the source will not go read-only")] * MAX_TRIES)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    p = r.row()
+    assert (p.blocked_at, p.docs_flipped, p.graph_switched) == (S(blocked_at), True, False)
+    before = len(r.w.calls)
+    assert await r.orch(r.resumed()).drive(resume=True, **ALL) is Outcome.RETIRED
+    assert r.verbs()[before:before + 6] == ["graph.fence", "graph.drain", "graph.verify_final", "graph.probe", "graph.probe",
+                                            "graph.switch"]
+
+
+async def test_a_switch_that_committed_but_reported_an_error_is_taken_from_the_row_not_undone() -> None:
+    r = Rig()
+    r.switch_after.append(RuntimeError("the commit's answer was lost"))
+    assert await r.orch().drive(**ALL) is Outcome.RETIRED
+    assert r.switches == 1 and r.verbs().count("graph.switch") == 1 and "graph.fence" not in r.verbs()[r.verbs().index("graph.switch"):]
+    switched = next(i for i, g in enumerate(r.store.rows) if g.get("graph_switched"))
+    assert all(g.get("graph_switched") for g in r.store.rows[switched:])     # nothing saved over the committed switch
+
+
 @pytest.mark.parametrize("crash", ["in_the_re_fence", "before_it_was_entered"])
 @pytest.mark.parametrize("failed", ["switch", "re_verify"])
 async def test_a_re_fence_after_the_docs_flip_is_replayed_on_resume_before_the_switch(failed, crash) -> None:
@@ -512,9 +540,8 @@ async def test_a_run_resumed_at_verified_final_does_what_the_document_store_says
         assert out is Outcome.NEEDS_OPERATOR and v == [] and r.switches == 0
         return
     assert out is Outcome.RETIRED
-    if expect in ("switch_forward", "finish_retire"):
-        lead = ["docs.finish_retire"] if expect == "finish_retire" else []
-        assert flips == [] and v[:len(lead) + 2] == [*lead, "graph.probe", "graph.switch"]
+    if expect in ("switch_forward", "finish_retire"):     # a retired fence does not prove the retire's cleanup ran: it runs again
+        assert flips == [] and v[:3] == ["docs.finish_retire", "graph.probe", "graph.switch"]
     else:
         assert v[:2] == ["docs.thaw", "graph.thaw"] and len(flips) == 1
     if expect == "wait":

@@ -51,6 +51,9 @@ class FakeStore:
     async def finish(self, run: Run, status: str) -> None:
         self.finished = status
 
+    async def load(self, run: Run) -> dict[str, Any]:
+        return copy.deepcopy(self.rows[-1])
+
     async def close(self) -> None:
         pass
 
