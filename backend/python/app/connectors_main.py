@@ -1781,13 +1781,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"S3 created date filter migration failed: {error_text(e)}", exc_info=True)
 
-    # Before syncs resume: bucket groups written before their console link was hidden get the flag once.
+    # Before syncs resume, at every start: bucket groups written without the console-link flag (by a build from before it) get it.
     try:
         from app.migrations.bucket_group_link_migration import (
             run_bucket_group_link_migration,
         )
 
-        await run_bucket_group_link_migration(app_container.config_service(), graph_provider, logger)
+        await run_bucket_group_link_migration(graph_provider, logger)
     except Exception as e:
         error_class.log_failure(logger, "bucket_group_link_migration.failed", e, step="start", include_error_text=False)
 

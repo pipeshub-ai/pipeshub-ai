@@ -22,18 +22,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 LINK = "https://console.example.com/bucket"
 
 
-class _Config:
-    def __init__(self) -> None:
-        self.values: dict = {}
-
-    async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
-        return self.values.get(key)
-
-    async def set_config(self, key: str, value: object) -> bool:
-        self.values[key] = value
-        return True
-
-
 async def test_a_bucket_group_written_before_gets_its_link_hidden_once(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     p, org = PostgresGraphProvider(logging.getLogger("bucket-link"), pg_db), new_org()
     with ctx(org):
@@ -49,13 +37,11 @@ async def test_a_bucket_group_written_before_gets_its_link_hidden_once(pg_db, mo
         await p.batch_create_edges([edge("u1", "users", g, "recordGroups", type="USER", role="READER") for g in ("old", "space")], "permission")
     await flip(pg_db, org)
     monkeypatch.setattr(p, "get_all_orgs", AsyncMock(return_value=[{"_key": org}]))
-    config = _Config()
-
-    first = await run_bucket_group_link_migration(config, p, logging.getLogger("bucket-link"))
-    again = await run_bucket_group_link_migration(config, p, logging.getLogger("bucket-link"))
+    first = await run_bucket_group_link_migration(p, logging.getLogger("bucket-link"))
+    again = await run_bucket_group_link_migration(p, logging.getLogger("bucket-link"))
 
     assert (first["success"], first["updated"]) == (True, 1)
-    assert again["skipped"] is True
+    assert (again["success"], again["updated"]) == (True, 0)      # every start reads again and writes only a group lacking the flag
     with ctx(org):
         assert (await p.get_document("old", "recordGroups"))["hideWeburl"] is True
         assert (await p.get_document("space", "recordGroups")).get("hideWeburl") is None

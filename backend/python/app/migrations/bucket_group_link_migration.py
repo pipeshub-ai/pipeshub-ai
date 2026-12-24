@@ -1,37 +1,26 @@
-"""One-time setting of the link-visibility flag on S3, MinIO and Cloudflare R2 bucket groups.
+"""Setting of the link-visibility flag on S3, MinIO and Cloudflare R2 bucket groups, at every start of the connector service.
 
 A bucket group's webUrl is a storage-console link, hidden as the bucket's files hide theirs. A full sync writes
 the flag (``_create_record_groups_for_buckets``), but an incremental sync does not rewrite groups, so groups
-written before the flag existed are set here once, before syncs resume.
+written before the flag existed are set here before syncs resume. It runs at every start, not once: a build
+from before the flag (during a rolling upgrade, or after a rollback) can write a group without it at any time,
+and the next start of this build sets it again. It reads only bucket groups and writes only those lacking the flag.
 
 Writes are idempotent (they only set the flag), so two replicas running this at once save the same result.
 """
 
 from typing import Any
 
-from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordGroupType
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import log_failure
 
-MIGRATION_FLAG_KEY = "/migrations/bucket_group_link_v1"
 CONNECTOR_NAMES = (Connectors.S3.value, Connectors.MINIO.value, Connectors.CLOUDFLARE_R2.value)
 
 
-async def run_bucket_group_link_migration(
-    config_service: ConfigurationService,
-    graph_provider: IGraphDBProvider,
-    logger: Any,
-) -> dict[str, Any]:
-    try:
-        flag = await config_service.get_config(MIGRATION_FLAG_KEY, use_cache=False)
-        if isinstance(flag, dict) and flag.get("done") is True:
-            return {"success": True, "skipped": True, "updated": 0}
-    except Exception:
-        logger.debug("bucket_group_link_migration.flag_unreadable")  # assumed not done
-
+async def run_bucket_group_link_migration(graph_provider: IGraphDBProvider, logger: Any) -> dict[str, Any]:
     updated = failures = 0
 
     async def migrate_org(bound_org_id: str) -> None:
@@ -68,8 +57,5 @@ async def run_bucket_group_link_migration(
         failures += 1
         log_failure(logger, "bucket_group_link_migration.failed", e, step="orgs", include_error_text=False)
 
-    # Left unset after a failure so the next start retries.
-    if not failures and not await config_service.set_config(MIGRATION_FLAG_KEY, {"done": True, "updated": updated}):
-        logger.warning("bucket_group_link_migration.flag_not_saved")
     logger.info("bucket_group_link_migration.end", extra={"updated": updated, "failures": failures})
-    return {"success": not failures, "skipped": False, "updated": updated, "failures": failures}
+    return {"success": not failures, "updated": updated, "failures": failures}

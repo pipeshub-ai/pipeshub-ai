@@ -1,8 +1,8 @@
 """The bucket group link migration on an ArangoDB whose record-group schema is still the one before ``hideWeburl``.
 
 The connector service applies the schemas (``ensure_schema``, in ``initialize_container``) before its start-up migrations run
-(``connectors_main`` lifespan). This pins both halves: on the old schema the migration's write is refused and the migration stays
-pending (no completion flag, so the next start retries), and once ``ensure_schema`` has widened the schema it sets the flag.
+(``connectors_main`` lifespan, at every start). This pins both halves: on the old schema the migration's write is refused and reported
+(the next start reads the groups again), and once ``ensure_schema`` has widened the schema it sets the flag.
 
 Environment: ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
@@ -19,10 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
-from app.migrations.bucket_group_link_migration import (
-    MIGRATION_FLAG_KEY,
-    run_bucket_group_link_migration,
-)
+from app.migrations.bucket_group_link_migration import run_bucket_group_link_migration
 from app.models.entities import RecordGroup, RecordGroupType
 from app.schema.arango.documents import record_group_schema
 from tests.integration.real_graph import backend_unavailable, connect_arango
@@ -43,18 +40,6 @@ def _previous_schema() -> dict:
     del schema["rule"]["properties"]["hideWeburl"]
     schema["rule"]["$comment"] = "pipeshub-record-group-schema gen=1"
     return schema
-
-
-class _Config:
-    def __init__(self) -> None:
-        self.values: dict = {}
-
-    async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
-        return self.values.get(key)
-
-    async def set_config(self, key: str, value: object) -> bool:
-        self.values[key] = value
-        return True
 
 
 @pytest.fixture
@@ -83,16 +68,14 @@ async def test_the_migration_waits_for_the_widened_schema_and_then_sets_the_flag
         {"key": key, "org": ORG},
     )
     try:
-        config = _Config()
-        refused = await run_bucket_group_link_migration(config, provider, LOG)
-        assert refused["success"] is False and MIGRATION_FLAG_KEY not in config.values
+        refused = await run_bucket_group_link_migration(provider, LOG)
+        assert refused["success"] is False and refused["failures"] >= 1
         assert (await provider.get_document(key, collection)).get("hideWeburl") is None
 
         assert await provider.ensure_schema()
-        applied = await run_bucket_group_link_migration(config, provider, LOG)
+        applied = await run_bucket_group_link_migration(provider, LOG)
 
         assert applied["success"] is True and applied["updated"] >= 1
-        assert config.values[MIGRATION_FLAG_KEY]["done"] is True
         assert (await provider.get_document(key, collection))["hideWeburl"] is True
     finally:
         await client.execute_aql(f"FOR g IN {collection} FILTER g._key == @key REMOVE g IN {collection}", {"key": key})

@@ -1,30 +1,15 @@
-"""The one-time setting of the link-visibility flag on bucket groups that a full sync has not rewritten yet."""
+"""The setting, at every start, of the link-visibility flag on bucket groups that a full sync has not rewritten yet."""
 import logging
 from unittest.mock import AsyncMock
 
 import pytest
 
-from app.migrations.bucket_group_link_migration import (
-    MIGRATION_FLAG_KEY,
-    run_bucket_group_link_migration,
-)
+from app.migrations.bucket_group_link_migration import run_bucket_group_link_migration
 
 LOGGER = logging.getLogger("test-bucket-group-link-migration")
 ORG = "org-1"
 
 pytestmark = pytest.mark.asyncio
-
-
-class _Config:
-    def __init__(self, values: dict | None = None) -> None:
-        self.values = dict(values or {})
-
-    async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
-        return self.values.get(key)
-
-    async def set_config(self, key: str, value: object) -> bool:
-        self.values[key] = value
-        return True
 
 
 def _graph(groups_by_connector: dict[str, list[dict]], *, update_ok: bool = True) -> AsyncMock:
@@ -39,47 +24,42 @@ def _graph(groups_by_connector: dict[str, list[dict]], *, update_ok: bool = True
     return graph
 
 
-async def test_every_bucket_group_without_the_flag_gets_it_once() -> None:
+async def test_every_bucket_group_without_the_flag_gets_it() -> None:
     graph = _graph({
         "S3": [{"_key": "b1", "orgId": ORG}, {"_key": "b2", "orgId": ORG, "hideWeburl": True}],
         "MINIO": [{"_key": "m1", "orgId": ORG, "hideWeburl": False}],
         "CLOUDFLARE R2": [{"_key": "r1", "orgId": ORG}],
     })
-    config = _Config()
+    result = await run_bucket_group_link_migration(graph, LOGGER)
 
-    result = await run_bucket_group_link_migration(config, graph, LOGGER)
-
-    assert result == {"success": True, "skipped": False, "updated": 3, "failures": 0}
+    assert result == {"success": True, "updated": 3, "failures": 0}
     assert sorted(c.args[0] for c in graph.update_node.await_args_list) == ["b1", "m1", "r1"]
     assert all(c.args[1:] == ("recordGroups", {"hideWeburl": True}) for c in graph.update_node.await_args_list)
-    assert config.values[MIGRATION_FLAG_KEY] == {"done": True, "updated": 3}
 
 
-async def test_a_done_migration_does_not_run_again() -> None:
-    graph = _graph({"S3": [{"_key": "b1", "orgId": ORG}]})
+async def test_a_group_written_without_the_flag_after_a_completed_run_gets_it_at_the_next_start() -> None:
+    """An older build (a rolling upgrade or a rollback) can write a bucket group without the flag after a run finished."""
+    groups = {"S3": [{"_key": "b1", "orgId": ORG, "hideWeburl": True}]}
+    graph = _graph(groups)
+    assert (await run_bucket_group_link_migration(graph, LOGGER))["updated"] == 0
 
-    result = await run_bucket_group_link_migration(_Config({MIGRATION_FLAG_KEY: {"done": True}}), graph, LOGGER)
+    groups["S3"].append({"_key": "b2", "orgId": ORG})
+    result = await run_bucket_group_link_migration(graph, LOGGER)
 
-    assert result["skipped"] is True
-    graph.update_node.assert_not_awaited()
+    assert (result["success"], result["updated"]) == (True, 1)
+    assert [c.args[0] for c in graph.update_node.await_args_list] == ["b2"]
 
 
-async def test_a_failed_update_leaves_the_migration_pending() -> None:
+async def test_a_failed_update_is_reported() -> None:
     graph = _graph({"S3": [{"_key": "b1", "orgId": ORG}]}, update_ok=False)
-    config = _Config()
-
-    result = await run_bucket_group_link_migration(config, graph, LOGGER)
+    result = await run_bucket_group_link_migration(graph, LOGGER)
 
     assert result["success"] is False and result["failures"] == 1
-    assert MIGRATION_FLAG_KEY not in config.values
 
 
-async def test_a_failed_group_list_leaves_the_migration_pending() -> None:
+async def test_a_failed_group_list_is_reported() -> None:
     graph = _graph({})
     graph.get_nodes_by_filters = AsyncMock(side_effect=TimeoutError("graph down"))
-    config = _Config()
-
-    result = await run_bucket_group_link_migration(config, graph, LOGGER)
+    result = await run_bucket_group_link_migration(graph, LOGGER)
 
     assert result["success"] is False
-    assert MIGRATION_FLAG_KEY not in config.values
