@@ -92,6 +92,18 @@ export class ChatNodeReconciler {
     return { put: wanted.size, removed: stale.length };
   }
 
+  /** Removes every node of the org, a page at a time: an org deleted while a pass wrote its nodes. How many. */
+  async eraseOrg(orgId: string): Promise<number> {
+    let removed = 0;
+    for (;;) {
+      const page = await this.deps.nodes.idsAfter(orgId, null, NODE_PAGE);
+      for (const remove of chunks(page))
+        await this.deps.nodes.sync(orgId, [], remove);
+      removed += page.length;
+      if (page.length < NODE_PAGE) return removed;
+    }
+  }
+
   /**
    * The tombstone: removes the conversation's node at once when it is no chat record any more (deleted, memory
    * switched off, handed to an owner whose memory is off). Whether it is gone is read again from the store, so a change

@@ -195,4 +195,69 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect([...nodes.nodes.get(ORG)!.keys()]).to.deep.equal(['chat:a']);
     expect(warned.map((m) => [m['event'], m['statusCode']])).to.deep.include(['memory_chat_nodes.reconcile_failed', 422]);
   });
+
+  const passOver = (store: ChatNodeStore, nodes: InMemoryChatNodes, registry: InMemoryPartRegistry, orgDeleted: () => Promise<boolean>, logger = silentHarnessLogger) =>
+    new PartReconciler({
+      ingestion: { syncSession: async () => ({ put: 0, removed: 0, restated: 0 }) } as unknown as PartIngestion,
+      registry, conversations: store, orgs: async () => [ORG], orgDeleted,
+      lease: { tryAcquire: async () => true, release: async () => undefined }, holderId: 'h', logger,
+      chatNodes: new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes }),
+    });
+
+  it('a registry that cannot list its orgs fails only the sweep: the listed orgs\' chat nodes are still reconciled', async () => {
+    const { store } = world({ a: { owner: 'u1' } });
+    const nodes = new InMemoryChatNodes();
+    const registry = new InMemoryPartRegistry();
+    registry.orgs = async () => { throw new Error('registry down'); };
+    const warned: string[] = [];
+    const logger = { ...silentHarnessLogger, warn: (e: string) => void warned.push(e) };
+    const report = await passOver(store, nodes, registry, async () => false, logger).tick();
+    expect(report).to.deep.include({ erasedOrgs: 0 });
+    expect([...nodes.nodes.get(ORG)!.keys()]).to.deep.equal(['chat:a']);
+    expect(warned).to.include('memory_parts.sweep_failed');
+  });
+
+  it('an org deleted while the pass wrote its nodes loses them: its erasure may have run before those writes', async () => {
+    const { store } = world({ a: { owner: 'u1' }, b: { owner: 'u1' } });
+    const nodes = new InMemoryChatNodes();
+    let deleted = false;
+    const writes = nodes.sync.bind(nodes);
+    nodes.sync = async (org, put, remove) => {
+      await writes(org, put, remove);
+      if (put.length > 0) deleted = true; // the org is deleted, and erased, just after the put
+    };
+    await passOver(store, nodes, new InMemoryPartRegistry(), async () => deleted).tick();
+    expect([...(nodes.nodes.get(ORG)?.keys() ?? [])]).to.deep.equal([]);
+  });
+
+  it('an org deleted while a pass that then failed wrote some of its nodes still loses them; the failure is logged', async () => {
+    const { store } = world({ a: { owner: 'u1' }, b: { owner: 'u1' } });
+    const nodes = new InMemoryChatNodes();
+    let deleted = false;
+    const writes = nodes.sync.bind(nodes);
+    nodes.sync = async (org, put, remove) => {
+      await writes(org, put, remove);
+      if (put.length > 0) {
+        deleted = true; // the org is deleted, and erased, just after the put
+        throw Object.assign(new Error('batch failed'), { statusCode: 503 });
+      }
+    };
+    const warned: Array<Record<string, unknown>> = [];
+    const logger = { ...silentHarnessLogger, warn: (_e: string, meta?: Record<string, unknown>) => { warned.push(meta ?? {}); } };
+    await passOver(store, nodes, new InMemoryPartRegistry(), async () => deleted, logger).tick();
+    expect([...(nodes.nodes.get(ORG)?.keys() ?? [])]).to.deep.equal([]);
+    expect(warned.map((m) => [m['event'], m['statusCode']])).to.deep.include(['memory_chat_nodes.reconcile_failed', 503]);
+  });
+
+  it('erasing an org\'s nodes takes every page, and only its own', async () => {
+    const { store } = world({});
+    const nodes = new InMemoryChatNodes();
+    const many = Array.from({ length: 1203 }, (_, i) => ({ recordId: `chat:${String(i).padStart(5, '0')}`, createdAt: null, lastActivityAt: null }));
+    await nodes.sync(ORG, many, []);
+    await nodes.sync('o2', [{ recordId: 'chat:other', createdAt: null, lastActivityAt: null }], []);
+    const removed = await new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes }).eraseOrg(ORG);
+    expect(removed).to.equal(1203);
+    expect([...(nodes.nodes.get(ORG)?.keys() ?? [])]).to.deep.equal([]);
+    expect([...nodes.nodes.get('o2')!.keys()]).to.deep.equal(['chat:other']);
+  });
 });
