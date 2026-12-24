@@ -1579,9 +1579,10 @@ vendor's status and code in the error's `metadata`. The vendor's text is never l
 path and the file name. The providers (`storage/providers/*.ts`) read the status and code through `vendorFailure`
 (`storage/providers/vendor-failure.ts`) and hand the text to the error as `vendorText`, never its metadata; a local read's
 disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its lines never
-carry it. A local file the open cannot find is a 404 (WARNING `not_found`) only while its folder is there; a missing folder
-(an unmounted storage root) is a 500 whose line's `error_message` is `storage.local_folder_missing`, and any other failure to
-open the file is a 500 with the OS code as its `cause`.
+carry it. A local file the open cannot find (`ENOENT`) is a 404 (WARNING `not_found`) only when its folder is there before and
+after the open; a missing folder (an unmounted storage root) is a 500 whose line's `error_message` is
+`storage.local_folder_missing`, and any other failure to open the file (`ENOTDIR` included) is a 500 with the OS code as its
+`cause`.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
 - The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,

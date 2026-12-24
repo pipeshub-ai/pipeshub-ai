@@ -649,6 +649,9 @@ export function serveFileFromLocalStorage(
   }
 
   // Open the file once: its identity and its bytes then come from the same descriptor.
+  // Looked at before the open too: a folder that appears between the failed open and the check after it was not
+  // there when the file was looked for, so that is no proof the file is gone.
+  const folderBefore = storedFolderPresent(localFilePath);
   let fd: number;
   try {
     fd = fs.openSync(filePath, fs.constants.O_RDONLY);
@@ -656,8 +659,9 @@ export function serveFileFromLocalStorage(
     // Only a path that is not there is a missing file. Any other failure (EACCES, EMFILE, EIO) is the disk
     // failing us, a 500 like any failed vendor read: a 404 would tell the reader the document is gone.
     const code = (err as NodeJS.ErrnoException).code;
-    const missing = code === 'ENOENT' || code === 'ENOTDIR';
-    if (missing && !storedFolderPresent(localFilePath)) {
+    // ENOTDIR (a file where a folder should be) is no missing file: its folder is not there either.
+    const missing = code === 'ENOENT';
+    if (missing && !(folderBefore && storedFolderPresent(localFilePath))) {
       throw withLogMessage(
         withCause(
           new InternalServerError('The file could not be read from storage'),

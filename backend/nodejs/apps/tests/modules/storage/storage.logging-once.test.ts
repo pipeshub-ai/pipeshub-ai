@@ -406,22 +406,69 @@ describe('Storage routes log each failure once, with the vendor code and never i
       }) as typeof fs.openSync)
     }
 
-    it('a stored file the open answers ENOTDIR for is never a 500 or a success: a missing file, or the refusal of an adapter that refuses links', async () => {
-      // An adapter that opens without following links reads ENOTDIR (a file where a folder should be) as a link on the
-      // way and refuses the path (403); otherwise the file is not there (404).
-      const refusesLinks = typeof (LocalStorageAdapter.prototype as { openStoredFile?: unknown }).openStoredFile === 'function'
+    // The stored files on the disk, and whether this adapter opens without following links (it then reads a file where a
+    // folder should be as a link on the way, and refuses the path with 403).
+    const storedPdfs = (): string[] =>
+      (fs.readdirSync(mountRoot(), { recursive: true }) as string[]).filter((f) => f.endsWith('.pdf')).map((f) => path.join(mountRoot(), f))
+    const refusesLinks = (): boolean =>
+      typeof (new LocalStorageAdapter({ mountName: MOUNT, baseUrl: 'http://localhost:3000' } as never) as unknown as { openStoredFile?: unknown })
+        .openStoredFile === 'function'
+
+    it('a real file where the stored file\'s folder should be (ENOTDIR) is never a 404: a 500, or the refusal of an adapter that refuses links', async () => {
       const id = await stored()
-      failOpen('ENOTDIR')
+      const folder = path.dirname(storedPdfs()[0]!)
+      fs.rmSync(folder, { recursive: true, force: true })
+      fs.writeFileSync(folder, 'not a folder')
 
       const r = await send('GET', `/internal/${id}/download`)
 
-      expect(r.status).to.equal(refusesLinks ? 403 : 404)
       const failure = failureLines(r.lines)
       expect(failure).to.have.length(1)
-      if (!refusesLinks) {
-        expect(failure.map((x) => [level(x), x.error_class])).to.deep.equal([['warn', 'not_found']])
+      if (refusesLinks()) {
+        expect([r.status, failure[0]!.error_class]).to.deep.equal([403, 'forbidden'])
+      } else {
+        expect([r.status, failure[0]!.status]).to.deep.equal([500, 500])
         expect(causeOf(failure[0]!)).to.deep.equal({ code: 'ENOTDIR' })
       }
+      expect(written(r.lines)).to.not.contain(home)
+    })
+
+    it('a folder that is back between the failed open and the check after it is still an outage, not a missing file', async () => {
+      const id = await stored()
+      const folder = path.dirname(storedPdfs()[0]!)
+      fs.rmSync(folder, { recursive: true, force: true })
+      const open = fs.openSync
+      sinon.stub(fs, 'openSync').callsFake(((file: fs.PathLike, ...rest: unknown[]) => {
+        if (String(file).endsWith('.pdf')) {
+          fs.mkdirSync(folder, { recursive: true }) // a concurrent write brings the folder back
+          throw Object.assign(new Error(`ENOENT: ${String(file)}`), { code: 'ENOENT' })
+        }
+        return (open as (...a: unknown[]) => number)(file, ...rest)
+      }) as typeof fs.openSync)
+
+      const r = await send('GET', `/internal/${id}/download`)
+
+      expect(r.status).to.equal(500)
+      expect(failureLines(r.lines)).to.have.length(1)
+      expect(written(r.lines)).to.not.contain(home)
+    })
+
+    it('a folder removed between the failed open and the check after it is an outage, not a missing file', async () => {
+      const id = await stored()
+      const folder = path.dirname(storedPdfs()[0]!)
+      const open = fs.openSync
+      sinon.stub(fs, 'openSync').callsFake(((file: fs.PathLike, ...rest: unknown[]) => {
+        if (String(file).endsWith('.pdf')) {
+          fs.rmSync(folder, { recursive: true, force: true })
+          throw Object.assign(new Error(`ENOENT: ${String(file)}`), { code: 'ENOENT' })
+        }
+        return (open as (...a: unknown[]) => number)(file, ...rest)
+      }) as typeof fs.openSync)
+
+      const r = await send('GET', `/internal/${id}/download`)
+
+      expect(r.status).to.equal(500)
+      expect(failureLines(r.lines)[0]!.error_message).to.equal('storage.local_folder_missing')
       expect(written(r.lines)).to.not.contain(home)
     })
 
