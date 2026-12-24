@@ -220,6 +220,22 @@ print("mkuser=" + r(() => conn.getDB("es").createUser({user: "x", pwd: "y", role
       '[[ "$out" == *made* && "$out" == *"holds a role outside es"* && "$out" != *"password of pipeshub_other"* ]]'
     out="$(mongo_js pipeshub_other ROOT_PW 'print("signin=" + conn.getDB("es").runCommand({ping: 1}).ok)')"
     expect "and leaves its password as it was" '[[ "$out" == *signin=1* ]]'
+    # An app login made by hand for the opt-in file of an earlier release has readWrite on es and nothing else: mongodb-users
+    # adds the collMod role, and only that.
+    out="$(mongo_js admin ROOT_PW 'conn.getDB("admin").createUser({user: "pipeshub_hand", pwd: process.env.APP_PW,
+      roles: [{role: "readWrite", db: "es"}]}); print("made")')"
+    cp "$WORK/$PROJECT.env" "$WORK/env.kept"
+    sed -i 's/^MONGO_APP_USERNAME=.*/MONGO_APP_USERNAME=pipeshub_hand/' "$WORK/$PROJECT.env"
+    out+="$(run_users mongodb-users)"
+    mv "$WORK/env.kept" "$WORK/$PROJECT.env"
+    out+="$(mongo_js pipeshub_hand APP_PW '
+const es = conn.getDB("es");
+es.h.createIndex({at: 1}, {expireAfterSeconds: 60});
+try { print("collmod=" + es.runCommand({collMod: "h", index: {keyPattern: {at: 1}, expireAfterSeconds: 120}}).ok) } catch (x) { print("collmod=refused:" + x.code) }
+print("roles=" + conn.getDB("admin").runCommand({connectionStatus: 1}).authInfo.authenticatedUserRoles.map((r) => r.role + "@" + r.db).sort().join(","));
+')"
+    expect "a hand-made app login gets the collMod role" '[[ "$out" == *made* && "$out" == *"password of pipeshub_hand"* && "$out" == *collmod=1* ]]'
+    expect "and no other" '[[ "$out" == *"roles=pipeshub_app_ttl@es,readWrite@es"* ]]'
   fi
   if want arango; then
     out="$(run_users arango-users)"

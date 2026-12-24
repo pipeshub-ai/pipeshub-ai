@@ -1087,8 +1087,10 @@ services:
   # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
   # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
   # stays the installer's and the document-store migration's. An existing user keeps its roles: a move to PostgreSQL takes its
-  # readWrite away, and a restart must not give it back. Without MONGO_APP_PASSWORD (an .env from before it; ./install.sh --upgrade
-  # --store-users adds it) it changes nothing and the app signs in as the administrator. MONGO_APP_USERNAME defaults to pipeshub_app.
+  # readWrite away, and a restart must not give it back. It only gains the collMod role, which writes no document (a login made
+  # by hand for the opt-in file of an earlier release has readWrite alone). Without MONGO_APP_PASSWORD (an .env from before it;
+  # ./install.sh --upgrade --store-users adds it) it changes nothing and the app signs in as the administrator.
+  # MONGO_APP_USERNAME defaults to pipeshub_app.
   mongodb-users:
     <<: *hardened
     image: mongo:${MONGO_IMAGE_TAG:-8.0.17}
@@ -1136,8 +1138,10 @@ services:
           print("ERROR: MongoDB user " + user + " holds a role outside " + dbName + ": it is not the app's own login; choose another MONGO_APP_USERNAME.");
           quit(1);
         }
-        if (existing) admin.updateUser(user, { pwd: pwd });
-        else admin.createUser({ user: user, pwd: pwd, roles: [{ role: "readWrite", db: dbName }, { role: "pipeshub_app_ttl", db: dbName }] });
+        if (existing) {
+          admin.updateUser(user, { pwd: pwd });
+          admin.grantRolesToUser(user, [{ role: "pipeshub_app_ttl", db: dbName }]);
+        } else admin.createUser({ user: user, pwd: pwd, roles: [{ role: "readWrite", db: dbName }, { role: "pipeshub_app_ttl", db: dbName }] });
         print("mongodb-users: " + (existing ? "password of " : "created ") + user + " (" + dbName + ")");
     networks:
       - pipeshub
