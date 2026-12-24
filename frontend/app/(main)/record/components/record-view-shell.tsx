@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertDialog, Box, Flex, Text, IconButton, Button, Tooltip } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
@@ -47,6 +47,9 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { usePollWhile } from '@/lib/hooks/use-poll-while';
 import { hasIndexingInFlight } from '@/app/(main)/knowledge-base/hooks/use-preparing-retry';
 import { touchTarget } from '@/app/components/ui/responsive';
+
+const STILL_INDEXING = new Set(['NOT_STARTED', 'QUEUED', 'IN_PROGRESS', 'PAUSED']);
+const RECORD_STATUS_POLL_MS = 10_000;
 
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 3;
@@ -489,6 +492,27 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   };
 
   const indexingStatus = recordDetails?.record?.indexingStatus;
+
+  const [statusPollRetries, retryStatusPoll] = useReducer((n: number) => n + 1, 0);
+
+  // Until the record is searchable, keep its status current without re-streaming the file.
+  useEffect(() => {
+    if (!recordId || !indexingStatus || !STILL_INDEXING.has(indexingStatus)) return;
+    let cancelled = false;
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
+        if (!cancelled) setRecordDetails(updated);
+      } catch {
+        // Not worth an error; try again on the next tick.
+        if (!cancelled) retryStatusPoll();
+      }
+    }, RECORD_STATUS_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeoutId);
+    };
+  }, [recordId, indexingStatus, recordDetails, statusPollRetries]);
 
   const getReindexButtonLabel = (status: string | undefined): string => {
     switch (status) {
