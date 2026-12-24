@@ -685,7 +685,6 @@ def _edge_targets(edges: Sequence[dict]) -> list[tuple[str, str]]:
     return sorted(out)
 
 
-
 _DELETION_LOG_PURGE_PAGE = 10_000
 #: Collections that hold a record's type row (tickets, files, ...): part of the record's core fields.
 _RECORD_TYPE_COLLECTIONS = frozenset(RECORD_TYPE_COLLECTION_MAPPING.values())
