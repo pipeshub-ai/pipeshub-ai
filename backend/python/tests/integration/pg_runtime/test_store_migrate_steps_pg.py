@@ -55,7 +55,7 @@ async def stores(url: str) -> AsyncIterator[Callable[[], JobsRunStore]]:
     made: list[JobsRunStore] = []
 
     def make() -> JobsRunStore:
-        made.append(JobsRunStore(url))
+        made.append(JobsRunStore(url, on_lost=lambda: None))   # a watchdog never ends the test process
         return made[-1]
 
     yield make

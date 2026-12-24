@@ -17,6 +17,8 @@ import asyncpg
 import pytest
 
 from app.migrations.store_migrate.run import (
+    _FINISH,
+    _SAVE,
     KIND,
     RUN_LOCK,
     JobsRunStore,
@@ -50,18 +52,23 @@ async def _end_runs(url: str) -> None:
 
 
 @pytest.fixture
-async def stores(url: str) -> AsyncIterator[Callable[[], JobsRunStore]]:
+async def stores(url: str) -> AsyncIterator[Callable[..., JobsRunStore]]:
+    """Run stores on ``url``. Their watchdogs record a lost lock instead of ending the test process; none may fire unless a test
+    passes its own ``on_lost``."""
     await _end_runs(url)
     made: list[JobsRunStore] = []
+    lost: list[JobsRunStore] = []
 
-    def make() -> JobsRunStore:
-        made.append(JobsRunStore(url))
-        return made[-1]
+    def make(**kw: object) -> JobsRunStore:
+        store = JobsRunStore(url, **{"on_lost": lambda: lost.append(store), **kw})  # type: ignore[arg-type]
+        made.append(store)
+        return store
 
     yield make
     for s in made:
         await s.close()
     await _end_runs(url)
+    assert lost == []
 
 
 _RUN_LOCK_HOLDERS = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 "
@@ -133,11 +140,9 @@ async def test_a_run_of_another_scope_is_not_attached_and_the_failed_attach_lets
     await a.attach("install", start=START)
     await a.close()
     b = stores()
-    await b._c()
-    pid = b.backend_pid
     with pytest.raises(RunMismatch):
-        await b.attach("other", start=START)
-    assert not await _alive(url, pid)                      # the failed attach ended its session, and with it the lock
+        await b.attach("other", start=START)               # it took the lock before it read the run
+    assert not await _alive(url, b.backend_pid)            # the failed attach ended its session, and with it the lock
     taken = await stores().attach("install")               # while the failing store is still open
     assert taken.progress["gen"] == 2
 
@@ -145,7 +150,7 @@ async def test_a_run_of_another_scope_is_not_attached_and_the_failed_attach_lets
 async def test_a_store_attaches_once(stores, url) -> None:
     a = stores()
     run = await a.attach("install", start=START)
-    with pytest.raises(RuntimeError, match="already leads"):
+    with pytest.raises(RuntimeError, match="attaches once"):
         await a.attach("install")
     assert (await _progress(url, run.job))["gen"] == 1
     await a.save(run)                                      # still the leader
@@ -157,25 +162,30 @@ async def test_two_processes_attaching_at_once_get_one_run(stores) -> None:
     assert sorted(type(g).__name__ for g in got) == ["Run", "RunRunning"]
 
 
-async def test_an_older_leader_on_the_same_server_session_cannot_roll_the_generation_back(stores, url) -> None:
+async def test_an_older_leader_on_the_same_server_session_cannot_roll_the_generation_back(stores, url, monkeypatch) -> None:
     """Should two clients ever share one server session, and so its lock (a pooler that passes the server's key on), the generation
     in the row tells them apart. A pooler that sends its own key is refused at connect (the test below)."""
     a = stores()
     old = await a.attach("install", start=START)
+    from app.migrations.store_migrate import run as run_mod
+
+    shared = a._con
+
+    async def same_session(_url: str) -> object:
+        return shared
+
+    monkeypatch.setattr(run_mod.asyncpg, "connect", same_session)   # b is handed the session that holds the lock
     b = stores()
-    b._con, b.backend_pid = a._con, a.backend_pid          # b is handed the session that holds the lock
-    try:
-        new = await b.attach("install")
-        assert new.gen == 2
-        old.progress["state"] = "thawing"
-        with pytest.raises(LeadershipLost):
-            await a.save(old)
-        with pytest.raises(LeadershipLost):
-            await a.finish(old, "cancelled")
-        assert (await _progress(url, old.job))["gen"] == 2
-        await b.save(new)
-    finally:
-        b._con = None                                      # a closes the shared connection
+    new = await b.attach("install")
+    monkeypatch.undo()
+    assert new.gen == 2
+    old.progress["state"] = "thawing"
+    with pytest.raises(LeadershipLost):
+        await a.save(old)
+    with pytest.raises(LeadershipLost):
+        await a.finish(old, "cancelled")
+    assert (await _progress(url, old.job))["gen"] == 2
+    await b.save(new)
 
 
 def _server_port(url: str) -> int:
@@ -255,12 +265,15 @@ async def test_a_save_from_a_session_without_the_lock_is_refused(stores, url) ->
     a = stores()
     run = await a.attach("install", start=START)
     before = await _progress(url, run.job)
-    stale = {**run.progress, "state": "thawing"}
-    other = stores()                         # a session that never took the lock: a pooled server connection, another process
-    with pytest.raises(LeadershipLost):
-        await other.save(type(run)(run.job, stale))
-    with pytest.raises(LeadershipLost):
-        await other.finish(type(run)(run.job, stale), "cancelled")
+    stale = json.dumps({**run.progress, "state": "thawing"}, sort_keys=True)
+    other = await asyncpg.connect(asyncpg_url(url))  # a session that never took the lock: a pooled server connection, another process
+    try:
+        assert await other.fetchrow(_SAVE, RUN_LOCK, run.job, stale, run.gen) is None
+        assert await other.fetchrow(_FINISH, RUN_LOCK, run.job, "cancelled", run.gen) is None
+    finally:
+        await other.close()
+    with pytest.raises(LeadershipLost):                    # a store that never attached refuses before it reaches the server
+        await stores().save(run)
     assert await _progress(url, run.job) == before
     run.progress["state"] = "bulk"
     await a.save(run)                        # the leader still saves
@@ -268,17 +281,15 @@ async def test_a_save_from_a_session_without_the_lock_is_refused(stores, url) ->
 
 
 async def test_a_leader_whose_session_ended_saves_nothing_and_its_watchdog_fires(stores, url) -> None:
-    a = stores()
-    run = await a.attach("install", start=START)
     lost = asyncio.Event()
-    watch = asyncio.create_task(a.watch(on_lost=lost.set, every=0.05))
+    a = stores(on_lost=lost.set, watch_every=0.05)
+    run = await a.attach("install", start=START)
     con = await asyncpg.connect(asyncpg_url(url))
     try:
         assert await con.fetchval("SELECT pg_terminate_backend($1)", a.backend_pid)
     finally:
         await con.close()
     await asyncio.wait_for(lost.wait(), 5)
-    await watch
     run.progress["state"] = "flipped"
     with pytest.raises(LeadershipLost):
         await a.save(run)
@@ -288,15 +299,14 @@ async def test_a_leader_whose_session_ended_saves_nothing_and_its_watchdog_fires
 
 
 async def test_a_leader_that_closes_its_store_stops_its_watchdog_without_a_new_session(stores, url) -> None:
-    a = stores()
+    lost = asyncio.Event()
+    a = stores(on_lost=lost.set, watch_every=0.05)
     await a.attach("install", start=START)
-    pid, lost = a.backend_pid, asyncio.Event()
-    watch = asyncio.create_task(a.watch(on_lost=lost.set, every=0.05))
+    pid = a.backend_pid
     await asyncio.sleep(0.2)                               # the watchdog has checked the lock a few times
     await a.close()
-    await asyncio.wait_for(watch, 5)
     await asyncio.sleep(0.2)
-    assert not lost.is_set() and a._con is None and not await _alive(url, pid)
+    assert not lost.is_set() and not await _alive(url, pid)
     assert (await stores().attach("install")).gen == 2      # the lock went with the closed session
 
 
@@ -341,6 +351,14 @@ async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, 
         assert held == 1
     finally:
         await con.close()
+
+
+async def test_the_leader_reads_back_the_row_it_saved(stores) -> None:
+    a = stores()
+    run = await a.attach("install", start=START)
+    run.progress["state"] = "bulk"
+    await a.save(run)
+    assert {k: (await a.load(run))[k] for k in ("state", "gen")} == {"state": "bulk", "gen": 1}
 
 
 async def test_finish_ends_the_run(stores, url) -> None:
