@@ -22,6 +22,7 @@ from app.utils.chat_helpers import (
 )
 from app.utils.citations import LISTED_FACTS_KEY, listing_citation_url
 
+from .ops.results import dedupe_append_tool_records
 from .views import _compact_date
 
 if TYPE_CHECKING:
@@ -61,11 +62,6 @@ def context_facts(context_block: str | None) -> str:
     """The fact lines of a record's `Record.to_llm_context()` block."""
     lines = (line.strip() for line in (context_block or "").splitlines())
     return " · ".join(line.removeprefix("* ") for line in lines if line.startswith(_FACT_LINE_PREFIXES))
-
-
-def _joined(earlier: str, later: str) -> str:
-    parts = [part for facts in (earlier, later) for part in (facts or "").split(" · ") if part]
-    return " · ".join(dict.fromkeys(parts))
 
 
 async def cite_listed_records(
@@ -126,16 +122,8 @@ async def cite_listed_records(
     ref_mapper = state.get("citation_ref_mapper")
     if not isinstance(ref_mapper, CitationRefMapper):
         ref_mapper = state["citation_ref_mapper"] = CitationRefMapper()
-    existing = state.get("tool_records")
-    existing = existing if isinstance(existing, list) else []
     # A record listed again keeps one copy that quotes every listing: its Citation
     # ID is the same, and the answer may cite what either listing said (an amount
     # one matched, the entity another connected it to).
-    for r in existing:
-        rid = r.get("id") if isinstance(r, dict) else None
-        if rid in listed and r.get(LISTED_FACTS_KEY):
-            listed[rid][LISTED_FACTS_KEY] = _joined(r[LISTED_FACTS_KEY], listed[rid][LISTED_FACTS_KEY])
-    state["tool_records"] = [
-        r for r in existing if not (isinstance(r, dict) and LISTED_FACTS_KEY in r and r.get("id") in listed)
-    ] + list(listed.values())
+    state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(listed.values()))
     return {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}
