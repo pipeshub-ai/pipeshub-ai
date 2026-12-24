@@ -27281,6 +27281,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_eks_deploy_safety.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_etcd_tls_renewal.py",
      "level": "deployment",
      "markers": []
