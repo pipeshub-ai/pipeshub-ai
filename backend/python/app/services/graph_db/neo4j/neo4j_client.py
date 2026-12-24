@@ -365,6 +365,15 @@ class Neo4jClient:
         self.logger.info(f"Connecting to Neo4j at {uri}, database {database}")
 
 
+    async def server_started_at(self) -> int | None:
+        """When the server process started (epoch ms), to tell a restart: the driver reconnects an idle pool to a
+        restarted server in place, so no connect shows it. ``SHOW DATABASES``' ``lastStartTime`` survives a restart."""
+        rows = await self.execute_query(
+            'CALL dbms.queryJmx("java.lang:type=Runtime") YIELD attributes RETURN attributes.StartTime.value AS started',
+            parameters={},
+        )
+        return rows[0].get("started") if rows else None
+
     @staticmethod
     def _current_loop() -> Any:
         try:

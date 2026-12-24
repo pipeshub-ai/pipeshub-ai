@@ -79,6 +79,9 @@ case "$args" in
     [[ "${PG_IMPORT_URL:-}" == postgresql://pipeshub_import:*@postgres:5432/pipeshub ]] || step="$step:BAD_IMPORT_URL"
     [[ "${MIGRATE_SCHEMA_COMMAND:-}" == none ]] || step="$step:BAD_SCHEMA_COMMAND"
     printf '%s\n' "${PG_IMPORT_URL:-}" >>"$IMPORT_URLS"
+    # the tool's own MongoDB login: passed by name (-e), so its value is read from the environment, never the command line
+    [[ "$args" == *" -e MIGRATE_MONGO_URI "* ]] || step="$step:NO_MIGRATE_MONGO_URI"
+    printf '%s\n' "${MIGRATE_MONGO_URI:-}" >>"$MONGO_URIS"
     echo '{"ok": true}'
     if [[ "$tool" == "follow run" && -n "${STUB_FOLLOW_SIGNALS:-}" ]]; then
       # a follower that runs until a signal reaches it, and records which one
@@ -120,8 +123,8 @@ new_install() {
     for l in "$@"; do echo "$l"; done
   } >"$ENVF"
   chmod 600 "$ENVF"
-  export CALLS="$INST/calls" ARGV="$INST/argv" SQL="$INST/sql" IMPORT_URLS="$INST/urls"
-  : >"$CALLS"; : >"$ARGV"; : >"$SQL"; : >"$IMPORT_URLS"
+  export CALLS="$INST/calls" ARGV="$INST/argv" SQL="$INST/sql" IMPORT_URLS="$INST/urls" MONGO_URIS="$INST/mongo_uris"
+  : >"$CALLS"; : >"$ARGV"; : >"$SQL"; : >"$IMPORT_URLS"; : >"$MONGO_URIS"
 }
 # run_script <script> [args...]: runs it against $ENVF with the stub; sets OUT (stdout+stderr) and RC
 run_script() {
@@ -481,6 +484,31 @@ check "COMPOSE_PROJECT_NAME from the env file" "$(cat "$ARGV")" "-p fromenv"
 check "the override files from the env file" "$(cat "$ARGV")" "-f docker-compose.yml -f docker-compose.postgres-docstore.yml"
 OUT="$(PATH="$BIN:$PATH" PIPESHUB_ENV_FILE="$ENVF" PIPESHUB_PROJECT=wins EXPECT_MIGRATE_PW="$MIGRATE_PW" EXPECT_NODE_PW="$NODE_PW" "$BASH_UNDER_TEST" "$TOOL" status 2>&1)"
 check "PIPESHUB_PROJECT wins" "$(tail -1 "$ARGV")" "-p wins"
+echo "== the tool signs in to MongoDB as the administrator when the app has a login of its own =="
+# The app's own login may not list other connections or take roles away (docker-compose.yml, mongodb-users): the tool gets the
+# administrator's for this run only, never through the app service's environment.
+root_pw=root_$RANDOM$RANDOM$RANDOM
+new_install "MONGO_USERNAME=root1" "MONGO_PASSWORD=$root_pw" "MONGO_APP_USERNAME=pipeshub_app" "MONGO_APP_PASSWORD=app_$RANDOM"
+run_script "$TOOL" status
+check_eq "exits 0" "$RC" 0
+check_eq "the tool runs with MIGRATE_MONGO_URI" "$(steps)" "tool:status"
+check_eq "the administrator's login, as the app's MONGO_URI names the server" "$(cat "$MONGO_URIS")" \
+  "mongodb://root1:$root_pw@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority"
+no_secret_shown "the administrator's password is never shown" "$root_pw"
+new_install "MONGO_PASSWORD=$root_pw" "MONGO_APP_PASSWORD=app_$RANDOM"
+run_script "$TOOL" status
+check "MONGO_USERNAME defaults to admin" "$(cat "$MONGO_URIS")" "mongodb://admin:$root_pw@mongodb:27017/"
+new_install "MONGO_PASSWORD=$root_pw"
+run_script "$TOOL" status
+check_eq "without an app login the tool shares the app's (MIGRATE_MONGO_URI empty)" "$(cat "$MONGO_URIS")" ""
+new_install "MONGO_PASSWORD=$root_pw" "MONGO_APP_PASSWORD=app_$RANDOM" "MONGO_URI=mongodb://ext:pw@db.example:27017/"
+run_script "$TOOL" status
+check_eq "an external MONGO_URI is not replaced by the bundled server's administrator" "$(cat "$MONGO_URIS")" ""
+new_install "MONGO_PASSWORD=$root_pw" "MONGO_APP_PASSWORD=app_$RANDOM"
+OUT="$(PATH="$BIN:$PATH" PIPESHUB_ENV_FILE="$ENVF" EXPECT_MIGRATE_PW="$MIGRATE_PW" EXPECT_NODE_PW="$NODE_PW" \
+       MIGRATE_MONGO_URI="mongodb://own:pw@mongodb:27017/" "$BASH_UNDER_TEST" "$TOOL" status 2>&1)"
+check_eq "one the operator sets in the environment is kept" "$(cat "$MONGO_URIS")" "mongodb://own:pw@mongodb:27017/"
+
 new_install
 rm -f "$ENVF"
 run_script "$MIGRATE" --offline
