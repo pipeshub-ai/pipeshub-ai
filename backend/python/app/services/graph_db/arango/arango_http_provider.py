@@ -3059,7 +3059,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # another process may have created it first
             if not await self.http_client.collection_exists(attr_rev.RECORD_VALUES, raise_on_error=True):
                 raise RuntimeError("the record values collection could not be created")
-        await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"], name="record_values_org_connector")
+        if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
+                                                              name="record_values_org_connector"):
+            raise RuntimeError("the record values index could not be created")
         await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, _RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
                                                 name="record_values_tombstone_ttl")
         self.__dict__["_record_values_ready"] = True
