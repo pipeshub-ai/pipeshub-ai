@@ -109,10 +109,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         set_docling_service(app.state.docling_service)
         if hf_hub_offline():
             # Docling loads its models at the first parse; name the fix now, not in a parse failure later.
-            from app.ai_mode.prefetch import DOCLING_REPOS, PREFETCH_COMMAND, missing
+            from app.ai_mode.prefetch import DOCLING_REPOS, docling_fix, missing
 
+            fix = docling_fix()
             for repo in (r for r in missing() if r in DOCLING_REPOS):
-                logger.error("ai_mode.model_missing", extra={"model": repo, "fetch_command": PREFETCH_COMMAND})
+                logger.error("ai_mode.model_missing", extra={"model": repo, "fetch_command": fix})
     except Exception as e:
         if logger is not None:
             log_failure(logger, "docling.start_failed", e)

@@ -47,7 +47,6 @@ backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthPro
 backend/python/app/connectors/core/base/user_access.py::create_link: a connect link is added to the user's link record, which a first link creates
 backend/python/app/utils/llm_api_mode_store.py::LLMApiModeStore.record: one learned fact merged into the stored map, which the first fact creates
 backend/python/app/connectors/core/base/token_service/oauth_service.py::OAuthProvider._save_sign_in.write: a sign-in completing records its grant in the user's record, creating it when none exists (a new grant); the rest of a stored record is kept
-backend/python/app/connectors/core/base/content_cache/learned.py::save: the account's learned rates, recomputed in full by the process that measured them; a lost write is learned again
 backend/python/app/connectors/core/base/content_cache/source_choice.py::OwedLedger.write: the owed snapshot of a repository, written whole only by its owning connector (checked by _owns)
 backend/python/app/connectors/core/registry/folder_id_scope.py::_saved: the folder scope's the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/connectors/sources/box/connector.py::_keep_service_account_id: the app's own Box id as Box reported it this run: the latest answer replaces the previous one

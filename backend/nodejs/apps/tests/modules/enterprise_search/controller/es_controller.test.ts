@@ -100,6 +100,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/schema/search.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { CitationVerificationModel } from '../../../../src/modules/enterprise_search/schema/citation.verification.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
@@ -3773,6 +3774,7 @@ describe('Enterprise Search Controller', () => {
         citationIds: [VALID_OID3],
       } as any)
       sinon.stub(Citation, 'deleteMany').resolves({} as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -4150,6 +4152,7 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(EnterpriseSemanticSearch, 'find').returns(findChain as any)
       sinon.stub(EnterpriseSemanticSearch, 'deleteMany').resolves({} as any)
       sinon.stub(Citation, 'deleteMany').resolves({} as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         user: { userId: VALID_OID, orgId: VALID_OID2 },
@@ -5531,7 +5534,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: {
           searchResults: [],
-          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked }],
+          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked, headerDetails: ['Status: approved'], editionFields: { status: 'approved' } }],
         },
       } as any)
       let savedSearch: any
@@ -5554,6 +5557,34 @@ describe('Enterprise Search Controller', () => {
       expect(stored).to.deep.equal({ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open' })
       const body = res.json.firstCall.args[0]
       expect(body.searchResponse.records[0].linkedRecords).to.deep.equal(linked)
+      expect(body.searchResponse.records[0].headerDetails).to.deep.equal(['Status: approved'])
+    })
+
+    it('saves a record and its hits without the searcher\'s provenance (their own folder trail among it)', async () => {
+      // Provenance is worked out per reader when a saved search is read; the copy that is saved never holds it.
+      const handler = search(createMockAppConfig())
+      const trail = 'Box / Ops Drive / Board Restructuring'
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [{ content: 't', chunkIndex: 0, metadata: { recordId: 'rec1', location: trail, author: { name: 'x' } } }],
+          records: [{ _key: 'rec1', recordName: 'Thread', location: trail, author: { name: 'x' }, sourceCreatedAtTimestamp: 1 }],
+        },
+      } as any)
+      const insertMany = sinon.stub(Citation, 'insertMany').resolves([{ _id: new mongoose.Types.ObjectId() }] as any)
+      const save = sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
+        return this
+      })
+      const req = createMockRequest({ body: { query: 'test search', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const savedSearch: any = save.firstCall.thisValue
+      expect(JSON.parse(savedSearch.records.get('rec1'))).to.deep.equal({ _key: 'rec1', recordName: 'Thread' })
+      for (const call of insertMany.getCalls()) expect(JSON.stringify(call.args[0])).to.not.contain('Board Restructuring')
+      expect(JSON.stringify(savedSearch)).to.not.contain('Board Restructuring')
     })
 
     it('should handle search with records array in response', async () => {
@@ -9201,12 +9232,21 @@ describe('Enterprise Search Controller', () => {
       expect(sent.query).to.equal(query)
     })
 
-    it('still refuses format specifiers in the query', async () => {
+    it('passes a query with %s, %d and %x to the search service unchanged, as chat does', async () => {
       const handler = search(createMockAppConfig())
-      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute')
+      const query = 'raise ValueError("bad %s at %d (0x%x)" % (name, line, addr))'
+
+      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { searchResults: [], records: [] },
+      } as any)
+      sinon.stub(Citation, 'insertMany').resolves([] as any)
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').resolves({
+        _id: new mongoose.Types.ObjectId(),
+      } as any)
 
       const req = createMockRequest({
-        body: { query: 'show %n records' },
+        body: { query, limit: 5 },
         user: { userId: VALID_OID, orgId: VALID_OID2 },
       })
       const res = createMockResponse()
@@ -9214,9 +9254,10 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
-      expect(executeStub.called).to.be.false
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      const sent = JSON.parse((executeStub.firstCall.thisValue as any).body)
+      expect(sent.query).to.equal(query)
     })
   })
 
@@ -10484,6 +10525,7 @@ describe('Enterprise Search Controller', () => {
       stubMongooseFind(EnterpriseSemanticSearch, 'find', [{ _id: VALID_OID, citationIds: [VALID_OID3] }])
       sinon.stub(EnterpriseSemanticSearch, 'deleteMany').resolves({ deletedCount: 5 } as any)
       sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 10 } as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         user: { userId: VALID_OID, orgId: VALID_OID2 },

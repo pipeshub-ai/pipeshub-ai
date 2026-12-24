@@ -61,7 +61,31 @@ class RunCitationSources:
         content = citations[0].get("content")
         if citations[0].get("metadata", {}).get("linkOnly"):
             return None
-        return content if isinstance(content, str) and content else None
+        if isinstance(content, str) and content:
+            return content
+        # A chat citation leaves the answer path without its words; the gate reads them from the block the run read.
+        return _read_block_text(collector, citations[0].get("metadata") or {})
+
+
+def _read_block_text(collector: Any, metadata: dict[str, Any]) -> str | None:  # noqa: ANN401 - CitationCollector
+    """The text of the block a citation names (`recordId`, `blockId`) among the records the run read."""
+    from app.utils.citations import _resolve_fragment_content
+
+    record_id, block_id = metadata.get("recordId"), metadata.get("blockId")
+    if not record_id or not block_id:
+        return None
+    for record in [*collector.tool_records, *collector.virtual_records.values()]:
+        if not isinstance(record, dict) or record.get("id") != record_id:
+            continue
+        blocks = (record.get("block_containers") or {}).get("blocks") or []
+        for position, block in enumerate(blocks):
+            if isinstance(block, dict) and block.get("id") == block_id:
+                data = block.get("data")
+                # A code block holds its source in `data["text"]`, as its quote was made from it.
+                own = data.get("text") if isinstance(data, dict) else data
+                text = own if isinstance(own, str) and own else _resolve_fragment_content(blocks, position)[1]
+                return text or None
+    return None
 
 
 def _result(content: object) -> dict[str, Any]:

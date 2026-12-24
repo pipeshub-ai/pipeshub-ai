@@ -68,24 +68,23 @@ export const REVERSE_MANUAL = (m: CollectionMapping): string | null =>
         ? 'documents are keyed by something other than _id: needs its own reverse step'
         : null;
 
-/** The MongoDB write for one decoded document: cast by the application's own schema, stored nulls and empty objects kept. */
-export function replaceOp(
-  model: mongoose.Model<unknown>,
-  d: Record<string, unknown>,
-): { replaceOne: { filter: object; replacement: object; upsert: true } } {
-  const { _id, ...rest } = d;
-  const cast = (
-    model as unknown as {
-      castObject(o: unknown, opts: unknown): Record<string, unknown>;
-    }
-  ).castObject(rest, { ignoreCastErrors: true });
-  // casting drops stored nulls and empty objects; the document had them
-  for (const [k, v] of Object.entries(rest))
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  v !== null &&
+  typeof v === 'object' &&
+  Object.getPrototypeOf(v) === Object.prototype;
+
+/** Casting drops stored nulls and empty objects, at any depth; the document had them. */
+function restoreDropped(
+  cast: Record<string, unknown>,
+  doc: Record<string, unknown>,
+): void {
+  for (const [k, v] of Object.entries(doc))
     if (
       cast[k] === undefined &&
       (v === null || (typeof v === 'object' && !Array.isArray(v)))
     )
       cast[k] = v;
+    else if (isPlain(v) && isPlain(cast[k])) restoreDropped(cast[k], v);
     // and the _id of a list entry whose schema declares none: the row stored it (as hex text), so the document gets it back as an ObjectId
     else if (Array.isArray(v) && Array.isArray(cast[k]))
       v.forEach((e, i) => {
@@ -98,6 +97,20 @@ export function replaceOp(
         )
           (c as { _id?: unknown })._id = idFilter(String(e._id));
       });
+}
+
+/** The MongoDB write for one decoded document: cast by the application's own schema, stored nulls and empty objects kept. */
+export function replaceOp(
+  model: mongoose.Model<unknown>,
+  d: Record<string, unknown>,
+): { replaceOne: { filter: object; replacement: object; upsert: true } } {
+  const { _id, ...rest } = d;
+  const cast = (
+    model as unknown as {
+      castObject(o: unknown, opts: unknown): Record<string, unknown>;
+    }
+  ).castObject(rest, { ignoreCastErrors: true });
+  restoreDropped(cast, rest);
   return {
     replaceOne: {
       filter: { _id: idFilter(String(_id)) },

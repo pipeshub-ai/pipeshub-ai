@@ -4,10 +4,11 @@ import json
 import re
 from pathlib import Path
 
+import psycopg
 import pytest
 import yaml
 
-from db import epoch_lint, lint, locations, migrate, released_heads
+from db import epoch_lint, lint, locations, migrate, released_heads, restore_window
 from db.boot_assert import schema_problems
 
 
@@ -269,6 +270,64 @@ def test_the_portable_ratchet_reads_the_sql_of_a_python_revision(tmp_path):
     rev = tmp_path / "0001_x.py"
     rev.write_text('revision = "m_0001"\ndown_revision = None\n\n\ndef upgrade():\n    op.execute("ALTER SYSTEM SET work_mem = \'1MB\'")\n')
     assert any("portable-alter-system" in m for m in lint.portable_ratchet([rev], root_of=lambda f: None))
+
+
+@pytest.mark.parametrize("sql", [
+    'f"DROP FUNCTION IF EXISTS graph.{name}({args})"',
+    '"DROP INDEX IF EXISTS graph." + name',
+    '"DROP INDEX IF EXISTS %s" % name',
+    '"DROP INDEX IF EXISTS {}".format(name)',
+    'sa.text(f"DROP INDEX {name}")',
+    'BUILT',
+])
+def test_sql_built_by_formatting_is_found_in_any_function_of_a_revision(sql):
+    text = (f'BUILT = f"DROP INDEX {{IX}}"\nIX = "graph.a"\n\n\ndef downgrade():\n    for name, args in X.items():\n'
+            f'        op.execute({sql})\n')
+    assert [r for r, _ in lint.formatted_sql(text)] == ["formatted-sql"]
+
+
+@pytest.mark.parametrize("sql", [
+    '"DROP FUNCTION IF EXISTS graph.f(text)"',
+    '"DROP INDEX IF EXISTS graph.a, " "graph.b"',
+    '"DROP INDEX IF EXISTS graph.a" + ", graph.b"',
+    'f"DROP INDEX graph.a"',
+    'SQL',
+    'sa.text("SELECT 1")',
+    '(Path(__file__).parent / "previous/f.sql").read_text(encoding="utf-8")',
+])
+def test_sql_written_out_is_not_formatted(sql):
+    text = f'SQL = "DROP INDEX graph.a"\n\n\ndef downgrade():\n    op.execute({sql})\n'
+    assert lint.formatted_sql(text) == []
+
+
+def test_formatted_sql_fails_the_ratchet_beyond_its_baseline(tmp_path):
+    loc = tmp_path / "mod"
+    loc.mkdir()
+    rev = loc / "0001_x.py"
+    rev.write_text('revision = "m_0001"\ndown_revision = None\n\n\ndef downgrade():\n    for n in ("a", "b"):\n        op.execute(f"DROP INDEX m.{n}")\n')
+    root = lambda f: tmp_path                                                             # noqa: E731
+    assert any("formatted-sql: 1 found, baseline 0" in m for m in lint.portable_ratchet([rev], root_of=root))
+    (tmp_path / lint.BASELINE).write_text(json.dumps({"mod/0001_x.py": {"formatted-sql": 1}}))
+    assert lint.portable_ratchet([rev], root_of=root) == []
+
+
+def test_no_unshipped_revision_builds_sql_by_formatting_beyond_the_baseline():
+    root = (Path(lint.__file__).parent / "versions").resolve()
+    base = json.loads((root / lint.BASELINE).read_text())
+    released = lint._released()
+    over = {}
+    for f in sorted(root.glob("*/[0-9]*.py")):
+        text = f.read_text(encoding="utf-8")
+        n = 0 if lint._shipped(text, released) else len(lint.formatted_sql(text))
+        if n > (allowed := base.get(str(f.relative_to(root)), {}).get("formatted-sql", 0)):
+            over[f.name] = (n, allowed)
+    assert over == {}
+
+
+def test_a_shipped_revision_is_not_read_for_formatted_sql(tmp_path):
+    rev = tmp_path / "0001_x.py"
+    rev.write_text('revision = "graph_0001"\ndown_revision = None\n\n\ndef downgrade():\n    for n in ("a", "b"):\n        op.execute(f"DROP INDEX graph.{n}")\n')
+    assert not any("formatted-sql" in m for m in lint.portable_ratchet([rev], root_of=lambda f: None))
 
 
 def test_squawk_is_the_version_the_lock_pins_and_the_runner_sets_the_timeouts_it_skips():
@@ -645,7 +704,7 @@ def test_pooler_is_refused(monkeypatch):
 
 def test_schema_requirements_from_the_tree():
     from db import schema_requirements
-    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 24, "code": 24}}
+    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 26, "code": 26}}
     with pytest.raises(SystemExit):
         schema_requirements.requirements(["nope"])
 
@@ -713,6 +772,277 @@ def test_a_bad_lock_timeout_is_a_configuration_error_before_any_connection(monke
     assert excinfo.value.code == migrate.EXIT_CONFIG
     assert "PG_MIGRATE_LOCK_TIMEOUT_S" in str(excinfo.value)
 
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-5", "0.5", "nan", "inf"])
+def test_a_bad_ddl_wait_is_a_configuration_error_before_any_connection(monkeypatch, capsys, raw):
+    monkeypatch.setenv("PG_MIGRATE_DDL_WAIT_S", raw)
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://nobody@127.0.0.1:1/none")
+    assert migrate.main(["upgrade"]) == migrate.EXIT_CONFIG
+    out = capsys.readouterr().out
+    assert "PG_MIGRATE_DDL_WAIT_S" in out and "cannot connect" not in out, out
+
+
+
+def test_no_upgrade_attempt_starts_after_the_ddl_deadline(monkeypatch):
+    """The backoff sleep is cut short at the deadline; what follows it is the end of the run, never one more attempt."""
+    import types
+
+    import psycopg
+    clock, starts = [0.0], []
+
+    def upgrade(cfg, target):
+        starts.append(clock[0])
+        clock[0] += 1.0                                                 # each attempt waits out its 1 s lock wait
+        raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def describe(self):
+            return "pid 1 (login l, application a), seen blocking for 9s"
+
+    monkeypatch.setattr(migrate.command, "upgrade", upgrade)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0],
+                                                               sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    monkeypatch.setenv("PG_MIGRATE_RETRY_BASE_S", "4")
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = 10.0
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and "pid 1 " in str(excinfo.value)
+    assert starts == [0.0, 5.0], starts                                 # 0, then 5 after a 4 s backoff; the next would start at 10
+
+
+def test_no_upgrade_attempt_starts_when_the_ddl_deadline_passed_before_the_first(monkeypatch):
+    """Setting up the blocker report can take its connect timeout: a deadline already past then starts no attempt at all."""
+    import types
+    clock, starts = [0.0], []
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            clock[0] += 2.0                                             # a slow start, past the 1 s deadline
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def describe(self) -> str:
+            return "sessions that could not be named"
+
+    monkeypatch.setattr(migrate.command, "upgrade", lambda cfg, target: starts.append(clock[0]))
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0],
+                                                               sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = 1.0
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and starts == [], starts
+
+
+def test_a_blocker_report_whose_worker_cannot_start_does_not_stop_the_upgrade(monkeypatch, capsys):
+    import time
+
+    class NoThread:
+        def __init__(self, *args, **kwargs) -> None:
+            return None
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+        def is_alive(self) -> bool:
+            return False
+
+    monkeypatch.setattr(migrate.threading, "Thread", NoThread)
+    t0 = time.monotonic()
+    with migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")) as blockers:
+        text = blockers.describe()
+    assert time.monotonic() - t0 < 1.0 and "could not be" in text, text            # no wait for a worker that never ran
+    assert "cannot be named" in capsys.readouterr().out
+
+
+def test_the_report_never_samples_a_finished_attempts_pid_and_a_lost_commit_keeps_its_pid(monkeypatch):
+    """During the backoff the last attempt's backend is gone and its pid may be another backend's: nothing samples it. The commit check
+    after a lost COMMIT reply still reads that attempt's pid."""
+    import types
+
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+    clock, calls, sampled_in_backoff = [0.0], [], []
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = 10.0
+
+    def upgrade(c, target):
+        calls.append(target)
+        c.attributes["upgrade_pid"] = c.attributes["sampling_pid"] = 100 + len(calls)      # what env.py does when the attempt connects
+        clock[0] += 1.0
+        if len(calls) == 1:
+            raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+        raise OperationalError("COMMIT", {}, psycopg.OperationalError("server closed the connection unexpectedly"))
+
+    def sleep(seconds):
+        sampled_in_backoff.append(cfg.attributes.get("sampling_pid"))
+        clock[0] += seconds
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+    monkeypatch.setattr(migrate.command, "upgrade", upgrade)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    with pytest.raises(OperationalError):
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert sampled_in_backoff == [None], sampled_in_backoff
+    assert cfg.attributes["upgrade_pid"] == 102                                    # what _committed reads
+    env = (Path(lint.__file__).parent / "env.py").read_text()
+    assert 'cfg.attributes["sampling_pid"] = ' in env                             # set where the attempt connects
+
+
+_T_A = ("relation", 1, 2, None, None, None, None, None, None, None)      # a lock target (pg_locks' columns), table A
+_T_B = ("relation", 1, 3, None, None, None, None, None, None, None)      # table B
+
+
+def _fake_locks(blocking: list, prepared: list, wanted: tuple):
+    """A session that answers the report's reads: ``blocking`` for pg_blocking_pids, ``prepared`` (gid, xid, held mode, target, wanted mode)
+    for the prepared transactions, ``wanted`` (target, mode) for the lock the upgrade waits for."""
+    import types
+
+    def rows(sql):
+        if "pg_blocking_pids" in sql:
+            return blocking
+        if "pg_prepared_xacts" in sql:
+            return prepared if "w.mode" in sql else [r[:3] for r in prepared] if "h.mode" in sql else [r[:2] for r in prepared]
+        return [wanted]
+    return types.SimpleNamespace(execute=lambda sql, params=(): types.SimpleNamespace(fetchall=lambda: rows(sql)))
+
+
+def test_each_prepared_blocker_is_counted_once_per_sample():
+    """pg_blocking_pids gives one 0 per prepared transaction in the way; each is resolved and counted once a sample all the same."""
+    zero = (0, None, None, None, *_T_A, "ShareLock")
+    conn = _fake_locks([zero, zero], [("g1", "11", "RowExclusiveLock", *_T_A, "ShareLock"), ("g2", "12", "RowExclusiveLock", *_T_A, "ShareLock")],
+                       (*_T_A, "ShareLock"))
+    blockers = migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none"))
+    for _ in range(2):
+        blockers._sample(conn, 42, set())
+    assert sorted((w[0], round(w[1], 3)) for w in blockers.seen.values()) == [
+        ("prepared transaction 'g1' (xid 11)", 0.4), ("prepared transaction 'g2' (xid 12)", 0.4)]
+
+
+def test_a_prepared_blocker_is_judged_by_the_lock_wanted_in_the_same_read():
+    """Between two reads the upgrade can move on to its next statement and wait for another table in another mode: a prepared transaction
+    is judged against the wait it was read with, never the mode of an earlier one."""
+    earlier = (*_T_A, "AccessShareLock")                                        # what a separate read of the wait would still say
+    conn = _fake_locks([(0, None, None, None, *_T_B, "ShareLock")], [("g1", "11", "RowExclusiveLock", *_T_B, "ShareLock")], earlier)
+    blockers = migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none"))
+    blockers._sample(conn, 42, set())
+    assert [(k, w[0], w[3], w[4]) for k, w in blockers.seen.items()] == [
+        ((0, "p11"), "prepared transaction 'g1' (xid 11)", _T_B, "ShareLock")], blockers.seen
+
+
+def _fake_clock_run(monkeypatch, attempts, wait_s):
+    """Run _upgrade_with_retries with ``attempts`` (each a function of cfg) as the successive command.upgrade calls, on a fake clock."""
+    import types
+    clock = [0.0]
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = wait_s
+    calls = iter(attempts)
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def describe(self) -> str:
+            return "sessions that could not be named"
+
+    def upgrade(c, target):
+        clock[0] += 1.0
+        next(calls)(c)
+
+    monkeypatch.setattr(migrate.command, "upgrade", upgrade)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    monkeypatch.setenv("PG_MIGRATE_RETRY_BASE_S", "4")
+    return cfg
+
+
+def _connects_then_waits(pid):
+    import psycopg
+
+    def attempt(c):
+        c.attributes["upgrade_pid"] = c.attributes["sampling_pid"] = pid       # what env.py does when the attempt connects
+        raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+    return attempt
+
+
+def test_the_commit_check_gets_no_pid_of_an_attempt_that_timed_out_on_a_lock(monkeypatch):
+    """An attempt that ended on a lock timeout rolled back: after the deadline, the commit check has no session to wait for."""
+    cfg = _fake_clock_run(monkeypatch, [_connects_then_waits(101)], wait_s=3.0)
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and cfg.attributes.get("upgrade_pid") is None
+
+
+def test_the_commit_check_gets_no_pid_when_the_last_attempt_never_connected(monkeypatch):
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+
+    def refused(c):
+        raise OperationalError("connect", {}, psycopg.OperationalError("connection refused"))
+    cfg = _fake_clock_run(monkeypatch, [_connects_then_waits(101), refused], wait_s=30.0)
+    with pytest.raises(OperationalError):
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert cfg.attributes.get("upgrade_pid") is None
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_deadline_message_says_what_stays_by_the_path_the_upgrade_took(monkeypatch, installed):
+    """An installed database's upgrade is one transaction: rolled back. On an empty database each revision commits on its own: the one that
+    waited is named, the next after the heads the last commit left, and the ones before it stay."""
+    monkeypatch.setitem(migrate._path, "existing_install", installed)
+    cfg = _fake_clock_run(monkeypatch, [_connects_then_waits(101)], wait_s=3.0)
+    cfg.attributes["heads"] = ("kernel_0001",)                                 # what env.py keeps after each revision it applied
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    text = str(excinfo.value)
+    if installed:
+        assert "a lock the upgrade needs" in text and "runs as one transaction and was rolled back" in text, text
+    else:
+        waiting = re.search(r"a lock revision (\w+_\d{4}) needs", text)
+        assert waiting and waiting[1] != "kernel_0001" and f"those before {waiting[1]} stay applied" in text, text
+        assert "rolled back" not in text, text
+    env = (Path(lint.__file__).parent / "env.py").read_text()
+    assert '.attributes["heads"] = ' in env and '.attributes.setdefault("applied", []).append(' in env      # kept where each revision is recorded
+
+
+def test_the_migration_session_waits_for_a_lock_as_long_as_every_other_ddl_step():
+    from db.lib import ddl
+    env = (Path(lint.__file__).parent / "env.py").read_text()
+    assert f"-c lock_timeout={ddl.LOCK_WAIT} " in env and ddl.LOCK_WAIT == "1s"      # below the 2 s an application unit waits for a lock
 
 def test_no_shipped_table_uses_the_lineage_class():
     """The `lineage` row policy is a hook for deployments that add a parent hierarchy; no table shipped here may register it."""
@@ -1044,3 +1374,317 @@ def test_lint_reads_backslash_escapes_in_an_e_string(tmp_path, sql, flagged):
     py.write_text('revision = "graph_0003"\n\n\ndef upgrade():\n    op.execute(' + repr(sql) + ')\n')
     assert any("may DROP INDEX" in m for m in lint.lint_revision(py, {"graph": 2})) is flagged, sql
 
+
+
+def test_the_migration_and_admin_urls_get_the_services_tls_note(monkeypatch, caplog):
+    import logging
+
+    from db import bootstrap_roles, tls
+
+    monkeypatch.delenv("PGSSLMODE", raising=False)
+    monkeypatch.delenv("PG_ALLOW_PLAINTEXT", raising=False)
+    # the copy in the migration image: the same file the services load, by path, without the app package
+    assert tls._module().__file__ == str(locations.BACKEND_DIR / "python" / "app" / "core" / "db" / "tls.py")
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://pipeshub_migrate:pw@db.example.com/x")
+    monkeypatch.setenv("PG_ADMIN_URL", "postgresql://admin:pw@db.example.com/x?sslmode=require")
+    monkeypatch.setattr(bootstrap_roles.psycopg, "connect", lambda *a, **k: (_ for _ in ()).throw(SystemExit(9)))
+    with caplog.at_level(logging.WARNING):
+        migrate.migrate_url()
+        with pytest.raises(SystemExit):
+            bootstrap_roles.main([])
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_MIGRATE_URL"]
+    assert "pw" not in caplog.text and "db.example.com" not in caplog.text
+
+
+def test_the_maintenance_worker_s_jobs_url_gets_the_tls_note(monkeypatch, caplog):
+    import logging
+
+    from db import maintain, tls
+
+    monkeypatch.delenv("PGSSLMODE", raising=False)
+    monkeypatch.delenv("PG_ALLOW_PLAINTEXT", raising=False)
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    monkeypatch.setenv("PG_JOBS_URL", "postgresql://pipeshub_jobs:pw@db.example.com/x")
+    with caplog.at_level(logging.WARNING):
+        maintain._jobs_url()
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_JOBS_URL"]
+
+
+def test_a_db_tool_prints_the_tls_info_lines_that_python_would_drop():
+    import subprocess
+    import sys
+
+    from db import tls
+
+    code = ("from db import tls; tls.note_plaintext('PG_ADMIN_URL', 'postgresql://a@db.example.com/x?sslmode=disable'); "
+            "import os; os.environ['PG_ALLOW_PLAINTEXT'] = '1'; tls.note_plaintext('PG_MIGRATE_URL', 'postgresql://m@db.example.com/x')")
+    env = {k: v for k, v in __import__("os").environ.items() if k not in tls._module().ENV_VARS}
+    r = subprocess.run([sys.executable, "-c", code], cwd=locations.BACKEND_DIR, env=env, capture_output=True, text=True, check=True)
+    assert "PG_ADMIN_URL connects to PostgreSQL without TLS (sslmode=disable)" in r.stderr, r.stderr
+    assert "PG_ALLOW_PLAINTEXT=1: PostgreSQL connections without TLS are allowed" in r.stderr, r.stderr
+
+
+def test_the_db_tools_read_their_urls_as_libpq_does(monkeypatch, caplog):
+    import logging
+
+    from db import tls
+
+    for var in tls._module().ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    # libpq reads ssl=true as sslmode=require (asyncpg would not): no warning for the migration login
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql+psycopg://pipeshub_migrate:pw@db.example.com/x?ssl=true")
+    with caplog.at_level(logging.WARNING):
+        migrate.migrate_url()
+    assert not caplog.records, caplog.text
+
+
+@pytest.mark.parametrize(("url", "env", "want"), [
+    # libpq reads ssl=true as sslmode=require, takes PGHOST and PGSSLMODE when the URL has none, and parses the URL itself
+    ("postgresql://m@db.example.com/x?ssl=true", {}, "tls"),
+    ("postgresql+psycopg://m@db.example.com/x?sslmode=require", {}, "tls"),
+    ("postgresql://m@db.example.com/x", {}, "plaintext"),
+    ("postgresql:///x", {"PGHOST": "db.example.com"}, "plaintext"),
+    ("postgresql:///x", {}, "local"),
+    ("postgresql://m@db.example.com/x?sslmode=disable", {}, "disabled"),
+    ("postgresql://m@db.example.com/x", {"PGSSLMODE": "require"}, "tls"),
+    ("postgresql://m@localhost,db.example.com/x", {}, "plaintext"),
+    ("POSTGRESQL://m@db.example.com/x", {}, "unknown"),     # libpq refuses an upper-case scheme: say so rather than nothing
+    # unknown whatever sslmode says: SQLAlchemy joins a repeated key, libpq keeps a "#" in the value, a "%" in the host part or a
+    # query key and a service entry may point anywhere
+    ("postgresql+psycopg://m@/x?host=db.example.com&host=localhost", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=require&sslmode=disable", {}, "unknown"),
+    ("postgresql://%2Ftmp%2Cdb.example.com/x?sslmode=disable", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?%73slmode=disable", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=require#f", {}, "unknown"),
+    ("\tpostgresql://m@db.example.com/x?sslmode=require", {}, "unknown"),     # a control character or edge whitespace
+    ("postgresql:///x?ho\nst=db.example.com", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=disable ", {}, "unknown"),
+    ("\ufeffpostgresql://m@db.example.com/x?sslmode=require", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=disable\ufeff", {}, "unknown"),
+    ("postgresql://m@db.example.com/x", {"PGSERVICE": "remote", "PGSSLMODE": "require"}, "unknown"),
+    # not modelled, so unknown (a warning) unless sslmode says: hostaddr pairs by position, PGHOSTADDR may point anywhere
+    ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,", {}, "unknown"),
+    ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,&sslmode=verify-full", {}, "tls"),
+    ("postgresql:///x?service=remote", {}, "unknown"),
+    ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5"}, "unknown"),
+    ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5", "PGSSLMODE": "disable"}, "disabled"),
+    ("postgresql://pipeshub_migrate:pw@postgres:5432/pipeshub?sslmode=disable", {}, "disabled"),
+    # libpq reads sslrootcert=system as its own CA store, unlike the services' drivers: the tools keep it
+    ("postgresql://m@db.example.com/x?sslmode=verify-full&sslrootcert=system", {}, "tls"),
+    ("postgresql://m@db.example.com/x?sslmode=verify-full", {"PGSSLROOTCERT": "system"}, "tls"),
+])
+def test_the_libpq_reading_of_a_url(url, env, want):
+    from db import tls
+
+    assert tls._module().state(url, env=env, driver="libpq") == want
+
+
+def test_a_quiet_answer_is_what_libpq_itself_parses():
+    """``local``, ``tls`` and ``disabled`` (the answers that do not warn) only when libpq's own parse (``conninfo_to_dict``, then
+    PGHOST and PGSSLMODE for what the URL leaves out) agrees; a service entry could say anything, so it never gets one, and a
+    control character or edge whitespace is always unknown. A URL libpq refuses never connects, so any answer is safe. A seeded loop of 1000: hypothesis is not among the db tools' test requirements."""
+    import random
+
+    from psycopg.conninfo import conninfo_to_dict
+
+    from db import tls
+
+    rnd = random.Random(0)
+    hosts = ["", "localhost", "127.0.0.1", "[::1]", "db.example.com", "db.example.com:5432", "localhost,db.example.com",
+             "db%2Eexample.com", "%2Ftmp", "x@db.example.com"]
+    params = [f"sslmode={m}" for m in ("disable", "allow", "prefer", "require")] + [
+        "host=db.example.com", "host=localhost", "host=/tmp", "service=remote", "%73slmode=disable", "sslmode=%64isable",
+        "user=app"]
+    checked = 0
+    for _ in range(1000):
+        q = rnd.sample(params, rnd.randint(0, 3)) + ([rnd.choice(params)] if rnd.random() < 0.2 else [])
+        url = (f"{rnd.choice(['postgresql', 'postgres', 'POSTGRESQL', 'postgresql+psycopg'])}://"
+               f"{rnd.choice(['', 'm@', 'm:pw@', 'm:p%40w@'])}{rnd.choice(hosts)}/x" + ("?" + "&".join(q) if q else "")
+               + rnd.choice(["", "", "", "", "#f", "#f?sslmode=require", "?sslmode=disable#"]))
+        env = {k: v for k, v in (("PGSSLMODE", rnd.choice([None, "disable", "prefer", "require"])),
+                                 ("PGHOST", rnd.choice([None, "db.example.com", "localhost"])),
+                                 ("PGSERVICE", rnd.choice([None, None, "remote"]))) if v}
+        control = edge = ""
+        if rnd.random() < 0.5:  # a control character at any place, or whitespace at both ends, in half the URLs
+            control = rnd.choice(["", "\t", "\n", "\r", "\x00", "\x7f", "\x85"])
+            edge = rnd.choice([" ", "\ufeff", "\u3000", "\xa0", "\u2028"]) if not control or rnd.random() < 0.3 else ""
+            at = rnd.randint(0, len(url))
+            url = edge + url[:at] + control + url[at:] + edge
+        got = tls._module().state(url, env=env, driver="libpq")
+        if control or edge:
+            assert got == "unknown", (url, got)
+            continue
+        try:
+            d = {k: str(v) for k, v in conninfo_to_dict(url.replace("postgresql+psycopg://", "postgresql://", 1)).items()}
+        except Exception:  # libpq refuses it, so it never connects
+            continue
+        assert got is not None, url
+        if got not in ("local", "tls", "disabled"):
+            continue
+        checked += 1
+        assert "service" not in d and "PGSERVICE" not in env, (url, env, got)
+        spec = d.get("host") or env.get("PGHOST") or ""
+        local = all(not h or h.startswith("/") or h in ("localhost", "127.0.0.1", "::1") for h in spec.split(","))
+        mode = d.get("sslmode") or env.get("PGSSLMODE") or "prefer"
+        assert {"local": local, "tls": mode in ("require", "verify-ca", "verify-full"), "disabled": mode == "disable"}[got], (
+            url, env, got, d)
+    assert checked > 40  # the grammar still reaches the quiet answers
+
+
+class _LostAtUnlock:
+    """A migrate connection that is direct and takes the window lock, then is lost before the unlock."""
+    class info:
+        backend_pid = 7
+
+    def execute(self, query, *args):
+        if "advisory_unlock" in query:
+            raise psycopg.OperationalError("the connection is lost")
+        return type("Cursor", (), {"fetchone": lambda _: (7,) if "pg_backend_pid" in query else (True,)})()
+
+
+def test_a_window_step_error_is_not_masked_by_a_failed_unlock():
+    with pytest.raises(ValueError, match="the step failed"):
+        with restore_window._window_step(_LostAtUnlock()):
+            raise ValueError("the step failed")
+    with pytest.raises(psycopg.OperationalError):          # a step that succeeded still reports the lost connection
+        with restore_window._window_step(_LostAtUnlock()):
+            pass
+
+
+@pytest.mark.parametrize("autocommit, status", [(False, "INTRANS"), (True, "INTRANS"), (False, "IDLE")])
+def test_the_read_rule_check_refuses_a_migrate_connection_in_a_transaction(autocommit, status):
+    """Its pg_proc reads see a fresh snapshot only outside a transaction; inside one they would see a stale row and miss a
+    replacement, so the check refuses before it reads."""
+    reads = []
+
+    class InTransaction:
+        info = type("Info", (), {"transaction_status": getattr(psycopg.pq.TransactionStatus, status)})()
+
+        def execute(self, query, *args):
+            reads.append(query)
+            return type("Cursor", (), {"fetchone": lambda _: (1, "1", "SELECT true")})()
+    conn = InTransaction()
+    conn.autocommit = autocommit
+    with pytest.raises(restore_window.Refused, match="outside a transaction"):
+        with restore_window._rule_unchanged(conn):
+            pass
+    assert reads == []
+
+
+def test_the_lock_report_holds_a_session_only_while_an_attempt_has_one(monkeypatch):
+    """Between attempts the report holds no session, so it never takes the connection slot the next attempt needs; it reads while an
+    attempt's own session is open, and once more at the deadline."""
+    import time
+    import types
+    opened, open_now = [], set()
+
+    class Conn:
+        def __init__(self) -> None:
+            self.info = types.SimpleNamespace(backend_pid=900 + len(opened))
+            opened.append(self)
+            open_now.add(self)
+
+        def execute(self, sql, params=()):
+            return types.SimpleNamespace(fetchall=lambda: [])
+
+        def close(self) -> None:
+            open_now.discard(self)
+
+        def __enter__(self) -> "Conn":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            self.close()
+
+    def until(cond):
+        deadline = time.monotonic() + 5
+        while not cond() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return cond()
+
+    monkeypatch.setattr(migrate.psycopg, "connect", lambda *a, **k: Conn())
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    blockers = migrate._Blockers(cfg).start()
+    try:
+        time.sleep(4 * blockers.POLL_S)
+        assert opened == [], "a session before any attempt has one"
+        cfg.attributes["sampling_pid"] = 42                         # an attempt connected
+        assert until(lambda: len(open_now) == 1)
+        cfg.attributes["sampling_pid"] = None                       # it ended: the next attempt may need the slot
+        assert until(lambda: not open_now), "still holding a session between attempts"
+        blockers.describe()                                         # the final read at the deadline has a session of its own
+        assert len(opened) == 2 and not open_now
+    finally:
+        blockers.stop()
+
+
+def test_only_a_blocker_of_the_last_wait_is_named_as_still_holding_the_lock():
+    """One attempt can wait for table A, get it when its holder rolls back to a savepoint, then time out on table B. The holder of A that
+    takes A again later did not end the run: it is named among the earlier ones, never as holding the lock."""
+    blockers = migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none"))
+    blockers.attempt = 1
+    blockers._sample(_fake_locks([(7, "app", "worker", "3/1", *_T_A, "ShareLock")], [], (*_T_A, "ShareLock")), 42, set(), 1)
+    blockers._sample(_fake_locks([(8, "ops", "psql", "4/1", *_T_B, "ShareLock")], [], (*_T_B, "ShareLock")), 42, set(), 1)
+    blockers._started, blockers._still = True, {(7, "s3/1"), (8, "s4/1")}   # both still hold a lock on their own table
+    blockers._final_ready.set()
+    text = blockers.describe()
+    now, _, earlier = text.partition("also seen blocking earlier")
+    assert "pid 8 " in now and "pid 7 " not in now and "pid 7 " in earlier, text
+
+
+def test_current_does_not_read_the_ddl_wait(monkeypatch):
+    """``current`` never waits for a DDL lock: a bad PG_MIGRATE_DDL_WAIT_S left in the environment does not stop it."""
+    class Reached(Exception):
+        pass
+
+    def locked(url, wait_s=None):
+        raise Reached
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://nobody@127.0.0.1:1/none")
+    monkeypatch.setenv("PG_MIGRATE_DDL_WAIT_S", "soon")
+    monkeypatch.setattr(migrate, "locked", locked)
+    with pytest.raises(Reached):
+        migrate.run(["current"])
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate.run(["upgrade"])
+    assert excinfo.value.code == migrate.EXIT_CONFIG
+
+
+def test_a_development_downgrade_retries_a_lock_timeout_to_the_deadline(monkeypatch):
+    """A downgrade's statements wait ``ddl.LOCK_WAIT`` like an upgrade's: a lock timeout is retried to PG_MIGRATE_DDL_WAIT_S, not fatal."""
+    import contextlib
+    import types
+
+    import psycopg
+    calls = []
+
+    def downgrade(cfg, target):
+        calls.append(target)
+        cfg.attributes["sampling_pid"] = 101                       # what env.py does when the attempt connects
+        if len(calls) == 1:
+            raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+
+    @contextlib.contextmanager
+    def locked(url, wait_s=None):
+        yield types.SimpleNamespace(info=types.SimpleNamespace(backend_pid=1))
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://nobody@127.0.0.1:1/none")
+    monkeypatch.setenv("PG_MIGRATE_ALLOW_DOWNGRADE", "1")
+    monkeypatch.setenv("PG_MIGRATE_RETRY_BASE_S", "0")
+    monkeypatch.setattr(migrate, "locked", locked)
+    monkeypatch.setattr(migrate, "_ensure_kernel_schema", lambda conn: None)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate.command, "downgrade", downgrade)
+    migrate.run(["downgrade", "kernel_0001"])
+    assert calls == ["kernel_0001", "kernel_0001"]

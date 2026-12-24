@@ -429,7 +429,8 @@ async def test_a_chunk_killed_at_its_first_byte_limit_is_fetched_once_more_with_
 
 
 async def test_the_retry_of_a_killed_chunk_reports_its_end_even_when_it_is_killed_too(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """whatever the first kill taught is spent when the retry ends; a retry killed too must not leave it for the next chunk."""
+    """whatever the first kill taught is spent when the retry ends; a retry killed too must not leave it for the next chunk. A
+    chunk killed at its deadline twice is deferred to the next sync, not sent to per-file REST."""
     events: list[str] = []
 
     async def stalled(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
@@ -438,7 +439,83 @@ async def test_the_retry_of_a_killed_chunk_reports_its_end_even_when_it_is_kille
     monkeypatch.setattr(ContentCache, "fetch_chunk", stalled)
     cache = rig.cache(on_stall=lambda _p: events.append("stall"), on_retry_end=lambda _p: events.append("end"))
     parts = [s async for s in cache.fetch_plan(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)]
-    assert [p.disposition for p in parts] == ["rest"] and events == ["stall", "end"], (parts, events)
+    assert [p.disposition for p in parts] == ["deferred"] and events == ["stall", "end"], (parts, events)
+
+
+def _fake_plan(n: int) -> ChunkPlan:
+    shas = tuple(f"{i:040x}" for i in range(n))
+    return ChunkPlan(0, shas, 0, unknown=n)
+
+
+def _late_first_byte_above(wants: int, calls: list[int]):  # noqa: ANN202
+    """A host whose pack build outlasts the first-byte limit for any chunk of more than ``wants`` wants."""
+
+    async def fetch(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        calls.append(len(plan.shas))
+        if len(plan.shas) > wants:
+            return ChunkResult(0, (), 0, GitFailure("stalled", "first_byte"))
+        return ChunkResult(len(plan.shas), (), 1, None, sizes=dict.fromkeys(plan.shas, 1))
+
+    return fetch
+
+
+async def test_a_chunk_whose_first_byte_is_late_in_proportion_to_its_wants_is_halved_not_sent_to_rest(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(ContentCache, "fetch_chunk", _late_first_byte_above(2, calls))
+    parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(4), stop=Never(), budget=BUDGET)]
+    assert [p.disposition for p in parts] == ["present", "present"], parts
+    assert sum(len(p.shas) for p in parts) == 4 and calls == [4, 4, 2, 2], calls
+
+
+async def test_a_silent_host_is_given_up_after_four_first_byte_kills_and_nothing_goes_to_rest(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(ContentCache, "fetch_chunk", _late_first_byte_above(0, calls))
+    parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(8), stop=Never(), budget=BUDGET)]
+    assert len(calls) == 4, calls
+    assert {p.disposition for p in parts} == {"deferred"} and {p.reason for p in parts} == {"silent"}, parts
+    assert sorted(s for p in parts for s in p.shas) == sorted(_fake_plan(8).shas), "every want is deferred, none dropped"
+
+
+async def test_a_memory_refusal_never_contacts_the_host_so_it_keeps_the_first_byte_kill_count(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a fetch the host answered ends a run of first-byte kills: a part refused for memory before any request leaves the
+    count as it was, so its retry after the wait still stops at the sync's fourth kill."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        MAX_FIRST_BYTE_KILLS,
+        FirstByteKills,
+    )
+
+    async def refused(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, GitFailure("admission", "busy"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", refused)
+    kills = FirstByteKills(MAX_FIRST_BYTE_KILLS - 1)
+    parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(2), stop=Never(), budget=BUDGET, kills=kills)]
+    assert [p.disposition for p in parts] == ["admission"] and kills.count == MAX_FIRST_BYTE_KILLS - 1, (parts, kills)
+    calls: list[int] = []
+    monkeypatch.setattr(ContentCache, "fetch_chunk", _late_first_byte_above(0, calls))
+    parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(2), stop=Never(), budget=BUDGET, kills=kills)]
+    assert calls == [2] and {(p.disposition, p.reason) for p in parts} == {("deferred", "silent")}, (calls, parts)
+
+
+async def test_a_single_blob_that_stalls_is_deferred_not_sent_to_rest(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(ContentCache, "fetch_chunk", _late_first_byte_above(0, calls))
+    parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(1), stop=Never(), budget=BUDGET)]
+    assert [(p.disposition, p.reason) for p in parts] == [("deferred", "stalled")] and calls == [1, 1], (parts, calls)
+
+
+async def test_a_finished_chunk_is_observed_with_its_wants(rig: Rig) -> None:
+    """The per-want first-byte wait is learned from finished chunks, so the observation carries how many wants it had."""
+    seen: list[git_spawn.FetchObservation] = []
+    parts = [s async for s in rig.cache(observer=seen.append).fetch_plan(KEY, rig.plan("a.txt", "b.txt"), stop=Never(), budget=BUDGET)]
+    assert [p.disposition for p in parts] == ["present"], parts
+    assert [o.units for o in seen if o.kind == "chunk" and not o.killed] == [2], seen
 
 
 async def test_memory_not_admitted_by_the_container_ledger_makes_no_request(rig: Rig) -> None:

@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { resetStoreOnSessionEnd } from '@/lib/api/session-cache';
-import type { AttachmentRef, ChatSettings } from '@/chat/types';
+import type { AttachmentRef, ChatKnowledgeFilters, ChatSettings } from '@/chat/types';
 import type { ComposerSendExtra } from '@/chat/chat-extension';
 import type { MentionNode } from '@/chat/utils/node-mentions';
 
@@ -54,6 +54,11 @@ export interface PendingChatContext {
   extra?: ComposerSendExtra;
   /** Sources the message names with `@`: they scope the question, and the sent question shows them as chips. */
   mentions?: MentionNode[];
+  /**
+   * What the project page's message box had narrowed (`null`: nothing). It leaves the store with that page, and the
+   * chat page reads the project again, so without this the question would be asked of every project source.
+   */
+  projectPick?: { knowledge: ChatKnowledgeFilters | null; tools: string[] | null };
   /** Chat settings snapshot (mode, queryMode, agentStrategy) */
   settings?: Partial<ChatSettings>;
   /** Page-specific context (collections, selected records, etc.) */

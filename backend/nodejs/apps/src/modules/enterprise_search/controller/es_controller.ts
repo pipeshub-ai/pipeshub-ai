@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
+  checkOnView,
+  citationsOfMessages,
+} from '../services/citation-verification-triggers';
+import {
   CITED_RECORDS_MAX,
   UNFINISHED_RECORDS_MAX,
   READ_RECORD_ROWS_MAX,
@@ -23,6 +27,8 @@ import {
   isOwnersTurn,
   retireMessagesById,
   hasAskUserQuestionTool,
+  classifiedFailureReason,
+  holdsAnswer,
   isClassifiedFailureAnswer,
   staleAskUserQuestionToolCallIds,
   handleRegenerationError,
@@ -128,6 +134,7 @@ import {
   savePartialConversation,
   aliveDuring,
   keepRunAlive,
+  releaseRun,
   reserveRun,
   type RunReservation,
   conversationForViewer,
@@ -158,12 +165,21 @@ import {
   type Reader,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
-import { apiRecord, apiStoredRecords } from '../utils/internal-record-fields';
+import {
+  apiRecord,
+  apiStoredRecords,
+  SHOWN_WHEN_READ_FIELDS,
+} from '../utils/internal-record-fields';
 import {
   IUserDirectory,
   MongoUserDirectory,
 } from '../../user_management/services/user-directory.service';
-import { AGUI_PROTOCOL, isAGUI, resolveProtocol } from '../utils/agui';
+import {
+  AGUI_PROTOCOL,
+  AGUIEventType,
+  isAGUI,
+  resolveProtocol,
+} from '../utils/agui';
 import {
   accessViewOf,
   conversationGrantOf,
@@ -224,7 +240,6 @@ import {
   IConversationSharing,
 } from '../services/conversation/sharing/conversation-sharing';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
   agentChatNotInProjectError,
   applyProjectScope,
@@ -292,6 +307,7 @@ import { ConversationNotFoundError } from '../services/conversation/domain/error
 import {
   gateTellingLive,
   RunWatchdog,
+  REGENERATE_SHUTDOWN_FRAME,
   SHUTDOWN_FRAME,
   STOPPED_FRAME,
   stoppedAnswer,
@@ -311,6 +327,7 @@ import {
   assertNotTemporary,
   isTemporarySession,
 } from '../utils/temporary-chat';
+import { CONVERSATION_STATUS } from '../constants/constants';
 import { purgeTemporaryChatSideEffects } from '../utils/temporary-chat-cleanup';
 const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
@@ -1771,6 +1788,9 @@ export const getConversationById =
         }),
       );
 
+      // MEM-V2-CIT-3b: the page's answer citations are checked after it is served; the page never waits for them.
+      void checkOnView(String(orgId), citationsOfMessages(messages));
+
       await conversationExtensions().content.viewed({
         appConfig,
         conversationId: sessionId,
@@ -1944,6 +1964,75 @@ async function stopDeletedChatRun(
 
 const unitOfWork = createUnitOfWork(envFlag('REPLICA_SET_AVAILABLE'));
 
+const TEMPORARY_STOP_ATTEMPTS = 3;
+const TEMPORARY_STOP_WAIT_MS = 3_000;
+
+/** Asks the AI service to stop the run the chat's last question started, as Stop does. A failure is only logged. */
+const cancelLastQuestionRun = async (
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  conversationId: string,
+  orgId: string,
+): Promise<void> => {
+  try {
+    const [question] = await convRepo().listMessages(conversationId, {
+      orgId,
+      order: 'desc',
+      limit: 1,
+      messageTypes: ['user_query'],
+    });
+    const runId = question?.dto.runId;
+    if (runId === undefined) return;
+    const answer = await conversationExtensions().turns.cancelRun({
+      req,
+      appConfig,
+      conversationId,
+      runId,
+    });
+    if (answer && answer.statusCode !== 200) {
+      throw handleBackendError(answer, 'Stop Temporary Chat');
+    }
+  } catch (error: unknown) {
+    logger.warn('Closed temporary chat: its answer was not stopped', {
+      conversationId,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+  }
+};
+
+/**
+ * Stops the answer a temporary chat is still writing and waits for it to end, so the files it saves on its way out
+ * are deleted with the chat. A temporary chat runs on today's loop only, never on the harness
+ * (`isTemporaryConversation`), so there is no durable run to stop. Returns the hold that keeps a new turn out, or null
+ * when the answer did not end in time: the chat is deleted all the same.
+ */
+const stopTemporaryChatAnswer = async (
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  conversationId: string,
+  actor: { orgId: string; userId: string },
+): Promise<RunReservation | null> => {
+  for (let attempt = 0; attempt < TEMPORARY_STOP_ATTEMPTS; attempt += 1) {
+    // Asked again each time: the AI service may not have started the run yet. Not awaited, so a slow answer to it
+    // never holds up the close.
+    void cancelLastQuestionRun(appConfig, req, conversationId, actor.orgId);
+    try {
+      return await reserveRun(
+        CHAT_SCOPE,
+        conversationId,
+        actor,
+        TEMPORARY_STOP_WAIT_MS,
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof ConflictError)) throw error;
+    }
+  }
+  logger.warn('Closed temporary chat: its answer did not end in time', {
+    conversationId,
+  });
+  return null;
+};
+
 export const purgeTemporaryConversation =
   (appConfig: AppConfig) =>
   async (
@@ -1952,6 +2041,7 @@ export const purgeTemporaryConversation =
     next?: NextFunction,
   ): Promise<void> => {
     const conversationId = req.params.conversationId ?? '';
+    let hold: RunReservation | null = null;
     try {
       const userId = req.user?.userId as string | undefined;
       const orgId = req.user?.orgId as string | undefined;
@@ -1967,16 +2057,22 @@ export const purgeTemporaryConversation =
       if (!isTemporarySession(existing)) {
         throw new BadRequestError('Not a temporary chat');
       }
-      // Artifacts first (strict); then this chat's attachment recordIds only
-      // (best-effort). A normal chat that uploaded the same file has a different
-      // recordId, so that copy is not touched.
+      if (existing.status === CONVERSATION_STATUS.INPROGRESS) {
+        hold = await stopTemporaryChatAnswer(
+          appConfig,
+          req,
+          conversationId,
+          actor,
+        );
+      }
+      // Its files first: if they cannot be deleted the chat stays, since its
+      // messages are what the expiry sweep finds them by.
       await purgeTemporaryChatSideEffects(appConfig, conversationId, {
         authorization:
           typeof req.headers.authorization === 'string'
             ? req.headers.authorization
             : '',
-        orgId: orgId ?? '',
-        userId: userId ?? '',
+        ...actor,
       });
       const result = await unitOfWork.run((tx) =>
         convRepo().hardDeleteTemporary(conversationId, actor, tx),
@@ -1986,6 +2082,8 @@ export const purgeTemporaryConversation =
       }
       res.status(HTTP_STATUS.NO_CONTENT).end();
     } catch (error: unknown) {
+      // The chat stays for a retry, so it must not read as still answering.
+      await releaseRun(hold);
       if (next) next(error);
       else throw error;
     }
@@ -2759,11 +2857,34 @@ async function regenerateAnswersInternal(
     if (error instanceof LeaseLostError) return;
     throw error;
   }
+  /**
+   * Ends a run the server gave up on; the user's own Stop never comes here. An answer it was to replace stays, and the
+   * run is recorded as failed; a row that held none takes what streamed. Resolves to whether an answer stayed.
+   */
   const saveStopped = async (
     ending: StreamEnd = { kind: 'abandoned' },
-  ): Promise<void> => {
+    failure: { message: string; type: string } = {
+      message: CHAT_ERROR_MESSAGES.interrupted,
+      type: 'interrupted',
+    },
+  ): Promise<boolean> => {
+    let kept = false;
     try {
-      if (existingConversation) {
+      if (existingConversation && messageId) {
+        kept = await holdsAnswer(existingConversation, messageId);
+      }
+      if (kept && existingConversation && messageId) {
+        await replaceMessageWithError(
+          existingConversation,
+          messageId,
+          failure.message,
+          null,
+          failure.type,
+          undefined,
+          undefined,
+          run,
+        );
+      } else if (existingConversation) {
         const streamed = {
           text: contentAccumulator.getText(),
           parts: contentAccumulator.getParts(),
@@ -2793,7 +2914,10 @@ async function regenerateAnswersInternal(
       // Without its answer, the edited question goes back to what the reader had.
       await live.restoreOriginalQuestion?.();
     }
-    await gate.settle(existingConversation ? 'stopped' : 'unstarted');
+    await gate.settle(
+      kept ? 'failed' : existingConversation ? 'stopped' : 'unstarted',
+    );
+    return kept;
   };
   // Before any await, so a client that leaves during validation still releases the lease.
   const upstreamAbort = attachUpstreamAbort(res, () => {
@@ -2843,10 +2967,17 @@ async function regenerateAnswersInternal(
         streamRun.end({ kind: 'failed', error: err });
       }
       await gate.settle('failed');
+      res.write(frame);
+    } else if (timedOut) {
+      await saveStopped(ending, {
+        message: CHAT_ERROR_MESSAGES.timedOut,
+        type: 'timeout',
+      });
+      res.write(frame);
     } else {
-      await saveStopped(ending);
+      const kept = await saveStopped(ending);
+      res.write(kept ? REGENERATE_SHUTDOWN_FRAME : frame);
     }
-    res.write(frame);
     endResponse();
   };
 
@@ -2984,6 +3115,9 @@ async function regenerateAnswersInternal(
     errorMessage: string,
     details: string | undefined,
     withConversation: boolean,
+    /** The answer the run was to replace stayed: an earlier run's row, checked for its reader like any other. */
+    kept = false,
+    code?: string,
   ): Promise<void> => {
     let plainConversation: unknown;
     if (withConversation) {
@@ -3003,7 +3137,8 @@ async function regenerateAnswersInternal(
             viewerOf(userId, orgId, connectionLimitOf(req.user)),
             plainConversation as { messages?: unknown },
             {
-              ...(messageId !== undefined && { freshIds: [messageId] }),
+              ...(messageId !== undefined &&
+                !kept && { freshIds: [messageId] }),
               identity: callerIdentityOf(req),
               session: readSessionOf(req),
             },
@@ -3025,6 +3160,7 @@ async function regenerateAnswersInternal(
       details,
       plainConversation,
       protocol,
+      code,
     );
   };
 
@@ -3540,7 +3676,34 @@ async function regenerateAnswersInternal(
         await Promise.all(pendingWrites);
         // Save the AI response to the conversation, replacing the existing message
         // A failed save is handled once, by the catch below: one error frame, one saved reason.
-        if (completeData && existingConversation) {
+        if (
+          completeData &&
+          existingConversation &&
+          messageId &&
+          completeData.status !== 'stopped' &&
+          isClassifiedFailureAnswer(completeData) &&
+          (await holdsAnswer(existingConversation, messageId, session))
+        ) {
+          // An error answer never replaces a real one: the run ends as failed, and the turn stays as it was.
+          const { errorCode } = completeData;
+          const code = errorCode || 'unknown_error';
+          const reason = classifiedFailureReason(completeData);
+          await replaceMessageWithError(
+            existingConversation,
+            messageId,
+            reason,
+            session,
+            code,
+            undefined,
+            new Map([
+              ['type', AGUIEventType.RUN_FINISHED],
+              ['code', code],
+            ]),
+            turnRun,
+          );
+          lastFrame = () =>
+            sendErrorFrame(reason, undefined, true, true, errorCode);
+        } else if (completeData && existingConversation) {
           // A run that ended in an error answer, or in none, did not answer the edited question: it
           // stays as it was, with the rows of its card turn, and only the answer is replaced.
           const answered: IAIResponse = completeData;
@@ -3635,7 +3798,7 @@ async function regenerateAnswersInternal(
             messageId !== undefined &&
             messageId !== ''
           ) {
-            await replaceMessageWithError(
+            const kept = await replaceMessageWithError(
               existingConversation,
               messageId,
               errorMessage,
@@ -3645,7 +3808,8 @@ async function regenerateAnswersInternal(
               undefined,
               turnRun,
             );
-            lastFrame = () => sendErrorFrame(errorMessage, undefined, true);
+            lastFrame = () =>
+              sendErrorFrame(errorMessage, undefined, true, kept);
           } else {
             lastFrame = () => sendErrorFrame(errorMessage, undefined, false);
           }
@@ -3670,6 +3834,7 @@ async function regenerateAnswersInternal(
               ? CHAT_ERROR_MESSAGES.unavailable
               : CHAT_ERROR_MESSAGES.saveFailed;
           let recorded = false;
+          let kept = false;
 
           // Try to replace message with error if we have the message id
           if (
@@ -3678,7 +3843,7 @@ async function regenerateAnswersInternal(
             messageId !== ''
           ) {
             try {
-              await replaceMessageWithError(
+              kept = await replaceMessageWithError(
                 existingConversation,
                 messageId,
                 errorMessage,
@@ -3712,7 +3877,7 @@ async function regenerateAnswersInternal(
                   res.write(STOPPED_FRAME);
                   return Promise.resolve();
                 }
-              : () => sendErrorFrame(errorMessage, dbMessage, recorded);
+              : () => sendErrorFrame(errorMessage, dbMessage, recorded, kept);
         }
       }
 
@@ -5089,13 +5254,10 @@ export const search =
         if (typeof value === 'string') dateBounds[key] = value;
       }
 
-      // The query is free text, like a chat question, so text in angle
-      // brackets such as "<id>" is allowed here as it is in chat. It is not
-      // rendered as HTML; see findQuestionField in
-      // libs/middlewares/xss-sanitization.middleware.ts.
-      if (query && typeof query === 'string') {
-        validateNoFormatSpecifiers(query, 'search query');
-      }
+      // The query is free text, like a chat question: "<id>" and "%s" are
+      // allowed here as they are in chat. It is not rendered as HTML (see
+      // findQuestionField in libs/middlewares/xss-sanitization.middleware.ts)
+      // and never used as a format string.
 
       // A search run inside a project reaches only the project's sources, as a
       // chat in the project does: the same access check (and the same errors)
@@ -5213,10 +5375,12 @@ export const search =
           // `linkedRecords` was filtered for the user who ran this search. A
           // saved search can be shared, and its records are returned as
           // stored, so the links are kept out of what is saved.
-          const stored: Record<string, unknown> = apiRecord({
-            ...(record as Record<string, unknown>),
-          });
+          // Provenance (the searcher's own trail among it) is worked out per reader; a saved copy never stores it.
+          const stored: Record<string, unknown> = withoutProvenance(
+            apiRecord({ ...(record as Record<string, unknown>) }),
+          );
           delete stored.linkedRecords;
+          for (const field of SHOWN_WHEN_READ_FIELDS) delete stored[field];
           // Convert the record object to a string since your schema expects Map<string, string>
           recordsMap.set(key, JSON.stringify(stored));
         });
@@ -5312,9 +5476,6 @@ export const retrieve =
     const requestId = req.context?.requestId;
     try {
       const body = req.body as Record<string, unknown>;
-      if (typeof body.query === 'string') {
-        validateNoFormatSpecifiers(body.query, 'retrieve query');
-      }
       // Only the fields the caller set, so the AI service's defaults apply.
       const forwarded: Record<string, unknown> = {};
       for (const key of [
@@ -7191,6 +7352,9 @@ export const getAgentConversationById =
           filter: rowFilter,
         }),
       );
+
+      // MEM-V2-CIT-3b: the page's answer citations are checked after it is served; the page never waits for them.
+      void checkOnView(String(orgId), citationsOfMessages(messages));
 
       // A recipient may be on the conversation only through a share, so what the owner
       // created since sharing is granted as they read.
