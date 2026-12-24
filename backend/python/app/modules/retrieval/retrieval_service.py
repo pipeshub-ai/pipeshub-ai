@@ -353,6 +353,45 @@ def _fanout_concurrency() -> int:
 SEARCH_FANOUT_CONCURRENCY = _fanout_concurrency()
 
 
+def _container_filter_enabled() -> bool:
+    """``SEARCH_CONTAINER_FILTER``: the container filter is used only when this is ``on``.
+
+    Read once at import, from the deployment's environment. Unset, any other value or a failed read keeps
+    the record-scoped path: it ranks only records the user can open, so results do not depend on records
+    they cannot. The container filter is faster at very large scale, but ranks candidates that the access
+    check then drops.
+    """
+    return _container_filter_value() == "on"
+
+
+def _container_filter_value() -> str:
+    try:
+        return os.getenv("SEARCH_CONTAINER_FILTER", "").strip().lower()
+    except Exception:  # a failed read counts as unset: the record-scoped path
+        return ""
+
+
+def _container_filter_ignored() -> bool:
+    """Set to something other than ``on``: start-up warns that the value was ignored."""
+    return _container_filter_value() not in ("", "on")
+
+
+SEARCH_CONTAINER_FILTER = _container_filter_enabled()
+_SEARCH_CONTAINER_FILTER_IGNORED = _container_filter_ignored()
+
+
+def _log_scope_path(logger: logging.Logger) -> None:
+    """Once per process, at start-up: which search path is in force. Never the variable's value."""
+    from app.utils.logging_fields import log_event, log_once
+
+    if not log_once("search.scope_path"):
+        return
+    path = "container" if SEARCH_CONTAINER_FILTER else "record_scoped"
+    log_event(logger, "search.scope_path", path=path)
+    if _SEARCH_CONTAINER_FILTER_IGNORED and not SEARCH_CONTAINER_FILTER:
+        log_event(logger, "search.scope_path.value_ignored", level=logging.WARNING, path=path)
+
+
 # One retry. A shortfall the first over-fetch did not cover is rare by design;
 # a user who can see a sliver of a huge record-level group would never converge,
 # and an uncapped loop turns a recall problem into a latency one as well.
@@ -979,6 +1018,7 @@ class RetrievalService:
             f"supports_sparse={self._capabilities.supports_sparse_vectors}, "
             f"supports_text_search={self._capabilities.supports_server_side_text_search}"
         )
+        _log_scope_path(self.logger)
 
     def _build_shadow(self, graph_provider: IGraphDBProvider) -> object | None:
         """The shadow comparator in shadow mode, else None. An invalid setting raises ValueError here, at start-up, naming the setting."""
@@ -2007,6 +2047,10 @@ class RetrievalService:
                 code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
+                if containers is None and narrowing is not None and accessible_virtual_id_to_record_id:
+                    # The user reads records and the narrowing shares none of them: on the container route this is a search
+                    # that matched nothing, so it answers the same here, not "no documents are available to you".
+                    return empty(NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE)
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             filter, scope_virtual_ids = permission_filter
             if use_containers and self._planner is not None and self.vector_db_service.supports_scope_filter:
@@ -3107,8 +3151,9 @@ class RetrievalService:
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
         # not serve (``narrow_access_memo``): the record-id path is the exact
-        # one, so preferring it never widens what a search may return.
-        if excluded or prefer_record_ids:
+        # one, so preferring it never widens what a search may return. Unless
+        # the deployment turned the container filter on, every search takes it.
+        if excluded or prefer_record_ids or not SEARCH_CONTAINER_FILTER:
             return None, await _legacy(), user
 
         # Recognised locally, without asking the graph: no container expresses a
