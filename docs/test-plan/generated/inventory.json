@@ -1,6 +1,6 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
- "componentMap": "docs/test-plan/data/components.json",
+ "componentMap": "docs\\test-plan\\data\\components.json",
  "components": [
   {
    "id": "CAT",
@@ -5566,6 +5566,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness_core/context/test_provider_layouts.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/context/test_quoted_selection.py",
      "level": "unit",
      "markers": []
     },
