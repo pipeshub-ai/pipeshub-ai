@@ -40,6 +40,7 @@
       "emptyDescriptionCanCreate": "Agenten, die Sie erstellen oder verwenden können, erscheinen hier. Um einen zu erstellen, wählen Sie Neuer Agent.",
       "searchPlaceholder": "Agenten suchen…",
       "searchLabel": "Agenten suchen",
+      "awaitingConfirmation": "Service-Account-Agenten, deren Tools ein Admin noch bestätigen muss:",
       "closeSearch": "Suche schließen",
       "noSearchMatchesTitle": "Keine Agenten entsprechen Ihrer Suche",
       "noSearchMatchesDescription": "Versuchen Sie eine andere Suche."
@@ -4671,6 +4672,8 @@
           "pruned": "{{count}} entfernt, nicht mehr auf der Website",
           "sitemapUrls": "{{count}} in Sitemaps gefunden",
           "resumed": "Unvollständige Synchronisierung fortgesetzt",
+          "versionTimesPending": "Versionsdaten: {{count, number}} ausstehend",
+          "versionTimesEta": "Versionsdaten: {{count, number}} ausstehend, noch etwa {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -5414,6 +5417,7 @@
           "personal": "Jede Person nutzt eigene Zugangsdaten",
           "personalHint": "Personen melden sich mit ihren eigenen Zugangsdaten an und erhalten nur deren Zugriff.",
           "shared": "Gemeinsame Zugangsdaten für alle",
+          "sharedPeopleNotice": "Jeder, der diesen Server über einen beliebigen Agenten nutzt, sieht, was das Konto dieser Anmeldung sehen kann, einschließlich seiner Listen von Personen und Gruppen.",
           "sharedHint": "Sie fügen sie einmal unten hinzu. Alle handeln mit deren Zugriff."
         },
         "advanced": "Erweitert",
@@ -7430,6 +7434,13 @@
     "reconnectOAuth": "Erneut verbinden",
     "reauthenticateCta": "Erneut authentifizieren",
     "agentCredentialScopeCallout": "Diese Anmeldedaten werden für den Agenten gespeichert, nicht für einzelne Benutzer. Alle Nutzer dieses Agenten teilen sie bei Aufrufen dieses Toolsets.",
+    "agentCredentialPersonalSignInWarning": "Wenn Sie sich mit dem eigenen Konto einer Person anmelden, kann jeder, der diesen Agenten nutzt, lesen, was dieses Konto lesen kann, einschließlich privater Kanäle und Direktnachrichten. Verwenden Sie eine App- oder Bot-Anmeldung, wo der Dienst eine anbietet.",
+    "agentPeopleListsNotice": "Tools, die Personen, Mitglieder, Gruppen oder Zugriffsanfragen auflisten, werden nicht mit einer Aktion hinzugefügt. Alle Nutzer dieses Agenten sehen diese Listen so wie das verbundene Konto; fügen Sie sie nur einzeln hinzu, wenn das gewollt ist.",
+    "agentToolsConfirmWaitingAdmin": "Noch kein Admin hat die Tools dieses Agenten bestätigt, daher sind seine Tools, die Personen auflisten, zurückgehalten. Prüfen Sie Tools und Anmeldedaten und bestätigen Sie dann.",
+    "agentToolsConfirmWaitingMember": "Noch kein Admin hat die Tools dieses Agenten bestätigt, daher sind seine Tools, die Personen auflisten, zurückgehalten, bis ein Admin das tut.",
+    "agentToolsConfirmButton": "Tools bestätigen",
+    "agentToolsConfirmed": "Tools bestätigt",
+    "agentToolsConfirmFailed": "Die Tools konnten nicht bestätigt werden",
     "agentCredentialsFieldsHeading": "Agenten-Anmeldedaten",
     "credentialUpdateHint": "Der Agent ist authentifiziert. Geben Sie neue Werte ein und speichern Sie, um die gespeicherten Anmeldedaten zu aktualisieren.",
     "availableToolsHeading": "Verfügbare Tools ({{count}})",
@@ -7828,6 +7839,10 @@
       "version": "Version",
       "createdAt": "Erstellt am",
       "updatedAt": "Aktualisiert am",
+      "versionDate": "Versionsdatum",
+      "documentDate": "Dokumentdatum",
+      "statedByUser": "angegeben von einer Person",
+      "statedByApp": "angegeben von einer App",
       "collection": "Sammlung",
       "permissions": "Berechtigungen",
       "noPermissions": "Keine Berechtigungen zugewiesen",
@@ -9305,7 +9320,7 @@
         "unknown": "Konnte gerade nicht geprüft werden. Prüfen Sie erneut, um es noch einmal zu versuchen.",
         "reason": {
           "code_execution_off": "Die Codeausführung ist auf diesem Server aus, daher haben Coding-Engines keine Sandbox. Schalten Sie sie mit der Lösung unten ein, oder fragen Sie den Betreiber Ihres Servers.",
-          "no_sandbox_broker": "Dieser Server führt Code ohne den Sandbox-Broker aus, und Coding-Engines brauchen ihn.",
+          "no_sandbox_broker": "Der Sandbox-Broker ist auf diesem Server nicht eingerichtet, und Coding-Engines brauchen ihn.",
           "needs_engine_sandbox": "Braucht zuerst die Engine-Sandbox.",
           "broker_unreachable": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen. Wurden Coding-Engines auf diesem Server nie eingerichtet, schaltet sie der Betreiber mit ./install.sh --enable-engines ein.",
           "broker_unreachable_short": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen."
