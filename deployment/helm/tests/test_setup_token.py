@@ -17,6 +17,7 @@ import unittest
 
 import yaml
 
+from test_app_rollout import notes
 from test_node_logging import CHART, SECRETS
 
 
@@ -75,12 +76,9 @@ class SetupTokenTest(unittest.TestCase):
         self.assertIn("quote", done.stderr)
 
     def test_the_log_command_reads_every_app_pod(self) -> None:
-        done = subprocess.run(["helm", "install", "ci", str(CHART), "--namespace", "ns", "--dry-run=client", *SECRETS,
-                               "--set", "secretManagement.existingSecrets.enabled=true",
-                               "--set", "secretManagement.existingSecrets.appSecretName=mine"],
-                              capture_output=True, text=True, timeout=120, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        line = next(l for l in done.stdout.split("\nNOTES:\n", 1)[1].splitlines() if "kubectl logs" in l)
+        printed = notes("--namespace", "ns", "--set", "secretManagement.existingSecrets.enabled=true",
+                        "--set", "secretManagement.existingSecrets.appSecretName=mine")
+        line = next(l for l in printed.splitlines() if "kubectl logs" in l)
         for part in ("-l app.kubernetes.io/instance=ci,app.kubernetes.io/component=main", "--prefix", "--tail=-1"):
             self.assertIn(part, line)
 
@@ -98,13 +96,9 @@ class SetupTokenTest(unittest.TestCase):
         self.assertEqual(app_env(rendered)["PIPESHUB_SETUP_TOKEN"]["valueFrom"]["secretKeyRef"]["name"], "mine")
 
     def test_the_notes_give_the_command_and_never_the_value(self) -> None:
-        done = subprocess.run(["helm", "install", "ci", str(CHART), "--namespace", "ns", "--dry-run=client", *SECRETS,
-                               "--set", "setupToken=chosen-by-the-operator-123"],
-                              capture_output=True, text=True, timeout=120, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        notes = done.stdout.split("\nNOTES:\n", 1)[1]
-        self.assertTrue(re.search(r"kubectl get secret ci-pipeshub-ai-secrets --namespace ns .*setup-token", notes))
-        self.assertNotIn("chosen-by-the-operator-123", notes)
+        printed = notes("--namespace", "ns", "--set", "setupToken=chosen-by-the-operator-123")
+        self.assertTrue(re.search(r"kubectl get secret ci-pipeshub-ai-secrets --namespace ns .*setup-token", printed))
+        self.assertNotIn("chosen-by-the-operator-123", printed)
 
 
 class NoKeyNoToken(unittest.TestCase):
