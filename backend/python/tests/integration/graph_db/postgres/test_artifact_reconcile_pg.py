@@ -84,3 +84,37 @@ async def test_a_pending_artifact_is_repaired_by_a_pass_with_no_org_bound(pg_pro
         with org_ctx(org):
             await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
             await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
+
+
+async def test_markers_that_keep_failing_do_not_hold_back_one_behind_them(pg_provider, pg_db, org_ctx, monkeypatch) -> None:
+    """Pages of one marker, in key order: two that cannot be repaired yet come first, and the sweep still reaches the
+    third; its writes hold only while the artifact and record are as read, which they are."""
+    org = uuid.uuid4().hex[:24]
+    monkeypatch.setattr(cleanup, "_RECONCILE_PAGE", 1)
+    monkeypatch.setattr(cleanup, "_reconcile_after", {})
+    with org_ctx(org):
+        w = World(pg_provider, org)
+        for key in ("a1", "a2", "b1"):
+            await w.nodes("records", {"_key": key, "recordName": key, "recordType": "ARTIFACT", "externalRecordId": f"doc-{key}",
+                                      "version": 2, "createdAtTimestamp": 10, "updatedAtTimestamp": 20})
+            await w.nodes("artifacts", {"_key": key, "name": key, "artifactType": "REPORT", "conversationId": "c1", "versions": "[]"})
+            await pg_provider.update_node(key, "records", {"reason": PENDING_RECONCILE_REASON})
+    monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", AsyncMock(return_value=b"bytes"))
+    blob_store = AsyncMock()
+
+    async def history(org_id: str, document_id: str) -> list[dict]:
+        return [{"version": 0}, {"version": 1}] if document_id == "doc-b1" else []      # a1, a2: not stored yet
+    blob_store.get_document_version_history = history
+
+    try:
+        with org_ctx(org):
+            assert await cleanup.reconcile_pending_artifacts(pg_provider, blob_store, org) == 1
+            records = {k: await pg_provider.get_document(k, "records") for k in ("a1", "a2", "b1")}
+            artifact = await pg_provider.get_document("b1", "artifacts")
+        assert [records[k].get("reason") for k in ("a1", "a2", "b1")] == [PENDING_RECONCILE_REASON, PENDING_RECONCILE_REASON, None]
+        assert [(e["registryVersion"], e["storageVersion"]) for e in deserialize_artifact_versions(artifact["versions"])] == [(2, 1)]
+        assert cleanup._reconcile_after == {}
+    finally:
+        with org_ctx(org):
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)

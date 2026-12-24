@@ -126,6 +126,13 @@ async def test_a_failed_artifact_bump_and_its_repair_write_only_fields_the_previ
             written.update(updates)
         return await real(doc_id, collection, updates)
     graph.update_node = update_node
+    real_if = graph.update_node_fields_if_match
+
+    async def update_node_fields_if_match(doc_id: str, collection: str, updates: dict, expected: dict, **kw: object) -> bool:
+        if collection == "records":
+            written.update(updates)
+        return await real_if(doc_id, collection, updates, expected, **kw)
+    graph.update_node_fields_if_match = update_node_fields_if_match
 
     async def fetch(*, org_id: str, config_service: object, storage_document_id: str) -> bytes:
         return blob.documents[storage_document_id]["content"]
