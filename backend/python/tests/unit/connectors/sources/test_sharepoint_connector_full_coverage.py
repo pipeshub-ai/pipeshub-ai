@@ -2019,7 +2019,7 @@ class TestTestConnectionAndAccess:
         connector.client.sites.get = AsyncMock(return_value=MagicMock(value=[]))
 
         async def rest_pages(url, **_kwargs) -> AsyncIterator[None]:
-            raise RuntimeError("SharePoint REST answered 403")
+            raise RuntimeError("SharePoint REST answered 404")
             yield
 
         connector._sharepoint_rest_pages = rest_pages

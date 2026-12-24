@@ -15,6 +15,7 @@ import pytest
 from azure.core.exceptions import ClientAuthenticationError
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
@@ -504,6 +505,27 @@ class TestMissingGraphPermission:
         with patch("app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
                    AsyncMock(return_value=(no_filters, MagicMock()))):
             assert await connector.test_connection_and_access() is True
+
+    @pytest.mark.parametrize(("status", "named"), [(403, True), (404, False)])
+    async def test_a_refused_permission_read_names_the_sharepoint_permission(
+        self, monkeypatch: pytest.MonkeyPatch, status: int, named: bool
+    ) -> None:
+        from app.sources.client.http.read_only import ReadOnlyGuard
+
+        connector = _permission_connector(NOT_GRANTED)
+        connector._read_only = ReadOnlyGuard("SharePoint", connector.logger)  # the REST reads go through it
+        connector.client.sites.get = AsyncMock()
+        connector.sharepoint_domain = "https://contoso.sharepoint.com"
+        connector._get_sharepoint_access_token = AsyncMock(return_value="token")
+        transport = httpx.MockTransport(lambda _request: httpx.Response(status))
+        # The read-only guard builds the REST client's transport: SharePoint answers through it.
+        connector._read_only.httpx_transport = lambda *_a, **_k: transport
+
+        if named:
+            with pytest.raises(ConnectorInitError, match=r"Sites\.FullControl\.All of the SharePoint API"):
+                await connector.test_connection_and_access()
+        else:
+            assert await connector.test_connection_and_access() is False
 
     async def test_the_admin_is_told_once_while_it_stays_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)

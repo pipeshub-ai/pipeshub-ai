@@ -15,9 +15,22 @@ export interface MemoryFilter {
   scopes?: readonly MemoryScope[];
   statuses?: readonly MemoryStatus[];
   runId?: string;
+  /** Only memories no accepted correction replaced (`supersededBy` null), so replaced ones never use up `limit`. */
+  current?: true;
+  /**
+   * `session` memories only of this conversation; null keeps none of them, while omitting it keeps every
+   * conversation's. Pass null, never undefined, for a run with no conversation. Other scopes are unaffected.
+   */
+  sessionOf?: string | null;
   /** Only memories after this one in the list's order (newest first, ties by id): the next page. */
   after?: { createdAt: number; memoryId: string };
   limit: number;
+}
+
+/** A page of `citing`. */
+export interface CitingPage {
+  limit: number;
+  after?: string;
 }
 
 export interface MemoryChange {
@@ -62,6 +75,16 @@ export interface MemoryStore {
   ): Promise<{ memory: MemoryEntry; created: boolean }>;
   get(orgId: string, memoryId: string): Promise<MemoryEntry | null>;
   byIds(orgId: string, memoryIds: readonly string[]): Promise<MemoryEntry[]>;
+  /**
+   * The org's memories whose citations name `recordId`, by id, after `page.after` when given, at most `page.limit`
+   * (clamped to `MAX_CITING_MEMORIES`; none for a limit below 1): memory's own reverse index, so a record's change
+   * reaches the memories resting on it without reading any other store. Page on with the last id answered.
+   */
+  citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]>;
   /** Newest first (ties by id), at most `filter.limit`. */
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]>;
   /**

@@ -113,6 +113,7 @@ from app.connectors.core.registry.types import (
     ValidationRuleType,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.sources.microsoft.common.account_check import (
     GroupMemberGrace,
     withdraw_unconfirmed_accounts,
@@ -4326,6 +4327,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             retry_after = response.headers.get('Retry-After', '')
             delay = int(retry_after) if retry_after.isdigit() else 2 ** attempt
             if response.status_code != HTTPStatus.UNAUTHORIZED:
+                report_throttled(min(delay, SHAREPOINT_REST_MAX_RETRY_AFTER_S))
                 await asyncio.sleep(min(delay, SHAREPOINT_REST_MAX_RETRY_AFTER_S))
             attempt += 1
 
@@ -4698,12 +4700,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if site_record_groups_with_permissions:
                 await self.data_entities_processor.on_new_record_groups(site_record_groups_with_permissions)
 
+            self.progress.set_units("site", 0, len(site_record_groups_with_permissions))
             for site_record_group, _permissions in site_record_groups_with_permissions:
                 try:
                     await self._sync_site_content(site_record_group)
                 except Exception as site_error:
                     self._health.skipped(f"site {site_record_group.name}", site_error)
                     self._unconfirmed_sites.add(site_record_group.external_group_id)
+                self.progress.advance_units("site")
             if self._permissions_stale:
                 await self._withdraw_unconfirmed()
 
@@ -4786,7 +4790,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
     async def test_connection_and_access(self) -> bool:
         """Whether the app can read what a sync needs: the sites (Graph) and site permissions (SharePoint REST), on the
         first site the site filter chooses, else on the root site and the site list. Graph Sites.FullControl.All is
-        not needed (permission_rescan_due)."""
+        not needed (permission_rescan_due).
+
+        Raises ConnectorInitError naming the SharePoint API permission when SharePoint refuses to list who has access.
+        """
         try:
             # An app granted only chosen sites (Sites.Selected) reads neither the root site nor the site list. Filters
             # that cannot be read test the root, which such an app fails: the test never passes on less than it read.
@@ -4806,12 +4813,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not chosen:
                 async with self.rate_limiter:
                     await self.client.sites.get()
-            async for _ in self._sharepoint_rest_pages(f"{site_url}/_api/web/roleassignments?$top=1"):
-                pass
+            try:
+                async for _ in self._sharepoint_rest_pages(f"{site_url}/_api/web/roleassignments?$top=1"):
+                    pass
+            except Exception as e:
+                if error_class.classify_error(e) != "forbidden":
+                    raise
+                raise ConnectorInitError(
+                    "SharePoint refused to list who has access to the site. The app most likely lacks the "
+                    "application permission Sites.FullControl.All of the SharePoint API, which is separate from the "
+                    "Microsoft Graph permission of the same name. Grant it in the app registration with admin consent."
+                ) from e
         except Exception as e:
             if is_source_outage(e):
                 raise
             self.logger.error(f"❌ SharePoint connection test failed: {sanitize_azure_error(e)}")
+            if isinstance(e, ConnectorInitError):
+                raise
             return False
         return True
 

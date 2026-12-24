@@ -616,6 +616,11 @@ export interface RecordDetailsResponse {
     updatedAtTimestamp: number;
     sourceCreatedAtTimestamp: number;
     sourceLastModifiedTimestamp: number;
+    /** When the source saved the content version this record holds (epoch ms); sent only while it matches the content. */
+    sourceVersionTimestamp?: number | null;
+    /** A calendar day stated for the document, `YYYY-MM-DD`; a day, not an instant, so never converted to a time zone. */
+    statedDocumentDate?: string | null;
+    statedDocumentDateVia?: 'user' | 'app' | null;
     isDeleted: boolean;
     isArchived: boolean;
     indexingStatus: IndexingStatus;
