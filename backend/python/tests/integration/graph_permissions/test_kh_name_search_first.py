@@ -245,6 +245,26 @@ async def test_a_name_search_inside_a_folder_is_its_full_listing_filtered(load_g
     assert (listed == 0) is (graph == "hidden")
 
 
+async def test_a_file_inside_a_folder_is_found_by_its_name_with_the_ending(load_graph, provider, monkeypatch) -> None:
+    """The walk up starts from the names of the folder's connector, which must match a file's ending as the listing's own filter does.
+    The same file is not found from a folder it does not lie below."""
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MIN_BELOW", 1)
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_BELOW_PER_MATCH", 0)
+    await load_graph("loops")
+    await provider.batch_upsert_nodes([{"id": "lp-leaf", "orgId": ORG, "name": "Shared leaf", "isFile": True, "extension": "Txt"}], "files")
+    for start, start_type, term, want in (
+        ("lp-f1", "folder", "shared leaf.txt", ["lp-leaf"]), ("lp-top", "recordGroup", "SHARED LEAF.T", ["lp-leaf"]),
+        ("lp-f1", "folder", "shared leaf.pdf", []), ("lp-gap", "folder", "shared leaf.txt", []),
+    ):
+        filters = {"search_query": term}
+        got = await _connector_page(provider, APP, start_id=start, start_type=start_type, filters=filters)
+        with monkeypatch.context() as patch:
+            patch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MIN_BELOW", 10**9)      # the walk down
+            full = await _connector_page(provider, APP, start_id=start, start_type=start_type, filters=filters)
+        assert [r["id"] for r in got["rows"]] == [r["id"] for r in full["rows"]] == want, (start, term)
+        assert got["total"] == len(want), (start, term)
+
+
 async def test_a_name_search_from_a_folder_on_a_ring_lists_the_nodes_it_may_and_no_other(load_graph, provider, monkeypatch) -> None:
     """Known rows, not a comparison: what the ring opens, and nothing the closed group hides or the gap holds. A listing leaves out its start."""
     monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MIN_BELOW", 1)
