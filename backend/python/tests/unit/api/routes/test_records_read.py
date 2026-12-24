@@ -167,7 +167,7 @@ class TestChatFiles:
     async def test_a_check_that_cannot_be_made_is_a_503(self) -> None:
         request, graph, _ = _request()
         graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **self.FILES[0]})
-        graph.check_record_access_with_details = AsyncMock(side_effect=PermissionVerificationUnavailableError())
+        InMemoryRecordAccess().fail_with(PermissionVerificationUnavailableError()).serve(graph)
         with pytest.raises(HTTPException) as err:
             await _read(request)
         assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
