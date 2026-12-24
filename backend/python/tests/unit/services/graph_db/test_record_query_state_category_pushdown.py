@@ -41,10 +41,11 @@ def test_a_state_category_in_drops_only_a_stored_category_outside_it() -> None:
 def test_a_list_in_drops_only_a_stored_list_with_none_of_the_values() -> None:
     pushed = pushdown(RecordQuery.model_validate({"where": [{"field": "release", "in": ["2.0"]}]}))
     cypher, params = _neo4j(pushed)
-    assert "t.fixVersions IS NOT NULL AND none(v IN t.fixVersions WHERE toUpper(toString(v)) IN $lists_0)" in cypher
+    assert "t.fixVersions IS NOT NULL AND none(v IN t.fixVersions WHERE " in cypher
+    assert "toUpper(trim(toString(v))) IN $lists_0)" in cypher
     assert params["lists_0"] == ["2.0"]
     aql, bind = _arango(pushed)
-    assert "IS_ARRAY(t.fixVersions)" in aql and "NONE IN @lists_0" in aql and bind["lists_0"] == ["2.0"]
+    assert "IS_ARRAY(t.fixVersions)" in aql and "IN @lists_0]) == 0" in aql and bind["lists_0"] == ["2.0"]
 
 
 def test_a_negated_state_category_adds_no_clause() -> None:

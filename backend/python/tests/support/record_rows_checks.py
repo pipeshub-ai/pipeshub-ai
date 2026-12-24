@@ -61,10 +61,14 @@ def expected_rows(graph: dict[str, Any], docs: dict[str, dict[str, Any]], body: 
     """The rows ``body`` must answer over ``docs``, every page joined, written from the contract rather than the engine:
     the asked columns plus ``recordId``, in the asked order (no value last, record id ascending on ties)."""
     apps = {n["id"]: n["props"].get("name") for n in graph["nodes"] if n["kind"] == "App"}
+    types = {n["id"]: n["props"].get("type") for n in graph["nodes"] if n["kind"] == "App"}
 
     def value(d: dict[str, Any], column: str) -> Any:  # noqa: ANN401
         if column == "connector":
             return {"id": d["connectorId"], "name": apps.get(d["connectorId"])} if d.get("connectorId") else None
+        if column == "webUrl":  # the source's link only when the record's app is of the source the record names, and that source keeps links
+            keeps = d["connectorName"] == types.get(d.get("connectorId")) == "DRIVE"
+            return d["webUrl"] if keeps else f"/record/{d['_key']}"
         if column == "updatedAt":
             return d.get("sourceLastModifiedTimestamp") or d.get("updatedAtTimestamp")
         if column == "createdAt":
