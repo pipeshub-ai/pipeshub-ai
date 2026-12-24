@@ -16,7 +16,7 @@ import { foldTimeline } from '../../../src/modules/agent-harness/projection/time
 import { buildCompletion } from '../../../src/modules/agent-harness/projection/transcript';
 import { buildAIResponseMessage } from '../../../src/modules/enterprise_search/utils/utils';
 import type { IAIResponse } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
-import { Census, judgeCensus } from '../../../src/scripts/docstore-migrate/census';
+import { Census, isKnown, judgeCensus, knownPaths } from '../../../src/scripts/docstore-migrate/census';
 import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
 import { SourceReport, prepareSource } from '../../../src/scripts/docstore-migrate/source';
 
@@ -85,5 +85,19 @@ describe('R48MIGFIX-1: stored nulls and the migration census', () => {
         checked.push(`${m.collection}.${path}`);
       }
     expect(checked).to.include('chatSessionMessages.confidence');
+  });
+});
+
+describe('the path census knows the object around a nested field', () => {
+  // the census meets `policy` as a path of its own before it meets `policy.mode`: an unknown one refuses the whole migration
+  it('every object that holds a mapped field is known', () => {
+    const unknown = MAPPINGS.flatMap((m) =>
+      m.fields
+        .filter((f) => f.path.includes('.'))
+        .map((f) => f.path.slice(0, f.path.lastIndexOf('.')))
+        .filter((parent) => !isKnown(knownPaths(m), parent))
+        .map((parent) => `${m.collection}.${parent}`),
+    );
+    expect([...new Set(unknown)]).to.deep.equal([]);
   });
 });
