@@ -901,6 +901,7 @@ export function describeMemoryAdmissionContract(
         memoryOff.delete(alice);
         // A ends with memory on again, so a pending row the refusal left behind would be settled and served.
         await finish(claimed, cleanOf());
+        expect(await store.list(orgId, { runId: a.run.runId, limit: 10 }), 'no row in any status').to.deep.equal([]);
         expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
       });
 
