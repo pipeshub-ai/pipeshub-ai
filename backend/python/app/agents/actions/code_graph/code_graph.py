@@ -365,9 +365,14 @@ class CodeGraph:
         if not isinstance(result, dict) or result.get("error") or not qualified_name:
             return result
         qualified = qualified_name.rsplit(":", 1)[-1]
-        name = qualified.rsplit(".", 1)[-1]
-        if not name.isidentifier() or name.startswith("__"):
-            # Not scanned (`Cls(` calls `__init__`): an unsearched name must not read as one with no unlinked calls.
+        parent, _, name = qualified.rpartition(".")
+        cls = parent.rpartition(".")[2]
+        if name in ("__init__", "__new__") and cls.isidentifier():
+            # `Foo(` is how `Foo.__init__` is called: scan the class name as a bare call.
+            qualified = name = cls
+        if not name.isidentifier() or (name.startswith("__") and name.endswith("__")):
+            # Other dunders run by syntax (`==`, `[]`), a non-identifier cannot be a call's text: an unsearched
+            # name must not read as one with no unlinked calls. A mangled `__x` is scanned as `.__x(`.
             result["unlinked_call_sites"] = {
                 "note": f"Calls to {name} were not searched as text, so calls the graph could not link are "
                         "unknown. Search the call text before answering who calls it.",
@@ -1496,10 +1501,19 @@ class CodeGraph:
         # Round-robin by symbol, so the first symbol's sites cannot crowd out the others'.
         sites = [s for row in zip_longest(*([{**site, "of": c["qualified_name"]} for site in u["sites"]]
                                             for c, u in found)) for s in row if s]
+        # The scans' own notes say which were skipped or failed; the merged note must still name them.
+        unsearched = [c["qualified_name"] for c, u in found if "were not searched" in (u.get("note") or "")]
+        unsearched += [c["qualified_name"] for c in symbols[len(scanned):]]
+        failed = [c["qualified_name"] for c, u in found if (u.get("note") or "").startswith("The search for text")]
+        note = ("Lines that call something named like a changed symbol (`of`), linked or not. The graph "
+                "links a call only when it can tell the receiver's type, so one missing from "
+                "`impacted_files` may still reach the change. Read the ones that may be it before answering.")
+        for label, names in (("Not searched as text", unsearched), ("The search failed for", failed)):
+            if names:
+                more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+                note += f" {label}: {', '.join(names[:5])}{more}; search their call text yourself."
         merged: dict[str, Any] = {
-            "note": ("Lines that call something named like a changed symbol (`of`), linked or not. The graph "
-                     "links a call only when it can tell the receiver's type, so one missing from "
-                     "`impacted_files` may still reach the change. Read the ones that may be it before answering."),
+            "note": note,
             "count": sum(u["count"] for _c, u in found),
             "sites": sites[:_SITES_SHOWN],
         }

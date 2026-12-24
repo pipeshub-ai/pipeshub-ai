@@ -2,8 +2,9 @@
 
 The unlinked-call-site scan reports a failure or a skipped name instead of reading as "no unlinked calls";
 the MCP descriptions claim a scan only where the server runs one; the prompt names only callable tools; the
-symbols limit matches the cap it is clamped to.
+MCP symbols limit is the cap; the REST symbols limit clamps to it.
 """
+import json
 import re
 from pathlib import Path
 
@@ -11,13 +12,17 @@ import pytest
 from annotated_types import Le
 
 from app.agents.actions.code_graph import code_graph as cg
-from app.agents.actions.code_graph.query import MAX_QUERY_LIMIT
+from app.agents.actions.code_graph.query import MAX_QUERY_LIMIT, query_code_graph_impl
 from app.agents.agent_loop.prompt_builder import _build_code_navigation_section
 from app.api.routes import code_graph as routes
 
-from .conftest import CONN, ORG, USER, FakeGraphProvider
+from .conftest import CONN, ORG, USER, FakeGraphProvider, QueryGraphProvider, _block
 
-TS = Path(__file__).resolve().parents[6] / "nodejs/apps/src/modules/mcp/code-graph.tools.ts"
+NODE = Path(__file__).resolve().parents[6] / "nodejs/apps"
+TS = NODE / "src/modules/mcp/code-graph.tools.ts"
+ROUTES = NODE / "src/modules/enterprise_search/routes/code-graph.routes.ts"
+OPENAPI = NODE / "src/modules/api-docs/pipeshub-openapi.yaml"
+FIXTURE = NODE / "tests/contract/mcp-tools-list.fixture.json"
 
 
 async def _scan(monkeypatch, search, name="method:Thing.run", target="src/b.py") -> dict:
@@ -90,8 +95,10 @@ async def test_a_found_site_list_is_not_marked_incomplete(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["method:Thing.__init__", "method:Thing.__secret"])
+@pytest.mark.parametrize("name", ["method:Thing.__eq__", "method:Thing.__enter__", "method:__init__",
+                                  "function:$init", "function:<lambda>"])
 async def test_a_name_the_scan_skips_says_it_was_not_searched(monkeypatch, name) -> None:
+    """Dunders run by syntax, an `__init__` with no class, and a non-identifier have no call text to scan."""
     called = []
 
     async def search(**kw) -> dict:
@@ -101,6 +108,92 @@ async def test_a_name_the_scan_skips_says_it_was_not_searched(monkeypatch, name)
     sites = out["unlinked_call_sites"]
     assert called == [] and sites["truncated"] is True and sites["sites"] == []
     assert "not searched" in sites["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,call,lines", [
+    ("method:Thing.__init__", r"(?<![\w.])Thing\s*\(", ["x = Thing()", "class Thing:"]),
+    ("method:Thing.__new__", r"(?<![\w.])Thing\s*\(", ["x = Thing()", "class Thing:"]),
+    ("method:Thing.__secret", r"\.__secret\s*\(", ["self.__secret()", "    def __secret(self):"]),
+])
+async def test_a_constructor_scans_its_class_and_a_mangled_name_scans_itself(monkeypatch, name, call, lines) -> None:
+    """The definition line is dropped; the call is the one site."""
+    patterns = []
+
+    async def search(**kw) -> dict:
+        patterns.append(kw["pattern"])
+        return {"matches": [{"file_path": "src/c.py", "line": n, "text": t} for n, t in enumerate(lines, 1)]}
+    sites = (await _scan(monkeypatch, search, name=name))["unlinked_call_sites"]
+    assert patterns == [call]
+    assert sites["count"] == 1 and "truncated" not in sites and "not searched" not in sites["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [None, "Makefile"])
+async def test_an_error_on_the_only_glob_is_an_outage(monkeypatch, target) -> None:
+    """No usable extension: one `**` glob, so its error is the whole scan failing."""
+    seen = []
+
+    async def search(**kw) -> dict:
+        seen.append(kw["path"])
+        return {"error": "Blob storage is not available."}
+    out = await _scan(monkeypatch, search, target=target)
+    assert seen == ["**"]
+    assert out["unlinked_call_sites"]["truncated"] is True and "failed" in out["unlinked_call_sites"]["note"]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_failure_keeps_the_found_sites_note(monkeypatch) -> None:
+    """Own glob failed, a sibling found a site: the site is listed with its own note, marked truncated."""
+    async def search(**kw) -> dict:
+        if kw["path"] == "*.tsx":
+            return {"error": "Blob storage is not available."}
+        if kw["path"] == "*.ts":
+            return {"matches": [{"file_path": "web/a.ts", "line": 3, "text": "w.run()"}]}
+        return {"matches": []}
+    sites = (await _scan(monkeypatch, search, target="web/view.tsx"))["unlinked_call_sites"]
+    assert sites["count"] == 1 and sites["truncated"] is True
+    assert "failed" not in sites["note"] and sites["note"].startswith("Lines that call")
+
+
+# ---- impact_of_diff's merged list names what was not searched -----------------------------------
+
+async def _diff(monkeypatch, search, changed) -> dict:
+    monkeypatch.setattr(cg, "search_code_impl", search)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": FakeGraphProvider(), "blob_store": object()})
+    return (await tool._with_diff_sites({"changed": changed}, CONN, None, include_tests=False))["unlinked_call_sites"]
+
+
+@pytest.mark.asyncio
+async def test_the_diff_note_names_a_changed_symbol_that_was_not_searched(monkeypatch) -> None:
+    async def search(**_kw) -> dict:
+        return {"matches": []}
+    changed = [{"file_path": "a.py", "qualified_name": "method:Foo.__eq__"},
+               {"file_path": "a.py", "qualified_name": "function:bar"}]
+    sites = await _diff(monkeypatch, search, changed)
+    assert sites["truncated"] is True and sites["count"] == 0
+    assert "Not searched as text: method:Foo.__eq__;" in sites["note"] and "bar" not in sites["note"]
+    assert "search failed" not in sites["note"]
+
+
+@pytest.mark.asyncio
+async def test_the_diff_note_names_a_failed_search_and_bounds_the_unscanned_list(monkeypatch) -> None:
+    async def search(**kw) -> dict:
+        return {"error": "Blob storage is not available."} if "f0" in kw["pattern"] else {"matches": []}
+    changed = [{"file_path": "a.py", "qualified_name": f"function:f{i}"} for i in range(12)]
+    note = (await _diff(monkeypatch, search, changed))["note"]
+    assert "The search failed for: function:f0;" in note
+    # f5-f11 are past the scanned five: five named, the rest counted.
+    assert "Not searched as text: function:f5, function:f6, function:f7, function:f8, function:f9 and 2 more;" in note
+
+
+@pytest.mark.asyncio
+async def test_a_diff_constructor_change_is_searched_as_its_class(monkeypatch) -> None:
+    async def search(**kw) -> dict:
+        return {"matches": [{"file_path": "b.py", "line": 2, "text": "Foo()"}] if "Foo" in kw["pattern"] else []}
+    sites = await _diff(monkeypatch, search, [{"file_path": "a.py", "qualified_name": "method:Foo.__init__"}])
+    assert sites["count"] == 1 and sites["sites"][0]["of"] == "method:Foo.__init__"
+    assert "truncated" not in sites and "Not searched" not in sites["note"]
 
 
 @pytest.mark.asyncio
@@ -114,9 +207,39 @@ async def test_more_sites_than_shown_asks_for_the_rest(monkeypatch) -> None:
 
 # ---- symbols limit ------------------------------------------------------------------------------
 
-def test_symbols_route_limit_matches_query_cap() -> None:
+# Interim (CG09 Q1, pending the user): REST clamps a limit above the cap; MCP refuses it in its schema.
+REST_MAX = 500
+
+
+def test_the_rest_symbols_limit_clamps_rather_than_refuses() -> None:
     le = next(m.le for m in routes.QueryBody.model_fields["limit"].metadata if isinstance(m, Le))
-    assert le == MAX_QUERY_LIMIT
+    assert le == REST_MAX > MAX_QUERY_LIMIT
+    assert routes.QueryBody(select="src", limit=REST_MAX).limit == REST_MAX
+    src = ROUTES.read_text()
+    block = src[src.index("'/query': z.object({"):]
+    block = block[:block.index("'/outline'")]
+    assert re.search(r"limit: z\.number\(\)\.int\(\)\.min\(1\)\.max\((\d+)\)", block).group(1) == str(REST_MAX)
+    spec = OPENAPI.read_text()
+    block = spec[spec.index("  /code-graph/query:"):]
+    block = block[:block.index("responses:")]
+    assert re.search(r"limit: \{ type: integer, minimum: 1, maximum: (\d+) \}", block).group(1) == str(REST_MAX)
+    assert f"above {MAX_QUERY_LIMIT} returns" in " ".join(block.split())
+
+
+@pytest.mark.asyncio
+async def test_a_limit_above_the_cap_returns_the_cap_marked_truncated() -> None:
+    graph = QueryGraphProvider()
+    for n in range(MAX_QUERY_LIMIT + 5):
+        graph.blocks[f"k_x{n}"] = _block(f"k_x{n}", "rec-b", "src/b.py", f"src_b_x{n}", f"x{n}")
+    result = await query_code_graph_impl(graph_provider=graph, org_id=ORG, user_id=USER, connector_id=CONN,
+                                         select="src/b.py", limit=REST_MAX)
+    assert len(result["nodes"]) == MAX_QUERY_LIMIT and result["truncated"] is True
+
+
+def test_the_published_mcp_symbols_limit_is_the_cap() -> None:
+    tools = json.loads(FIXTURE.read_text())
+    symbols = next(t for t in tools if t.get("name") == "pipeshub_code_symbols")
+    assert symbols["inputSchema"]["properties"]["limit"]["maximum"] == MAX_QUERY_LIMIT
 
 
 def test_the_mcp_symbols_limit_matches_the_query_cap() -> None:
@@ -204,3 +327,31 @@ def test_the_server_instructions_say_the_call_text_was_already_searched() -> Non
     instructions = src[src.index("export const CODE_GRAPH_INSTRUCTIONS"):]
     instructions = re.sub(r"\s+", " ", instructions[:instructions.index("`;")])
     assert "For a symbol's direct callers the server has already searched the call text" in instructions
+
+
+OLD = re.compile(r"at each level|also search the call text|afterwards to confirm", re.I)
+
+
+def test_no_mcp_surface_keeps_the_unconditional_search() -> None:
+    """Descriptions, server instructions and the OpenAPI /mcp paraphrase."""
+    src = TS.read_text()
+    instructions = src[src.index("export const CODE_GRAPH_INSTRUCTIONS"):]
+    instructions = instructions[:instructions.index("`;")]
+    spec = " ".join(OPENAPI.read_text().split())
+    mcp = spec[spec.index("Their usage guidance"):][:400]
+    surfaces = {**_descriptions(), "instructions": instructions, "openapi /mcp": mcp}
+    assert {n: OLD.findall(t) for n, t in surfaces.items() if OLD.search(t)} == {}
+    assert "only when a result says it is incomplete" in mcp
+    assert "search the text yourself when it is `truncated`" in _descriptions()["pipeshub_code_path"]
+
+
+def test_the_neighbours_text_names_its_scan_scope() -> None:
+    """The depth limit is the scope an agent needs to know a depth-2 walk was not searched."""
+    assert "`any` walk of one `qualified_name` at depth 1" in _descriptions()["pipeshub_code_neighbours"]
+
+
+def test_the_code_prompt_scopes_the_scan_and_points_up_the_chain() -> None:
+    """The prompt claims a scan only for inbound depth-1 walks and says how to cover a caller further up."""
+    text = _build_code_navigation_section(ALL)
+    assert "an inbound depth-1 `codegraph__get_neighbour`" in text
+    assert "for a caller further up, an inbound `codegraph__get_neighbour` on it" in text

@@ -29,7 +29,7 @@ from app.agents.actions.code_graph.neighbours import (
     page_note,
 )
 from app.agents.actions.code_graph.path import DEFAULT_MAX_DEPTH
-from app.agents.actions.code_graph.query import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT
+from app.agents.actions.code_graph.query import DEFAULT_QUERY_LIMIT
 from app.agents.actions.code_graph.repos import (
     CodeRepo,
     RepoNotFoundError,
@@ -79,7 +79,8 @@ class RepoRef(BaseModel):
 class QueryBody(RepoRef):
     select: str
     kinds: list[str] | None = None
-    limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
+    # Above MAX_QUERY_LIMIT the query clamps and says `truncated` (CG09 Q1 interim: clamp, not refuse, on REST).
+    limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=500)
 
 
 class NeighboursBody(RepoRef):

@@ -112011,7 +112011,8 @@ paths:
         - Code Graph
       summary: Query a code graph
       description: |
-        Selects symbols from a repository with the code query language.
+        Selects symbols from a repository with the code query language. A `limit` above 200 returns
+        at most 200 rows, with `truncated` true when more matched.
       operationId: queryCodeGraph
       security:
         - bearerAuth: []
@@ -112027,7 +112028,7 @@ paths:
                 repo: { type: string, maxLength: 300 }
                 include_tests: { type: boolean, default: false }
                 select: { type: string, minLength: 1, maxLength: 1000 }
-                limit: { type: integer, minimum: 1, maximum: 200 }
+                limit: { type: integer, minimum: 1, maximum: 500 }
       responses:
         '200':
           $ref: '#/components/responses/CodeToolResult'
