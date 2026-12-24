@@ -797,7 +797,10 @@ class SharePointPermissionsMixin:
                 refreshed.append(await self._group_with_members(group))
             except Exception as e:
                 if getattr(e, 'response_status_code', None) == HTTPStatus.NOT_FOUND:
-                    self._group_grace.read(group_id)  # deleted: the group-change delta removes it
+                    # Two 404s in a row confirm it is gone (the group-change delta removes it); one may be transient,
+                    # so its count and owed notice stay and the run is not confirmed on it.
+                    if not self._group_grace.missing(group_id):
+                        self._health.skipped(f"members of Entra group {group_id}", e)
                     continue
                 if not self._closed_and_told(group_id, await self._group_grace.refused(group_id, e)):
                     self._health.skipped(f"members of Entra group {group_id}", e)

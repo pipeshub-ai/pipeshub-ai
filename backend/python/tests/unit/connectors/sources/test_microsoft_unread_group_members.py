@@ -6,6 +6,7 @@ reading its mail, posts and files with no bound.
 """
 
 import contextlib
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -669,4 +670,85 @@ async def test_a_closed_group_whose_notice_is_not_delivered_keeps_the_run_incomp
         await w.sync()
         assert w.c._health.complete is False, "the owner has not been told: not settled"
     assert _written(w.proc, "g1")[-1] == []
+
+
+@pytest.mark.asyncio
+@SITES
+async def test_an_unreadable_list_of_owed_notices_keeps_every_closed_group_owed(
+    full: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A told group is one whose close notice was delivered. A stored list of owed notices that does not parse says
+    nothing about that: every group past the grace stays owed (not settled), and it is logged once."""
+    w = _Bounded(full=full, stale=False)
+    w.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
+    w.answer = _odata(403)
+    for _ in range(N):
+        await w.sync()
+    w.c.user_sync_point.data[GROUP_CHECK_KEY]["pending_notice"] = "{not json"
+    w.c._health = SyncHealth()
+    with caplog.at_level(logging.WARNING):
+        await w.sync()
+    assert w.c._health.complete is False, "never delivered, so not settled"
+    assert "g1" in json.loads(w.c.user_sync_point.data[GROUP_CHECK_KEY]["pending_notice"])
+    assert sum("owed group notices could not be read" in r.getMessage() for r in caplog.records) == 1
+
+
+def _group_reads(w: SharePoint, answers: list[object]) -> None:
+    """The group's own read (``GET /groups/{id}``) answers these in turn, then the group."""
+    def by_group_id(gid: str) -> MagicMock:
+        b = MagicMock()
+
+        async def get(*_a: object, **_k: object) -> MagicMock:
+            answer = answers.pop(0) if answers else _group(gid)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        b.get = get
+        return b
+
+    w.c.client.groups.by_group_id.side_effect = by_group_id
+
+
+async def _closed_and_off_the_change_page(w: _Bounded) -> None:
+    w.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)  # its close notice stays owed
+    w.answer = _odata(403)
+    for _ in range(N):
+        await w.sync()
+    assert _written(w.proc, "g1")[-1] == []
+    # The change page no longer lists it: only the re-read of closed groups reads it.
+    w.c.msgraph_client.get_groups_delta_response = AsyncMock(return_value={"groups": [], "delta_link": "x"})
+
+
+def _state(w: SharePoint) -> tuple[dict, list]:
+    held = w.c.user_sync_point.data[GROUP_CHECK_KEY]
+    return json.loads(held["streaks"]), json.loads(held["pending_notice"])
+
+
+@pytest.mark.asyncio
+async def test_one_404_on_a_closed_group_keeps_its_count_and_its_owed_notice() -> None:
+    """A group Graph answers 404 for once (a replica behind, a brief outage) may still be there: its count and its
+    owed close notice stay, and the next read finds it still refused."""
+    w = _Bounded(full=False, stale=False)
+    await _closed_and_off_the_change_page(w)
+    _group_reads(w, [_odata(404)])
+    await w.sync()
+    streaks, pending = _state(w)
+    assert streaks.get("g1", 0) >= N and pending == ["g1"]
+    await w.sync()  # there again, still refused: stays closed and owed
+    streaks, pending = _state(w)
+    assert streaks.get("g1", 0) >= N and pending == ["g1"]
+    assert _written(w.proc, "g1")[-1] == []
+
+
+@pytest.mark.asyncio
+async def test_two_404s_in_a_row_on_a_closed_group_confirm_it_is_gone() -> None:
+    w = _Bounded(full=False, stale=False)
+    await _closed_and_off_the_change_page(w)
+    _group_reads(w, [_odata(404), _odata(404)])
+    await w.sync()
+    assert "g1" in _state(w)[0], "one 404 confirms nothing"
+    await w.sync()
+    streaks, pending = _state(w)
+    assert "g1" not in streaks and pending == [], "gone: its count and owed notice go with it"
 
