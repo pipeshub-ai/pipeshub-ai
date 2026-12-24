@@ -145,7 +145,7 @@ export class ConnectorScheduleSweepService {
         concurrency: 1,
       });
       // BullMQ emits 'error' asynchronously; without a listener Node treats it as uncaught.
-      const logAsyncError = (message: string) =>
+      const logAsyncError = (message: string): ((error: unknown) => void) =>
         jobStoreErrorListener((level, error) => {
           this.logger[level](message, { error });
         });
