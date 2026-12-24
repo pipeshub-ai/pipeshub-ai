@@ -156,6 +156,14 @@ jobs:
         with:
           version: ${{ env.HELM_VERSION }}
 
+      # The rollout leg loads the app image onto two kind workers, so it needs the runner's spare disk. Only this leg pays.
+      - name: Free runner disk
+        if: matrix.variant == 'arangodb-redis'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
       - name: Install kind
         run: |
           set -euo pipefail
@@ -195,6 +203,8 @@ jobs:
         env:
           SMOKE_VARIANT: ${{ matrix.variant }}
           SMOKE_DIAG: ${{ runner.temp }}/diag
+          # One variant also scales the app to two replicas and upgrades it, asserting a Ready pod throughout.
+          SMOKE_ROLLOUT: ${{ matrix.variant == 'arangodb-redis' && '1' || '' }}
         run: bash deployment/helm/tests/kind_smoke.sh
 
       - name: Upload diagnostics

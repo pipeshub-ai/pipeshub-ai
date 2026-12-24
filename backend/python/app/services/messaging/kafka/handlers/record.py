@@ -4415,7 +4415,7 @@ class RecordEventHandler(BaseEventService):
                             ):
                                 raise ResponseTooLargeError(max_bytes)
                             if content_length:
-                                self.logger.info(
+                                self.logger.debug(
                                     f"Expected file size: {int(content_length) / (1024*1024):.2f} MB"
                                 )
                             # Decided here, before any byte: a body at or above the threshold goes to a file.
@@ -4424,7 +4424,7 @@ class RecordEventHandler(BaseEventService):
                             last_logged_size = 0
                             log_interval = chunk_size
 
-                            self.logger.info("Starting chunked download...")
+                            self.logger.debug("Starting chunked download...")
                             try:
                                 async for chunk in response.content.iter_chunked(
                                     chunk_size
@@ -4451,7 +4451,7 @@ class RecordEventHandler(BaseEventService):
                 # Both contexts have exited: only now does the body become the caller's. A cancel or an error while
                 # they closed finds the sink still owning the file, and the ``finally`` below removes it.
                 file_content = sink.finish()
-                self.logger.info(
+                self.logger.debug(
                     f"Download complete. Total size: {total_size / (1024*1024):.2f} MB"
                 )
                 return file_content
