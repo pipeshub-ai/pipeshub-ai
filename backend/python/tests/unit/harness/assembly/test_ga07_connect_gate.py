@@ -11,15 +11,21 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.credentials.connect import CatalogConnectGate, declined_text
 from harness_core.interactions.connect import ConnectGate, ConnectNeed
 from harness_core.kernel.core.messages import ToolCall
+from harness_core.kernel.durable import ToolContext
+from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
+from harness_core.testing.durable import ScriptedModelPort
 
 from . import world as w
 from .test_assembler import JIRA_SEARCH, MCP_PRS, _build
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from harness_core.runtime import AssembledRuntime
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +53,41 @@ async def test_ga07_an_unconnected_toolset_and_mcp_server_make_their_calls_wait_
     assert jira.item and github.item
     # A platform tool never waits.
     assert gate.need(_call("knowledgegraph__search")) is None
+
+
+@pytest.mark.parametrize(
+    ("saved", "stand_in"),
+    [([{"name": "list_prs"}], "mcp_github_list_prs"), ([], "mcp_github_connect")],
+    ids=["saved-list", "no-list"],
+)
+async def test_ga07_an_unconnected_server_granted_whole_leads_to_its_connect_too(
+    saved: list[dict[str, str]], stand_in: str,
+) -> None:
+    server = {"instanceId": w.MCP, "name": "GitHubMCP", "displayName": "GitHub", "typeId": "github", "allTools": True, "tools": saved}
+
+    async def build() -> AssembledRuntime:
+        port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
+        assembler = PipesHubRuntimeAssembler(w.Services(w.agent_doc(mcpServers=[server])), model_factory=w.model_factory(port))
+        return await assembler.build(w.claim(w.pinned_spec(tool_ids=[JIRA_SEARCH], whole=[w.MCP])))
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr("app.agents.mcp.service.is_effective_auth_authenticated", lambda auth: False)
+        runtime = await build()
+    assert stand_in in runtime.tools.names  # type: ignore[attr-defined]
+    assert runtime.connect is not None
+    need = runtime.connect.need(_call(stand_in))
+    assert need is not None and (need.item, need.item_kind, need.instance_id) == ("GitHub", "mcp", w.MCP)
+    found = await runtime.tools.execute(
+        ToolCall(id="c1", name="search_tools", arguments={"query": "github"}), ToolContext("run-1", w.ORG, "t1.0", "att-1", "k")
+    )
+    assert stand_in in str(found.content), "a search leads to it"
+
+    connected = await build()
+    assert connected.connect is not None and connected.connect.need(_call(stand_in)) is None
+    # The call that waited runs again under the same name: the real tool, or an answer that leaves the run going.
+    again = await connected.tools.execute(_call(stand_in), ToolContext("run-1", w.ORG, "t2.0", "att-2", "k2"))
+    assert again.status == "error"
+    assert ("Couldn't reach the MCP server" if saved else "Unknown tool") in str(again.content)
 
 
 async def test_ga07_once_connected_the_next_attempt_has_nothing_to_wait_on() -> None:
