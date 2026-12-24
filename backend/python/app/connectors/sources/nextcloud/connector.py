@@ -105,6 +105,8 @@ HTTP_NOT_MODIFIED = 304
 # Runs a page of activity is read again when part of it couldn't be applied, before moving on.
 MAX_HELD_ATTEMPTS = 5
 # Why a folder's contents were not saved: it was no longer at its path when they were read.
+# Set on a folder's listing entry when the walk found it by ID somewhere other than where it was listed.
+FOLLOWED_BY_ID = "followed_by_id"
 FOLDER_LEFT_ITS_PATH = "the folder left its path while its contents were read"
 # How many of the changes that couldn't be applied a log line names before summarising the rest.
 MAX_NAMED_FAILURES = 20
@@ -195,6 +197,12 @@ MAX_REASON_CHARS = 300
 
 
 # Helper functions
+def _is_at_or_below(entry: dict, folder: dict) -> bool:
+    """Whether a listing entry is ``folder`` or lies inside it, by path."""
+    path, top = entry.get('path', '').rstrip('/'), folder.get('path', '').rstrip('/')
+    return path == top or path.startswith(top + '/')
+
+
 def get_parent_path_from_path(path: str) -> Optional[str]:
     """Extracts the parent path from a file/folder path."""
     if not path or path == "/" or "/" not in path.lstrip("/"):
@@ -1458,6 +1466,7 @@ class NextcloudConnector(BaseConnector):
         if listing is None or str(listing[0].get("file_id") or "") != file_id:
             raise NextcloudSyncError(f"/{path} moved again while the drive was listed")
         folder.update(listing[0])
+        folder[FOLLOWED_BY_ID] = True
         return listing
 
     async def _stored_records_below(
@@ -2560,7 +2569,7 @@ class NextcloudConnector(BaseConnector):
                         walking_contents = True
                         reason = await self._save_folder_contents(
                             path, user_id, user_email, record_group_id, user_root_path,
-                            path_to_external_id, found_ids, folder_id,
+                            path_to_external_id, found_ids, folder_id, moved_away,
                         )
                         if reason == FOLDER_LEFT_ITS_PATH:
                             await self._follow_moved_folder(
@@ -2649,12 +2658,15 @@ class NextcloudConnector(BaseConnector):
         path_to_external_id: dict[str, str],
         found_ids: set[str] | None,
         folder_id: str = "",
+        moved_away: dict[str, set[str]] | None = None,
     ) -> str | None:
         """Save everything below the folder at ``path``; returns why it couldn't, or None.
 
         ``folder_id`` is the file ID the folder was saved under: when another folder has
         taken the path since, its contents are not saved under the first one's record, and
-        when the path is gone, ``FOLDER_LEFT_ITS_PATH`` says so.
+        when the path is gone, ``FOLDER_LEFT_ITS_PATH`` says so. A subfolder that moved while
+        it was read is not saved here: it goes in ``moved_away`` (new path -> file IDs), owed
+        its contents where it now is.
         """
         try:
             entries, unread = await self._list_tree(user_id, path.strip("/"))
@@ -2677,12 +2689,24 @@ class NextcloudConnector(BaseConnector):
                 return f"two folders were listed at {entry_path} while it was read"
         if found_ids is not None:
             found_ids.update(str(e['file_id']) for e in entries[1:] if e.get('file_id'))
-        # A folder that moved out of this one while it was read is left to its own move activity,
-        # which reads each folder above it from Nextcloud. Saved here, its new parent would be
-        # looked up by path in the index, which may still hold that path's last occupant.
-        root = entries[0].get('path', '').rstrip('/') + '/' if entries else ''
+        # A subfolder that moved while it was read was found by ID; its new parent was never read
+        # in this walk, so a save here would look it up by a path the index or this walk's map
+        # may still give to the last folder there. It and what it holds are saved where it now
+        # is, each folder above it read from Nextcloud first, and it stays owed until they are.
+        followed = sorted(
+            (e for e in entries[1:] if e.get(FOLLOWED_BY_ID)), key=lambda e: get_path_depth(e.get('path', ''))
+        )
+        moved_tops: list[dict] = []
+        for entry in followed:
+            if not any(_is_at_or_below(entry, top) for top in moved_tops):
+                moved_tops.append(entry)
+        if moved_tops and moved_away is None:
+            return "folders inside it moved while it was read"
+        for top in moved_tops:
+            new_path = "/" + path_inside_user_home(top.get('path', ''), user_id)
+            moved_away.setdefault(new_path, set()).add(str(top.get('file_id') or ''))
         below = self._sort_entries_by_hierarchy(
-            [e for e in entries[1:] if e.get('path', '').startswith(root)]
+            [e for e in entries[1:] if not any(_is_at_or_below(e, top) for top in moved_tops)]
         )
         path_to_external_id.update(await self._build_path_to_external_id_map(below))
 

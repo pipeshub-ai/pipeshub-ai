@@ -1301,6 +1301,59 @@ class TestIncrementalSync:
         assert db.path_of("plan.txt") == "Handover/plan.txt"
         assert not store.checkpoint().get("pending_subtrees")
 
+    async def test_a_stored_subfolder_that_leaves_the_tree_while_it_is_read_still_gets_its_contents(
+            self, server, db, store) -> None:
+        # Its move only changes its metadata: the contents the first attempt missed stay owed.
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"Old/minutes.txt": b"minutes"})
+        old = server.nodes["Handover/Old"]
+        failing = fail_entries(connector, {server.nodes["Handover/Old/minutes.txt"].file_id})
+        await sync(connector)
+        assert "Old" in db.names() and "minutes.txt" not in db.names()
+        failing.clear()
+        list_subfolder = connector._list_subfolder
+
+        async def moved_out_before_it_is_listed(user_id: str, folder: dict) -> Any:  # noqa: ANN401
+            if folder.get("file_id") == old.file_id and "Handover/Old" in server.nodes:
+                server.move("Handover/Old", "Docs/Old")
+            return await list_subfolder(user_id, folder)
+
+        connector._list_subfolder = moved_out_before_it_is_listed
+
+        await sync(connector)
+        await sync(connector)
+
+        assert db.path_of("minutes.txt") == "Docs/Old/minutes.txt"
+        assert db.by_name("Old").parent_external_record_id == server.nodes["Docs"].file_id
+
+    async def test_a_subfolder_moved_inside_the_tree_into_a_replaced_folder_is_placed_under_the_new_one(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"Old/minutes.txt": b"minutes", "Dest/keep.txt": b"keep"})
+        old = server.nodes["Handover/Old"]
+        list_subfolder = connector._list_subfolder
+
+        async def moved_into_a_replaced_folder(user_id: str, folder: dict) -> Any:  # noqa: ANN401
+            if folder.get("file_id") == old.file_id and "Handover/Old" in server.nodes:
+                server.move("Handover/Dest", "Handover/Gone")
+                server.add_folder("Handover/Dest")
+                server.move("Handover/Old", "Handover/Dest/Old")
+            return await list_subfolder(user_id, folder)
+
+        connector._list_subfolder = moved_into_a_replaced_folder
+        last_dest = server.nodes["Handover/Dest"]
+
+        await sync(connector)
+
+        # Never under the folder that held the path when Handover was read, not even until the
+        # moves in the feed are read: removing that folder would take Old's contents with it.
+        assert db.by_name("Old").parent_external_record_id != last_dest.file_id
+
+        await sync(connector)
+
+        assert db.by_name("Old").parent_external_record_id == server.nodes["Handover/Dest"].file_id
+        assert db.path_of("minutes.txt") == "Handover/Dest/Old/minutes.txt"
+
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         before = len(server.calls("PROPFIND"))
